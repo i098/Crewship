@@ -1,6 +1,6 @@
 {
   "name": "crewship",
-  "version": "0.4.9",
+  "version": "0.4.10",
   "description": "Set up AI coding agents on a VPS: a self-hosted AI coding agent server to run parallel coding agents, with Firstmate as the coding agent orchestrator.",
   "keywords": [
     "coding agents",
