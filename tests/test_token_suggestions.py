@@ -112,7 +112,7 @@ def test_full_cli_cycle_is_private_read_only_and_deduplicated(tmp_path, report, 
     reader.chmod(0o755)
     before_assets = {path.name: path.read_bytes() for path in assets.iterdir()}
     environment = {key: value for key, value in os.environ.items()
-                   if key not in ("PYTHONDONTWRITEBYTECODE", "PYTHONPYCACHEPREFIX", "PYTHONSAFEPATH")}
+                   if key not in ("PYTHONDONTWRITEBYTECODE", "PYTHONPYCACHEPREFIX")}
     environment["HOME"] = str(home)
     command = [str(reader)] if direct else [sys.executable, str(reader)]
     result = subprocess.run([*command, "--config", str(config), "--cutoff", CUTOFF.isoformat()],

@@ -58,7 +58,6 @@ def test_omp_only_cli_cycle_is_private_and_read_only(tmp_path, report, depth):
     config.write_text(json.dumps({"fm_home": str(home), "omp_sessions": str(root)}))
     result = subprocess.run([sys.executable, "-B", str(ROOT / "scripts/token_suggestions.py"),
                              "--config", str(config), "--cutoff", CUTOFF.isoformat()],
-                            env={k: v for k, v in os.environ.items() if k != "PYTHONSAFEPATH"},
                             text=True, capture_output=True, timeout=60)
     assert result.returncode == 0, result.stderr
     directory = home / "data/token-savings"
