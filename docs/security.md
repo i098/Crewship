@@ -196,6 +196,7 @@ To allow only the Crewship host, restrict access to the Rex node in your Tailsca
    Sign in with the same Tailscale account as on the host.
    Only the Rex node's owner can connect by default. Do not pass `--allow-tailnet-members`.
    This setting does not persist after a Rex server restart.
+   On a Mac, use the Rex app's settings instead of the two commands: in Settings > Server > Tailscale, turn on Serve over Tailscale, keep Limit access to your Tailscale account on, and sign in there; read the Rex node address under Settings > Server > Remote Address. See [Mac Settings](https://www.superlogical.com/rex/docs/reference/mac-settings).
 3. On the host, replace the placeholders with the Rex node's DNS name and add it:
    Skip this command if `mac` already points to this Rex node.
    If `mac` belongs to a different host, choose an unused label and use it in the remaining commands.
