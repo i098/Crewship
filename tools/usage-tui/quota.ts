@@ -21,10 +21,67 @@ export type QuotaRow = {
   resetsAt: number | null
   note?: string // shown instead of the numbers, e.g. "balance $12.00"
 }
+// Provider quota sources, one config entry each: Claude and Codex from `omp usage --json`,
+// GLM from the Z.ai endpoint, Mercury tokens per key. `buildRows` and `loadQuota` read every entry through the same
+// template code. A new source adds no branch here; it adds one entry with its own parser and loader, its two `QuotaInput` fields, and its row in `KNOWN` in `detect.ts`.
+export type ProviderConfig = {
+  id: string // QuotaSource value for the provider list, and the lookup key in the template
+  labels: Record<string, string> // omp auth provider id -> row label
+  inputKey: "omp" | "zai" | "mercury" // QuotaInput field holding this source's raw answer
+  errorKey: "ompError" | "zaiError" | "mercuryError" // QuotaInput field holding its load error
+  noteAccount: string // row name for a note that covers the whole source ("omp usage")
+  noteMissing: string | null // note when the source is on but answered nothing; null hides the row
+  noteEmpty: string | null // note when the answer parsed to no rows ("no accounts reported")
+  noteError: (msg: string) => string // renders the load error into the note text
+  expectedWindows?: Record<string, string[]> // label -> windows every account should report
+  parse: (raw: unknown) => QuotaRow[]
+  load: () => Promise<unknown> // live read used by loadQuota
+}
 
-const PROVIDER_NAME: Record<string, string> = { anthropic: "claude", "openai-codex": "codex" }
-// Windows every Claude and Codex account should report; a missing one is shown as "not reported".
-const EXPECTED: Record<string, string[]> = { claude: ["5h", "7d"], codex: ["5h", "7d"] }
+const OMP: ProviderConfig = {
+  id: "omp-usage",
+  labels: { anthropic: "claude", "openai-codex": "codex" },
+  inputKey: "omp",
+  errorKey: "ompError",
+  noteAccount: "omp usage",
+  noteMissing: "not reported",
+  noteEmpty: "no accounts reported",
+  noteError: m => m,
+  expectedWindows: { claude: ["5h", "7d"], codex: ["5h", "7d"] },
+  parse: raw => parseOmp(OMP, raw as OmpUsage),
+  load: () => run(["omp", "usage", "--json"]).then(t => JSON.parse(t) as OmpUsage),
+}
+
+const ZAI: ProviderConfig = {
+  id: "zai",
+  labels: { zai: "glm", "zai-coding-plan": "glm" },
+  inputKey: "zai",
+  errorKey: "zaiError",
+  noteAccount: "glm",
+  noteMissing: "not reported",
+  noteEmpty: null,
+  noteError: m => `unavailable: ${m}`,
+  parse: raw => parseZai(raw as ZaiQuota),
+  load: fetchZai,
+}
+
+const MERCURY: ProviderConfig = {
+  id: "mercury-tokens",
+  labels: { inception: "mercury" },
+  inputKey: "mercury",
+  errorKey: "mercuryError",
+  noteAccount: "mercury",
+  noteMissing: null, // Mercury has no "not reported" row; it either reports or says why not
+  noteEmpty: null,
+  noteError: m => `unavailable: ${m}`,
+  parse: raw => {
+    const m = raw as { keyIds: number[]; tokens: Record<string, number> }
+    return mercuryRows(m.keyIds, m.tokens)
+  },
+  load: async () => ({ keyIds: mercuryKeyIds(), tokens: await mercuryTokens() }),
+}
+
+export const PROVIDERS: ProviderConfig[] = [OMP, ZAI, MERCURY]
 
 const clamp = (v: number) => Math.max(0, Math.min(100, v))
 const finite = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v)
@@ -43,11 +100,11 @@ type OmpLimit = {
 }
 export type OmpUsage = { reports?: { provider: string; limits?: OmpLimit[] }[] }
 
-export function parseOmp(json: OmpUsage): QuotaRow[] {
+export function parseOmp(p: ProviderConfig, json: OmpUsage): QuotaRow[] {
   const rows: QuotaRow[] = []
   const seen: Record<string, number> = {}
   for (const rep of json.reports ?? []) {
-    const provider = PROVIDER_NAME[rep.provider] ?? rep.provider
+    const provider = p.labels[rep.provider] ?? rep.provider
     const account = `${provider} ${(seen[provider] = (seen[provider] ?? 0) + 1)}`
     const byWindow = new Map<string, QuotaRow>()
     for (const l of rep.limits ?? []) {
@@ -58,7 +115,8 @@ export function parseOmp(json: OmpUsage): QuotaRow[] {
       const m = finite(a.usedFraction) ? { usedPct: clamp(100 * a.usedFraction), leftPct: 100 - clamp(100 * a.usedFraction) } : leftOf(a.used as number, a.limit as number)
       byWindow.set(name, { account, window: name, usedPct: m?.usedPct ?? null, leftPct: m?.leftPct ?? null, resetsAt: finite(l.window?.resetsAt) ? l.window.resetsAt : null })
     }
-    const names = [...(EXPECTED[provider] ?? []), ...[...byWindow.keys()].filter(k => !(EXPECTED[provider] ?? []).includes(k))]
+    const expected = p.expectedWindows?.[provider] ?? []
+    const names = [...expected, ...[...byWindow.keys()].filter(k => !expected.includes(k))]
     for (const w of names) rows.push(byWindow.get(w) ?? { account, window: w, usedPct: null, leftPct: null, resetsAt: null })
   }
   return rows
@@ -151,7 +209,7 @@ export function githubRows(g: GithubRate, topCaller?: string): QuotaRow[] {
 // A provider shows only with a key in use and some use in the last ACTIVE_DAYS; ALWAYS_SHOW labels always show.
 // rtk has no key, so the rule does not apply to it.
 const ACTIVE_DAYS = 7
-const ALWAYS_SHOW = ["claude", "codex", "mercury", "glm", ...RESELLERS.map(r => r.label)]
+const ALWAYS_SHOW = [...new Set(PROVIDERS.flatMap(p => Object.values(p.labels))), ...RESELLERS.map(r => r.label)]
 
 // `active`: provider ids with use in the window; undefined means usage is unknown, so nothing is hidden.
 function visibleProviders(providers: DetectedProvider[], active?: string[]): DetectedProvider[] {
@@ -183,14 +241,18 @@ export function buildRows(inp: QuotaInput): QuotaRow[] {
   const providers = inp.providers && visibleProviders(inp.providers, inp.active)
   const on = (s: QuotaSource) => !providers || providers.some(p => p.source === s)
   const note = (account: string, text: string): QuotaRow => ({ account, window: "-", usedPct: null, leftPct: null, resetsAt: null, note: text })
-  if (on("omp-usage")) {
-    const ompRows = inp.omp ? parseOmp(inp.omp) : []
-    rows.push(...(ompRows.length ? ompRows : [note("omp usage", inp.ompError ?? (inp.omp ? "no accounts reported" : "not reported"))]))
-  }
-  if (on("zai")) rows.push(...(inp.zai ? parseZai(inp.zai) : [note("glm", inp.zaiError ?? "not reported")]))
-  if (on("mercury-tokens")) {
-    if (inp.mercury) rows.push(...mercuryRows(inp.mercury.keyIds, inp.mercury.tokens))
-    else if (inp.mercuryError) rows.push(note("mercury", `unavailable: ${inp.mercuryError}`))
+  for (const p of PROVIDERS) {
+    if (!on(p.id)) continue
+    const raw = inp[p.inputKey]
+    if (raw != null) {
+      const parsed = p.parse(raw)
+      if (parsed.length || p.noteEmpty === null) rows.push(...parsed)
+      else rows.push(note(p.noteAccount, p.noteEmpty))
+    } else if (inp[p.errorKey] !== undefined) {
+      rows.push(note(p.noteAccount, p.noteError(inp[p.errorKey]!)))
+    } else if (p.noteMissing !== null) {
+      rows.push(note(p.noteAccount, p.noteMissing))
+    }
   }
   for (const r of RESELLERS) {
     if (!on(r.id)) continue
@@ -452,10 +514,15 @@ export async function loadQuota(): Promise<QuotaInput> {
   const providers = readProviders({ home: HOME, env: process.env }).providers
   const on = (s: QuotaSource) => providers.some(p => p.source === s)
   const off = Promise.resolve(undefined)
-  const [omp, zai, mercury, resellers, rtk, gh, active] = await Promise.allSettled([
-    on("omp-usage") ? run(["omp", "usage", "--json"]).then(t => JSON.parse(t) as OmpUsage) : off,
-    on("zai") ? fetchZai() : off,
-    on("mercury-tokens") ? mercuryTokens().then(t => ({ keyIds: mercuryKeyIds(), tokens: t })) : off,
+  const load = async (p: ProviderConfig): Promise<[string, unknown]> => {
+    try {
+      return [p.inputKey, await p.load()]
+    } catch (e) {
+      return [p.errorKey, msg(e)]
+    }
+  }
+  const [loaded, resellers, rtk, gh, active] = await Promise.allSettled([
+    Promise.all(PROVIDERS.filter(p => on(p.id)).map(load)).then(Object.fromEntries),
     Promise.all(RESELLERS.filter(r => on(r.id)).map(async r => [r.id, await reseller(r)] as const)).then(Object.fromEntries),
     on("rtk-gain") ? run(["rtk", "gain", "-f", "json"]).then(t => JSON.parse(t) as RtkGain) : off,
     Bun.which("gh") ? readGithub() : off, // no gh on the host means no row
@@ -464,12 +531,7 @@ export async function loadQuota(): Promise<QuotaInput> {
   return {
     providers,
     active: active.status === "fulfilled" ? active.value : undefined,
-    omp: omp.status === "fulfilled" ? omp.value : undefined,
-    ompError: omp.status === "rejected" ? msg(omp.reason) : undefined,
-    zai: zai.status === "fulfilled" ? zai.value : undefined,
-    zaiError: zai.status === "rejected" ? `unavailable: ${msg(zai.reason)}` : undefined,
-    mercury: mercury.status === "fulfilled" ? mercury.value : undefined,
-    mercuryError: mercury.status === "rejected" ? msg(mercury.reason) : undefined,
+    ...(loaded.status === "fulfilled" ? loaded.value : {}),
     resellers: resellers.status === "fulfilled" ? resellers.value : undefined,
     rtk: rtk.status === "fulfilled" ? rtk.value : undefined,
     rtkError: rtk.status === "rejected" ? msg(rtk.reason) : undefined,
