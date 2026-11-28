@@ -3,10 +3,11 @@ import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, s
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { theme } from "../tui-theme/theme.ts"
-import { ACCOUNT_W, AuthExpired, fitName, buildRows, cells, clockAt, leftColor, leftOf, mercuryRows, parseOmp, parseQuotaMe as parseWith, parseZai, readGithub, readQuotaMe, quotaText, relReset, resellerRows, rtkRows, saveSnapshot, type QuotaInput, type ResellerUsage } from "./quota.ts"
+import { ACCOUNT_W, AuthExpired, fitName, buildRows, cells, clockAt, leftColor, leftOf, mercuryRows, parseOmp, parseQuotaMe as parseWith, parseZai, PROVIDERS, readGithub, readQuotaMe, quotaText, relReset, resellerRows, rtkRows, saveSnapshot, type ProviderConfig, type QuotaInput, type ResellerUsage } from "./quota.ts"
 import { RESELLERS, type ResellerConfig } from "./resellers.ts"
 
 const DS = RESELLERS[0]
+const OMP = PROVIDERS[0]
 const deepseekRows = (j: ResellerUsage) => resellerRows(DS, j)
 const parseQuotaMe = (p: unknown) => parseWith(DS, p)
 
@@ -48,7 +49,7 @@ test("relReset and clockAt format the reset", () => {
 })
 
 test("parseOmp labels accounts by position, keeps tier buckets, and flags a missing window", () => {
-  const rows = parseOmp(FIXTURE.omp!)
+  const rows = parseOmp(OMP, FIXTURE.omp!)
   expect(rows.map(r => `${r.account}/${r.window}`)).toEqual(["claude 1/5h", "claude 1/7d", "claude 1/7d fable", "claude 2/5h", "claude 2/7d", "codex 1/5h", "codex 1/7d"])
   expect(rows[0]).toMatchObject({ usedPct: 80, leftPct: 20 })
   const codex5h = rows.find(r => r.account === "codex 1" && r.window === "5h")!
@@ -171,6 +172,37 @@ test("a second reseller needs only a config entry: parse, rows and buildRows fol
     expect(buildRows({ providers: [] })).toEqual([])
   } finally {
     RESELLERS.pop()
+  }
+})
+
+// A second provider source with another JSON shape needs only a config entry: parse, rows and buildRows follow it.
+const LMM: ProviderConfig = {
+  id: "lm-machines",
+  labels: { "lm-machines": "lmm" },
+  inputKey: "zai",
+  errorKey: "zaiError",
+  noteAccount: "lmm",
+  noteMissing: "not reported",
+  noteEmpty: null,
+  noteError: m => `unavailable: ${m}`,
+  parse: raw => {
+    const nodes = (raw as { nodes?: { window: string; used: number; limit: number }[] }).nodes ?? []
+    return nodes.map(n => ({ account: "lmm", window: n.window, ...leftOf(n.used, n.limit)!, resetsAt: null }))
+  },
+  load: () => Promise.reject(new Error("never called")),
+}
+
+test("a second provider source needs only a config entry: parse, rows and buildRows follow it", () => {
+  const raw = { nodes: [{ window: "1d", used: 40, limit: 100 }] }
+  expect(LMM.parse(raw)).toEqual([{ account: "lmm", window: "1d", usedPct: 40, leftPct: 60, resetsAt: null }])
+  PROVIDERS.push(LMM)
+  try {
+    const providers = [{ id: "lm-machines", label: "lmm", accounts: 1, source: "lm-machines", found: [] }]
+    expect(buildRows({ providers, zai: raw }).map(r => r.account)).toEqual(["lmm"])
+    expect(buildRows({ providers, zaiError: "boom" })[0]).toMatchObject({ account: "lmm", note: "unavailable: boom" })
+    expect(buildRows({ providers })[0]).toMatchObject({ account: "lmm", note: "not reported" })
+  } finally {
+    PROVIDERS.pop()
   }
 })
 
