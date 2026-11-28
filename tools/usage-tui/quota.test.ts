@@ -175,7 +175,7 @@ test("a second reseller needs only a config entry: parse, rows and buildRows fol
   }
 })
 
-// A second provider source with another JSON shape needs only a config entry: parse, rows and buildRows follow it.
+// The test borrows the `zai` input fields: a real source adds its own two `QuotaInput` fields.
 const LMM: ProviderConfig = {
   id: "lm-machines",
   labels: { "lm-machines": "lmm" },
@@ -192,7 +192,7 @@ const LMM: ProviderConfig = {
   load: () => Promise.reject(new Error("never called")),
 }
 
-test("a second provider source needs only a config entry: parse, rows and buildRows follow it", () => {
+test("a second provider source adds no branch: parse, rows and buildRows follow its entry", () => {
   const raw = { nodes: [{ window: "1d", used: 40, limit: 100 }] }
   expect(LMM.parse(raw)).toEqual([{ account: "lmm", window: "1d", usedPct: 40, leftPct: 60, resetsAt: null }])
   PROVIDERS.push(LMM)

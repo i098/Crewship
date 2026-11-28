@@ -21,10 +21,9 @@ export type QuotaRow = {
   resetsAt: number | null
   note?: string // shown instead of the numbers, e.g. "balance $12.00"
 }
-
 // Provider quota sources, one config entry each: Claude and Codex from `omp usage --json`,
-// GLM from the Z.ai endpoint, Mercury tokens per key. quota.ts reads every entry through the
-// same template code; adding a source is one entry here, with its own parser and loader.
+// GLM from the Z.ai endpoint, Mercury tokens per key. `buildRows` and `loadQuota` read every entry through the same
+// template code. A new source adds no branch here; it adds one entry with its own parser and loader, its two `QuotaInput` fields, and its row in `KNOWN` in `detect.ts`.
 export type ProviderConfig = {
   id: string // QuotaSource value for the provider list, and the lookup key in the template
   labels: Record<string, string> // omp auth provider id -> row label
