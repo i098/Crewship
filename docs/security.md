@@ -180,6 +180,8 @@ A new host gets its own key; never copy `~/.ssh/id_ed25519_mac` from the old hos
 
 Use Rex to run the Mac's local Aside CLI without SSH or Aside Pro Remote Control.
 Install Superlogical Rex on both machines. Use the [Rex installation guide](https://www.superlogical.com/rex/docs/linux/installation) on the Linux host.
+Rex for macOS ships as the app, in invite beta, and the documentation notes that the app runs the server. See [the installation page](https://www.superlogical.com/rex/docs/installation).
+The `rex` command must be on the PATH of the shell that runs it: the documentation checks `~/.local/bin` explicitly, and a non-interactive shell, such as one over SSH, lacks it until the tool is installed or the path is added. See [remote access](https://www.superlogical.com/rex/docs/linux/remote-access).
 Sign in to Aside on the Mac as the macOS user that runs Rex.
 Use a tailnet with [MagicDNS and HTTPS enabled](https://tailscale.com/docs/how-to/set-up-https-certificates).
 Tailscale publishes certificate names in a public log, so choose a device name that contains no private details.
