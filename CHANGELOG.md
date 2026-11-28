@@ -92,8 +92,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- Update tokio to 1.53.3 in the Crewboard lockfile for RUSTSEC-2026-0386 ([#1458](https://github.com/i098/Crewship/issues/1458)).
-
 - Fix release-artifact.yml on a stable release: no longer marks the draft latest, which gh rejects, so the files attach; publication sets latest ([#1161](https://github.com/i098/Crewship/issues/1161)).
 - Fix the empty-pane pruner so prose after `home:` in secondmates.md is no longer read as a home path ([#1171](https://github.com/i098/Crewship/issues/1171)).
 - The Usage TUI shortens reseller DeepSeek plan labels (for example `deepseek max`) and cuts every row name to the account column with an ellipsis, so all bars start in the same column ([#1181](https://github.com/i098/Crewship/issues/1181)).
@@ -169,6 +167,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Fix build-gate starving placed runners: the default gate slot count now covers every runner-up place. Host builds still share the same pool, so a place can wait when host builds fill the margin ([#1444](https://github.com/i098/Crewship/issues/1444)).
 - `scripts/check_pr.py` no longer rejects commits that the no-mistakes pipeline made ([#1450](https://github.com/i098/Crewship/issues/1450)).
 - Runner-up job images carry the informational label `runner-up.keep=1`; the disk guards keep them by name (`RUNNER_UP_IMAGE`, `RUNNER_UP_DIND_IMAGE`); `runner-up-image-boot.service` builds a missing image at boot before the coordinators start ([#1455](https://github.com/i098/Crewship/issues/1455)) ([#1455](https://github.com/i098/Crewship/issues/1455)).
+- Update tokio to 1.53.3 in the Crewboard lockfile for RUSTSEC-2026-0386 ([#1458](https://github.com/i098/Crewship/issues/1458)).
 - Fix flaky iMessage tests: the web chat test no longer reads a trailing `status` poll as the filed note, and test timeouts now stretch with the host load (`CREWSHIP_TEST_TIMEOUT_SCALE`) ([#1459](https://github.com/i098/Crewship/issues/1459)).
 - Raise the sccache server startup timeout to 60 s in the runner image so loaded hosts no longer fail with "Timed out waiting for server startup" ([#1460](https://github.com/i098/Crewship/issues/1460)).
 - The runner-up shim holds back a place container that keeps ending within 30 s, with a wait that grows from 5 s to 300 s, so a failing runner no longer restarts many times per minute ([#1461](https://github.com/i098/Crewship/issues/1461)).
