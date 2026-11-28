@@ -104,6 +104,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Fix the Cloudflare runner dispatcher: its start request to the Worker is no longer refused with 403 (error 1010) ([#1213](https://github.com/i098/Crewship/issues/1213)).
 - Every owner-visible front desk prompt now carries one shared ASD-STE100 style rule, because the live session prompt told the desk to write like a text message ([#1221](https://github.com/i098/Crewship/issues/1221)).
 - The iMessage bridge no longer logs `SQLITE_READONLY` when it loads OMP authentication, because it reads a private snapshot of the OMP database ([#1229](https://github.com/i098/Crewship/issues/1229)).
+- Runner-up jobs start with `CARGO_BUILD_JOBS` set to the CPUs of the job and `MOLD_JOBS=1`, so a Rust job starts no more compiles than its CPU share, and only one mold link runs at a time in the job ([#1232](https://github.com/i098/Crewship/issues/1232)).
 - Write one "delivery may be incomplete" note for each message and skip the note when the mate inbox already holds the request id ([#1239](https://github.com/i098/Crewship/issues/1239)).
 - Fix the runner-up guard unit: quote the instance list so the guard stops every coordinator, not only the first one ([#1246](https://github.com/i098/Crewship/issues/1246)).
 - Cut the REST calls of the cf-runner dispatcher (default poll 60 s, ETag conditional reads) and give the gh guard a 60 s read cache that also covers `-X GET` ([#1252](https://github.com/i098/Crewship/issues/1252)).
@@ -175,6 +176,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Fix the iMessage desk zoom tool failing to load with omp 19.2.1: import isReadableUrlPath from the coding-agent package, where it now lives ([#1470](https://github.com/i098/Crewship/issues/1470)).
 - Wake the supervisor when decision dispatch stops, so the owner can get the reason and permitted options without a raw status message ([#1475](https://github.com/i098/Crewship/issues/1475)).
 - Run all four website deploy event checks in one Node process to reduce test timeouts on CI runners ([#1482](https://github.com/i098/Crewship/issues/1482)).
+- Fix the iMessage catalog effort test failing with omp 19.2.1: the test checks each advertised effort through the installed CLI's `--thinking` flag, not through a module that omp no longer ships ([#1484](https://github.com/i098/Crewship/issues/1484)).
 
 ## [0.4.9] - 2026-11-05
 
