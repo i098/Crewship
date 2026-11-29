@@ -119,7 +119,8 @@ crewship:
   firstmate:
     # Upstream Firstmate's main, fetched on every apply and kept as origin/main
     # plus the patch layer in blueprint/patches/firstmate/, so a host stays current - which
-    # is also why it must not be re-pinned to a sha.
+    # is also why it must not be re-pinned to a sha. When the layer no longer
+    # fits origin/main, apply installs blueprint/patches/firstmate/verified-revision.
     # Override url in .local/host.yml to track a fork instead.
     url: https://github.com/kunchenguid/firstmate.git
     backend: herdr
