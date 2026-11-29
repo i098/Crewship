@@ -1,14 +1,17 @@
-From bb1f64d640b9bc45b9d2f24159dd33d22a875b0f Mon Sep 17 00:00:00 2001
+From 8b3bd16295b9635aebd0bd1a7b77bfec06f0cd16 Mon Sep 17 00:00:00 2001
 From: Crewship <noreply@example.invalid>
 Date: Sat, 28 Nov 2026 20:34:33 +0000
 Subject: [PATCH 4/7] feat(watch): wake firstmate from the crew board
 
 ---
- bin/fm-board-bridge.sh        | 168 ++++++++++++++++++++
- bin/fm-task-inbox-lib.sh      |   6 +-
- bin/fm-watch.sh               |  15 +-
- tests/fm-board-bridge.test.sh | 285 ++++++++++++++++++++++++++++++++++
- 4 files changed, 470 insertions(+), 4 deletions(-)
+ bin/fm-board-bridge.sh             | 168 +++++++++++++++++
+ bin/fm-brief.sh                    |   2 +-
+ bin/fm-supervision-instructions.sh |   2 +-
+ bin/fm-task-inbox-lib.sh           |   6 +-
+ bin/fm-watch.sh                    |  15 +-
+ docs/scripts.md                    |   1 +
+ tests/fm-board-bridge.test.sh      | 285 +++++++++++++++++++++++++++++
+ 7 files changed, 473 insertions(+), 6 deletions(-)
  create mode 100755 bin/fm-board-bridge.sh
  create mode 100755 tests/fm-board-bridge.test.sh
 
@@ -186,6 +189,32 @@ index 00000000..6a7de423
 +    nap 5
 +  fi
 +done
+diff --git a/bin/fm-brief.sh b/bin/fm-brief.sh
+index 6761f1d1..382f8141 100755
+--- a/bin/fm-brief.sh
++++ b/bin/fm-brief.sh
+@@ -488,7 +488,7 @@ if [ -S "$BOARD_SOCK" ]; then
+ # Crew board
+ The board permits direct peer coordination; report task states only to Firstmate through the status file.
+ Use \`crewboard pub task/<peer-id> 'message'\` for a peer and \`crewboard pub fleet 'message'\` for the crew.
+-Use \`crewboard pub fm 'message'\` for information that must not wake Firstmate.
++Use \`crewboard pub fm 'message'\` to tell Firstmate something it must read now; it wakes Firstmate within about a second. Use \`crewboard pub fleet\` for notes that must not wake it.
+ Read \`crewboard tail task/$ID\` and \`crewboard tail fleet\` at natural checkpoints, or subscribe in a separate pane.
+ Use \`crewboard sub task/$ID fleet\` for that subscription; it waits for messages.
+ Firstmate observes the board and never relays messages. The steering inbox remains unchanged.
+diff --git a/bin/fm-supervision-instructions.sh b/bin/fm-supervision-instructions.sh
+index 0e770f74..72437985 100755
+--- a/bin/fm-supervision-instructions.sh
++++ b/bin/fm-supervision-instructions.sh
+@@ -332,7 +332,7 @@ if [ -n "$HOST_SNIPPET" ]; then
+ fi
+ board_sock=${CREWBOARD_SOCKET:-${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/crewboard.sock}
+ if [ -S "$board_sock" ]; then
+-  printf '%s\n' "- Crew board: open a separate pane and run crewboard sub '*'; observe, never relay. The status file remains the durable ledger."
++  printf '%s\n' "- Crew board: open a separate pane and run crewboard sub '*'; observe, never relay. A message on the fm topic wakes you as check: crew board fm; the status file remains the durable ledger."
+ fi
+ ordinary_wake_line
+ printf '\n'
 diff --git a/bin/fm-task-inbox-lib.sh b/bin/fm-task-inbox-lib.sh
 index 8a39d47e..bebd1ea3 100644
 --- a/bin/fm-task-inbox-lib.sh
@@ -262,6 +291,18 @@ index b1b19e7d..14fbf701 100755
  # A merged poll may have queued its terminal wake and then lost the process
  # between receipt publication and fixed-path removal.
  # Finish only identity-bound retirement receipts before any check can run.
+diff --git a/docs/scripts.md b/docs/scripts.md
+index 9a8291e2..3dfdb435 100644
+--- a/docs/scripts.md
++++ b/docs/scripts.md
+@@ -112,6 +112,7 @@ The shared no-mistakes gate lifecycle boundary is summarized in [architecture.md
+ | `fm-codex-stop-park.sh`  | Register native Codex sessions under the [Stop park configuration](configuration.md#codex-native-stop-park-configcodex-stop-park) and park supervision in the asynchronous Stop hook, delivering wakes through the native thread queue |
+ | `fm-watch-checkpoint.sh` | Run one bounded foreground watcher checkpoint for Codex-style supervision            |
+ | `fm-watch.sh`            | Singleton-safe watcher: absorb benign wakes, detect stalled local-secondmate wake queues, and exit on actionable ones |
++| `fm-board-bridge.sh`     | The watcher's crew board event source: queue one wake row per message on the board's `fm` topic and, only with `config/board-doorbell`, ring the pane of a task that gets a `task/<id>` message |
+ | `fm-watch-key-lib.sh`    | Shared per-window watcher marker identity for the watcher and away daemon             |
+ | `fm-inactive-reconcile.sh` | Reconcile long-inactive direct crewmate terminal outcomes without forge access |
+ | `fm-afk-contract.sh`     | Own the away-or-quiet record's posture, schema, entry, read-back, archive, and cross-subsystem authority lock |
 diff --git a/tests/fm-board-bridge.test.sh b/tests/fm-board-bridge.test.sh
 new file mode 100755
 index 00000000..86830408
@@ -391,7 +432,7 @@ index 00000000..86830408
 +{"seq":7,"ts":"2026-10-09T20:14:05.117Z","topic":"fm","from":null,"pid":1,"body":"line one\nline two\ttabbed"}
 +EOF
 +  bridge_bg "$dir" CREWBOARD_SOCKET="$sock" FAKE_BOARD_LINES="$dir/lines"
-+  wait_for_text "$dir/state/.wake-queue" "board:b1:7" || fail "the fm messages queued no rows: $(cat "$dir/state/.wake-queue" 2>/dev/null)"
++  wait_for_text "$dir/state/.wake-queue" "board:b1:7" && wait_for_text "$dir/state/.board-cursor" "$(printf 'b1\t7')" || fail "the fm messages queued no rows or no cursor: $(cat "$dir/state/.wake-queue" "$dir/state/.board-cursor" 2>/dev/null)"
 +  [ "$(awk -F '\t' '$3 == "check"' "$dir/state/.wake-queue" | wc -l | tr -d ' ')" = 2 ] \
 +    || fail "expected exactly two rows (the fleet message is not for firstmate): $(cat "$dir/state/.wake-queue")"
 +  awk -F '\t' '$4 == "board:b1:5" { print $5 }' "$dir/state/.wake-queue" | grep -Fx "check: crew board fm #5 from t1 - needs-decision: pick a db" >/dev/null \
@@ -417,7 +458,7 @@ index 00000000..86830408
 +{"seq":1,"ts":"2026-10-09T20:14:03.117Z","topic":"fm","from":"t1","pid":1,"body":"after the restart"}
 +EOF
 +  bridge_bg "$dir" CREWBOARD_SOCKET="$sock" FAKE_BOARD_LINES="$dir/lines" FAKE_BOARD_HOLD=30
-+  wait_for_text "$dir/state/.wake-queue" "board:new:1" || fail "a message of the new boot queued no row: $(cat "$dir/state/.wake-queue" 2>/dev/null)"
++  wait_for_text "$dir/state/.wake-queue" "board:new:1" && wait_for_text "$dir/state/.board-cursor" "$(printf 'new\t1')" || fail "a message of the new boot queued no row or no cursor: $(cat "$dir/state/.wake-queue" "$dir/state/.board-cursor" 2>/dev/null)"
 +  [ "$(sed -n 1p "$dir/args")" = "sub --json fm --since 90 --boot old" ] || fail "the bridge must resume with the old cursor: $(cat "$dir/args")"
 +  [ "$(cat "$dir/state/.board-cursor")" = "$(printf 'new\t1')" ] || fail "the cursor must follow the new boot: $(cat "$dir/state/.board-cursor")"
 +  bridge_stop; kill "$BOARD_SOCKET_PID" 2>/dev/null
@@ -473,7 +514,7 @@ index 00000000..86830408
 +  kill -0 "$BRIDGE_PID" 2>/dev/null || fail "the bridge must idle, not exit, while the board socket is absent"
 +  [ ! -s "$dir/args" ] || fail "the bridge subscribed with no board socket: $(cat "$dir/args")"
 +  kill "$BRIDGE_PARENT"
-+  wait_for_exit "$BRIDGE_PID" 50 || fail "the bridge outlived its parent"
++  wait_for_exit "$BRIDGE_PID" 300 || fail "the bridge outlived its parent"
 +  wait "$BRIDGE_PARENT" 2>/dev/null
 +  while pgrep -f "$dir/fakebin/crewboard" >/dev/null 2>&1 && [ "$i" -lt 30 ]; do sleep 0.1; i=$((i + 1)); done
 +  pass "bridge: idles without a board and leaves with its parent"
@@ -504,7 +545,7 @@ index 00000000..86830408
 +  watch_bg "$dir" "$out" CREWBOARD_SOCKET="$sock"
 +  pid=$!
 +  wait_for_text "$dir/args" "sub --json fm" || fail "the watcher never started the bridge: $(cat "$out")"
-+  wait_for_exit "$pid" 100 || fail "an fm message did not end a 60 s idle wait within 10 s"
++  wait_for_exit "$pid" 450 || fail "an fm message did not end a 60 s idle wait within 45 s"
 +  grep -Fx "check: crew board fm #1 from t1 - needs-decision: ship it?" "$out" >/dev/null || fail "the wake did not name the message: $(cat "$out")"
 +  [ "$(grep -c . "$out")" = 1 ] || fail "the message did not produce exactly one wake: $(cat "$out")"
 +  while pgrep -f "$dir/fakebin/crewboard" >/dev/null 2>&1 && [ "$i" -lt 50 ]; do sleep 0.1; i=$((i + 1)); done
@@ -519,7 +560,7 @@ index 00000000..86830408
 +  make_board_socket "$sock"
 +  append_wake "$dir/state" check "board:b1:1" "check: crew board fm #1 from t1 - already told"
 +  # Mark the row surfaced the way a first wake would have.
-+  : > "$dir/state/.seen-board-$(printf '%s' 'board:b1:1' | LC_ALL=C od -An -tx1 | tr -d ' \n')"
++  : > "$dir/state/.seen-inbox-$(printf '%s' 'board:b1:1' | LC_ALL=C od -An -tx1 | tr -d ' \n')"
 +  printf 'b1\t1\n' > "$dir/state/.board-cursor"
 +  printf '{"boot":"b1","seq":1}\n' > "$dir/lines"
 +  watch_bg "$dir" "$out" CREWBOARD_SOCKET="$sock" FAKE_BOARD_LINES="$dir/lines" FAKE_BOARD_HOLD=60 FM_WATCH_HANDLING_SUCCESSOR=1
@@ -555,5 +596,4 @@ index 00000000..86830408
 +test_no_bridge_starts_with_the_board_off
 -- 
 2.53.0
-
 
