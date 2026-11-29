@@ -5,17 +5,17 @@ Subject: [PATCH] feat(watch): read GitHub webhook events before polling the
  API
 
 ---
- bin/fm-pr-poll.sh                  | 40 +++++++++++++++++++++++--
+ bin/fm-pr-poll.sh                  | 36 ++++++++++++++++++++++++++++++++++++
  tests/fm-pr-check-security.test.sh |  2 ++
  tests/fm-pr-poll-webhook.test.sh   | 48 ++++++++++++++++++++++++++++++
- 3 files changed, 88 insertions(+), 2 deletions(-)
+ 3 files changed, 86 insertions(+)
  create mode 100755 tests/fm-pr-poll-webhook.test.sh
 
 diff --git a/bin/fm-pr-poll.sh b/bin/fm-pr-poll.sh
-index ec30c3a7..3b60e946 100755
+index ec30c3a7..9f147b96 100755
 --- a/bin/fm-pr-poll.sh
 +++ b/bin/fm-pr-poll.sh
-@@ -100,10 +100,47 @@ case "$provider" in
+@@ -100,10 +100,46 @@ case "$provider" in
        .|..|*[!A-Za-z0-9._-]*) exit 0 ;;
      esac
      [ "$url" = "https://$host/$owner/$repo/pull/$number" ] || exit 0
@@ -27,8 +27,7 @@ index ec30c3a7..3b60e946 100755
 +    ev=${FM_GH_EVENTS_DIR:-${XDG_STATE_HOME:-${HOME:-/nonexistent}/.local/state}/crewship/gh-webhook}
 +    key=${owner}__${repo}__${number}
 +    if [ "$host" = github.com ] && [ -f "$ev/merged/$key" ]; then
-+      printf '%s
-+' merged
++      printf '%s\n' merged
 +      exit 0
 +    fi
      if [ "$snapshot" = 1 ]; then
@@ -63,16 +62,6 @@ index ec30c3a7..3b60e946 100755
      if [ "$degraded_enabled" != 1 ]; then
        result=$(GH_HOST=$host gh pr view "$url" --json state --jq '.state' 2>/dev/null) || exit $unknown
        [ "$result" = MERGED ] && printf '%s\n' merged
-@@ -164,8 +201,7 @@ case "$provider" in
-         [ "${#result}" -le 2000 ] || exit 0
-         printf '%s\n' "$result"
-         ;;
--    esac
--    ;;
-+    esac    ;;
-   gitlab)
-     [ "${#host}" -ge 1 ] && [ "${#host}" -le 253 ] || exit 0
-     [ "$host" != github.com ] || exit 0
 diff --git a/tests/fm-pr-check-security.test.sh b/tests/fm-pr-check-security.test.sh
 index 420af5bb..79d84e1c 100755
 --- a/tests/fm-pr-check-security.test.sh
