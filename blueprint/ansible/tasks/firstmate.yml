@@ -4,9 +4,9 @@
 # it), plus the patch layer in blueprint/patches/firstmate/ and its gitignored dispatch
 # settings.
 #
-# Every apply fetches `main` and puts the patch layer on top of it, so
-# tracking it is how a host stays current - which is also why it must not be
-# re-pinned to a sha.
+# Every apply fetches `main` and puts the patch layer on top of it (or on the
+# verified revision when the layer no longer applies), so tracking it is how a
+# host stays current - which is also why it must not be re-pinned to a sha.
 #
 # Safety rules (contract + docs/security.md):
 #   * `origin/main` is resolved once per run; that captured sha is what this

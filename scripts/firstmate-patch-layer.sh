@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Keep a Firstmate checkout on branch main at upstream origin/main plus the
+# Keep a Firstmate checkout on branch main at the target revision (`origin/main`,
+# or the verified revision when the layer no longer fits it) plus the
 # patch layer in blueprint/patches/firstmate/ (docs/dependencies.md#firstmate-patch-layer).
 #
 # usage: firstmate-patch-layer.sh apply|check|verify <checkout> <target> <patch-dir>

@@ -1,14 +1,14 @@
 # Firstmate patches
 
-Fixes for upstream [Firstmate](https://github.com/kunchenguid/firstmate) that upstream does not have yet. Each apply puts the Firstmate checkout on `origin/main` plus one local commit per file here, in file-name order (`scripts/firstmate-patch-layer.sh`, called from `blueprint/ansible/tasks/firstmate.yml`).
+Fixes for upstream [Firstmate](https://github.com/kunchenguid/firstmate) that upstream does not have yet. Each apply puts the Firstmate checkout on `origin/main` (or on the verified revision in `verified-revision` when the layer stops fitting `origin/main`) plus one local commit per file here, in file-name order (`scripts/firstmate-patch-layer.sh`, called from `blueprint/ansible/tasks/firstmate.yml`).
 
 To add a patch, commit the fix on top of upstream `main` in a Firstmate clone, run `git format-patch -1`, and save the file here as `<next number>-<short name>.patch`. Keep the `From:` line generic: the commit on each host takes its author, date, and message from the file.
 
-[Firstmate patch layer](../../../docs/dependencies.md#firstmate-patch-layer) tells what each patch does, how apply handles upstream changes, and how to drop a patch once upstream has it.
+[Firstmate patch layer](../../../docs/dependencies.md#firstmate-patch-layer) tells what each patch does, how apply handles upstream changes, which test files a patch may change, and how to drop a patch once upstream has it.
 
 `verified-revision` holds the full sha of the upstream Firstmate revision the
-layer was verified against for this release. A fresh install falls back to it
-only when the layer stops fitting live `origin/main`.
+layer was verified against for this release. An apply falls back to it only
+when the layer stops fitting live `origin/main`.
 
 To test the board, Herdr, and decision-queue patches against an upstream checkout, set `FIRSTMATE_TEST_SOURCE` to that checkout and run:
 

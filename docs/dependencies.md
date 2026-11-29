@@ -271,11 +271,11 @@ See the [`koncreet` profile](configuration.md#profiles) for selection and existi
 
 `firstmate` profile.
 
-- `git clone` of `crewship.firstmate.url` (upstream `https://github.com/kunchenguid/firstmate.git` by default), tracking `origin/main`, never pinned. Every apply fetches `origin/main` and puts `main` at that revision plus the patch layer below (`blueprint/ansible/tasks/firstmate.yml`).
+- `git clone` of `crewship.firstmate.url` (upstream `https://github.com/kunchenguid/firstmate.git` by default), tracking `origin/main`, never pinned. Every apply fetches `origin/main` and puts `main` at that revision plus the patch layer below; when the layer no longer applies to it, apply puts `main` at the verified revision instead (`blueprint/ansible/tasks/firstmate.yml`).
 
 ### Firstmate patch layer
 
-`blueprint/patches/firstmate/` holds fixes that upstream Firstmate does not have yet. Apply builds one local commit per patch on top of `origin/main`, in file-name order. Each commit takes its author, date, and message from the patch file, plus a `Crewship-Patch: <file name>` trailer, so an unchanged host gets the same commits again and the apply changes nothing.
+`blueprint/patches/firstmate/` holds fixes that upstream Firstmate does not have yet. Apply builds one local commit per patch on top of `origin/main` (or the verified revision, when the layer no longer applies to it), in file-name order. Each commit takes its author, date, and message from the patch file, plus a `Crewship-Patch: <file name>` trailer, so an unchanged host gets the same commits again and the apply changes nothing.
 
 | Patch | What it does |
 | --- | --- |
@@ -311,7 +311,7 @@ How apply handles each case:
 - A patch no longer applies: the play checks the layer on the live target first. When it refuses, it warns and installs the verified revision in `verified-revision` instead; with no verified revision or when it is not in the clone, the play still stops.
 - Local commits: every commit on `main` that is not upstream must carry the `Crewship-Patch` trailer. Apply replaces all of them with the rebuilt layer, so an edited, added, or dropped patch needs no manual step. Apply refuses any commit without the trailer, and a dirty tree or another branch, and never resets, stashes, or cleans.
 
-Verification requires `main` to be exactly `origin/main` plus the patch layer.
+Verification requires `main` to be exactly the revision this run installed (`origin/main`, or the verified revision after a fallback) plus the patch layer.
 
 To update a patch, edit its file in a pull request. To drop a patch, delete its file, once upstream has it or when it is no longer needed. On the next apply, each host rebuilds the layer from the files.
 

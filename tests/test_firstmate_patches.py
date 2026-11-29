@@ -1,5 +1,8 @@
-"""tasks/firstmate.yml keeps the checkout at origin/main plus blueprint/patches/firstmate/.
+"""tasks/firstmate.yml keeps the checkout at the resolved target plus
+blueprint/patches/firstmate/.
 
+The target is origin/main, or the verified revision when the patch layer no
+longer applies to it.
 Patch-layer tests drive the real task file with ansible-playbook against
 throwaway repositories and two generated patches.
 Crew board tests apply the carried patch to an exported upstream checkout.
