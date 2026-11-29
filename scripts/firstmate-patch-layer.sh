@@ -64,7 +64,7 @@ for patch in "${patches[@]}"; do
     { gi read-tree "$layer" && gi apply --cached --check --reverse "$patch" 2>/dev/null; }; then
     echo "skipped, upstream already has it: $name"
   else
-    die "blueprint/patches/firstmate/$name no longer applies to origin/main ($target)." \
+    die "blueprint/patches/firstmate/$name no longer applies to the target revision ($target)." \
       "The checkout is unchanged. Update the patch for the new upstream code," \
       "or delete it if upstream fixed the problem another way, then re-run."
   fi
@@ -75,15 +75,15 @@ branch=$(g symbolic-ref -q --short HEAD || echo 'detached HEAD')
 
 if [ "$mode" = verify ]; then
   [ "$head" = "$layer" ] && [ "$branch" = main ] ||
-    die "$dir is at $head on $branch, not main at $layer: origin/main" \
-      "($target) plus the patch layer."
+    die "$dir is at $head on $branch, not main at $layer: the target" \
+      "revision ($target) plus the patch layer."
   echo "$layer"
   exit 0
 fi
 
 if [ "$head" = "$layer" ]; then
   [ "$branch" = main ] ||
-    echo "$dir matches origin/main plus the patch layer, but it is on $branch." \
+    echo "$dir matches the target revision plus the patch layer, but it is on $branch." \
       "Firstmate expects a named branch and verification requires main; run" \
       "\`git checkout main\` there. Provisioning does not change the branch."
   echo unchanged
@@ -101,7 +101,7 @@ fi
 # the first apply replaces them with Crewship-Patch commits.
 upstream=$(g rev-parse --verify --quiet origin/main) || upstream=$target
 g merge-base "$head" "$target" "$upstream" >/dev/null ||
-  die "$dir at $head shares no history with origin/main ($target)."
+  die "$dir at $head shares no history with the target revision ($target)."
 for commit in $(g rev-list "$head" --not "$target" "$upstream"); do
   [ -n "$(g log -1 --format='%(trailers:key=Crewship-Patch,valueonly)%(trailers:key=Code-Factory-Patch,valueonly)' "$commit")" ] ||
     die "$dir carries local commit $commit, which is not upstream and not a" \
