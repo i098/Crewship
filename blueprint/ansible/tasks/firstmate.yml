@@ -163,8 +163,8 @@
     msg: >-
       origin/main of {{ crewship_cfg.firstmate.url }} resolves to
       {{ crewship_firstmate_target }}. This run installs that revision in
-      {{ crewship_firstmate_dir }}, unless the patch layer no longer applies to
-      it and the drift guard below switches to the verified revision.
+      {{ crewship_firstmate_dir }}, unless the patch layer does not fit it and the
+      drift guard below switches to the verified revision.
   when: crewship_firstmate_target is defined
 
 # --- drift guard: check the layer on the live target, fall back to ----------
