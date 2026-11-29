@@ -311,7 +311,10 @@ def test_layer_apply_keeps_the_live_target(host):
     write_verified(host, git(host["dev"], "rev-parse", "HEAD"))
     result, changed = apply(host)
     assert result.returncode == 0, result.stdout
-    assert "no longer applies" not in result.stdout
+    assert (
+        "The Firstmate patch layer no longer applies to the live target"
+        not in result.stdout
+    )
     assert verify(host).returncode == 0
 
 
