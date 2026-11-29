@@ -876,6 +876,22 @@ The bridge uses these routing rules with one or both transports:
 - **Tapbacks.** BlueBubbles has six: ❤️ 👍 👎 😂 ‼️ ❓. A tapback with another emoji moves to the dead-letter folder.
 - **Location.** `fm-location` works only with Photon.
 
+## Quiet places
+
+While your shared location is inside a quiet place, the bridge holds non-urgent texts and sends you one short digest after you leave.
+
+The bridge answers these text commands itself; they never reach the desk or Firstmate:
+
+- `quiet place add <name>` tags where you are right now, within 100 m. The location must be fresh; when Find My cannot give one, the command says so and adds nothing.
+- `quiet places` (or `quiet place list`) lists the places.
+- `quiet place remove <name>` removes one.
+
+A text that starts with the word `urgent` (for example `urgent: reply`) passes through and is handled normally. Every other text is held while your location is inside any quiet place. Held texts are not routed, answered, or noted; they wait in `state/held.json`, private to the account.
+
+Every 60 seconds while texts are held, the bridge re-checks the location. When you are outside every quiet place, it sends one digest: the place, the count, and one line per held text with its time and first words. It then clears the hold. When nothing was held, nothing is sent. A newer incoming text also releases an expired hold at once.
+
+Privacy: the raw Find My fix is read only to compare it with the places and is then discarded. Only the tagged places (name, center, radius) and the held texts persist, both in the private state directory on the host. Nothing leaves the host.
+
 ## Enable it
 
 The iMessage bridge and optional card tunnel use `/bin/sh` to source `~/super.env` and export its assignments before starting.

@@ -2191,7 +2191,10 @@ const line = {
     const file = lastFile(chat);
     return { lastMessage: existsSync(file) ? { guid: readFileSync(file, "utf8") } : undefined };
   } },
-  locations: { async get(who) { return { latitude: 1.5, longitude: 2.5, accuracy: 5.6, locationTimestamp: "2020-01-01T00:00:00.000Z", who }; } },
+  locations: { async get(who) {
+    const f = `${dir}/location.json`;
+    return existsSync(f) ? { ...JSON.parse(readFileSync(f, "utf8")), who } : { latitude: 1.5, longitude: 2.5, accuracy: 5.6, locationTimestamp: "2020-01-01T00:00:00.000Z", who };
+  } },
 };
 export const Spectrum = async () => {
   if (process.env.FAKE_STARTUP_URL) await fetch(process.env.FAKE_STARTUP_URL);
@@ -3919,6 +3922,78 @@ def test_bridge_serves_the_owners_location_from_the_line_client(tmp_path):
         body, status = got.stdout.rsplit("\n", 1)
         assert status == "200"
         assert json.loads(body)["who"] == "+10000000000"
+    finally:
+        bridge.terminate()
+        bridge.wait(10)
+def fresh_location(latitude, longitude):
+    return {"latitude": latitude, "longitude": longitude, "accuracy": 5.6,
+            "locationTimestamp": time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime())}
+
+
+def add_quiet_place(fake, text, mid="place"):
+    publish_json(fake / "inbound" / f"{mid}.json", {"id": mid, "space": "iMessage;-;+10000000000", "sender": "+10000000000", "text": "quiet place add class"})
+    wait_for(lambda: "Quiet place “class” added" in text(fake / "sent"), "the add reply")
+
+
+@pytest.mark.skipif(not (shutil.which("bun") and shutil.which("curl")), reason="needs bun and curl")
+def test_quiet_place_commands_add_list_remove(tmp_path):
+    """Quiet-place commands are answered by the bridge and never wake the desk or Firstmate."""
+    fake, state, notes, _, start, inbound, _, text = fake_bridge(tmp_path)
+    (fake / "location.json").write_text(json.dumps(fresh_location(1.5, 2.5)))
+    bridge = start(1)
+    try:
+        add_quiet_place(fake, text)
+        publish_json(fake / "inbound" / "list.json", {"id": "list", "space": "iMessage;-;+10000000000", "sender": "+10000000000", "text": "quiet places"})
+        wait_for(lambda: "class · 100 m" in text(fake / "sent"), "the list reply")
+        publish_json(fake / "inbound" / "rm.json", {"id": "rm", "space": "iMessage;-;+10000000000", "sender": "+10000000000", "text": "quiet place remove class"})
+        wait_for(lambda: "Quiet place “class” removed" in text(fake / "sent"), "the remove reply")
+        publish_json(fake / "inbound" / "list2.json", {"id": "list2", "space": "iMessage;-;+10000000000", "sender": "+10000000000", "text": "quiet places"})
+        wait_for(lambda: "No quiet places yet" in text(fake / "sent"), "the empty list reply")
+        assert "photon-place " not in text(notes) and "photon-list " not in text(notes)
+        # Nothing held, and outside any place: leaving sends no digest.
+        (fake / "location.json").write_text(json.dumps(fresh_location(40.0, -74.0)))
+        time.sleep(0.7)
+        assert "While you were in" not in text(fake / "sent")
+    finally:
+        bridge.terminate()
+        bridge.wait(10)
+
+
+@pytest.mark.skipif(not (shutil.which("bun") and shutil.which("curl")), reason="needs bun and curl")
+def test_quiet_place_holds_non_urgent_and_lets_urgent_pass(tmp_path):
+    """Inside a quiet place, a non-urgent text is held; an urgent one routes normally."""
+    fake, state, notes, _, start, inbound, _, text = fake_bridge(tmp_path)
+    (fake / "location.json").write_text(json.dumps(fresh_location(1.5, 2.5)))
+    bridge = start(1)
+    try:
+        add_quiet_place(fake, text)
+        publish_json(fake / "inbound" / "held.json", {"id": "held", "space": "iMessage;-;+10000000000", "sender": "+10000000000", "text": "can you send the notes"})
+        wait_for(lambda: '"place":"class"' in text(state / "held.json"), "the held text")
+        assert "photon-held " not in text(notes)
+        publish_json(fake / "inbound" / "urgent.json", {"id": "urgent", "space": "iMessage;-;+10000000000", "sender": "+10000000000", "text": "urgent: the server is down"})
+        wait_for(lambda: "photon-urgent " in text(notes), "the urgent text routed")
+        assert '"place":"class"' in text(state / "held.json")  # urgent is not held
+    finally:
+        bridge.terminate()
+        bridge.wait(10)
+
+
+@pytest.mark.skipif(not (shutil.which("bun") and shutil.which("curl")), reason="needs bun and curl")
+def test_quiet_place_sends_one_digest_after_leaving(tmp_path):
+    """After he leaves, one digest of the held texts goes out and the hold clears."""
+    fake, state, notes, _, start, inbound, _, text = fake_bridge(
+        tmp_path, env_overrides={"FM_IMESSAGE_TEST_HELD_CHECK_MS": "200"})
+    (fake / "location.json").write_text(json.dumps(fresh_location(1.5, 2.5)))
+    bridge = start(1)
+    try:
+        add_quiet_place(fake, text)
+        publish_json(fake / "inbound" / "held.json", {"id": "held", "space": "iMessage;-;+10000000000", "sender": "+10000000000", "text": "can you send the notes"})
+        wait_for(lambda: '"place":"class"' in text(state / "held.json"), "the held text")
+        (fake / "location.json").write_text(json.dumps(fresh_location(40.0, -74.0)))
+        wait_for(lambda: "While you were in class, 1 text came in" in text(fake / "sent"), "the digest")
+        assert "can you send the notes" in text(fake / "sent")
+        wait_for(lambda: text(state / "held.json").strip() == "[]", "the hold clears")
+        assert "photon-held " not in text(notes)
     finally:
         bridge.terminate()
         bridge.wait(10)

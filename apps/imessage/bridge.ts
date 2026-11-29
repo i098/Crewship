@@ -53,6 +53,7 @@ import { claim, claimHolder, claimsDir, deskActions } from "./desk-claim.ts";
 import { brief, deskLog, heartbeat, keyOf, ownership, permanent, probeKit, Queue, sendReply, standbyChecks, transient, Turns } from "./outbox.ts";
 import { openThreadSenders } from "./sender-log.ts";
 import { listenFrom, transcribe } from "./transcribe.ts";
+import { describePlaces, digest, insideAny, isUrgent, loadHeld, loadPlaces, parseQuietCommand, PLACE_RADIUS_M, saveHeld, savePlaces, type HeldText, type LocationPoint, type QuietCommand } from "./quiet-places.ts";
 
 
 let stopping = false;
@@ -125,6 +126,8 @@ const STALE_MAX_AGE_MS = 7_200_000; // a restart does not re-note a text older t
 const TYPING_MAX_MS = 300_000; // the desk typing bubble never outlives a request that gets no answer
 const RETRY_MS = Number(env.FM_IMESSAGE_RETRY_MS || 1000); // the first retry step of the outbox and the downloads
 const REACT_MAX_MS = Number(env.FM_IMESSAGE_REACT_MAX_MS || 120_000); // a tapback older than this is dropped, not retried
+const HELD_CHECK_MS = env.FM_IMESSAGE_TEST === "1" && env.FM_IMESSAGE_TEST_HELD_CHECK_MS ? Number(env.FM_IMESSAGE_TEST_HELD_CHECK_MS) : 60_000; // how often a held set re-checks the location
+const LOCATION_MAX_AGE_MS = 300_000; // an older Find My fix decides neither a hold nor a release
 // systemd's StateDirectory= sets STATE_DIRECTORY; the directory is private to the account.
 const STATE = env.STATE_DIRECTORY || `${env.HOME}/.local/state/fm-imessage`;
 const LATEST_FILE = `${STATE}/latest`;
@@ -475,6 +478,8 @@ for (const item of routing.values()) {
 }
 flushRoutes();
 scheduleDeadlines();
+// Held texts from before a restart: resume the leave-check now.
+if (loadHeld(STATE).length) { scheduleHeldCheck(); void checkHeld(); }
 if (pendingRoutes().length) {
   if (!DESK_V2) prefetchInboxStatus();
   desk.inboundText();
@@ -1824,13 +1829,114 @@ function rememberInbound(line: Line, message: LineMessage, ref: Ref, at: number)
     persistLatest(`${latestFile(line.name)}-direct`, `${ref.space}\n${ref.id}\n${at}\n`);
   }
 }
+// The Find My fix, fresh enough, as a point; cached briefly so a burst does not hammer the location client.
+let locationCache: { at: number; loc: LocationPoint } | undefined;
+async function locationNow(fresh = false): Promise<LocationPoint | undefined> {
+  if (!fresh && locationCache && Date.now() - locationCache.at < 30_000) return locationCache.loc;
+  if (!raw) return undefined;
+  try {
+    const got = (await raw.locations.get(OWNER)) as LocationPoint & { locationTimestamp?: string };
+    if (!Number.isFinite(got.latitude) || !Number.isFinite(got.longitude)) return undefined;
+    const ts = typeof got.locationTimestamp === "string" ? Date.parse(got.locationTimestamp) : NaN;
+    if (Number.isFinite(ts) && Date.now() - ts > LOCATION_MAX_AGE_MS) return undefined;
+    locationCache = { at: Date.now(), loc: got };
+    return got;
+  } catch (e) {
+    log("location")(e);
+    return undefined;
+  }
+}
+
+// One outbox item with one fixed bubble, threaded to his text `reply` when given; `ste` keeps it verbatim.
+function queueQuietReply(ref: Ref, bubble: string, reply?: string) {
+  const guid = `quiet-${crypto.randomUUID()}`;
+  outbox.add({ ...ref, requestId: guid, requests: [], kind: "desk", guid, at: Date.now(), bubbles: [bubble], deskGeneration, deskSession, ...(reply === undefined ? {} : { reply }), ste: true });
+}
+
+async function answerQuietCommand(cmd: QuietCommand): Promise<string> {
+  const places = loadPlaces(STATE);
+  switch (cmd.kind) {
+    case "list":
+      return describePlaces(places);
+    case "remove": {
+      const next = places.filter((p) => p.name.toLowerCase() !== cmd.name.toLowerCase());
+      if (next.length === places.length) return `No quiet place named “${cmd.name}”.`;
+      savePlaces(STATE, next);
+      return `Quiet place “${cmd.name}” removed.`;
+    }
+    case "add": {
+      const loc = await locationNow(true); // a place is tagged where he is right now
+      if (!loc) return "I can't see your location right now, so I can't add that place. Try again in a moment.";
+      if (places.some((p) => p.name.toLowerCase() === cmd.name.toLowerCase())) return `Quiet place “${cmd.name}” already exists. Remove it first to add it again.`;
+      savePlaces(STATE, [...places, { name: cmd.name, lat: loc.latitude, lon: loc.longitude, radiusM: PLACE_RADIUS_M }]);
+      return `Quiet place “${cmd.name}” added: texts are held while you are within ${PLACE_RADIUS_M} m of here. Prefix a text with “urgent” to still get it through.`;
+    }
+  }
+}
+
+let heldTimer: NodeJS.Timeout | undefined;
+function clearHeldTimer() {
+  if (heldTimer) { clearInterval(heldTimer); heldTimer = undefined; }
+}
+function scheduleHeldCheck() {
+  if (heldTimer) return;
+  heldTimer = setInterval(() => void checkHeld(), HELD_CHECK_MS);
+}
+async function checkHeld() {
+  const held = loadHeld(STATE);
+  if (!held.length) { clearHeldTimer(); return; }
+  const loc = await locationNow(true); // a leave must not wait out the arrival cache
+  if (!loc) return; // cannot tell yet; keep waiting
+  if (insideAny(loadPlaces(STATE), loc)) return; // still inside
+  clearHeldTimer();
+  saveHeld(STATE, []);
+  const dest = proactiveRef ?? latestRef;
+  if (!dest) return; // no chat to reach him yet; the next inbound text retries
+  queueQuietReply(dest, digest(held));
+  trace(dest.id, "quiet-digest");
+}
+function appendHeld(text: string, ref: Ref, placeName: string) {
+  const held = loadHeld(STATE);
+  held.push({ id: ref.id, at: Date.now(), text, place: placeName });
+  saveHeld(STATE, held);
+}
+
+// Quiet-place commands are answered here; every other text is held while he is inside a quiet place unless
+// it is urgent. Returns true when the message is consumed here and must not route to the desk or Firstmate.
+async function quietGate(ref: Ref, text: string): Promise<boolean> {
+  const cmd = parseQuietCommand(text);
+  if (cmd) {
+    queueQuietReply(ref, await answerQuietCommand(cmd), ref.id);
+    trace(ref.id, "quiet-command");
+    return true;
+  }
+  const places = loadPlaces(STATE);
+  if (!places.length || isUrgent(text)) return false;
+  const loc = await locationNow();
+  if (!loc) return false; // unknown location never holds
+  const place = insideAny(places, loc);
+  if (!place) {
+    void checkHeld(); // outside now: release anything held
+    return false;
+  }
+  appendHeld(text, ref, place.name);
+  scheduleHeldCheck();
+  trace(ref.id, "quiet-held");
+  return true;
+}
 
 async function handle(line: Line, message: LineMessage) {
   const { text, failed } = await noteText(message);
   if (stopping) return;
   console.log(`fm-imessage: inbound ${line.name} ${message.content.type} -> ${text === undefined ? "ignored" : "note"}`);
-  if (text === undefined) return;
   const ref = refOn(line.name, message.space.id, message.id);
+  if (await quietGate(ref, text)) {
+    heard(message.id, text);
+    reads.add(ref);
+    rememberInbound(line, message, ref, message.timestamp?.getTime() || Date.now());
+    return;
+
+  }
   const authored = authoredText(message.content);
   const target = DESK_SESSION ? quotedTarget(message.content) : undefined;
   receive(`${line.name}-${message.id}`, text, ref, authored === undefined || !directChat.test(ref.space), authored, target ? target.id ?? "" : undefined);
