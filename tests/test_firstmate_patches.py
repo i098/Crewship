@@ -771,3 +771,25 @@ def test_webhook_events_suite_passes_on_the_patched_tree(tmp_path):
     )
     assert result.returncode == 0, result.stdout + result.stderr
     assert result.stdout.count("ok - ") == 9
+
+
+def test_spawn_quota_gate_suite_passes_on_the_patched_tree(tmp_path):
+    """0008 alone on a clone of the supplied upstream; its shell suite drives fm-spawn.sh with a fake quota-axi."""
+    source = os.environ.get("FIRSTMATE_TEST_SOURCE")
+    if not source:
+        pytest.skip("Set FIRSTMATE_TEST_SOURCE to an upstream Firstmate source tree")
+    checkout = tmp_path / "source"
+    subprocess.run(["git", "clone", "-q", "--no-checkout", source, str(checkout)], check=True)
+    target = git(Path(source), "rev-parse", "HEAD")
+    git(checkout, "checkout", "-q", "-B", "main", target)
+    patches = tmp_path / "patches"
+    patches.mkdir()
+    shutil.copy(next((ROOT / "blueprint/patches/firstmate").glob("0008-*.patch")), patches)
+    subprocess.run(["bash", SCRIPT, "apply", checkout, target, patches], check=True, capture_output=True)
+    env = {k: v for k, v in os.environ.items() if not k.startswith("FM_")}
+    result = subprocess.run(
+        ["bash", ROOT / "tests/fm-spawn-quota-check.test.sh", checkout],
+        cwd=checkout, env=env, capture_output=True, text=True, timeout=240,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert result.stdout.count("ok - ") >= 10

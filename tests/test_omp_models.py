@@ -298,6 +298,20 @@ def test_default_role_and_fallback_models_are_enabled():
     assert {model.split(":")[0] for model in selected} <= enabled
 
 
+
+
+def test_worker_fallback_chains_stay_inside_worker_models():
+    config = yaml.safe_load((ROOT / "blueprint/config/omp.yml").read_text())
+    dispatch = json.loads((ROOT / "blueprint/config/crew-dispatch.json").read_text())
+    tiers = [dispatch["default"], *(rule["use"] for rule in dispatch["rules"])]
+    worker = {profile["model"] for tier in tiers for profile in tier} - {
+        "anthropic/claude-opus-5-5"
+    }
+    for start, fallbacks in config["retry"]["fallbackChains"].items():
+        if start not in worker:
+            continue
+        assert {model.split(":")[0] for model in fallbacks} <= worker
+
 def test_seeded_compaction_method_order_is_snapcompact_first():
     config = yaml.safe_load((ROOT / "blueprint/config/omp.yml").read_text())
     assert config["compaction"]["methodOrder"] == [
