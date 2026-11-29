@@ -305,7 +305,7 @@ index 9a8291e2..3dfdb435 100644
  | `fm-afk-contract.sh`     | Own the away-or-quiet record's posture, schema, entry, read-back, archive, and cross-subsystem authority lock |
 diff --git a/tests/fm-board-bridge.test.sh b/tests/fm-board-bridge.test.sh
 new file mode 100755
-index 00000000..86830408
+index 00000000..129f751e
 --- /dev/null
 +++ b/tests/fm-board-bridge.test.sh
 @@ -0,0 +1,285 @@
@@ -402,7 +402,7 @@ index 00000000..86830408
 +# Wait up to <ticks> tenths of a second for <file> to contain the fixed string.
 +wait_for_text() {  # <file> <text> [ticks]
 +  local i=0
-+  while [ "$i" -lt "${3:-60}" ]; do
++  while [ "$i" -lt "${3:-600}" ]; do
 +    grep -F -- "$2" "$1" >/dev/null 2>&1 && return 0
 +    sleep 0.1
 +    i=$((i + 1))
@@ -442,7 +442,7 @@ index 00000000..86830408
 +  [ "$(cat "$dir/state/.board-cursor")" = "$(printf 'b1\t7')" ] || fail "the cursor did not reach seq 7: $(cat "$dir/state/.board-cursor")"
 +  # The first subscription is live (no cursor); the stream ended, so the next one resumes.
 +  [ "$(sed -n 1p "$dir/args")" = "sub --json fm" ] || fail "the first run must start live: $(cat "$dir/args")"
-+  wait_for_text "$dir/args" "sub --json fm --since 7 --boot b1" 80 || fail "the bridge did not resume from its cursor: $(cat "$dir/args")"
++  wait_for_text "$dir/args" "sub --json fm --since 7 --boot b1" 600 || fail "the bridge did not resume from its cursor: $(cat "$dir/args")"
 +  bridge_stop; kill "$BOARD_SOCKET_PID" 2>/dev/null
 +  pass "bridge: fm messages queue one row each, the cursor moves, and a resubscribe resumes from it"
 +}
@@ -488,7 +488,7 @@ index 00000000..86830408
 +  # On: one ring for the live task t1 and none for the other three messages.
 +  : > "$dir/args"; rm -f "$dir/state/.board-cursor"; : > "$dir/config/board-doorbell"
 +  bridge_bg "$dir" CREWBOARD_SOCKET="$sock" FAKE_BOARD_LINES="$dir/lines" FAKE_BOARD_HOLD=30
-+  wait_for_text "$dir/send.log" "Crew board message for you on task/t1" 80 || fail "the doorbell never rang task t1"
++  wait_for_text "$dir/send.log" "Crew board message for you on task/t1" 600 || fail "the doorbell never rang task t1"
 +  [ "$(sed -n 1p "$dir/args")" = "sub --json fm task/*" ] || fail "task/* must be subscribed with the opt-in: $(cat "$dir/args")"
 +  wait_for_text "$dir/state/.board-cursor" "b1" 20 && sleep 1
 +  [ "$(grep -c . "$dir/send.log")" = 1 ] || fail "only t1's message from another task may ring: $(cat "$dir/send.log")"

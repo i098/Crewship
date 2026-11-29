@@ -8,8 +8,8 @@ Subject: [PATCH 6/7] feat(bin): queue needs-decision lines and hand each to
  bin/fm-decision-queue-lib.sh    | 157 ++++++++++++++++++
  bin/fm-decision-queue.sh        | 262 ++++++++++++++++++++++++++++++
  bin/fm-watch.sh                 |  10 +-
- tests/fm-decision-queue.test.sh | 272 ++++++++++++++++++++++++++++++++
- 4 files changed, 700 insertions(+), 1 deletion(-)
+ tests/fm-decision-queue.test.sh | 274 ++++++++++++++++++++++++++++++++
+ 4 files changed, 702 insertions(+), 1 deletion(-)
  create mode 100755 bin/fm-decision-queue-lib.sh
  create mode 100755 bin/fm-decision-queue.sh
  create mode 100755 tests/fm-decision-queue.test.sh
@@ -482,10 +482,10 @@ index 14fbf701..e7f64f72 100755
  $pending
 diff --git a/tests/fm-decision-queue.test.sh b/tests/fm-decision-queue.test.sh
 new file mode 100755
-index 00000000..e701f6f8
+index 00000000..540a6d22
 --- /dev/null
 +++ b/tests/fm-decision-queue.test.sh
-@@ -0,0 +1,272 @@
+@@ -0,0 +1,274 @@
 +#!/usr/bin/env bash
 +# Behavior tests for bin/fm-decision-queue.sh and its watcher hook.
 +# Cases drive the real script against a scratch home with stub spawn, brief, and text senders.
@@ -668,6 +668,8 @@ index 00000000..e701f6f8
 +  tick
 +  while [ ! -s "$h/spawned.log" ] && [ $n -lt 100 ]; do sleep 0.1; n=$((n + 1)); done
 +  assert_equals "dq-" "$(cut -c1-3 "$h/spawned.log")" "the tick imported and spawned a crewmate"
++  n=0
++  while [ -z "$(dq "$h" list dispatched)" ] && [ $n -lt 100 ]; do sleep 0.1; n=$((n + 1)); done
 +  assert_equals "w+k1" "$(dq "$h" list dispatched)" "record dispatched"
 +  tick; sleep 1
 +  assert_equals "1" "$(wc -l < "$h/spawned.log" | tr -d ' ')" "a second tick inside the interval does nothing"
@@ -760,5 +762,4 @@ index 00000000..e701f6f8
 +  test_a_reworded_note_on_a_dispatched_record_keeps_its_crewmate
 -- 
 2.53.0
-
 

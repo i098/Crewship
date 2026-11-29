@@ -175,7 +175,7 @@ jobs:
         run: |
           rev=$(cat blueprint/patches/firstmate/verified-revision)
           git clone --quiet https://github.com/kunchenguid/firstmate.git "$RUNNER_TEMP/firstmate-verified"
-          git -C "$RUNNER_TEMP/firstmate-verified" checkout --quiet "$rev"
+          git -C "$RUNNER_TEMP/firstmate-verified" checkout --quiet -B main "$rev"
           echo "FIRSTMATE_TEST_SOURCE=$RUNNER_TEMP/firstmate-verified" >> "$GITHUB_ENV"
       - name: Python tests
         env:
