@@ -285,6 +285,7 @@ See the [`koncreet` profile](configuration.md#profiles) for selection and existi
 | `0004-watch-crewboard-event-source.patch` | Needs 0001 and 0002. With the board on, a message on the board's `fm` topic wakes Firstmate within about 1 s, and an optional doorbell rings a task's pane for a `task/<id>` message ([Wake Firstmate from the board](board.md#wake-firstmate-from-the-board)). `jq` is a runtime need; the host packages already install it. |
 | `0005-herdr-pane-life.patch` | A Herdr pane closes when its agent exits cleanly, and a pane closed on purpose is never relaunched: not by secondmate liveness, not by the stale wake. A crash leaves the pane as a `dead` husk, and that is still recovered. Pairs with `[session] resume_agents_on_restore = false` in [Herdr](herdr.md). |
 | `0006-decision-queue.patch` | With `config/decision-queue` present, the watcher queues decision records and runs `import` and `dispatch` about once per minute. Up to three workers ask the owner through `fm-imessage`. The queue sends one digest for decisions over the limit. A second mate's `done` line can send a rate-limited progress text. At the attempt limit, the queue uses the [supervisor inbox handoff](recovery.md#decision-dispatch-stops) without sending the raw note. The reply reader uses `jq` and the bridge's `routing.jsonl`. |
+| `0008-spawn-quota-check.patch` | A fresh ship or scout spawn reads provider quota headroom before launch and defers with exit 75 when neither the chosen model nor any model of its chain has quota left; the task stays queued. A missing `quota-axi` or an unreadable reading never stops a spawn. |
 
 Carried patches never change a test file Firstmate owns unless the change itself
 requires it; new tests ship as new files:
@@ -298,6 +299,11 @@ requires it; new tests ship as new files:
 | `0005` | `tests/fm-herdr-closed-pane.test.sh` | — |
 | `0006` | `tests/fm-decision-queue.test.sh` | — |
 | `0007` | `tests/fm-pr-poll-webhook.test.sh` | `tests/fm-pr-check-security.test.sh` |
+| `0008` | — | — |
+
+Patch 0008 changes only `bin/fm-spawn.sh`, so its coverage lives in this
+repository: `tests/test_firstmate_patches.py` drives it through
+`tests/fm-spawn-quota-check.test.sh` against a clone of upstream.
 
 The layer is verified against one upstream revision per release; its full sha
 is in `blueprint/patches/firstmate/verified-revision`. A scheduled workflow

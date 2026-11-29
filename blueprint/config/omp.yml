@@ -122,6 +122,20 @@ retry:
     anthropic/claude-fable-5-1:
     - anthropic/claude-opus-5-5
     anthropic/claude-sonnet-5-5:
-    - anthropic/claude-fable-5-1
-    - anthropic/claude-opus-5-5
+    - openai-codex/gpt-6-luna
+    - inception/mercury-3
+    - anthropic/claude-haiku-5-5
+    anthropic/claude-haiku-5-5:
+    - openai-codex/gpt-6-luna
+    - inception/mercury-3
+    inception/mercury-3:
+    - anthropic/claude-haiku-5-5
+    - openai-codex/gpt-6-luna
+    openai-codex/gpt-6-luna:
+    - anthropic/claude-haiku-5-5
+    - inception/mercury-3
+    openai/gpt-6-luna:
+    - openai-codex/gpt-6-luna
+    - anthropic/claude-haiku-5-5
+    - inception/mercury-3
   maxDelayMs: 60000
