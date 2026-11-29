@@ -90,6 +90,12 @@ crewship_build_gate_slots_file: "{{ crewship_cfg.home }}/.local/share/build-gate
 crewship_build_gate_slots: "{{ crewship_runner_up.build_gate_slots | default(crewship_runner_up_total_slots | int + crewship_runner_up_repos | length) | int }}"
 # The cargo shim file that sends host builds (workers, mates) through build-gate.
 crewship_build_gate_cargo: "{{ crewship_local_bin }}/cargo"
+# The worker pool of the build gate: host builds (workers, mates) take one of these slots, never a CI slot.
+crewship_build_gate_worker_slots: "{{ crewship_runner_up.build_gate_worker_slots | default(4) | int }}"
+crewship_build_gate_worker_slots_file: "{{ crewship_cfg.home }}/.local/share/build-gate/worker-slots"
+crewship_build_gate_worker_dir: /tmp/build-gate-worker
+# The blaze shim file that sends host builds (workers, mates) through build-gate's worker pool.
+crewship_build_gate_blaze: "{{ crewship_local_bin }}/blaze"
 crewship_runner_up_bin: "{{ crewship_local_bin }}/runner-up"
 # Validates each config before it replaces the live one; the coordinator ignores a bad file and keeps the old setup.
 crewship_runner_up_check: "{{ crewship_runner_up_bin }} check-config --config %s"
