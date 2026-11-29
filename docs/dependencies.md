@@ -285,12 +285,29 @@ See the [`koncreet` profile](configuration.md#profiles) for selection and existi
 | `0004-watch-crewboard-event-source.patch` | Needs 0001 and 0002. With the board on, a message on the board's `fm` topic wakes Firstmate within about 1 s, and an optional doorbell rings a task's pane for a `task/<id>` message ([Wake Firstmate from the board](board.md#wake-firstmate-from-the-board)). `jq` is a runtime need; the host packages already install it. |
 | `0005-herdr-pane-life.patch` | A Herdr pane closes when its agent exits cleanly, and a pane closed on purpose is never relaunched: not by secondmate liveness, not by the stale wake. A crash leaves the pane as a `dead` husk, and that is still recovered. Pairs with `[session] resume_agents_on_restore = false` in [Herdr](herdr.md). |
 | `0006-decision-queue.patch` | With `config/decision-queue` present, the watcher queues decision records and runs `import` and `dispatch` about once per minute. Up to three workers ask the owner through `fm-imessage`. The queue sends one digest for decisions over the limit. A second mate's `done` line can send a rate-limited progress text. At the attempt limit, the queue uses the [supervisor inbox handoff](recovery.md#decision-dispatch-stops) without sending the raw note. The reply reader uses `jq` and the bridge's `routing.jsonl`. |
+Carried patches never change a test file Firstmate owns unless the change itself
+requires it; new tests ship as new files:
+
+| Patch | Test files it adds (new) | Firstmate-owned test files it changes |
+| --- | --- | --- |
+| `0001` | `tests/fm-inbox-surface.test.sh` | — |
+| `0002` | `tests/fm-watch-queue-wait.test.sh` | — |
+| `0003` | — | — |
+| `0004` | `tests/fm-board-bridge.test.sh` | — |
+| `0005` | — | `tests/fm-secondmate-liveness.test.sh` |
+| `0006` | `tests/fm-decision-queue.test.sh` | — |
+| `0007` | `tests/fm-pr-poll-webhook.test.sh` | `tests/fm-pr-check-security.test.sh` |
+
+The layer is verified against one upstream revision per release; its full sha
+is in `blueprint/patches/firstmate/verified-revision`. A scheduled workflow
+(`.github/workflows/firstmate-patch-drift.yml`) checks daily that the layer
+still fits live `origin/main` and files a bug issue when it stops.
 
 How apply handles each case:
 
 - Upstream moved: apply builds the layer again on the new `origin/main`. It applies each patch three-way, so upstream edits near a patch do not break it.
 - Upstream already has a patch's change: apply prints `skipped, upstream already has it: <file>` and makes no commit for it.
-- A patch no longer applies: the play stops and names the patch and the upstream commit. The checkout stays as it was. Update the patch for the new upstream code, or drop it.
+- A patch no longer applies: the play checks the layer on the live target first. When it refuses, it warns and installs the verified revision in `verified-revision` instead; with no verified revision or when it is not in the clone, the play still stops.
 - Local commits: every commit on `main` that is not upstream must carry the `Crewship-Patch` trailer. Apply replaces all of them with the rebuilt layer, so an edited, added, or dropped patch needs no manual step. Apply refuses any commit without the trailer, and a dirty tree or another branch, and never resets, stashes, or cleans.
 
 Verification requires `main` to be exactly `origin/main` plus the patch layer.

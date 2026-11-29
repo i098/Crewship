@@ -16,8 +16,10 @@
 #     detached HEAD, which breaks Firstmate's own git handling
 #   * main ends at `origin/main` plus one local commit per patch in
 #     blueprint/patches/firstmate/, built by scripts/firstmate-patch-layer.sh. A patch
-#     upstream already has is skipped; a patch that no longer applies stops
-#     the play and leaves the checkout as it was
+#     upstream already has is skipped; when the layer no longer applies to live
+#     origin/main, the play warns and installs the verified revision from
+#     blueprint/patches/firstmate/verified-revision instead, and still fails
+#     when that revision is missing or not in the clone
 #   * an existing checkout is never force-checked-out, reset, stashed or
 #     cleaned. Dirty trees, other branches and local commits without the
 #     Crewship-Patch trailer are refused and the play stops so a human can
@@ -163,6 +165,70 @@
       {{ crewship_firstmate_target }}. That revision is what this run installs
       in {{ crewship_firstmate_dir }} and what verification asserts.
   when: crewship_firstmate_target is defined
+# --- drift guard: check the layer on the live target, fall back to ----------
+# the verified revision when it refuses. The verified revision is the last
+# upstream head the release's patches were tested against; it is never the
+# default target.
+
+- name: Check the Firstmate patch layer against the live target
+  ansible.builtin.command:
+    argv:
+      - bash
+      - "{{ crewship_repo }}/scripts/firstmate-patch-layer.sh"
+      - check
+      - "{{ crewship_firstmate_dir }}"
+      - "{{ crewship_firstmate_target }}"
+      - "{{ crewship_firstmate_patch_dir }}"
+  become: "{{ crewship_become_target | bool }}"
+  become_user: "{{ crewship_cfg.user }}"
+  environment: "{{ crewship_user_env }}"
+  register: crewship_fm_layer_check
+  # A refusal is handled below; it is only a failure when the fallback fails.
+  failed_when: false
+  changed_when: false
+  check_mode: false
+  when: crewship_firstmate_target is defined
+
+- name: Fall back to the verified revision when the layer refuses on the live target
+  when: >-
+    crewship_fm_layer_check.rc is defined and
+    'no longer applies' in (crewship_fm_layer_check.stderr_lines | join(' '))
+  block:
+    - name: Read the verified revision the layer was built against
+      ansible.builtin.command:
+        argv: [cat, "{{ crewship_firstmate_patch_dir }}/verified-revision"]
+      changed_when: false
+      check_mode: false
+      register: crewship_fm_verified_revision
+
+    - name: Assert the verified revision exists in the Firstmate clone
+      ansible.builtin.command:
+        argv:
+          - git
+          - -C
+          - "{{ crewship_firstmate_dir }}"
+          - rev-parse
+          - --verify
+          - "{{ crewship_fm_verified_revision.stdout | trim }}^{commit}"
+      become: "{{ crewship_become_target | bool }}"
+      become_user: "{{ crewship_cfg.user }}"
+      environment: "{{ crewship_user_env }}"
+      changed_when: false
+      check_mode: false
+
+    - name: Warn about the drift and the verified-revision fallback
+      ansible.builtin.debug:
+        msg: >-
+          The Firstmate patch layer no longer applies to the live target
+          {{ crewship_firstmate_target }}. First failing patch:
+          {{ (crewship_fm_layer_check.stderr_lines | select('search', 'no longer applies') | first | default('unknown')) }}.
+          Installing the verified revision
+          {{ crewship_fm_verified_revision.stdout | trim }} instead. Rebuild the
+          carried patches against upstream main (docs/dependencies.md#firstmate-patch-layer).
+
+    - name: Switch the target to the verified revision
+      ansible.builtin.set_fact:
+        crewship_firstmate_target: "{{ crewship_fm_verified_revision.stdout | trim }}"
 
 # --- put the patch layer on the target revision -----------------------------
 

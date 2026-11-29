@@ -1,45 +1,40 @@
-From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From 208472fb6b3e31dc64c6544cb74f675b470e1ce3 Mon Sep 17 00:00:00 2001
 From: Crewship <noreply@example.invalid>
-Date: Sun, 1 Nov 2026 03:00:00 +0000
+Date: Sat, 28 Nov 2026 20:34:49 +0000
 Subject: [PATCH] feat(watch): read GitHub webhook events before polling the
  API
 
-The merged-PR poll first looks for merged/<owner>__<repo>__<number> that a
-webhook receiver wrote. Only then does it read the API, once per
-FM_GH_FALLBACK_POLL seconds per pull request (default 600). rate_limit is read
-at most once a minute; below 20 percent remaining the interval is four times
-longer, and below 5 percent no read is made. FM_GH_EVENTS_DIR moves the event
-directory (default $XDG_STATE_HOME or ~/.local/state, plus crewship/gh-webhook).
 ---
- bin/fm-pr-poll.sh                  | 40 +++++++++++++++++++++++++
+ bin/fm-pr-poll.sh                  | 40 +++++++++++++++++++++++--
  tests/fm-pr-check-security.test.sh |  2 ++
  tests/fm-pr-poll-webhook.test.sh   | 48 ++++++++++++++++++++++++++++++
- 3 files changed, 90 insertions(+)
+ 3 files changed, 88 insertions(+), 2 deletions(-)
  create mode 100755 tests/fm-pr-poll-webhook.test.sh
 
 diff --git a/bin/fm-pr-poll.sh b/bin/fm-pr-poll.sh
-index 0eee1795..9f595188 100755
+index ec30c3a7..3b60e946 100755
 --- a/bin/fm-pr-poll.sh
 +++ b/bin/fm-pr-poll.sh
-@@ -73,6 +73,46 @@ case "$provider" in
+@@ -100,10 +100,47 @@ case "$provider" in
        .|..|*[!A-Za-z0-9._-]*) exit 0 ;;
      esac
      [ "$url" = "https://$host/$owner/$repo/pull/$number" ] || exit 0
 +    # Webhook events first: the receiver in Crewship (fm-gh-webhook) writes
 +    # merged/<owner>__<repo>__<number> for a verified merged pull_request post.
 +    # Only then does the API get read, as a slow fallback, so many homes on one
-+    # account do not drain the shared REST quota. FM_GH_FALLBACK_POLL is the
-+    # seconds between reads of one pull request (default 600). rate_limit does
-+    # not count against the quota; it is read at most once a minute for all
-+    # tasks. Below 20 percent remaining the interval is four times longer, and
-+    # below 5 percent no read is made. Nothing here can print merged except an
-+    # event file or a MERGED state from the API.
++    # account do not drain the shared REST quota. Nothing here can print merged
++    # except an event file or a MERGED state from the API.
 +    ev=${FM_GH_EVENTS_DIR:-${XDG_STATE_HOME:-${HOME:-/nonexistent}/.local/state}/crewship/gh-webhook}
 +    key=${owner}__${repo}__${number}
 +    if [ "$host" = github.com ] && [ -f "$ev/merged/$key" ]; then
-+      printf '%s\n' merged
++      printf '%s
++' merged
 +      exit 0
 +    fi
+     if [ "$snapshot" = 1 ]; then
+       GH_HOST=$host gh pr view "$url" --json state,headRefOid,statusCheckRollup,reviewDecision 2>/dev/null || exit 3
+       exit 0
+     fi
 +    interval=${FM_GH_FALLBACK_POLL:-600}
 +    case "$interval" in
 +      ''|*[!0-9]*) interval=600 ;;
@@ -65,11 +60,21 @@ index 0eee1795..9f595188 100755
 +      [ -z "$(find "$stamp" -newermt "-$interval seconds" 2>/dev/null)" ] || exit 0
 +      : > "$stamp" 2>/dev/null
 +    fi
-     state=$(GH_HOST=$host gh pr view "$url" --json state -q .state 2>/dev/null) || exit 0
-     [ "$state" = MERGED ] && printf '%s\n' merged
-     ;;
+     if [ "$degraded_enabled" != 1 ]; then
+       result=$(GH_HOST=$host gh pr view "$url" --json state --jq '.state' 2>/dev/null) || exit $unknown
+       [ "$result" = MERGED ] && printf '%s\n' merged
+@@ -164,8 +201,7 @@ case "$provider" in
+         [ "${#result}" -le 2000 ] || exit 0
+         printf '%s\n' "$result"
+         ;;
+-    esac
+-    ;;
++    esac    ;;
+   gitlab)
+     [ "${#host}" -ge 1 ] && [ "${#host}" -le 253 ] || exit 0
+     [ "$host" != github.com ] || exit 0
 diff --git a/tests/fm-pr-check-security.test.sh b/tests/fm-pr-check-security.test.sh
-index 8d2aecd5..e18a1bac 100755
+index 420af5bb..79d84e1c 100755
 --- a/tests/fm-pr-check-security.test.sh
 +++ b/tests/fm-pr-check-security.test.sh
 @@ -17,6 +17,8 @@ WATCH="$ROOT/bin/fm-watch.sh"
@@ -135,3 +140,6 @@ index 00000000..a7e9bdeb
 +FM_GH_FALLBACK_POLL=5 run 6 >/dev/null; check "FM_GH_FALLBACK_POLL sets the interval" 2 "$(views)"
 +
 +[ "$fails" -eq 0 ]
+-- 
+2.53.0
+

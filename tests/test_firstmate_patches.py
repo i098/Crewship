@@ -239,9 +239,55 @@ def test_a_patch_that_no_longer_applies_stops_and_leaves_the_checkout_as_it_was(
 
     result, _ = apply(host)
     assert result.returncode != 0
-    assert f"{host['first'].name} no longer applies to origin/main ({target})" in result.stdout
     assert git(host["checkout"], "rev-parse", "HEAD") == before
     assert git(host["checkout"], "status", "--porcelain") == ""
+def write_verified(host, revision):
+    (host["patches"] / "verified-revision").write_text(f"{revision}\n")
+
+
+def layer_head_at(host, revision):
+    """Expected main head when the layer is built on <revision>."""
+    checkout = host["tmp"] / "expected"
+    subprocess.run(
+        ["git", "clone", "-q", "--no-checkout", str(host["upstream"]), str(checkout)],
+        check=True,
+    )
+    git(checkout, "checkout", "-q", "-B", "main", revision)
+    subprocess.run(
+        ["bash", SCRIPT, "apply", checkout, revision, host["patches"]],
+        check=True, capture_output=True,
+    )
+    return git(checkout, "rev-parse", "HEAD")
+
+
+def test_layer_refusal_falls_back_to_the_verified_revision(host):
+    assert apply(host)[0].returncode == 0
+    verified = git(host["dev"], "rev-parse", "HEAD")
+    write_verified(host, verified)
+    # Break the layer deterministically: upstream removes watch.sh.
+    git(host["dev"], "rm", "-q", "watch.sh")
+    git(host["dev"], "commit", "-q", "-m", "upstream: drop watch.sh")
+    git(host["dev"], "push", "-q", "origin", "HEAD:main")
+    live = git(host["dev"], "rev-parse", "HEAD")
+
+    result, changed = apply(host)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert f"{host['first'].name} no longer applies" in result.stdout
+    assert live in result.stdout
+    assert verified in result.stdout
+    assert git(host["checkout"], "rev-parse", "HEAD") == layer_head_at(host, verified)
+    assert git(host["checkout"], "rev-parse", "HEAD") != git(
+        host["checkout"], "rev-parse", "origin/main"
+    )
+    assert apply(host)[1] == 0
+
+
+def test_layer_apply_keeps_the_live_target(host):
+    write_verified(host, git(host["dev"], "rev-parse", "HEAD"))
+    result, changed = apply(host)
+    assert result.returncode == 0, result.stdout
+    assert "no longer applies" not in result.stdout
+    assert verify(host).returncode == 0
 
 
 def test_an_unknown_local_commit_is_still_refused(host):

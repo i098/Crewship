@@ -1,0 +1,65 @@
+# Daily check that the carried Firstmate patch layer still fits live upstream
+# main. Fails the run when it does not, naming the first failing patch, and
+# files or updates a bug issue in i098/Crewship through scripts/new-issue.
+#
+# Actions are pinned to the commit SHA of their latest release, with the tag
+# in a trailing comment (verified 2026-10-01 via the GitHub REST API).
+name: firstmate patch drift
+
+on:
+  schedule:
+    - cron: '0 6 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+concurrency:
+  group: firstmate-patch-drift
+  cancel-in-progress: false
+
+jobs:
+  check:
+    name: check the patch layer against live upstream main
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Clone live upstream Firstmate
+        run: git clone --quiet https://github.com/kunchenguid/firstmate.git "$RUNNER_TEMP/firstmate"
+
+      - name: Check the patch layer against live upstream main
+        id: check
+        run: |
+          if ! bash scripts/firstmate-patch-layer.sh check "$RUNNER_TEMP/firstmate" origin/main blueprint/patches/firstmate/ > "$RUNNER_TEMP/layer.out" 2>&1; then
+            cat "$RUNNER_TEMP/layer.out"
+            echo "failed=true" >> "$GITHUB_OUTPUT"
+            exit 1
+          fi
+          cat "$RUNNER_TEMP/layer.out"
+
+      - name: File or update the drift issue
+        if: steps.check.outputs.failed == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          patch=$(grep -oE 'blueprint/patches/firstmate/[^ ]+' "$RUNNER_TEMP/layer.out" | head -1)
+          [[ -n "$patch" ]] || patch=unknown
+          head=$(git -C "$RUNNER_TEMP/firstmate" rev-parse origin/main)
+          run_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          title="Firstmate patch layer no longer fits upstream main"
+          printf '%b\n' "The Firstmate patch layer in \`blueprint/patches/firstmate/\` no longer applies to live upstream main.\n\nFirst failing patch: \`$patch\`\nLive upstream head: \`$head\`\nWorkflow run: $run_url" > "$RUNNER_TEMP/issue-body.md"
+          existing=$(gh api "repos/i098/Crewship/issues?state=open&per_page=100" --jq ".[] | select(.title == \"$title\") | .number" | head -1)
+          if [[ -n "$existing" ]]; then
+            gh api -X PATCH "repos/i098/Crewship/issues/$existing" -F body=@"$RUNNER_TEMP/issue-body.md"
+          else
+            python3 scripts/new-issue bug --title "$title" \
+              --field what-happened=@"$RUNNER_TEMP/issue-body.md" \
+              --field steps="Run \`bash scripts/firstmate-patch-layer.sh check <clone> origin/main blueprint/patches/firstmate/\` on a fresh clone of upstream; it exits nonzero and names the patch above." \
+              --field version="$(git rev-parse --short HEAD)"
+          fi

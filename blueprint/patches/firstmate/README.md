@@ -6,6 +6,10 @@ To add a patch, commit the fix on top of upstream `main` in a Firstmate clone, r
 
 [Firstmate patch layer](../../../docs/dependencies.md#firstmate-patch-layer) tells what each patch does, how apply handles upstream changes, and how to drop a patch once upstream has it.
 
+`verified-revision` holds the full sha of the upstream Firstmate revision the
+layer was verified against for this release. A fresh install falls back to it
+only when the layer stops fitting live `origin/main`.
+
 To test the board, Herdr, and decision-queue patches against an upstream checkout, set `FIRSTMATE_TEST_SOURCE` to that checkout and run:
 
 ```bash
