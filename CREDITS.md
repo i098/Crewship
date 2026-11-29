@@ -15,6 +15,7 @@ Crewship installs or builds on these third-party projects. Each license comes fr
 - [no-mistakes](https://github.com/kunchenguid/no-mistakes) (`no-mistakes`): the review, test, and CI pipeline for agent pull requests. License: MIT.
 - [treehouse](https://github.com/kunchenguid/treehouse) (`treehouse`): the pool of git worktrees for agent lanes. License: MIT.
 - [acpx](https://github.com/openclaw/acpx) (`acpx`): the Agent Client Protocol client that runs the fallback gate agent. License: MIT.
+- [blaze](https://github.com/indexable-inc/blaze) (`blaze`): the Rust build engine a provisioned host builds with. License: MIT OR Apache-2.0.
 - [gh-axi](https://github.com/kunchenguid/gh-axi) (`gh-axi`): GitHub access for agents. License: MIT.
 - [untangle-codebase](https://github.com/caldoai/skills) (`untangle-codebase`): public skill for whole-codebase refactoring, by Maze, vendored unchanged at commit [`f3cf477`](https://github.com/caldoai/skills/commit/f3cf47774975a7d9fca45730babf4ff7ad765ada). License: MIT.
 - [prune-tests](https://github.com/caldoai/skills) (`prune-tests`): public skill that removes tests guarding no behavior, by Maze, vendored unchanged at commit [`026b1b3`](https://github.com/caldoai/skills/commit/026b1b3380c9ff71b4ffceded24bdcdd0eabf8f2). License: MIT.

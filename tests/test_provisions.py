@@ -1702,3 +1702,101 @@ def test_vphone_leaves_a_dirty_checkout_on_its_tag_and_warns(tmp_path, monkeypat
     assert installer.vphone_install(tmp_path, environment) is False
     assert "rebuild is needed" in capfd.readouterr().err
     assert git("describe", "--tags", cwd=checkout).stdout.strip() == b"v1"
+
+
+def blaze_tar():
+    payload = b"#!/bin/sh\necho blaze\n"
+    stream = io.BytesIO()
+    with tarfile.open(fileobj=stream, mode="w") as archive:
+        for member_name in (
+            "blaze-v0.20261105.4-x86_64-unknown-linux-gnu/blaze",
+            "blaze-v0.20261105.4-x86_64-unknown-linux-gnu/blaze-engine",
+        ):
+            member = tarfile.TarInfo(member_name)
+            member.size = len(payload)
+            member.mode = 0o755
+            archive.addfile(member, io.BytesIO(payload))
+    return stream.getvalue()
+
+
+def blaze_release():
+    return {
+        "assets": [
+            {
+                "name": "blaze-v0.20261105.4-x86_64-unknown-linux-gnu.tar.gz",
+                "browser_download_url": "https://downloads.example.test/blaze.tar.gz",
+            },
+            {
+                "name": "blaze-v0.20261105.4-x86_64-unknown-linux-gnu.tar.gz.sha256",
+                "browser_download_url": "https://downloads.example.test/blaze.tar.gz.sha256",
+            },
+        ]
+    }
+
+
+def test_blaze_install_pins_the_release_and_is_idempotent(tmp_path, monkeypatch):
+    payload = blaze_tar()
+    release = blaze_release()
+
+    def fetch(url, what):
+        if url.endswith(".sha256"):
+            return (hashlib.sha256(payload).hexdigest() + "  blaze.tar.gz\n").encode()
+        return json.dumps(release).encode()
+
+    monkeypatch.setattr(installer, "fetch", fetch)
+    monkeypatch.setattr(installer.urllib.request, "urlopen", lambda *a, **k: Download(payload))
+    monkeypatch.setattr(installer, "platform_key", lambda: "linux-x86_64")
+    assert installer.blaze_install(tmp_path, {}, "v0.20261105.4")
+    command = tmp_path / ".local/bin/blaze"
+    assert subprocess.check_output([command], text=True).strip() == "blaze"
+    assert (tmp_path / ".local/bin/blaze-engine").is_symlink()
+    assert not installer.blaze_install(tmp_path, {}, "v0.20261105.4")
+
+
+def test_blaze_wrong_checksum_stops_before_unpack(tmp_path, monkeypatch):
+    def fetch(url, what):
+        if url.startswith("https://api.github.com/"):
+            return json.dumps(blaze_release()).encode()
+        return ("0" * 64 + "  blaze.tar.gz\n").encode()
+
+    monkeypatch.setattr(installer, "fetch", fetch)
+    monkeypatch.setattr(installer.urllib.request, "urlopen", lambda *a, **k: Download(b"x"))
+    monkeypatch.setattr(installer, "platform_key", lambda: "linux-x86_64")
+    with pytest.raises(ValueError, match="checksum mismatch"):
+        installer.blaze_install(tmp_path, {}, "v0.20261105.4")
+    assert not os.path.lexists(tmp_path / ".local/bin/blaze")
+    final = tmp_path / ".local/share/crewship/tools/blaze/v0.20261105.4/linux-x86_64"
+    assert not final.exists()
+
+
+def test_blaze_missing_archive_skips_with_a_warning(tmp_path, monkeypatch, capsys):
+    release = blaze_release()
+    release["assets"] = [
+        a for a in release["assets"] if "x86_64" not in a["name"]
+    ]
+    monkeypatch.setattr(installer, "fetch", lambda url, what: json.dumps(release).encode())
+    monkeypatch.setattr(installer, "platform_key", lambda: "linux-x86_64")
+    assert not installer.blaze_install(tmp_path, {}, "v0.20261105.4")
+    assert "skipping optional blaze" in capsys.readouterr().err
+    assert not os.path.lexists(tmp_path / ".local/bin/blaze")
+
+
+def test_blaze_memlock_preflight_warns_at_the_default_cap(tmp_path, monkeypatch, capsys):
+    payload = blaze_tar()
+    release = blaze_release()
+
+    def fetch(url, what):
+        if url.endswith(".sha256"):
+            return (hashlib.sha256(payload).hexdigest() + "  blaze.tar.gz\n").encode()
+        return json.dumps(release).encode()
+
+    monkeypatch.setattr(installer, "fetch", fetch)
+    monkeypatch.setattr(installer.urllib.request, "urlopen", lambda *a, **k: Download(payload))
+    monkeypatch.setattr(installer, "platform_key", lambda: "linux-x86_64")
+    monkeypatch.setattr(
+        installer.resource,
+        "getrlimit",
+        lambda which: (8 * 1024 * 1024, 8 * 1024 * 1024),
+    )
+    assert installer.blaze_install(tmp_path, {}, "v0.20261105.4")
+    assert "RLIMIT_MEMLOCK" in capsys.readouterr().err

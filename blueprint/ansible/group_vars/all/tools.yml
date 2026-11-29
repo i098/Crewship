@@ -7,6 +7,10 @@ crewship_chat_tools: [concord, slk]
 # resolves exactly this set (plus the sources Ansible installs itself) and
 # tasks/tools.yml installs it, so a host never resolves, and never fails on, a
 # release it does not install.
+# The pinned blaze prerelease every provisioned host installs (scripts/provisions.py
+# --blaze). Move the pin to the first stable blaze release that ships a Linux
+# x86-64 archive and `blaze build` (releases are dated: 0.YYYYMMDD.N).
+crewship_blaze_version: v0.20261105.4
 crewship_installer_selection: >-
   {{ ['--tools', (crewship_core_tools
                   + (crewship_chat_tools if (crewship_cfg.profiles.chat | bool) else [])
@@ -21,7 +25,8 @@ crewship_installer_selection: >-
      + (['--rust'] if (crewship_fleet_browsers_enabled | bool) else [])
      + (['--development'] if (crewship_cfg.profiles.development | bool) else [])
      + (['--vphone'] if (crewship_cfg.profiles.vphone | default(false) | bool) else [])
-     + (['--fdu'] if (crewship_cfg.profiles.fdu | default(false) | bool) else []) }}
+     + (['--fdu'] if (crewship_cfg.profiles.fdu | default(false) | bool) else [])
+     + (['--blaze', (crewship_blaze_version | default('v0.20261105.4'))]) }}
 # koncreet is opt-in: profiles.koncreet true or absent installs it (an older host keeps it),
 # and ./ship.sh dock writes false for a new host that did not choose it.
 crewship_installer_also: >-

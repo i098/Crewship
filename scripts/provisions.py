@@ -26,6 +26,7 @@ import json
 import os
 import platform
 import re
+import resource
 import shutil
 import ssl
 import stat
@@ -222,6 +223,7 @@ AGENT_TOOLS = ["bun", "gh", "no-mistakes", "treehouse", "gws", "rtk"]
 # Attempts per download; transient 5xx and connection errors back off 1 s, then 2 s.
 DOWNLOAD_ATTEMPTS = 3
 SGREP_REPOSITORY = "https://github.com/context-dot-dev/sgrep"
+BLAZE_REPOSITORY = "indexable-inc/blaze"
 # One extension per language sgrep parses with Tree-sitter (its README).
 SGREP_LANGUAGES = ("py", "c", "cpp", "cs", "go", "java", "rs", "js", "jsx", "ts", "tsx")
 VPHONE_REPOSITORY = "YahiaAngelo/vphone-linux"
@@ -909,6 +911,59 @@ def rust_install(home, environment):
     return changed
 
 
+def blaze_install(home, environment, version):
+    """The pinned blaze release for this machine, verified against its published .sha256.
+
+    Skips with a warning when the release has no archive for this machine, and never
+    replaces cargo, rustc or another tool. A second apply changes nothing. Its daemon
+    needs more than 8 MiB of RLIMIT_MEMLOCK for two io_uring rings (4 MiB each); a
+    preflight warns once when this shell's limit is below that.
+    """
+    if not re.fullmatch(r"v?[0-9]+\.[0-9]{8}\.[0-9]+", version):
+        raise ValueError(f"blaze release tag {version!r} is not a dated release; refusing it")
+    key = platform_key()
+    try:
+        release = json.loads(
+            fetch(GITHUB_API.format(BLAZE_REPOSITORY) + f"/tags/{version}", "blaze release")
+        )
+    except ValueError as error:
+        print(f"provisions: skipping optional blaze {version}: {error}", file=sys.stderr)
+        return False
+    triple = ARCH[key]["gnu"] + "-unknown-linux-gnu"
+    name = f"blaze-{version}-{triple}.tar.gz"
+    asset = next((a for a in release.get("assets", []) if a["name"] == name), None)
+    if asset is None:
+        print(
+            f"provisions: skipping optional blaze {version}: no archive for {key}",
+            file=sys.stderr,
+        )
+        return False
+    sums = next((a for a in release.get("assets", []) if a["name"] == name + ".sha256"), None)
+    if sums is None:
+        raise ValueError(
+            f"blaze {version} publishes no .sha256 for {name}; refusing an unverified binary"
+        )
+    checksum = fetch(sums["browser_download_url"], "blaze checksum").decode().split(" ")[0]
+    spec = verified(
+        "blaze",
+        version,
+        key,
+        name,
+        asset["browser_download_url"],
+        checksum,
+        {"blaze": "blaze-*/blaze", "blaze-engine": "blaze-*/blaze-engine"},
+    )
+    changed = install_asset(home, "blaze", spec, key)
+    soft, hard = resource.getrlimit(resource.RLIMIT_MEMLOCK)
+    if min(soft, hard) <= 8 * 1024 * 1024:
+        print(
+            "provisions: warning: blaze's daemon needs more than 8 MiB of "
+            "RLIMIT_MEMLOCK (ulimit -l) for its io_uring buffers; raise it for the "
+            "user that runs blaze before first use",
+            file=sys.stderr,
+        )
+    return changed
+
 def sgrep_install(home, environment):
     """The latest sgrep from its default branch, built by cargo; an apply moves it to the newest."""
     environment = rust_environment(home, environment)
@@ -1104,6 +1159,9 @@ def main():
     parser.add_argument("--development", action="store_true")
     parser.add_argument("--rust", action="store_true", help="install the Rust toolchain only")
     parser.add_argument(
+        "--blaze", default="", help="install the pinned blaze release with this tag"
+    )
+    parser.add_argument(
         "--sgrep",
         action="store_true",
         help="also build sgrep with cargo (installs the Rust toolchain too)",
@@ -1186,6 +1244,8 @@ def main():
             changed = rust_install(home, environment) or changed
         if args.sgrep:
             changed = sgrep_install(home, environment) or changed
+        if args.blaze:
+            changed = blaze_install(home, environment, args.blaze) or changed
         if args.vphone:
             changed = vphone_install(home, environment) or changed
         if args.fdu:
