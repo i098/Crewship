@@ -229,6 +229,14 @@
     - name: Switch the target to the verified revision
       ansible.builtin.set_fact:
         crewship_firstmate_target: "{{ crewship_fm_verified_revision.stdout | trim }}"
+  rescue:
+    - name: Report the patch that no longer applies when the fallback cannot proceed
+      ansible.builtin.fail:
+        msg: >-
+          The Firstmate patch layer no longer applies to the live target
+          {{ crewship_firstmate_target }}, and the verified-revision fallback
+          could not proceed ({{ ansible_failed_result.msg | default('unknown error') }}).
+          The layer check named {{ crewship_fm_layer_check.stderr | default('') | trim }}
 
 # --- put the patch layer on the target revision -----------------------------
 

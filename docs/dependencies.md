@@ -294,7 +294,7 @@ requires it; new tests ship as new files:
 | `0002` | `tests/fm-watch-queue-wait.test.sh` | — |
 | `0003` | — | — |
 | `0004` | `tests/fm-board-bridge.test.sh` | — |
-| `0005` | — | `tests/fm-secondmate-liveness.test.sh` |
+| `0005` | `tests/fm-herdr-closed-pane.test.sh` | — |
 | `0006` | `tests/fm-decision-queue.test.sh` | — |
 | `0007` | `tests/fm-pr-poll-webhook.test.sh` | `tests/fm-pr-check-security.test.sh` |
 

@@ -98,9 +98,10 @@ fi
 # added or dropped patch needs no manual reset and nothing else can be lost.
 # Migration: layers built before the Crewship rename carry Code-Factory-Patch;
 # the first apply replaces them with Crewship-Patch commits.
-base=$(g merge-base "$head" "$target") ||
+upstream=$(g rev-parse --verify --quiet origin/main) || upstream=$target
+g merge-base "$head" "$target" "$upstream" >/dev/null ||
   die "$dir at $head shares no history with origin/main ($target)."
-for commit in $(g rev-list "$base..$head"); do
+for commit in $(g rev-list "$head" --not "$target" "$upstream"); do
   [ -n "$(g log -1 --format='%(trailers:key=Crewship-Patch,valueonly)%(trailers:key=Code-Factory-Patch,valueonly)' "$commit")" ] ||
     die "$dir carries local commit $commit, which is not upstream and not a" \
       "patch layer commit (no Crewship-Patch trailer). Provisioning never" \
