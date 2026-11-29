@@ -1,5 +1,5 @@
 #!/bin/sh
-# Installed as ~/.local/bin/cargo: heavy subcommands run behind build-gate, then cargo.wrap beside it when it exists, else the real cargo (docs/runner-up.md#build-gate).
+# Installed as ~/.local/bin/cargo: heavy subcommands run behind build-gate's worker pool, then cargo.wrap beside it when it exists, else the real cargo (docs/runner-up.md#build-gate).
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
 real=
@@ -18,6 +18,6 @@ fi
 sub=${1-}
 case "$sub" in +*) sub=${2-} ;; esac
 case "$sub" in
-  build | b | test | t | check | c | clippy | nextest | doc | d | install | bench) exec "$here/build-gate" "$real" "$@" ;;
+  build | b | test | t | check | c | clippy | nextest | doc | d | install | bench) BUILD_GATE_WORKER=1 exec "$here/build-gate" "$real" "$@" ;;
   *) exec "$real" "$@" ;;
 esac

@@ -126,6 +126,36 @@
             mode: "0755"
             remote_src: true
 
+        - name: Write the worker slot count
+          ansible.builtin.copy:
+            content: "{{ crewship_build_gate_worker_slots }}\n"
+            dest: "{{ crewship_build_gate_worker_slots_file }}"
+            mode: "0644"
+
+        - name: Install the blaze shim
+          ansible.builtin.copy:
+            src: "{{ crewship_blueprint }}/maintenance/blaze-gate"
+            dest: "{{ crewship_build_gate_blaze }}"
+            mode: "0755"
+            remote_src: true
+
+        - name: Put the gate shims before rustup's binaries in the shell path
+          ansible.builtin.blockinfile:
+            path: "{{ crewship_cfg.home }}/{{ item }}"
+            create: true
+            marker: "# {mark} crewship build gate"
+            block: |
+              # Keep the gate shims (cargo, blaze) before rustup's real binaries (docs/runner-up.md#build-gate).
+              case ":$PATH:" in
+                *":$HOME/.local/bin:"*":$HOME/.cargo/bin:"*) ;;
+                *)
+                  rest=$(printf '%s' "$PATH" | tr ':' '\n' | grep -vx -e "$HOME/.local/bin" -e "$HOME/.cargo/bin" | paste -sd: -)
+                  PATH="$HOME/.local/bin:$HOME/.cargo/bin${rest:+:$rest}"
+                  ;;
+              esac
+              export PATH
+          loop: [".profile", ".bashrc"]
+
     - name: Install the job image recipes
       ansible.builtin.copy:
         src: "{{ crewship_blueprint }}/containers/{{ item }}"
