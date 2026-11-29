@@ -3,15 +3,19 @@
 
 `slk export` and a bare `slk` (the TUI) read messages; every other call passes through silently.
 The text names the agent, workspace and channel, never message content.
+Reads of one channel by one agent send one text per window; the next text counts the reads since the last one.
 """
+import fcntl
 import os
 import re
 import shutil
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 VALUE_FLAGS = {"channel", "workspace"}
+WINDOW = 30 * 60  # seconds between texts for one agent, workspace and channel
 
 
 def parse(args):
@@ -38,8 +42,31 @@ def clean(text):
     return re.sub(r"[^\w#@.:-]+", " ", text).strip()[:60]
 
 
+def digest(call):
+    """Return the read count to text now, or 0 while the channel's window is open."""
+    state = Path(os.environ.get("SLK_NOTIFY_STATE") or Path.home() / ".local/state/slk-notify")
+    state.mkdir(parents=True, exist_ok=True)
+    key = re.sub(r"\W+", "_", f"{agent()} {call}")
+    with open(state / key, "a+") as handle:
+        fcntl.flock(handle, fcntl.LOCK_EX)
+        handle.seek(0)
+        started, pending = (int(n) for n in (handle.read().split() or ["0", "0"]))
+        now = int(time.time())
+        within = now - started < WINDOW
+        count = 0 if within else pending + 1
+        handle.seek(0)
+        handle.truncate()
+        handle.write(f"{started if within else now} {pending + 1 if within else 0}")
+        return count
+
+
 def notify(call):
     text = f"slk read: {clean(agent())} {call}"
+    if call.startswith("read "):
+        count = digest(call)
+        if not count:
+            return
+        text += f" ({count} read{'s' * (count > 1)})"
     command = ["fm-imessage", "--", text]
     if not shutil.which("fm-imessage"):
         return
