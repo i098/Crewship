@@ -48,6 +48,7 @@ def host(tmp_path, monkeypatch):
     env = {
         "PATH": f"{fm.parent}:/usr/bin:/bin",
         "FM_TASK_ID": "worker-1",
+        "SLK_NOTIFY_STATE": str(tmp_path / "state"),
     }
 
     def run(*args, env_extra=None):
@@ -69,16 +70,31 @@ def texts(log):
 def test_export_passes_through_and_notifies(host):
     first = host("export", "-workspace", "acme", "-channel", "dev")
     assert (first.returncode, first.stdout) == (7, "real export -workspace acme -channel dev\n")
-    assert texts(host.log) == ["slk read: worker-1 read acme dev"]
+    assert texts(host.log) == ["slk read: worker-1 read acme dev (1 read)"]
 
 
-def test_two_reads_in_a_row_send_two_texts(host):
+def test_two_channels_send_two_texts(host):
     host("export", "-workspace", "acme", "-channel", "dev")
     host("export", "-workspace", "acme", "-channel", "ops")
     assert sorted(texts(host.log)) == [
-        "slk read: worker-1 read acme dev",
-        "slk read: worker-1 read acme ops",
+        "slk read: worker-1 read acme dev (1 read)",
+        "slk read: worker-1 read acme ops (1 read)",
     ]
+
+
+def test_five_reads_of_one_channel_send_one_text(host):
+    for _ in range(5):
+        host("export", "-workspace", "acme", "-channel", "dev")
+    assert texts(host.log) == ["slk read: worker-1 read acme dev (1 read)"]
+
+
+def test_next_window_text_counts_the_reads_in_between(host):
+    for _ in range(3):
+        host("export", "-workspace", "acme", "-channel", "dev")
+    state = next((host.log.parent / "state").iterdir())
+    state.write_text("0 2")  # window opened long ago, two reads were held back
+    host("export", "-workspace", "acme", "-channel", "dev")
+    assert texts(host.log)[-1] == "slk read: worker-1 read acme dev (3 reads)"
 
 
 @pytest.mark.parametrize(
