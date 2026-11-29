@@ -285,6 +285,7 @@ See the [`koncreet` profile](configuration.md#profiles) for selection and existi
 | `0004-watch-crewboard-event-source.patch` | Needs 0001 and 0002. With the board on, a message on the board's `fm` topic wakes Firstmate within about 1 s, and an optional doorbell rings a task's pane for a `task/<id>` message ([Wake Firstmate from the board](board.md#wake-firstmate-from-the-board)). `jq` is a runtime need; the host packages already install it. |
 | `0005-herdr-pane-life.patch` | A Herdr pane closes when its agent exits cleanly, and a pane closed on purpose is never relaunched: not by secondmate liveness, not by the stale wake. A crash leaves the pane as a `dead` husk, and that is still recovered. Pairs with `[session] resume_agents_on_restore = false` in [Herdr](herdr.md). |
 | `0006-decision-queue.patch` | With `config/decision-queue` present, the watcher queues decision records and runs `import` and `dispatch` about once per minute. Up to three workers ask the owner through `fm-imessage`. The queue sends one digest for decisions over the limit. A second mate's `done` line can send a rate-limited progress text. At the attempt limit, the queue uses the [supervisor inbox handoff](recovery.md#decision-dispatch-stops) without sending the raw note. The reply reader uses `jq` and the bridge's `routing.jsonl`. |
+
 Carried patches never change a test file Firstmate owns unless the change itself
 requires it; new tests ship as new files:
 

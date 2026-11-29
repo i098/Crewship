@@ -1,4 +1,4 @@
-From 8b3bd16295b9635aebd0bd1a7b77bfec06f0cd16 Mon Sep 17 00:00:00 2001
+From 4be6ac93d97a08e7b1f54dd5c423fb310871c781 Mon Sep 17 00:00:00 2001
 From: Crewship <noreply@example.invalid>
 Date: Sat, 28 Nov 2026 20:34:33 +0000
 Subject: [PATCH 4/7] feat(watch): wake firstmate from the crew board
@@ -8,10 +8,10 @@ Subject: [PATCH 4/7] feat(watch): wake firstmate from the crew board
  bin/fm-brief.sh                    |   2 +-
  bin/fm-supervision-instructions.sh |   2 +-
  bin/fm-task-inbox-lib.sh           |   6 +-
- bin/fm-watch.sh                    |  15 +-
+ bin/fm-watch.sh                    |  13 +-
  docs/scripts.md                    |   1 +
  tests/fm-board-bridge.test.sh      | 285 +++++++++++++++++++++++++++++
- 7 files changed, 473 insertions(+), 6 deletions(-)
+ 7 files changed, 472 insertions(+), 5 deletions(-)
  create mode 100755 bin/fm-board-bridge.sh
  create mode 100755 tests/fm-board-bridge.test.sh
 
@@ -216,7 +216,7 @@ index 0e770f74..72437985 100755
  ordinary_wake_line
  printf '\n'
 diff --git a/bin/fm-task-inbox-lib.sh b/bin/fm-task-inbox-lib.sh
-index 8a39d47e..bebd1ea3 100644
+index 6d30e760..931ab596 100644
 --- a/bin/fm-task-inbox-lib.sh
 +++ b/bin/fm-task-inbox-lib.sh
 @@ -391,12 +391,16 @@ fm_task_inbox_doorbell_line() {  # <record-path>
@@ -238,19 +238,10 @@ index 8a39d47e..bebd1ea3 100644
    fi
    cstate=$(fm_backend_composer_state "$backend" "$target" "$label" 2>/dev/null) || cstate=unknown
 diff --git a/bin/fm-watch.sh b/bin/fm-watch.sh
-index b1b19e7d..14fbf701 100755
+index 1f107ffd..a9fe011a 100755
 --- a/bin/fm-watch.sh
 +++ b/bin/fm-watch.sh
-@@ -1929,7 +1929,7 @@ wedge_dead_record() {  # <window> <since-file> <triage-label> <idle-age> <pane-h
-   agent_state=$(fm_backend_agent_state "$(window_backend "$win")" "$win" 2>/dev/null) || agent_state=unreadable
-   case "$agent_state" in
-     dead) detail='the endpoint is still there with no agent running in it' ;;
--    missing) detail='the recorded endpoint is gone' ;;
-+    missing) detail='the recorded endpoint is gone - it was closed on purpose (a crash leaves it in place), so do not relaunch it unless the operator asks' ;;
-     *) rm -f "$marker"; return 1 ;;
-   esac
-   # Re-arm the idle timer on BOTH paths below, so the backend probe above stays on
-@@ -3305,7 +3305,7 @@ inbox_surface_queued() {
+@@ -3387,7 +3387,7 @@ inbox_surface_queued() {
    [ -s "$FM_WAKE_QUEUE" ] || return 0
    fm_lock_acquire_wait "$FM_WAKE_QUEUE_LOCK"
    while IFS= read -r key; do
@@ -259,7 +250,7 @@ index b1b19e7d..14fbf701 100755
      [ -e "$(inbox_surfaced_marker "$key")" ] && continue
      surfaced="$surfaced $key"
      reason=$(awk -F '\t' -v k="$key" '$4 == k { print $5; exit }' "$FM_WAKE_QUEUE" 2>/dev/null)
-@@ -3338,7 +3338,7 @@ queued_inbox_pending() {
+@@ -3420,7 +3420,7 @@ queued_inbox_pending() {
    _queue_wait_sig=$sig
    [ -s "$FM_WAKE_QUEUE" ] || return 1
    while IFS= read -r key; do
@@ -268,7 +259,7 @@ index b1b19e7d..14fbf701 100755
      [ -e "$(inbox_surfaced_marker "$key")" ] || return 0
    done < <(fm_wake_queued_keys_locked check)
    return 1
-@@ -3940,6 +3940,8 @@ pr_poll_publish_release() {
+@@ -4025,6 +4025,8 @@ pr_poll_publish_release() {
    PR_POLL_PUBLISH_LOCK=
  }
  
@@ -277,7 +268,7 @@ index b1b19e7d..14fbf701 100755
  watcher_cleanup() {
    local cleanup_status=0 owns_lock=0 transition=release-lock staged lock
    # Join any interrupted owner creation/publication before the release sweep:
-@@ -4074,6 +4076,13 @@ lane_capacity_publish_detached() {
+@@ -4159,6 +4161,13 @@ lane_capacity_publish_detached() {
  
  [ -e "$STATE/.last-heartbeat" ] || touch "$STATE/.last-heartbeat"
  
@@ -305,7 +296,7 @@ index 9a8291e2..3dfdb435 100644
  | `fm-afk-contract.sh`     | Own the away-or-quiet record's posture, schema, entry, read-back, archive, and cross-subsystem authority lock |
 diff --git a/tests/fm-board-bridge.test.sh b/tests/fm-board-bridge.test.sh
 new file mode 100755
-index 00000000..129f751e
+index 00000000..64f1c045
 --- /dev/null
 +++ b/tests/fm-board-bridge.test.sh
 @@ -0,0 +1,285 @@

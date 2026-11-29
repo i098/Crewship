@@ -1,4 +1,4 @@
-From e46f980a05528d7369c008ba627d4abc5ba0ce91 Mon Sep 17 00:00:00 2001
+From 21581aa28eaeac958896289d713f58c7e20f3965 Mon Sep 17 00:00:00 2001
 From: Crewship <noreply@example.invalid>
 Date: Sat, 28 Nov 2026 20:34:34 +0000
 Subject: [PATCH] fix(herdr): close a pane on clean agent exit and never
@@ -10,9 +10,10 @@ Subject: [PATCH] fix(herdr): close a pane on clean agent exit and never
  bin/fm-secondmate-liveness-lib.sh             | 10 ++++
  bin/fm-spawn.sh                               | 15 +++++-
  bin/fm-teardown.sh                            |  4 +-
+ bin/fm-watch.sh                               |  2 +-
  docs/herdr-backend.md                         |  8 ++++
  tests/fm-herdr-closed-pane.test.sh            | 47 +++++++++++++++++++
- 7 files changed, 88 insertions(+), 4 deletions(-)
+ 8 files changed, 89 insertions(+), 5 deletions(-)
  create mode 100755 tests/fm-herdr-closed-pane.test.sh
 
 diff --git a/.agents/skills/stuck-crewmate-recovery/SKILL.md b/.agents/skills/stuck-crewmate-recovery/SKILL.md
@@ -114,6 +115,19 @@ index a9087809..427454ac 100755
  # kiro's per-task home is a directory (its relocated KIRO_HOME holds the hook
  # agent config, the trust setting, and this task's sessions), so it needs a
  # recursive removal rather than the file rm above.
+diff --git a/bin/fm-watch.sh b/bin/fm-watch.sh
+index a9fe011a..3c6c83ac 100755
+--- a/bin/fm-watch.sh
++++ b/bin/fm-watch.sh
+@@ -1947,7 +1947,7 @@ wedge_dead_record() {  # <window> <since-file> <triage-label> <idle-age> <pane-h
+   agent_state=$(fm_backend_agent_state "$(window_backend "$win")" "$win" 2>/dev/null) || agent_state=unreadable
+   case "$agent_state" in
+     dead) detail='the endpoint is still there with no agent running in it' ;;
+-    missing) detail='the recorded endpoint is gone' ;;
++    missing) detail='the recorded endpoint is gone - it was closed on purpose (a crash leaves it in place), so do not relaunch it unless the operator asks' ;;
+     *) rm -f "$marker"; return 1 ;;
+   esac
+   # Re-arm the idle timer on BOTH paths below, so the backend probe above stays on
 diff --git a/docs/herdr-backend.md b/docs/herdr-backend.md
 index 3d471020..a3e5ba63 100644
 --- a/docs/herdr-backend.md

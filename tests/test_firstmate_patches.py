@@ -764,4 +764,4 @@ def test_webhook_events_suite_passes_on_the_patched_tree(tmp_path):
         cwd=checkout, env=env, capture_output=True, text=True, timeout=120,
     )
     assert result.returncode == 0, result.stdout + result.stderr
-    assert result.stdout.count("ok - ") == 7
+    assert result.stdout.count("ok - ") == 9
