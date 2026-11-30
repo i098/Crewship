@@ -286,6 +286,7 @@ See the [`koncreet` profile](configuration.md#profiles) for selection and existi
 | `0005-herdr-pane-life.patch` | A Herdr pane closes when its agent exits cleanly, and a pane closed on purpose is never relaunched: not by secondmate liveness, not by the stale wake. A crash leaves the pane as a `dead` husk, and that is still recovered. Pairs with `[session] resume_agents_on_restore = false` in [Herdr](herdr.md). |
 | `0006-decision-queue.patch` | With `config/decision-queue` present, the watcher queues decision records and runs `import` and `dispatch` about once per minute. Up to three workers ask the owner through `fm-imessage`. The queue sends one digest for decisions over the limit. A second mate's `done` line can send a rate-limited progress text. At the attempt limit, the queue uses the [supervisor inbox handoff](recovery.md#decision-dispatch-stops) without sending the raw note. The reply reader uses `jq` and the bridge's `routing.jsonl`. |
 | `0008-spawn-quota-check.patch` | A fresh ship or scout spawn reads provider quota headroom before launch and defers with exit 75 when neither the chosen model nor any model of its chain has quota left; the task stays queued. A missing `quota-axi` or an unreadable reading never stops a spawn. |
+| `0009-decision-queue-board-close.patch` | A record close (the board close) also resolves the decision in the first mate's open-decisions ledger for the same key, with the same effect as `fm-send.sh --resolve-key`: the opening helper gets the close notice and the first mate stops listing a stale decision. Stale closes send nothing, and a close after a relayed answer is a no-op. |
 
 Carried patches never change a test file Firstmate owns unless the change itself
 requires it; new tests ship as new files:
@@ -300,6 +301,7 @@ requires it; new tests ship as new files:
 | `0006` | `tests/fm-decision-queue.test.sh` | — |
 | `0007` | `tests/fm-pr-poll-webhook.test.sh` | `tests/fm-pr-check-security.test.sh` |
 | `0008` | — | — |
+| `0009` | `tests/fm-decision-queue-parent.test.sh` | — |
 
 Patch 0008 changes only `bin/fm-spawn.sh`, so its coverage lives in this
 repository: `tests/test_firstmate_patches.py` drives it through

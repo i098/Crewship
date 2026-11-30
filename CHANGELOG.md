@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.11-rc.1] - 2026-11-29
+
+### Added
+
+- Added quiet places: text commands to tag, list and remove places; non-urgent texts are held while the shared location is inside one, urgent texts pass, and one digest is sent after leaving ([#1477](https://github.com/i098/Crewship/issues/1477)).
+
+### Changed
+
+- Drive provider quota sources (Claude, Codex, GLM, Mercury) from one config template in `tools/usage-tui/quota.ts`. The row builder and the loader read every entry through the same code, so a new provider source needs no code branch there. It still needs its two input fields and its row in the detect list ([#1473](https://github.com/i098/Crewship/issues/1473)).
+- Cap blaze's shared store (the ra-jit cache) at 20 GB via `BLAZE_CACHE_MAX` in the managed build environment ([#1497](https://github.com/i098/Crewship/issues/1497)).
+
+### Fixed
+
+- Rebuild the Firstmate patch layer against current upstream and guard fresh installs against upstream drift: the installer falls back to the verified revision when the layer stops fitting, and a daily workflow checks it ([#1491](https://github.com/i098/Crewship/issues/1491)).
+- `slk` sends one Slack read text for each agent, workspace and channel in 30 minutes, with a read count, not one text for each read ([#1492](https://github.com/i098/Crewship/issues/1492)).
+
 ## [0.4.10] - 2026-11-28
 
 ### Added
@@ -967,7 +983,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - iMessage front desk waits a 4-second quiet period, sends multi-bubble replies, and keeps the full intake ([#25](https://github.com/i098/Crewship/pull/25), [#28](https://github.com/i098/Crewship/pull/28)).
 - Firstmate inbox wake patches apply on top of upstream main ([#30](https://github.com/i098/Crewship/pull/30)).
 
-[Unreleased]: https://github.com/i098/Crewship/compare/v0.4.10...HEAD
+[Unreleased]: https://github.com/i098/Crewship/compare/v0.4.11-rc.1...HEAD
+[0.4.11-rc.1]: https://github.com/i098/Crewship/releases/tag/v0.4.11-rc.1
 [0.4.10]: https://github.com/i098/Crewship/releases/tag/v0.4.10
 [0.4.9]: https://github.com/i098/Crewship/releases/tag/v0.4.9
 [0.4.8]: https://github.com/i098/Crewship/releases/tag/v0.4.8
