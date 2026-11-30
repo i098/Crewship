@@ -296,6 +296,12 @@ def test_default_role_and_fallback_models_are_enabled():
     for model, fallbacks in config["retry"]["fallbackChains"].items():
         selected.extend([model, *fallbacks])
     assert {model.split(":")[0] for model in selected} <= enabled
+    denied = {
+        "openai/gpt-6.1-sol", "openai-codex/gpt-6.1-sol",
+        "openai/gpt-6-astra", "openai-codex/gpt-6-astra",
+        "anthropic/claude-fable-5-1",
+    }
+    assert denied.isdisjoint(enabled)
 
 
 
