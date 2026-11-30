@@ -23,6 +23,7 @@ const EMPTY_BRACKETS = /\[[\x01\s]*\x01[\x01\s]*\]|\([\x01\s]*\x01[\x01\s]*\)/g;
 const MARK_RUN = /[ \t]*(?:\x01[ \t]*)+/g;
 
 export function cleanText(text: string): string {
+  text = text.replace(/(?<!\\)\\n/g, "\n"); // shell single quotes pass a literal backslash-n; convert it, but keep an escaped \\n
   const held: string[] = [];
   let out = text.replace(HOLD, (m) => `\0${held.push(m) - 1}\0`);
   const held0 = out;
