@@ -2613,9 +2613,11 @@ def test_cli_delimiter_preserves_payload_and_thread_selection(tmp_path):
             (["--no-thread", "--reply", "2"], "send"),
         ]
         expected = ""
-        for options, prefix in cases:
-            cli(*options, "--", payload)
-            expected += f"{prefix} {payload}\n"
+        # A unique payload per case keeps the keyless-repeat dedupe from dropping a send here.
+        for i, (options, prefix) in enumerate(cases):
+            p = f"{payload} [{i}]"
+            cli(*options, "--", p)
+            expected += f"{prefix} {p}\n"
             wait_for(lambda: text(fake / "sent") == expected, "the dash-leading list")
         inbound("m3", text="plain latest")
         cli("--", payload)
@@ -2625,6 +2627,20 @@ def test_cli_delimiter_preserves_payload_and_thread_selection(tmp_path):
         bridge.terminate()
         bridge.wait(10)
 
+@pytest.mark.skipif(not (shutil.which("bun") and shutil.which("curl")), reason="needs bun and curl")
+def test_two_identical_keyless_sends_within_30_minutes_send_once(tmp_path):
+    fake, _, _, _, start, inbound, cli, text = fake_bridge(tmp_path)
+    bridge = start(1)
+    try:
+        inbound("m1", text="earlier")
+        cli("the same content")
+        wait_for(lambda: text(fake / "sent").splitlines() == ["send the same content"], "the first send")
+        second = cli("the same content")
+        assert "skipped: the same text went to the owner" in second
+        wait_for(lambda: len(text(fake / "sent").splitlines()) == 1, "no second send")
+    finally:
+        bridge.terminate()
+        bridge.wait(10)
 
 @pytest.mark.skipif(not (shutil.which("bun") and shutil.which("curl")), reason="needs bun and curl")
 def test_bridge_rides_out_an_upstream_outage(tmp_path):

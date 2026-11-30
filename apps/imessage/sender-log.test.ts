@@ -32,6 +32,35 @@ test("an unkeyed text always goes out and is logged", () => {
   expect(claim({ text: "ok" }, noon)).toBe(true);
 });
 
+test("a keyless repeat inside 30 minutes is skipped and the reply names the minutes", async () => {
+  logSend(dir, { sender: "main", text: "quiet" }, Date.now() - 10 * 60_000);
+  const res = sendOnce(dir, { sender: "main", text: "quiet" }, () => new Response("queued"));
+  expect(res.status).toBe(200);
+  expect(await res.text()).toBe("skipped: the same text went to the owner 10 minutes ago; nothing queued\n");
+});
+
+test("a keyless text after 31 minutes goes out", () => {
+  logSend(dir, { sender: "main", text: "later" }, Date.now() - 31 * 60_000);
+  let sends = 0;
+  sendOnce(dir, { sender: "main", text: "later" }, () => (sends++, new Response("queued")));
+  expect(sends).toBe(1);
+});
+
+test("a keyed text keeps the same-day rule, not the 30-minute one", async () => {
+  logSend(dir, { key: "k", sender: "main", text: "keyed" }, Date.now() - 20 * 60_000);
+  let sends = 0;
+  const res = sendOnce(dir, { key: "k", sender: "main", text: "keyed" }, () => (sends++, new Response("queued")));
+  expect(sends).toBe(0);
+  expect(await res.text()).toBe("skipped: key k already sent this content to the owner today; nothing queued\n");
+});
+
+test("a desk answer is never skipped as a keyless repeat", () => {
+  logSend(dir, { sender: "desk", text: "answer" }, Date.now() - 5 * 60_000);
+  let sends = 0;
+  sendOnce(dir, { sender: "desk", text: "answer" }, () => (sends++, new Response("queued")));
+  expect(sends).toBe(1);
+});
+
 test("a failed send is not logged, so the retry goes out", () => {
   const o = { key: "retry", text: "Deploy is green." };
   expect(sendOnce(dir, o, () => new Response("muted", { status: 503 })).status).toBe(503);
