@@ -4,6 +4,7 @@ The task file runs against a throwaway home with no root and no real systemd or 
 The scripts run with stub `docker` and `sudo` commands.
 """
 
+import fcntl
 import getpass
 import importlib.util
 import json
@@ -1471,15 +1472,23 @@ def test_build_gate_ci_commands_take_ci_slots_and_leave_worker_slots_free(tmp_pa
 
 
 def test_build_gate_fifth_worker_command_waits_for_a_slot(tmp_path):
-    jobs = [worker_gate(tmp_path, "sleep", "4") for _ in range(4)]
-    time.sleep(1)
+    # Hold all four worker-slot locks from the test itself so the pool is full before the fifth
+    # gate starts. flock is per open file description: the gate sees the same locks a holder
+    # would hold, with no dependence on gate startup timing.
+    gate_dir = tmp_path / "worker-gate"
+    gate_dir.mkdir()
+    holders = []
+    for n in range(1, 5):
+        lock = open(gate_dir / f"slot-{n}", "a")
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        holders.append(lock)
     fifth = worker_gate(tmp_path, "echo", "fifth")
     time.sleep(1.5)
     assert fifth.poll() is None
-    jobs[0].communicate()
+    holders[0].close()
     assert fifth.communicate(timeout=20)[0] == "fifth\n"
-    for job in jobs[1:]:
-        job.communicate()
+    for lock in holders[1:]:
+        lock.close()
 
 
 def test_build_gate_fails_without_running_the_command_when_no_count_is_installed(tmp_path):
