@@ -892,6 +892,16 @@ Every 60 seconds while texts are held, the bridge re-checks the location. When y
 
 Privacy: the raw Find My fix is read only to compare it with the places and is then discarded. Only the tagged places (name, center, radius) and the held texts persist, both in the private state directory on the host. Nothing leaves the host.
 
+## Commute brief
+
+When the shared location starts moving toward a place named `home` or `office`, the bridge sends one card with the open decisions and the finished work since the last card.
+One card per trip: a card goes out once, and the next card waits until that trip ends at the place.
+
+- Tag home or office with the quiet-place commands above, naming the place exactly `home` or `office`. Other place names are not destinations.
+- Every 60 seconds while a home or office exists, the bridge re-checks the location (`FM_IMESSAGE_COMMUTE_POLL_MS` changes the interval; `0` turns it off).
+- Open decisions come from the `needs-decision` and `blocked` state lines of `$FM_HOME/state/*.status`; finished work is the `done` lines newer than the last card. Absolute paths are dropped from the card text.
+- Privacy: the raw Find My fix is kept only until the next sample replaces it. The last fix, the in-flight trip, and the last-card time are the only records that persist, in `state/commute.json` on the host. Nothing leaves the host except the card text.
+
 ## Enable it
 
 The iMessage bridge and optional card tunnel use `/bin/sh` to source `~/super.env` and export its assignments before starting.
