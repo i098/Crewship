@@ -54,6 +54,7 @@ import { brief, deskLog, heartbeat, keyOf, ownership, permanent, probeKit, Queue
 import { openThreadSenders } from "./sender-log.ts";
 import { listenFrom, transcribe } from "./transcribe.ts";
 import { describePlaces, digest, insideAny, isUrgent, loadHeld, loadPlaces, parseQuietCommand, PLACE_RADIUS_M, saveHeld, savePlaces, type HeldText, type LocationPoint, type QuietCommand } from "./quiet-places.ts";
+import { commuteBrief, destinationPlaces, detectTrip, loadCommute, renderBrief, saveCommute } from "./commute.ts";
 
 
 let stopping = false;
@@ -127,6 +128,7 @@ const TYPING_MAX_MS = 300_000; // the desk typing bubble never outlives a reques
 const RETRY_MS = Number(env.FM_IMESSAGE_RETRY_MS || 1000); // the first retry step of the outbox and the downloads
 const REACT_MAX_MS = Number(env.FM_IMESSAGE_REACT_MAX_MS || 120_000); // a tapback older than this is dropped, not retried
 const HELD_CHECK_MS = env.FM_IMESSAGE_TEST === "1" && env.FM_IMESSAGE_TEST_HELD_CHECK_MS ? Number(env.FM_IMESSAGE_TEST_HELD_CHECK_MS) : 60_000; // how often a held set re-checks the location
+const COMMUTE_POLL_MS = Number(env.FM_IMESSAGE_COMMUTE_POLL_MS || 60_000); // how often the commute check samples the location; 0 turns it off
 const LOCATION_MAX_AGE_MS = 300_000; // an older Find My fix decides neither a hold nor a release
 // systemd's StateDirectory= sets STATE_DIRECTORY; the directory is private to the account.
 const STATE = env.STATE_DIRECTORY || `${env.HOME}/.local/state/fm-imessage`;
@@ -1895,6 +1897,60 @@ async function checkHeld() {
   queueQuietReply(dest, digest(held));
   trace(dest.id, "quiet-digest");
 }
+// Commute brief: while a place named "home" or "office" exists, each poll samples the location once. A fresh
+// fix meaningfully closer to one than the stored fix starts a trip toward it; the card then goes out once per
+// trip, and the trip clears on arrival inside either destination. The card lists the open decisions and the
+// finished work since the last card, from the firstmate home's status files (commute.ts). Location keeps only
+// the last fix, in memory here and in state/commute.json; nothing else of the fixes persists.
+let commuting = false;
+async function pollCommute() {
+  if (commuting || stopping) return;
+  commuting = true;
+  try {
+    const places = destinationPlaces(loadPlaces(STATE));
+    if (!places.length) return;
+    const loc = await locationNow(true); // a departure must not wait out the arrival cache
+    if (!loc) return;
+    const st = loadCommute(STATE);
+    const fix = { latitude: loc.latitude, longitude: loc.longitude, at: Math.floor(Date.now() / 1000), ...(Number.isFinite(loc.accuracy) ? { accuracy: loc.accuracy } : {}) };
+    if (st.trip) {
+      if (insideAny(places, loc)) {
+        st.trip = undefined; // arrived: the trip ends, so the next trip can get its own card
+        st.fix = fix;
+        saveCommute(STATE, st);
+        return;
+      }
+      if (st.trip.sentAt) return; // one card per trip, already out
+      // The card is due but not out yet; fall through to send it.
+    } else {
+      if (!st.fix || Date.now() - st.fix.at * 1000 > 30 * 60_000) {
+        st.fix = fix; // the first fix, or one too old to judge movement from, only starts the next comparison
+        saveCommute(STATE, st);
+        return;
+      }
+      const place = detectTrip(st.fix, fix, places);
+      st.fix = fix;
+      if (!place) {
+        saveCommute(STATE, st);
+        return;
+      }
+      st.trip = { place: place.name, sentAt: 0 };
+    }
+    const dest = proactiveRef ?? latestRef;
+    if (!dest) { saveCommute(STATE, st); return; } // no chat yet; the trip stays due for the next poll
+    const text = renderBrief(commuteBrief(FM_HOME, st.lastBriefAt ?? 0));
+    st.trip!.sentAt = Math.floor(Date.now() / 1000);
+    st.lastBriefAt = Math.floor(Date.now() / 1000);
+    saveCommute(STATE, st);
+    queueQuietReply(dest, text);
+    trace(dest.id, "commute-brief");
+  } catch (e) {
+    log("commute brief")(e);
+  } finally {
+    commuting = false;
+  }
+}
+if (COMMUTE_POLL_MS > 0) setInterval(() => void pollCommute(), COMMUTE_POLL_MS);
 function appendHeld(text: string, ref: Ref, placeName: string) {
   const held = loadHeld(STATE);
   held.push({ id: ref.id, at: Date.now(), text, place: placeName });

@@ -3999,6 +3999,60 @@ def test_quiet_place_sends_one_digest_after_leaving(tmp_path):
         bridge.wait(10)
 
 
+def add_home_place(fake, text):
+    publish_json(fake / "inbound" / "home.json", {"id": "home", "space": "iMessage;-;+10000000000", "sender": "+10000000000", "text": "quiet place add home"})
+    wait_for(lambda: "Quiet place “home” added" in text(fake / "sent"), "the home add reply")
+
+
+@pytest.mark.skipif(not (shutil.which("bun") and shutil.which("curl")), reason="needs bun and curl")
+def test_commute_brief_sends_one_card_per_trip(tmp_path):
+    """Movement toward home sends one card with open decisions and finished work, once per trip, no paths."""
+    fake, state, notes, _, start, inbound, _, text = fake_bridge(
+        tmp_path, env_overrides={"FM_IMESSAGE_COMMUTE_POLL_MS": "200"})
+    state.mkdir(parents=True, exist_ok=True)
+    now = int(time.time())
+    (state / "alpha.status").write_text(f"done [at={now}]: PR https://github.com/i098/Crewship/pull/1507\n")
+    (state / "beta.status").write_text(f"needs-decision [at={now}]: which option for the fallback file=/home/secret/path.txt\n")
+    (state / "gamma.status").write_text("done [at=1600000000]: older work, counted before any card\n")
+    (fake / "location.json").write_text(json.dumps(fresh_location(1.5, 2.5)))
+    bridge = start(1)
+    try:
+        add_home_place(fake, text)
+        (fake / "location.json").write_text(json.dumps(fresh_location(41.0, -74.0)))
+        time.sleep(0.6)
+        (fake / "location.json").write_text(json.dumps(fresh_location(40.9, -73.9)))
+        wait_for(lambda: "Commute brief" in text(fake / "sent"), "the commute brief")
+        sent = text(fake / "sent")
+        assert "pull/1507" in sent
+        assert "which option for the fallback" in sent
+        assert "older work" in sent
+        assert "/home/secret" not in sent
+        # Still closer, still outside: no second card for the same trip.
+        (fake / "location.json").write_text(json.dumps(fresh_location(40.8, -73.8)))
+        time.sleep(0.8)
+        assert text(fake / "sent").count("Commute brief") == 1
+        # Arrival ends the trip; the next approach sends again.
+        (fake / "location.json").write_text(json.dumps(fresh_location(1.5, 2.5)))
+        def commute_trip():
+            p = state / "commute.json"
+            return p.exists() and json.loads(p.read_text()).get("trip") is None
+        wait_for(commute_trip, "the trip clears")
+        # A second trip, with a fresh finished line, sends a second card and no third.
+        (state / "gamma.status").write_text(f"done [at={int(time.time())}]: second batch work\n")
+        (fake / "location.json").write_text(json.dumps(fresh_location(41.0, -74.0)))
+        time.sleep(0.6)
+        (fake / "location.json").write_text(json.dumps(fresh_location(40.9, -73.9)))
+        wait_for(lambda: text(fake / "sent").count("Commute brief") == 2, "the second trip's card")
+        assert "second batch work" in text(fake / "sent")
+        assert "pull/1507" in text(fake / "sent")
+        assert "/home/secret" not in text(fake / "sent")
+        time.sleep(0.8)
+        assert text(fake / "sent").count("Commute brief") == 2
+    finally:
+        bridge.terminate()
+        bridge.wait(10)
+
+
 @pytest.mark.parametrize(
     ("status", "payload", "ok", "expected"),
     [
