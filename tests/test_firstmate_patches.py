@@ -605,6 +605,34 @@ def decision_queue_firstmate(tmp_path):
     subprocess.run(["bash", SCRIPT, "apply", checkout, target, patches], check=True, capture_output=True)
     return checkout
 
+@pytest.fixture
+def decision_queue_parent_firstmate(tmp_path):
+    """Apply the decision queue and its board-close fix to upstream Firstmate."""
+    source = os.environ.get("FIRSTMATE_TEST_SOURCE")
+    if not source:
+        pytest.skip("Set FIRSTMATE_TEST_SOURCE to an upstream Firstmate source tree")
+    checkout = tmp_path / "source"
+    subprocess.run(["git", "clone", "-q", "--no-checkout", source, str(checkout)], check=True)
+    target = git(Path(source), "rev-parse", "HEAD")
+    git(checkout, "checkout", "-q", "-B", "main", target)
+    patches = tmp_path / "patches"
+    patches.mkdir()
+    for patch in ("0006-*.patch", "0009-*.patch"):
+        shutil.copy(next((ROOT / "blueprint/patches/firstmate").glob(patch)), patches)
+    subprocess.run(["bash", SCRIPT, "apply", checkout, target, patches], check=True, capture_output=True)
+    return checkout
+
+
+def test_decision_queue_parent_suite_passes_on_the_patched_tree(decision_queue_parent_firstmate):
+    """Board close resolves the first mate's open decision for the same key."""
+    env = {k: v for k, v in os.environ.items() if not k.startswith("FM_")}
+    result = subprocess.run(
+        ["bash", "tests/fm-decision-queue-parent.test.sh"],
+        cwd=decision_queue_parent_firstmate, env=env, capture_output=True, text=True, timeout=300,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert result.stdout.count("ok - ") == 3
+
 
 def test_decision_queue_suite_passes_on_the_patched_tree(decision_queue_firstmate):
     """Drive the patched queue and watcher hook in their own shell suite."""
