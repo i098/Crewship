@@ -2158,7 +2158,7 @@ function message(m) {
 }
 async function* messages() {
   for (;;) {
-    for (const f of readdirSync(`${dir}/inbound`).sort()) {
+    for (const f of readdirSync(`${dir}/inbound`).filter((f) => f.endsWith(".json")).sort()) {
       renameSync(`${dir}/inbound/${f}`, `${dir}/messages/${f}`);
       const next = load(f.replace(/\\.json$/, ""));
       writeFileSync(lastFile(next.space.id), next.id);
@@ -2170,7 +2170,7 @@ async function* messages() {
 // The line's own client, which spectrum-ts keeps in its internals; its message events include edits.
 async function* lineEvents() {
   for (;;) {
-    for (const f of readdirSync(`${dir}/edits`).sort()) {
+    for (const f of readdirSync(`${dir}/edits`).filter((f) => f.endsWith(".json")).sort()) {
       const event = JSON.parse(readFileSync(`${dir}/edits/${f}`, "utf8"));
       renameSync(`${dir}/edits/${f}`, `${dir}/seen-${f}`);
       yield event;
@@ -2237,8 +2237,12 @@ def free_port():
             return s.getsockname()[1]
 
 
+_staged = itertools.count()
+
+
 def publish_json(path, record):
-    pending = path.parent.parent / path.name
+    # Stage beside the target under a unique non-.json name: the fake bridge ignores it until the rename.
+    pending = path.with_name(f".{path.name}.{os.getpid()}.{next(_staged)}.tmp")
     pending.write_text(json.dumps(record))
     pending.replace(path)
 
