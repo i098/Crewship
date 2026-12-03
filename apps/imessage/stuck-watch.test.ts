@@ -5,7 +5,7 @@ import { BUMP_MARK, collectSessions, pendingNotes, promptOf, rateLimit, type Ses
 
 const MIN = 60_000;
 const tmp = () => mkdtempSync(join(process.env.TMPDIR || "/tmp", "stuck-"));
-const watch = (file?: string) => new StuckWatch({ stuckMs: 15 * MIN, graceMs: 5 * MIN, file });
+const watch = (file?: string) => new StuckWatch({ stuckMs: 15 * MIN, graceMs: 5 * MIN, file, zone: () => "America/Los_Angeles" });
 const mainSession = (over: Partial<Session> = {}): Session => ({ id: "main", label: "Firstmate (main)", notes: 0, blocked: false, ...over })
 const T0 = Date.UTC(2026, 10, 17, 6, 0);
 
@@ -16,7 +16,7 @@ test("a prompt that stays open is texted once with its text, never bumped, and a
   expect(w.poll([s], T0 + 14 * MIN)).toEqual([]);
   const [text] = w.poll([s], T0 + 15 * MIN);
   expect(text!.kind).toBe("owner");
-  expect(text!.text).toContain("Firstmate (main) is stuck: it sits on a prompt since 11-17 06:00 UTC (15 min)");
+  expect(text!.text).toContain("Firstmate (main) is stuck: it sits on a prompt since Nov 16, 10:00 PM PST (15 min)");
   expect(text!.text).toContain("I did not nudge it");
   expect(text!.text).toContain("Prompt: Pick a model");
   text!.done(true);
@@ -83,7 +83,7 @@ test("unread notes count from the oldest one, and the bump is not counted as a n
   expect(bump!.text).toContain("59 notes wait since 11-17 05:20 UTC");
   bump!.done(true);
   const [text] = w.poll([s], T0 + 5 * MIN);
-  expect(text!.text).toContain("it has not read its inbox since 11-17 05:20 UTC (45 min). 59 notes wait.");
+  expect(text!.text).toContain("it has not read its inbox since Nov 16, 9:20 PM PST (45 min). 59 notes wait.");
 });
 
 test("an incident already texted is not texted again after a restart", () => {
@@ -152,14 +152,14 @@ test("the prompt text keeps the last lines and the question at the end, without 
   expect(promptOf(long)!.length).toBeLessThanOrEqual(500);
 });
 
-test("a rate limit gives one fleet text with the reset in PT, no text for each session, and one ring when it clears", () => {
+test("a rate limit gives one fleet text with the zone beside the reset, then one ring when it clears", () => {
   const w = watch();
   const limit = { model: "claude-fable-5-2", at: T0, resetAt: Date.UTC(2026, 10, 19, 1, 0), cleared: false };
   const stopped = ["main", "oss-mate-o1", "codex-mate-x1"].map((id) => mainSession({ id, blocked: true, limited: true, prompt: "Error: 429", notes: 2, oldest: T0 }));
   expect(w.poll(stopped, T0, limit)).toEqual([]);
   const [text, ...rest] = w.poll(stopped, T0 + 2 * MIN, { ...limit, at: T0 + MIN, resetAt: limit.resetAt - 9 * MIN }); // a later 429 gives a reset some minutes away
   expect(rest).toEqual([]);
-  expect(text!.text).toBe("Rate limit on claude-fable-5-2. Stopped: main, oss, codex. It resets at 4:51 PM PT. I ring each one again when it clears.");
+  expect(text!.text).toBe("Rate limit on claude-fable-5-2. Stopped: main, oss, codex. It resets at 4:51 PM PST. I ring each one again when it clears.");
   text!.done(true);
   expect(w.poll(stopped, T0 + 20 * MIN, limit)).toEqual([]); // past stuckMs: still no text for each session and no bump
   const rings = w.poll(stopped, T0 + 21 * MIN, { ...limit, cleared: true });

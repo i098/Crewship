@@ -4128,6 +4128,51 @@ def test_errand_poll_preserves_edits_made_while_the_fix_is_pending(tmp_path):
 
 
 @pytest.mark.skipif(not (shutil.which("bun") and shutil.which("curl")), reason="needs bun and curl")
+def test_schedule_collector_follows_bridge_zone_without_moving_jobs(tmp_path):
+    fake, _, _, _, start, _, _, text = fake_bridge(
+        tmp_path, env_overrides={"FM_IMESSAGE_COMMUTE_POLL_MS": "0"})
+    systemctl = tmp_path / "bin" / "systemctl"
+    systemctl.write_text(
+        "#!/bin/sh\n"
+        "case \"$1\" in\n"
+        "  --user) echo '[]';;\n"
+        "  list-timers) echo '[{\"unit\":\"test.timer\"}]';;\n"
+        "  show) printf '%s\\n' Id=test.timer ActiveState=active "
+        "'NextElapseUSecRealtime=2026-01-15 17:05:00 UTC' "
+        "'LastTriggerUSec=Wed 2026-01-14 17:05:00 UTC';;\n"
+        "  *) exit 1;;\n"
+        "esac\n"
+    )
+    systemctl.chmod(0o755)
+    bridge = start(1)
+    try:
+        port = re.search(r"listening on 127\.0\.0\.1:(\d+)", text(tmp_path / "out"))[1]
+        env = {**os.environ, "PATH": str(systemctl.parent), "HOME": str(tmp_path),
+               "FM_HOME": str(tmp_path), "FM_IMESSAGE_PORT": port,
+               "FM_IMESSAGE_HOME_ZONE": "America/Los_Angeles"}
+        collector = ROOT / "blueprint/maintenance/crewship-schedules.py"
+
+        def schedule(location):
+            publish_json(fake / "location.json", location)
+            output = subprocess.run([shutil.which("python3"), str(collector)], input="",
+                                    env=env, capture_output=True, text=True, timeout=5, check=True)
+            return next(row for row in json.loads(output.stdout)["rows"] if row["name"] == "test")
+
+        travel = schedule(fresh_location(35.7, 139.7))
+        assert travel["display"]["next"] == "01-16 02:05 JST"
+        assert travel["display"]["last"] == "01-15 02:05 JST"
+        assert "Next: 2026-01-16 02:05:00 JST | Last trigger: 2026-01-15 02:05:00 JST" in travel["summary"]
+        home = schedule({"locationTimestamp": "2020-01-01T00:00:00.000Z", "latitude": 35.7, "longitude": 139.7})
+        assert home["display"]["next"] == "01-15 09:05 PST"
+        assert home["display"]["last"] == "01-14 09:05 PST"
+        assert travel["next"] == home["next"] == "2026-01-15 17:05:00 UTC"
+        assert travel["schedule"] == home["schedule"]
+    finally:
+        bridge.terminate()
+        bridge.wait(10)
+
+
+@pytest.mark.skipif(not (shutil.which("bun") and shutil.which("curl")), reason="needs bun and curl")
 def test_commute_brief_sends_one_card_per_trip(tmp_path):
     """Movement toward home sends one card with open decisions and finished work, once per trip, no paths."""
     fake, state, notes, _, start, inbound, _, text = fake_bridge(

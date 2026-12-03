@@ -33,7 +33,18 @@ export function zoneFor(loc: LocationPoint): string | undefined {
   return best?.zone;
 }
 
-// "9:05 AM PST": the time in `zone` (the host's zone when unknown) with the zone's short name beside it.
-export function clockIn(ms: number, zone?: string): string {
-  return new Date(ms).toLocaleTimeString("en-US", { ...(zone ? { timeZone: zone } : {}), hour: "numeric", minute: "2-digit", timeZoneName: "short" });
+export const HOME_ZONE = (() => {
+  const zone = process.env.FM_IMESSAGE_HOME_ZONE || "America/Los_Angeles";
+  try {
+    return new Intl.DateTimeFormat("en-US", { timeZone: zone }).resolvedOptions().timeZone;
+  } catch {
+    return "America/Los_Angeles";
+  }
+})();
+
+export function clockIn(ms: number, zone = HOME_ZONE, includeDate = false): string {
+  return new Date(ms).toLocaleString("en-US", {
+    ...(includeDate ? { month: "short", day: "numeric" } : {}),
+    timeZone: zone, hour: "numeric", minute: "2-digit", timeZoneName: "short",
+  });
 }

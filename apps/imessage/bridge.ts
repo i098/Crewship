@@ -55,7 +55,7 @@ import { openThreadSenders } from "./sender-log.ts";
 import { listenFrom, transcribe } from "./transcribe.ts";
 import { describePlaces, digest, insideAny, isUrgent, loadHeld, loadPlaces, parseQuietCommand, PLACE_RADIUS_M, saveHeld, savePlaces, type HeldText, type LocationPoint, type QuietCommand } from "./quiet-places.ts";
 import { loadErrands, parseErrandCommand, reminder, runErrand, saveErrands, stepErrands } from "./errands.ts";
-import { zoneFor } from "./zone.ts";
+import { clockIn, HOME_ZONE, zoneFor } from "./zone.ts";
 import { loadMac, parseMacCommand, runMac, saveMac, stepHome } from "./mac-tasks.ts";
 import { commuteBrief, destinationPlaces, detectTrip, loadCommute, renderBrief, saveCommute } from "./commute.ts";
 
@@ -506,6 +506,10 @@ Bun.serve({
     if (!localCommand(req.headers, PORT)) return new Response("forbidden\n", { status: 403 });
     const url = new URL(req.url);
     if (req.method === "GET" && url.pathname === "/health") return new Response("ok\n");
+    if (req.method === "GET" && url.pathname === "/location-zone") {
+      const loc = await readLocation(true);
+      return Response.json({ zone: (loc && zoneFor(loc)) ?? HOME_ZONE });
+    }
     if (req.method === "GET" && url.pathname === "/location") {
       if (!raw) return new Response("no location: it needs the photon transport and a spectrum-ts whose location client the bridge can reach\n", { status: 503 });
       try {
@@ -1850,11 +1854,10 @@ async function readLocation(fresh: boolean): Promise<LocationPoint | undefined> 
     const got = (await raw.locations.get(OWNER)) as LocationPoint & { locationTimestamp?: string };
     if (!Number.isFinite(got.latitude) || !Number.isFinite(got.longitude)) return undefined;
     const ts = typeof got.locationTimestamp === "string" ? Date.parse(got.locationTimestamp) : NaN;
-    if (Number.isFinite(ts) && Date.now() - ts > LOCATION_MAX_AGE_MS) return undefined;
+    if (!Number.isFinite(ts) || Date.now() - ts > LOCATION_MAX_AGE_MS) return undefined;
     locationCache = { at: Date.now(), loc: got };
     return got;
-  } catch (e) {
-    log("location")(e);
+  } catch {
     return undefined;
   }
 }
@@ -1904,7 +1907,7 @@ async function checkHeld() {
   saveHeld(STATE, []);
   const dest = proactiveRef ?? latestRef;
   if (!dest) return; // no chat to reach him yet; the next inbound text retries
-  queueQuietReply(dest, digest(held, travelZone));
+  queueQuietReply(dest, digest(held, (at) => clockIn(at, travelZone)));
   trace(dest.id, "quiet-digest");
 }
 // Commute brief: while a place named "home" or "office" exists, each poll samples the location once. A fresh

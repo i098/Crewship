@@ -1201,6 +1201,16 @@ It keeps the errands and whether you are inside each radius in the private `stat
 
 ## Time zone follow
 
-Times the bridge shows you follow your shared location: the quiet-place digest and the rate-limit reset text use the zone where you are, with its short name beside the time (for example `9:05 AM PST`). Every 60 seconds the bridge maps the fix to the zone of the nearest city in a built-in table of about 50 cities. A fix more than 400 km from every listed city, or no fresh fix, gives no zone, and times use the home zone (the rate-limit text keeps `PT`, the digest uses the host zone). Near a zone border the table can pick the wrong side.
+The quiet-place digest, bridge alerts, and `crewship schedules` show times in the zone of your shared location.
+They show a zone abbreviation or offset next to each time.
+Set `FM_IMESSAGE_HOME_ZONE` to an IANA zone, such as `America/Los_Angeles`, in the bridge environment.
+Set the same value in the shell if you use the schedule viewer with the bridge stopped.
+The default home zone is `America/Los_Angeles`.
+The bridge uses the home zone if it cannot get a recent location or find a matching zone.
+The offline lookup uses the nearest city in a built-in table, up to 400 km away.
+It can give the wrong zone near a border and does not cover every region.
 
-Scheduled jobs keep their absolute time; a zone change only changes how the bridge prints times. The raw fix maps to a zone name in memory and is discarded; the zone is not stored. Nothing leaves the host.
+The schedule viewer converts the next and last run times for display only.
+It does not change the job definition or when the job runs.
+The bridge returns the zone to the schedule viewer over localhost.
+It does not send the coordinates to the viewer or a lookup service.

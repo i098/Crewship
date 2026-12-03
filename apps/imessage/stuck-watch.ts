@@ -24,7 +24,6 @@ export type Action = { kind: "bump" | "owner"; id: string; key: string; text: st
 
 const span = (ms: number) => ms >= 3_600_000 ? `${Math.floor(ms / 3_600_000)} h ${Math.floor(ms % 3_600_000 / 60_000)} min` : `${Math.max(1, Math.floor(ms / 60_000))} min`;
 const clock = (t: number) => `${new Date(t).toISOString().slice(5, 16).replace("T", " ")} UTC`;
-const pt = (t: number, zone?: string) => zone ? clockIn(t, zone) : `${new Date(t).toLocaleTimeString("en-US", { timeZone: "America/Los_Angeles", hour: "numeric", minute: "2-digit" })} PT`;
 const notes = (n: number) => `${n} note${n === 1 ? "" : "s"}`;
 
 export class StuckWatch {
@@ -87,7 +86,7 @@ export class StuckWatch {
     }
     if (ep.texted || !limited.length || now - ep.since < SETTLE_MS) return;
     const names = limited.map((s) => s.id.replace(/-mate-\w+$/, "")).join(", ");
-    return { kind: "owner", id: "fleet", key: `limit-${key}`, text: `Rate limit on ${limit.model}. Stopped: ${names}. It resets at ${pt(limit.resetAt, this.config.zone?.())}. I ring each one again when it clears.`, done: this.persisted((ok) => { if (ok) ep.texted = true; }) };
+    return { kind: "owner", id: "fleet", key: `limit-${key}`, text: `Rate limit on ${limit.model}. Stopped: ${names}. It resets at ${clockIn(limit.resetAt, this.config.zone?.())}. I ring each one again when it clears.`, done: this.persisted((ok) => { if (ok) ep.texted = true; }) };
   }
 
   private step(s: Session, now: number, limit?: Limit): Action | undefined {
@@ -128,7 +127,7 @@ export class StuckWatch {
         done: this.persisted((ok) => { inc.bumpedAt ??= now; if (ok) inc.nudged = true; }) };
     }
     if (!s.blocked && waiting) return;
-    const body = [`${s.label} is stuck: ${s.blocked ? "it sits on a prompt" : "it has not read its inbox"} since ${clock(inc.since)} (${span(now - inc.since)}).`,
+    const body = [`${s.label} is stuck: ${s.blocked ? "it sits on a prompt" : "it has not read its inbox"} since ${clockIn(inc.since, this.config.zone?.(), true)} (${span(now - inc.since)}).`,
       s.notes ? `${notes(s.notes)} wait.` : "No notes wait.",
       inc.nudged ? "I nudged it, and it is still stuck."
         : s.blocked ? "I did not nudge it: a prompt may take the nudge as its answer."
