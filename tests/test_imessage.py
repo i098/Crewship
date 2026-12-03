@@ -2193,6 +2193,7 @@ const line = {
     return { lastMessage: existsSync(file) ? { guid: readFileSync(file, "utf8") } : undefined };
   } },
   locations: { async get(who) {
+    call("location");
     if (existsSync(`${dir}/location-hold`)) {
       writeFileSync(`${dir}/location-waiting`, "");
       while (existsSync(`${dir}/location-hold`)) await Bun.sleep(5);
@@ -4065,6 +4066,12 @@ def test_mac_tasks_send_once_per_arrival_and_do_not_send_when_empty(tmp_path):
         assert reminders() == 0
         fix(1.51)
         at_home(False)
+        fix(1.5009)
+        calls = text(fake / "calls").count("location ")
+        wait_for(lambda: text(fake / "calls").count("location ") >= calls + 2,
+                 "the uncertain boundary readings", timeout=2)
+        assert json.loads(text(state / "mac-tasks.json"))["atHome"] is False
+        assert reminders() == 0
         unavailable.touch()
         fix(1.5)
         at_home(True)
@@ -4078,13 +4085,27 @@ def test_mac_tasks_send_once_per_arrival_and_do_not_send_when_empty(tmp_path):
     try:
         wait_for(lambda: reminders() == 1, "the queued Mac reminder after restart")
         assert "1. Sign the form" in text(fake / "sent")
+        fix(1.51)
+        at_home(False)
+    finally:
+        bridge.terminate()
+        bridge.wait(10)
+
+    fix(1.5)
+    bridge = start(3, timeout=2)
+    try:
+        wait_for(lambda: reminders() == 2, "the arrival after a restart from away")
         command("mac-done", "mac task done 1", "Mac-only task 1 done")
         fix(1.51)
         at_home(False)
         fix(1.5)
         at_home(True)
         command("mac-list", "mac tasks", "No open Mac-only tasks.")
-        assert reminders() == 1
+        assert reminders() == 2
+        corrupt = state / "mac-tasks.json"
+        corrupt.write_text("not JSON")
+        command("mac-corrupt", "mac task add Do not overwrite", "I cannot read the Mac-only tasks.")
+        assert corrupt.read_text() == "not JSON"
     finally:
         bridge.terminate()
         bridge.wait(10)
