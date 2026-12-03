@@ -35,7 +35,7 @@ SEND = ROOT / "apps/imessage/fm-imessage"
 @pytest.mark.parametrize("backend", ["instagrapi", "graph"])
 @pytest.mark.parametrize("desk_v2", [None, False, True])
 @pytest.mark.parametrize("desk_session", [None, False, True])
-@pytest.mark.parametrize("herdr_alerts", [None, False, True])
+@pytest.mark.parametrize(("herdr_alerts", "location_features"), [(None, None), (False, True), (True, False)])
 @pytest.mark.parametrize("unit,binary,args", [
     ("fm-imessage@", "bun", ["bridge.ts"]),
     ("fm-cards-tunnel", "cloudflared", [
@@ -43,7 +43,7 @@ SEND = ROOT / "apps/imessage/fm-imessage"
     ]),
 ])
 def test_service_loads_shell_secrets_without_systemd_parsing(tmp_path, unit, binary, args, backend, desk_v2, desk_session,
-                                                             herdr_alerts):
+                                                             herdr_alerts, location_features):
     home = tmp_path / "home with spaces"
     local_bin = home / ".local/bin"
     local_bin.mkdir(parents=True)
@@ -67,7 +67,8 @@ def test_service_loads_shell_secrets_without_systemd_parsing(tmp_path, unit, bin
         crewship_cfg={"imessage": {"owner": "", "cards": {"url": "https://cards.example.com"},
                                    **({} if desk_v2 is None else {"desk_v2": desk_v2}),
                                    **({} if desk_session is None else {"desk_session": desk_session}),
-                                   **({} if herdr_alerts is None else {"herdr_alerts": herdr_alerts})}},
+                                   **({} if herdr_alerts is None else {"herdr_alerts": herdr_alerts}),
+                                   **({} if location_features is None else {"location_features": location_features})}},
         crewship_local_bin=str(local_bin), crewship_imessage_dir=str(home),
         crewship_firstmate_dir=str(home), crewship_imessage_desk_provider="omp",
         crewship_imessage_desk_model="test", crewship_imessage_desk_reasoning="off",
@@ -108,6 +109,7 @@ def test_service_loads_shell_secrets_without_systemd_parsing(tmp_path, unit, bin
         expected_session = "true" if desk_session is None else str(desk_session).lower()
         assert f'Environment="FM_IMESSAGE_DESK_SESSION={expected_session}"' in rendered
         assert f'Environment="FM_IMESSAGE_HERDR_ALERTS={str(bool(herdr_alerts)).lower()}"' in rendered
+        assert f'Environment="FM_IMESSAGE_LOCATION_FEATURES={str(bool(location_features)).lower()}"' in rendered
 
 
 def send(tmp_path, *args):
@@ -1816,6 +1818,7 @@ def load_ship():
         (lambda f: f["imessage"].update(desk_reasoning="instant"), "imessage"),
         (lambda f: f["imessage"].update(desk_v2="true"), "imessage"),
         (lambda f: f["imessage"].update(desk_session="true"), "imessage"),
+        (lambda f: f["imessage"].update(location_features="true"), "imessage.location_features"),
     ],
 )
 def test_config_rejects_a_bridge_it_cannot_run(change, error):
@@ -1836,6 +1839,13 @@ def test_config_selects_the_desk_loop(desk_v2, desk_session):
         document["crewship"]["imessage"]["desk_v2"] = desk_v2
     if desk_session is not None:
         document["crewship"]["imessage"]["desk_session"] = desk_session
+    load_ship().validate_config(document)
+
+
+@pytest.mark.parametrize("enabled", [False, True])
+def test_config_accepts_location_choice(enabled):
+    document = yaml.safe_load((ROOT / "blueprint/config/default.yml").read_text())
+    document["crewship"]["imessage"] = {"owner": "+10000000000", "location_features": enabled}
     load_ship().validate_config(document)
 
 
@@ -2192,6 +2202,7 @@ const line = {
     return { lastMessage: existsSync(file) ? { guid: readFileSync(file, "utf8") } : undefined };
   } },
   locations: { async get(who) {
+    call("location");
     if (existsSync(`${dir}/location-hold`)) {
       writeFileSync(`${dir}/location-waiting`, "");
       while (existsSync(`${dir}/location-hold`)) await Bun.sleep(5);
@@ -3935,9 +3946,45 @@ def test_a_refused_card_files_a_note_and_the_texts_behind_it_go_on(tmp_path):
 
 
 @pytest.mark.skipif(not (shutil.which("bun") and shutil.which("curl")), reason="needs bun and curl")
+@pytest.mark.parametrize("setting", [None, "false"])
+def test_location_is_off_without_opt_in(tmp_path, monkeypatch, setting):
+    monkeypatch.delenv("FM_IMESSAGE_LOCATION_FEATURES", raising=False)
+    extra = {"FM_IMESSAGE_COMMUTE_POLL_MS": "100", "FM_IMESSAGE_HOME_ZONE": "Pacific/Honolulu"}
+    if setting is not None:
+        extra["FM_IMESSAGE_LOCATION_FEATURES"] = setting
+    fake, state, _, _, start, inbound, _, text = fake_bridge(tmp_path, env_overrides=extra)
+    state.mkdir()
+    publish_json(state / "quiet-places.json", [{"name": "home", "lat": 1.5, "lon": 2.5, "radiusM": 100}])
+    publish_json(state / "held.json", [{"id": "held", "at": 1, "text": "Held text", "place": "home"}])
+    bridge = start(1, timeout=2)
+    try:
+        port = re.search(r"listening on 127\.0\.0\.1:(\d+)", text(tmp_path / "out"))[1]
+        conn = HTTPConnection("127.0.0.1", int(port), timeout=2)
+        try:
+            conn.request("GET", "/location-zone", headers={"X-Firstmate": "1"})
+            response = conn.getresponse()
+            assert response.status == 200
+            assert json.loads(response.read()) == {"zone": "Pacific/Honolulu"}
+            conn.request("GET", "/location", headers={"X-Firstmate": "1"})
+            assert conn.getresponse().status == 403
+        finally:
+            conn.close()
+        inbound("normal", text="Please check the build")
+        assert "location " not in text(fake / "calls")
+        assert text(fake / "sent") == ""
+    finally:
+        bridge.terminate()
+        bridge.wait(10)
+
+
+def location_bridge(tmp_path, **features):
+    return fake_bridge(tmp_path, env_overrides={"FM_IMESSAGE_LOCATION_FEATURES": "true", **features})
+
+
+@pytest.mark.skipif(not (shutil.which("bun") and shutil.which("curl")), reason="needs bun and curl")
 def test_bridge_serves_the_owners_location_from_the_line_client(tmp_path):
     """GET /location on the real bridge returns the line client's location; an inner `raw` shadowing the client made it 500."""
-    fake, _, _, _, start, _, _, text = fake_bridge(tmp_path)
+    _, _, _, _, start, _, _, text = location_bridge(tmp_path)
     bridge = start(1)
     try:
         port = re.search(r"listening on 127\.0\.0\.1:(\d+)", text(tmp_path / "out")).group(1)
@@ -3962,7 +4009,7 @@ def add_quiet_place(fake, text, mid="place"):
 @pytest.mark.skipif(not (shutil.which("bun") and shutil.which("curl")), reason="needs bun and curl")
 def test_quiet_place_commands_add_list_remove(tmp_path):
     """Quiet-place commands are answered by the bridge and never wake the desk or Firstmate."""
-    fake, state, notes, _, start, inbound, _, text = fake_bridge(tmp_path)
+    fake, state, notes, _, start, inbound, _, text = location_bridge(tmp_path)
     (fake / "location.json").write_text(json.dumps(fresh_location(1.5, 2.5)))
     bridge = start(1)
     try:
@@ -3986,7 +4033,7 @@ def test_quiet_place_commands_add_list_remove(tmp_path):
 @pytest.mark.skipif(not (shutil.which("bun") and shutil.which("curl")), reason="needs bun and curl")
 def test_quiet_place_holds_non_urgent_and_lets_urgent_pass(tmp_path):
     """Inside a quiet place, a non-urgent text is held; an urgent one routes normally."""
-    fake, state, notes, _, start, inbound, _, text = fake_bridge(tmp_path)
+    fake, state, notes, _, start, inbound, _, text = location_bridge(tmp_path)
     (fake / "location.json").write_text(json.dumps(fresh_location(1.5, 2.5)))
     bridge = start(1)
     try:
@@ -4005,8 +4052,7 @@ def test_quiet_place_holds_non_urgent_and_lets_urgent_pass(tmp_path):
 @pytest.mark.skipif(not (shutil.which("bun") and shutil.which("curl")), reason="needs bun and curl")
 def test_quiet_place_sends_one_digest_after_leaving(tmp_path):
     """After he leaves, one digest of the held texts goes out and the hold clears."""
-    fake, state, notes, _, start, inbound, _, text = fake_bridge(
-        tmp_path, env_overrides={"FM_IMESSAGE_TEST_HELD_CHECK_MS": "200"})
+    fake, state, notes, _, start, inbound, _, text = location_bridge(tmp_path, FM_IMESSAGE_TEST_HELD_CHECK_MS="200")
     (fake / "location.json").write_text(json.dumps(fresh_location(1.5, 2.5)))
     bridge = start(1)
     try:
@@ -4030,8 +4076,7 @@ def add_home_place(fake, text):
 
 @pytest.mark.skipif(not (shutil.which("bun") and shutil.which("curl")), reason="needs bun and curl")
 def test_mac_tasks_send_once_per_arrival_and_do_not_send_when_empty(tmp_path):
-    fake, state, _, _, start, _, _, text = fake_bridge(
-        tmp_path, env_overrides={"FM_IMESSAGE_COMMUTE_POLL_MS": "100"})
+    fake, state, _, _, start, _, _, text = location_bridge(tmp_path, FM_IMESSAGE_COMMUTE_POLL_MS="100")
     tasks = yaml.safe_load((ROOT / "blueprint/ansible/tasks/imessage.yml").read_text())
     installed = next(task["loop"] for task in tasks if task["name"] == "Install the iMessage bridge service")
     for file in (tmp_path / "app").iterdir():
@@ -4086,8 +4131,7 @@ def test_mac_tasks_send_once_per_arrival_and_do_not_send_when_empty(tmp_path):
 
 @pytest.mark.skipif(not (shutil.which("bun") and shutil.which("curl")), reason="needs bun and curl")
 def test_errand_poll_preserves_edits_made_while_the_fix_is_pending(tmp_path):
-    fake, state, _, _, start, _, _, text = fake_bridge(
-        tmp_path, env_overrides={"FM_IMESSAGE_COMMUTE_POLL_MS": "100"})
+    fake, state, _, _, start, _, _, text = location_bridge(tmp_path, FM_IMESSAGE_COMMUTE_POLL_MS="100")
     sent = fake / "sent"
     hold = fake / "location-hold"
 
@@ -4129,8 +4173,7 @@ def test_errand_poll_preserves_edits_made_while_the_fix_is_pending(tmp_path):
 
 @pytest.mark.skipif(not (shutil.which("bun") and shutil.which("curl")), reason="needs bun and curl")
 def test_schedule_collector_follows_bridge_zone_without_moving_jobs(tmp_path):
-    fake, _, _, _, start, _, _, text = fake_bridge(
-        tmp_path, env_overrides={"FM_IMESSAGE_COMMUTE_POLL_MS": "0"})
+    fake, _, _, _, start, _, _, text = location_bridge(tmp_path, FM_IMESSAGE_COMMUTE_POLL_MS="0")
     systemctl = tmp_path / "bin" / "systemctl"
     systemctl.write_text(
         "#!/bin/sh\n"
@@ -4175,8 +4218,7 @@ def test_schedule_collector_follows_bridge_zone_without_moving_jobs(tmp_path):
 @pytest.mark.skipif(not (shutil.which("bun") and shutil.which("curl")), reason="needs bun and curl")
 def test_commute_brief_sends_one_card_per_trip(tmp_path):
     """Movement toward home sends one card with open decisions and finished work, once per trip, no paths."""
-    fake, state, notes, _, start, inbound, _, text = fake_bridge(
-        tmp_path, env_overrides={"FM_IMESSAGE_COMMUTE_POLL_MS": "200"})
+    fake, state, notes, _, start, inbound, _, text = location_bridge(tmp_path, FM_IMESSAGE_COMMUTE_POLL_MS="200")
     state.mkdir(parents=True, exist_ok=True)
     now = int(time.time())
     (state / "alpha.status").write_text(f"done [at={now}]: PR https://github.com/i098/Crewship/pull/1507\n")

@@ -158,6 +158,8 @@ omp models --json
 The full list and the rules between profiles are in [Profiles](docs/configuration.md#profiles).
 
 - STOP: ask the user which profiles to change, if any. Change only the keys the user chose.
+- If the user sets up iMessage, ask whether to enable location features.
+  Leave them off unless the user opts in. See [Enable the iMessage bridge](docs/imessage.md#enable-it).
 - Never put secrets, host names, or personal details in `~/Crewship/.local/host.yml` that the user did not give you.
 - Check:
 

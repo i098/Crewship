@@ -131,7 +131,8 @@ const TYPING_MAX_MS = 300_000; // the desk typing bubble never outlives a reques
 const RETRY_MS = Number(env.FM_IMESSAGE_RETRY_MS || 1000); // the first retry step of the outbox and the downloads
 const REACT_MAX_MS = Number(env.FM_IMESSAGE_REACT_MAX_MS || 120_000); // a tapback older than this is dropped, not retried
 const HELD_CHECK_MS = env.FM_IMESSAGE_TEST === "1" && env.FM_IMESSAGE_TEST_HELD_CHECK_MS ? Number(env.FM_IMESSAGE_TEST_HELD_CHECK_MS) : 60_000; // how often a held set re-checks the location
-const COMMUTE_POLL_MS = Number(env.FM_IMESSAGE_COMMUTE_POLL_MS || 60_000); // how often the commute check samples the location; 0 turns it off
+const LOCATION_ENABLED = env.FM_IMESSAGE_LOCATION_FEATURES === "true";
+const COMMUTE_POLL_MS = LOCATION_ENABLED ? Number(env.FM_IMESSAGE_COMMUTE_POLL_MS || 60_000) : 0;
 const LOCATION_MAX_AGE_MS = 300_000; // an older Find My fix decides neither a hold nor a release
 // systemd's StateDirectory= sets STATE_DIRECTORY; the directory is private to the account.
 const STATE = env.STATE_DIRECTORY || `${env.HOME}/.local/state/fm-imessage`;
@@ -483,8 +484,6 @@ for (const item of routing.values()) {
 }
 flushRoutes();
 scheduleDeadlines();
-// Held texts from before a restart: resume the leave-check now.
-if (loadHeld(STATE).length) { scheduleHeldCheck(); void checkHeld(); }
 if (pendingRoutes().length) {
   if (!DESK_V2) prefetchInboxStatus();
   desk.inboundText();
@@ -511,6 +510,7 @@ Bun.serve({
       return Response.json({ zone: (loc && zoneFor(loc)) ?? HOME_ZONE });
     }
     if (req.method === "GET" && url.pathname === "/location") {
+      if (!LOCATION_ENABLED) return new Response("Location features are off. Set crewship.imessage.location_features to true to enable them.\n", { status: 403 });
       if (!raw) return new Response("no location: it needs the photon transport and a spectrum-ts whose location client the bridge can reach\n", { status: 503 });
       try {
         return Response.json(await raw.locations.get(OWNER));
@@ -1848,8 +1848,8 @@ async function locationNow(fresh = false): Promise<LocationPoint | undefined> {
   return loc;
 }
 async function readLocation(fresh: boolean): Promise<LocationPoint | undefined> {
+  if (!LOCATION_ENABLED || !raw) return undefined;
   if (!fresh && locationCache && Date.now() - locationCache.at < 30_000) return locationCache.loc;
-  if (!raw) return undefined;
   try {
     const got = (await raw.locations.get(OWNER)) as LocationPoint & { locationTimestamp?: string };
     if (!Number.isFinite(got.latitude) || !Number.isFinite(got.longitude)) return undefined;
@@ -1909,6 +1909,10 @@ async function checkHeld() {
   if (!dest) return; // no chat to reach him yet; the next inbound text retries
   queueQuietReply(dest, digest(held, (at) => clockIn(at, travelZone)));
   trace(dest.id, "quiet-digest");
+}
+if (LOCATION_ENABLED && loadHeld(STATE).length) {
+  scheduleHeldCheck();
+  void checkHeld();
 }
 // Commute brief: while a place named "home" or "office" exists, each poll samples the location once. A fresh
 // fix meaningfully closer to one than the stored fix starts a trip toward it; the card then goes out once per
@@ -2069,7 +2073,7 @@ async function handle(line: Line, message: LineMessage) {
   if (stopping) return;
   console.log(`fm-imessage: inbound ${line.name} ${message.content.type} -> ${text === undefined ? "ignored" : "note"}`);
   const ref = refOn(line.name, message.space.id, message.id);
-  if (await quietGate(ref, text)) {
+  if (LOCATION_ENABLED && await quietGate(ref, text)) {
     heard(message.id, text);
     reads.add(ref);
     rememberInbound(line, message, ref, message.timestamp?.getTime() || Date.now());

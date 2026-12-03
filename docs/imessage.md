@@ -923,10 +923,17 @@ crewship:
     desk_v2: false                  # optional; select the V2 loop with true
     desk_session: true              # optional; this is the default; with desk_v2, false keeps the one-shot V2 loop
     herdr_alerts: false             # optional; true alerts you from herdr agent status
+    location_features: false        # optional; change to true only if you want to use Find My
     supervisor_model: ""            # optional; the model that runs Firstmate
 ```
 
 See [What it does](#what-it-does) for model-identity evidence and handoff rules.
+
+Location features are off by default, including on existing installations.
+To use them, set `crewship.imessage.location_features: true` and share your location with the Photon line in Find My.
+This enables `fm-location`, quiet places, commute cards, time zone follow, Mac-only reminders, and errand reminders.
+Set the option to `false` to stop location requests and reminders without deleting your saved places or tasks.
+Reports and schedules use the home zone while location features are off.
 
 Apply installs these items:
 
@@ -1169,7 +1176,7 @@ Before the owner sends the first text, the commands fail with HTTP 503.
 
 ## Location is personal data
 
-Every home on this host calls `fm-location` from `~/.local/bin`; no key or setup is needed.
+After you enable location features, every home on this host can run `fm-location` from `~/.local/bin` without a key.
 
 `fm-location` works only while the owner shares his location with the line in Find My. The location is personal data. Use it only when the work needs it. Keep it on the host: do not put it in a commit, an issue, a PR, a log, or a chat.
 
