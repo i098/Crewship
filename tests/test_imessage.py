@@ -2192,6 +2192,10 @@ const line = {
     return { lastMessage: existsSync(file) ? { guid: readFileSync(file, "utf8") } : undefined };
   } },
   locations: { async get(who) {
+    if (existsSync(`${dir}/location-hold`)) {
+      writeFileSync(`${dir}/location-waiting`, "");
+      while (existsSync(`${dir}/location-hold`)) await Bun.sleep(5);
+    }
     const f = `${dir}/location.json`;
     return existsSync(f) ? { ...JSON.parse(readFileSync(f, "utf8")), who } : { latitude: 1.5, longitude: 2.5, accuracy: 5.6, locationTimestamp: "2020-01-01T00:00:00.000Z", who };
   } },
@@ -4022,6 +4026,105 @@ def test_quiet_place_sends_one_digest_after_leaving(tmp_path):
 def add_home_place(fake, text):
     publish_json(fake / "inbound" / "home.json", {"id": "home", "space": "iMessage;-;+10000000000", "sender": "+10000000000", "text": "quiet place add home"})
     wait_for(lambda: "Quiet place “home” added" in text(fake / "sent"), "the home add reply")
+
+
+@pytest.mark.skipif(not (shutil.which("bun") and shutil.which("curl")), reason="needs bun and curl")
+def test_mac_tasks_send_once_per_arrival_and_do_not_send_when_empty(tmp_path):
+    fake, state, _, _, start, _, _, text = fake_bridge(
+        tmp_path, env_overrides={"FM_IMESSAGE_COMMUTE_POLL_MS": "100"})
+    tasks = yaml.safe_load((ROOT / "blueprint/ansible/tasks/imessage.yml").read_text())
+    installed = next(task["loop"] for task in tasks if task["name"] == "Install the iMessage bridge service")
+    for file in (tmp_path / "app").iterdir():
+        if file.is_file() and file.name not in installed:
+            file.unlink()
+
+    def fix(latitude):
+        publish_json(fake / "location.json", fresh_location(latitude, 2.5))
+
+    def command(mid, message, reply):
+        publish_json(fake / "inbound" / f"{mid}.json", {
+            "id": mid, "space": "iMessage;-;+10000000000", "sender": "+10000000000", "text": message,
+        })
+        wait_for(lambda: reply in text(fake / "sent"), reply)
+
+    def at_home(expected):
+        wait_for(lambda: json.loads(text(state / "mac-tasks.json") or "{}").get("atHome") is expected,
+                 f"the bridge records atHome={expected}")
+
+    def reminders():
+        return text(fake / "sent").count("You are home. Mac-only tasks:")
+
+    fix(1.5)
+    bridge = start(1, timeout=2)
+    try:
+        add_home_place(fake, text)
+        command("mac-add", "mac task add Sign the form", "Mac-only task 1 added")
+        at_home(True)
+        assert reminders() == 0
+        fix(1.51)
+        at_home(False)
+        fix(1.5)
+        wait_for(lambda: reminders() == 1, "the Mac reminder")
+        assert "1. Sign the form" in text(fake / "sent")
+    finally:
+        bridge.terminate()
+        bridge.wait(10)
+
+    bridge = start(2, timeout=2)
+    try:
+        command("mac-done", "mac task done 1", "Mac-only task 1 done")
+        fix(1.51)
+        at_home(False)
+        fix(1.5)
+        at_home(True)
+        command("mac-list", "mac tasks", "No open Mac-only tasks.")
+        assert reminders() == 1
+    finally:
+        bridge.terminate()
+        bridge.wait(10)
+
+
+@pytest.mark.skipif(not (shutil.which("bun") and shutil.which("curl")), reason="needs bun and curl")
+def test_errand_poll_preserves_edits_made_while_the_fix_is_pending(tmp_path):
+    fake, state, _, _, start, _, _, text = fake_bridge(
+        tmp_path, env_overrides={"FM_IMESSAGE_COMMUTE_POLL_MS": "100"})
+    sent = fake / "sent"
+    hold = fake / "location-hold"
+
+    def command(mid, message, reply):
+        publish_json(fake / "inbound" / f"{mid}.json", {
+            "id": mid, "space": "iMessage;-;+10000000000", "sender": "+10000000000", "text": message,
+        })
+        wait_for(lambda: reply in text(sent), reply)
+
+    publish_json(fake / "location.json", fresh_location(1.5, 2.5))
+    bridge = start(1)
+    try:
+        add_quiet_place(fake, text)
+        publish_json(fake / "location.json", fresh_location(1.51, 2.5))
+        command("close-later", "errand add Pick up books at class", "Errand 1 added")
+        command("keep", "errand add Drop off forms at class", "Errand 2 added")
+
+        def both_outside():
+            rows = json.loads(text(state / "errands.json") or "[]")
+            return len(rows) == 2 and all(row.get("inside") is False for row in rows)
+
+        wait_for(both_outside, "the poll to record both errands outside")
+        hold.touch()
+        wait_for(lambda: (fake / "location-waiting").exists(), "the poll to wait for location")
+        command("close-now", "errand done 1", "Errand 1 done")
+        command("new-errand", "errand add Collect mail at class", "Errand 3 added")
+        publish_json(fake / "location.json", fresh_location(1.5, 2.5))
+        hold.unlink()
+
+        wait_for(lambda: "Drop off forms" in text(sent), "the remaining errand reminder")
+        assert "Pick up books" not in text(sent)
+        command("list-errands", "errands", "3. Collect mail")
+        assert text(sent).count("You are near class.") == 1
+    finally:
+        hold.unlink(missing_ok=True)
+        bridge.terminate()
+        bridge.wait(10)
 
 
 @pytest.mark.skipif(not (shutil.which("bun") and shutil.which("curl")), reason="needs bun and curl")

@@ -26,7 +26,10 @@ test("entering the radius sends once per visit; closed errands send nothing", ()
   step = stepErrands(step.errands, [STORE], FAR);
   step = stepErrands(step.errands, [STORE], NEAR);
   expect(step.send.map((x) => x.id)).toEqual([1, 2]);
-  expect(reminder(step.send)).toContain("1. buy milk");
+  expect(step.send.map(reminder)).toEqual([
+    "You are near store. Errand 1: buy milk",
+    "You are near store. Errand 2: mail parcel",
+  ]);
   expect(stepErrands(step.errands, [STORE], NEAR).send).toEqual([]); // same visit
   const closed = runErrand(stepErrands(step.errands, [STORE], FAR).errands, [STORE], { kind: "done", id: 1 }).errands;
   expect(stepErrands(closed, [STORE], NEAR).send.map((x) => x.id)).toEqual([2]);
