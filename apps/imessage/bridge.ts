@@ -53,8 +53,8 @@ import { claim, claimHolder, claimsDir, deskActions } from "./desk-claim.ts";
 import { brief, deskLog, heartbeat, keyOf, ownership, permanent, probeKit, Queue, sendReply, standbyChecks, transient, Turns } from "./outbox.ts";
 import { openThreadSenders } from "./sender-log.ts";
 import { listenFrom, transcribe } from "./transcribe.ts";
-import { describePlaces, digest, insideAny, isUrgent, loadHeld, loadPlaces, parseQuietCommand, PLACE_RADIUS_M, saveHeld, savePlaces, type HeldText, type LocationPoint, type QuietCommand } from "./quiet-places.ts";
-import { loadMac, parseMacCommand, runMac, saveMac, stepHome } from "./mac-tasks.ts";
+import { describePlaces, digest, insideAny, isUrgent, loadHeld, loadPlaces, metersBetween, parseQuietCommand, PLACE_RADIUS_M, saveHeld, savePlaces, type HeldText, type LocationPoint, type QuietCommand } from "./quiet-places.ts";
+import { loadMac, parseMacCommand, runMac, saveMac, stepHome, type MacState } from "./mac-tasks.ts";
 import { commuteBrief, destinationPlaces, detectTrip, loadCommute, renderBrief, saveCommute } from "./commute.ts";
 
 
@@ -1834,8 +1834,13 @@ function rememberInbound(line: Line, message: LineMessage, ref: Ref, at: number)
 }
 // The Find My fix, fresh enough, as a point; cached briefly so a burst does not hammer the location client.
 let locationCache: { at: number; loc: LocationPoint } | undefined;
+let locationPending: Promise<LocationPoint | undefined> | undefined;
 async function locationNow(fresh = false): Promise<LocationPoint | undefined> {
   if (!fresh && locationCache && Date.now() - locationCache.at < 30_000) return locationCache.loc;
+  return locationPending ??= readLocation().finally(() => { locationPending = undefined; });
+}
+
+async function readLocation(): Promise<LocationPoint | undefined> {
   if (!raw) return undefined;
   try {
     const got = (await raw.locations.get(OWNER)) as LocationPoint & { locationTimestamp?: string };
@@ -1955,7 +1960,6 @@ async function pollCommute() {
     commuting = false;
   }
 }
-if (COMMUTE_POLL_MS > 0) setInterval(() => void pollCommute(), COMMUTE_POLL_MS);
 // Mac-only tasks: the list goes out once when the fix arrives inside the place named "home" (mac-tasks.ts).
 let macPolling = false;
 async function pollMacHome() {
@@ -1967,7 +1971,10 @@ async function pollMacHome() {
     const loc = await locationNow(true);
     if (!loc) return;
     const st = loadMac(STATE);
-    const step = stepHome(st, insideAny([home], loc) !== undefined);
+    const distance = metersBetween(loc, { latitude: home.lat, longitude: home.lon });
+    const accuracy = loc.accuracy ?? 0;
+    if (distance - accuracy <= home.radiusM && distance + accuracy > home.radiusM) return;
+    const step = stepHome(st, distance <= home.radiusM);
     if (step.send) {
       const dest = proactiveRef;
       if (!dest || !queueLocationNotice(dest, step.send, `mac-arrival-${st.visit ?? 0}`)) return;
@@ -1980,7 +1987,10 @@ async function pollMacHome() {
     macPolling = false;
   }
 }
-if (COMMUTE_POLL_MS > 0) setInterval(() => void pollMacHome(), COMMUTE_POLL_MS);
+if (COMMUTE_POLL_MS > 0) setInterval(() => {
+  void pollCommute();
+  void pollMacHome();
+}, COMMUTE_POLL_MS);
 function appendHeld(text: string, ref: Ref, placeName: string) {
   const held = loadHeld(STATE);
   held.push({ id: ref.id, at: Date.now(), text, place: placeName });
@@ -1993,10 +2003,17 @@ async function quietGate(ref: Ref, text: string): Promise<boolean> {
   const mac = parseMacCommand(text);
   if (mac) {
     if (!directChat.test(ref.space)) return true;
-    const st = loadMac(STATE);
-    const out = runMac(st.tasks, mac);
-    if (mac.kind !== "list") saveMac(STATE, { ...st, tasks: out.tasks });
-    queueQuietReply(ref, out.reply, ref.id);
+    const source = `mac-command-${ref.line ?? "photon"}:${ref.space}:${ref.id}`;
+    let st: MacState;
+    try {
+      st = loadMac(STATE);
+    } catch {
+      queueLocationNotice(ref, "I cannot read the Mac-only tasks.", source);
+      return true;
+    }
+    const out = runMac(st.tasks, mac, source);
+    if (out.tasks !== st.tasks) saveMac(STATE, { ...st, tasks: out.tasks });
+    queueLocationNotice(ref, out.reply, source);
     trace(ref.id, "mac-command");
     return true;
   }

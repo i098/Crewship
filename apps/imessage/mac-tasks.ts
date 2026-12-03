@@ -3,8 +3,8 @@
 // discarded; only the tasks, the inside/outside flag, and a visit number persist in private state.
 import { readFileSync, renameSync, writeFileSync } from "node:fs";
 
-export type MacTask = { id: number; text: string; done: boolean };
-export type MacState = { tasks: MacTask[]; atHome?: boolean; visit?: number };
+export type MacTask = { id: number; text: string; done: boolean; source?: string };
+export type MacState = { tasks: readonly MacTask[]; atHome?: boolean; visit?: number };
 
 const TEXT_MAX = 120;
 
@@ -24,13 +24,15 @@ export function parseMacCommand(text: string): MacCommand | null {
 
 export function loadMac(dir: string): MacState {
   try {
-    const parsed = JSON.parse(readFileSync(`${dir}/mac-tasks.json`, "utf8")) as Partial<MacState>;
-    const tasks = Array.isArray(parsed.tasks)
-      ? parsed.tasks.filter((t) => Number.isInteger(t?.id) && typeof t.text === "string" && typeof t.done === "boolean")
-      : [];
-    return { tasks, atHome: typeof parsed.atHome === "boolean" ? parsed.atHome : undefined, visit: parsed.visit };
-  } catch {
-    return { tasks: [] };
+    const parsed = JSON.parse(readFileSync(`${dir}/mac-tasks.json`, "utf8")) as MacState;
+    if (!Array.isArray(parsed?.tasks) || !parsed.tasks.every((t) =>
+      Number.isInteger(t?.id) && typeof t.text === "string" && typeof t.done === "boolean")) {
+      throw new Error("invalid Mac task list");
+    }
+    return parsed;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return { tasks: [] };
+    throw error;
   }
 }
 
@@ -47,14 +49,16 @@ export function describeMac(tasks: readonly MacTask[]): string {
 }
 
 // Applies one command; returns the reply and the next tasks.
-export function runMac(tasks: readonly MacTask[], cmd: MacCommand): { reply: string; tasks: MacTask[] } {
-  if (cmd.kind === "list") return { reply: describeMac(tasks), tasks: [...tasks] };
+export function runMac(tasks: readonly MacTask[], cmd: MacCommand, source?: string): { reply: string; tasks: readonly MacTask[] } {
+  if (cmd.kind === "list") return { reply: describeMac(tasks), tasks };
   if (cmd.kind === "add") {
-    const id = tasks.reduce((n, t) => Math.max(n, t.id), 0) + 1;
-    return { reply: `Mac-only task ${id} added. I will send the list when you get home.`, tasks: [...tasks, { id, text: cmd.text, done: false }] };
+    const existing = source === undefined ? undefined : tasks.find((t) => t.source === source);
+    const id = existing?.id ?? tasks.reduce((n, t) => Math.max(n, t.id), 0) + 1;
+    return { reply: `Mac-only task ${id} added. I will send the list when you get home.`,
+      tasks: existing ? tasks : [...tasks, { id, text: cmd.text, done: false, source }] };
   }
   const hit = openList(tasks).find((t) => t.id === cmd.id);
-  if (!hit) return { reply: `No open Mac-only task ${cmd.id}.`, tasks: [...tasks] };
+  if (!hit) return { reply: `No open Mac-only task ${cmd.id}.`, tasks };
   return { reply: `Mac-only task ${cmd.id} done.`, tasks: tasks.map((t) => (t === hit ? { ...t, done: true } : t)) };
 }
 

@@ -9,6 +9,14 @@ test("commands parse", () => {
   expect(parseMacCommand("my mac tasks are many")).toBeNull();
 });
 
+test("replaying an add after it was saved returns the original task", () => {
+  const command = { kind: "add", text: "sign the form" } as const;
+  const first = runMac([], command, "photon:message");
+  const replay = runMac(first.tasks, command, "photon:message");
+  expect(replay.reply).toBe(first.reply);
+  expect(replay.tasks).toEqual(first.tasks);
+});
+
 test("done closes an open task once and ids are not reused", () => {
   let t = runMac([], { kind: "add", text: "a" }).tasks;
   t = runMac(t, { kind: "add", text: "b" }).tasks;

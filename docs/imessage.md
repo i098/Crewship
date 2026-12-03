@@ -1182,4 +1182,9 @@ The place must be tagged `home` with the quiet-place commands above.
 - `mac tasks` lists the open tasks.
 - `mac task done <n>` closes one.
 
-Every 60 seconds the bridge compares the shared location with `home`. One arrival sends one list; leaving `home` rearms the next arrival. An empty list sends nothing. The first fix after the service starts only records where you are, so a restart at home does not repeat a list. The raw fix is discarded; only the tasks and one at-home flag persist in `state/mac-tasks.json`, private to the account. Nothing leaves the host.
+The bridge checks the shared location against `home` every 60 seconds.
+It keeps the previous state if the location accuracy does not show which side of the boundary you are on.
+One arrival sends one list to your direct chat. An empty list sends nothing.
+The first reading without saved state records your location without sending a list.
+If the last saved state was away, the bridge can send a list on restart after you get home.
+The bridge keeps the task list and visit state in its private state directory.
