@@ -4025,6 +4025,62 @@ def add_home_place(fake, text):
 
 
 @pytest.mark.skipif(not (shutil.which("bun") and shutil.which("curl")), reason="needs bun and curl")
+def test_mac_tasks_send_once_per_arrival_and_do_not_send_when_empty(tmp_path):
+    fake, state, _, _, start, _, _, text = fake_bridge(
+        tmp_path, env_overrides={"FM_IMESSAGE_COMMUTE_POLL_MS": "100"})
+    tasks = yaml.safe_load((ROOT / "blueprint/ansible/tasks/imessage.yml").read_text())
+    installed = next(task["loop"] for task in tasks if task["name"] == "Install the iMessage bridge service")
+    for file in (tmp_path / "app").iterdir():
+        if file.is_file() and file.name not in installed:
+            file.unlink()
+
+    def fix(latitude):
+        publish_json(fake / "location.json", fresh_location(latitude, 2.5))
+
+    def command(mid, message, reply):
+        publish_json(fake / "inbound" / f"{mid}.json", {
+            "id": mid, "space": "iMessage;-;+10000000000", "sender": "+10000000000", "text": message,
+        })
+        wait_for(lambda: reply in text(fake / "sent"), reply)
+
+    def at_home(expected):
+        wait_for(lambda: json.loads(text(state / "mac-tasks.json") or "{}").get("atHome") is expected,
+                 f"the bridge records atHome={expected}")
+
+    def reminders():
+        return text(fake / "sent").count("You are home. Mac-only tasks:")
+
+    fix(1.5)
+    bridge = start(1, timeout=2)
+    try:
+        add_home_place(fake, text)
+        command("mac-add", "mac task add Sign the form", "Mac-only task 1 added")
+        at_home(True)
+        assert reminders() == 0
+        fix(1.51)
+        at_home(False)
+        fix(1.5)
+        wait_for(lambda: reminders() == 1, "the Mac reminder")
+        assert "1. Sign the form" in text(fake / "sent")
+    finally:
+        bridge.terminate()
+        bridge.wait(10)
+
+    bridge = start(2, timeout=2)
+    try:
+        command("mac-done", "mac task done 1", "Mac-only task 1 done")
+        fix(1.51)
+        at_home(False)
+        fix(1.5)
+        at_home(True)
+        command("mac-list", "mac tasks", "No open Mac-only tasks.")
+        assert reminders() == 1
+    finally:
+        bridge.terminate()
+        bridge.wait(10)
+
+
+@pytest.mark.skipif(not (shutil.which("bun") and shutil.which("curl")), reason="needs bun and curl")
 def test_commute_brief_sends_one_card_per_trip(tmp_path):
     """Movement toward home sends one card with open decisions and finished work, once per trip, no paths."""
     fake, state, notes, _, start, inbound, _, text = fake_bridge(
