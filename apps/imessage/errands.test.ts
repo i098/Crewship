@@ -18,6 +18,22 @@ test("an errand needs a tagged place", () => {
   expect(runErrand([], [STORE], { kind: "add", text: "x", place: "STORE" }).errands[0]?.place).toBe("store");
 });
 
+test("an add preserves 'at' in the task and uses the longest tagged suffix", () => {
+  const cmd = parseErrandCommand("errand add pick up order at 5 at store within 120 m.")!;
+  const long = { ...STORE, name: "5 at store" };
+  expect(runErrand([], [STORE], cmd).errands[0]).toMatchObject({ text: "pick up order at 5", place: "store", radiusM: 120 });
+  expect(runErrand([], [STORE, long], cmd).errands[0]).toMatchObject({ text: "pick up order", place: "5 at store" });
+});
+
+test("the add fix detects an arrival before the first poll, even after re-tagging", () => {
+  const cmd = { kind: "add", text: "buy milk", place: "store" } as const;
+  const outside = runErrand([], [STORE], cmd, FAR).errands;
+  const retagged = { ...STORE, name: "STORE" };
+  expect(stepErrands(outside, [retagged], NEAR).send.map((e) => e.id)).toEqual([1]);
+  const inside = runErrand([], [STORE], cmd, NEAR).errands;
+  expect(stepErrands(inside, [STORE], NEAR).send).toEqual([]);
+});
+
 test("entering the radius sends once per visit; closed errands send nothing", () => {
   let e = runErrand([], [STORE], { kind: "add", text: "buy milk", place: "store" }).errands;
   e = runErrand(e, [STORE], { kind: "add", text: "mail parcel", place: "store" }).errands;

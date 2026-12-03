@@ -21,7 +21,7 @@ export function parseErrandCommand(text: string): ErrandCommand | null {
   let m = RE_ADD.exec(text);
   if (m) {
     const radiusM = m[3] ? Number(m[3]) : undefined;
-    return { kind: "add", text: m[1]!.slice(0, TEXT_MAX), place: m[2]!.trim(), ...(radiusM ? { radiusM } : {}) };
+    return { kind: "add", text: m[1]!, place: m[2]!.trim(), ...(radiusM ? { radiusM } : {}) };
   }
   m = RE_DONE.exec(text);
   if (m) return { kind: "done", id: Number(m[1]) };
@@ -51,25 +51,36 @@ export function describeErrands(errands: readonly Errand[]): string {
 }
 
 // Applies one command; `places` are the tagged places an errand can link to.
-export function runErrand(errands: readonly Errand[], places: readonly QuietPlace[], cmd: ErrandCommand): { reply: string; errands: Errand[] } {
-  if (cmd.kind === "list") return { reply: describeErrands(errands), errands: [...errands] };
+export function runErrand(errands: readonly Errand[], places: readonly QuietPlace[], cmd: ErrandCommand, loc?: LocationPoint): { reply: string; errands: readonly Errand[] } {
+  if (cmd.kind === "list") return { reply: describeErrands(errands), errands };
   if (cmd.kind === "add") {
-    const place = places.find((p) => p.name.toLowerCase() === cmd.place.toLowerCase());
-    if (!place) return { reply: `No place named “${cmd.place}”. Tag it first with “quiet place add ${cmd.place}” while you are there.`, errands: [...errands] };
+    let text = cmd.text;
+    let place = places.find((p) => p.name.toLowerCase() === cmd.place.toLowerCase());
+    if (!place) {
+      for (const separator of cmd.place.matchAll(/\s+at\s+/gi)) {
+        const suffix = cmd.place.slice(separator.index + separator[0].length).toLowerCase();
+        place = places.find((p) => p.name.toLowerCase() === suffix);
+        if (!place) continue;
+        text += ` at ${cmd.place.slice(0, separator.index)}`;
+        break;
+      }
+    }
+    if (!place) return { reply: `No place named “${cmd.place}”. Tag it first with “quiet place add ${cmd.place}” while you are there.`, errands };
     const id = errands.reduce((n, e) => Math.max(n, e.id), 0) + 1;
     const radius = cmd.radiusM ?? place.radiusM;
     return {
       reply: `Errand ${id} added: I will remind you within ${radius} m of ${place.name}.`,
-      errands: [...errands, { id, text: cmd.text, place: place.name, ...(cmd.radiusM ? { radiusM: cmd.radiusM } : {}), done: false }],
+      errands: [...errands, { id, text: text.slice(0, TEXT_MAX), place: place.name, radiusM: cmd.radiusM,
+        done: false, inside: loc && insideAny([{ ...place, radiusM: radius }], loc) !== undefined }],
     };
   }
-  const hit = open(errands).find((e) => e.id === cmd.id);
-  if (!hit) return { reply: `No open errand ${cmd.id}.`, errands: [...errands] };
+  const hit = errands.find((e) => e.id === cmd.id && !e.done);
+  if (!hit) return { reply: `No open errand ${cmd.id}.`, errands };
   return { reply: `Errand ${cmd.id} done.`, errands: errands.map((e) => (e === hit ? { ...e, done: true } : e)) };
 }
 
-// One visit sends one reminder per open errand. The first fix for an errand only records whether he is inside,
-// so adding an errand or restarting while there does not nudge; leaving the radius rearms the next visit.
+// The first fix establishes a baseline only when the add command could not get one.
+// Leaving the radius rearms the next visit.
 export function stepErrands(errands: readonly Errand[], places: readonly QuietPlace[], loc: LocationPoint): { errands: Errand[]; send: Errand[] } {
   const send: Errand[] = [];
   const next = errands.map((e) => {

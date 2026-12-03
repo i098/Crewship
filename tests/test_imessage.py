@@ -4146,10 +4146,22 @@ def test_errand_poll_preserves_edits_made_while_the_fix_is_pending(tmp_path):
         hold.touch()
         wait_for(lambda: (fake / "location-waiting").exists(), "the poll to wait for location")
         command("close-now", "errand done 1", "Errand 1 done")
-        command("new-errand", "errand add Collect mail at class", "Errand 3 added")
-        unavailable.touch()
+        muted = state / "muted"
+        muted.touch()
+        publish_json(fake / "inbound" / "muted-list.json", {
+            "id": "muted-list", "space": "iMessage;-;+10000000000",
+            "sender": "+10000000000", "text": "errands",
+        })
+        wait_for(lambda: "muted-list\n" in text(fake / "read"), "the muted errand command", timeout=2)
         publish_json(fake / "location.json", fresh_location(1.5, 2.5))
         hold.unlink()
+        calls = text(fake / "calls").count("location ")
+        wait_for(lambda: text(fake / "calls").count("location ") >= calls + 2,
+                 "the muted arrival checks", timeout=2)
+        assert json.loads(text(state / "errands.json"))[1]["inside"] is False
+        assert "Drop off forms" not in text(sent)
+        unavailable.touch()
+        muted.unlink()
         wait_for(lambda: json.loads(text(state / "errands.json"))[1].get("inside") is True,
                  "the bridge records the arrival", timeout=2)
         assert "Drop off forms" not in text(sent)
@@ -4162,9 +4174,10 @@ def test_errand_poll_preserves_edits_made_while_the_fix_is_pending(tmp_path):
     unavailable.unlink()
     try:
         wait_for(lambda: "Drop off forms" in text(sent), "the remaining errand reminder", timeout=2)
-        assert "Pick up books" not in text(sent)
+        command("new-errand", "errand add Collect mail at class", "Errand 3 added")
         command("list-errands", "errands", "3. Collect mail")
         assert text(sent).count("You are near class.") == 1
+        assert "Pick up books" not in text(sent)
     finally:
         bridge.terminate()
         bridge.wait(10)

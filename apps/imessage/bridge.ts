@@ -2048,9 +2048,11 @@ async function quietGate(ref: Ref, text: string): Promise<boolean> {
   const errand = parseErrandCommand(text);
   if (errand) {
     if (!directChat.test(ref.space)) return true;
-    const out = runErrand(loadErrands(STATE), loadPlaces(STATE), errand);
-    if (errand.kind !== "list") saveErrands(STATE, out.errands);
-    queueQuietReply(ref, out.reply, ref.id);
+    const loc = errand.kind === "add" ? await locationNow(true) : undefined;
+    const errands = loadErrands(STATE);
+    const out = runErrand(errands, loadPlaces(STATE), errand, loc);
+    if (out.errands !== errands) saveErrands(STATE, out.errands);
+    queueLocationNotice(ref, out.reply, `errand-command-${ref.line ?? "photon"}:${ref.space}:${ref.id}`);
     trace(ref.id, "errand-command");
     return true;
   }
