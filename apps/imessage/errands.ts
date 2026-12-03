@@ -1,10 +1,10 @@
 // Errand nudge: "errand add <text> at <place>" links a task to a tagged place. When the shared location enters
 // the errand's radius, the bridge sends one reminder for each open errand (bridge.ts). The raw fix is compared
-// and discarded; only the errands and one inside/outside flag each persist, in the private state directory.
+// and discarded; only the errands, their visit numbers, and their inside/outside flags persist in private state.
 import { readFileSync, renameSync, writeFileSync } from "node:fs";
 import { insideAny, type LocationPoint, type QuietPlace } from "./quiet-places.ts";
 
-export type Errand = { id: number; text: string; place: string; radiusM?: number; done: boolean; inside?: boolean };
+export type Errand = { id: number; text: string; place: string; radiusM?: number; done: boolean; inside?: boolean; visit?: number };
 
 const TEXT_MAX = 120;
 
@@ -73,12 +73,12 @@ export function runErrand(errands: readonly Errand[], places: readonly QuietPlac
 export function stepErrands(errands: readonly Errand[], places: readonly QuietPlace[], loc: LocationPoint): { errands: Errand[]; send: Errand[] } {
   const send: Errand[] = [];
   const next = errands.map((e) => {
-    const place = places.find((p) => p.name === e.place);
+    const place = places.find((p) => p.name.toLowerCase() === e.place.toLowerCase());
     if (e.done || !place) return e;
     const inside = insideAny([{ ...place, radiusM: e.radiusM ?? place.radiusM }], loc) !== undefined;
     if (e.inside === inside) return e;
     if (e.inside === false && inside) send.push(e);
-    return { ...e, inside };
+    return inside ? { ...e, inside } : { ...e, inside, visit: (e.visit ?? 0) + 1 };
   });
   return { errands: next, send };
 }

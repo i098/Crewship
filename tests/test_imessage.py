@@ -4096,6 +4096,7 @@ def test_errand_poll_preserves_edits_made_while_the_fix_is_pending(tmp_path):
         tmp_path, env_overrides={"FM_IMESSAGE_COMMUTE_POLL_MS": "100"})
     sent = fake / "sent"
     hold = fake / "location-hold"
+    unavailable = fake / "send-unavailable"
 
     def command(mid, message, reply):
         publish_json(fake / "inbound" / f"{mid}.json", {
@@ -4110,6 +4111,11 @@ def test_errand_poll_preserves_edits_made_while_the_fix_is_pending(tmp_path):
         publish_json(fake / "location.json", fresh_location(1.51, 2.5))
         command("close-later", "errand add Pick up books at class", "Errand 1 added")
         command("keep", "errand add Drop off forms at class", "Errand 2 added")
+        publish_json(fake / "inbound" / "group-errands.json", {
+            "id": "group-errands", "space": "iMessage;+;group", "sender": "+10000000000", "text": "errands",
+        })
+        wait_for(lambda: "group-errands\n" in text(fake / "read"), "group errand command read", timeout=2)
+        assert "2. Drop off forms" not in text(sent)
 
         def both_outside():
             rows = json.loads(text(state / "errands.json") or "[]")
@@ -4120,15 +4126,25 @@ def test_errand_poll_preserves_edits_made_while_the_fix_is_pending(tmp_path):
         wait_for(lambda: (fake / "location-waiting").exists(), "the poll to wait for location")
         command("close-now", "errand done 1", "Errand 1 done")
         command("new-errand", "errand add Collect mail at class", "Errand 3 added")
+        unavailable.touch()
         publish_json(fake / "location.json", fresh_location(1.5, 2.5))
         hold.unlink()
+        wait_for(lambda: json.loads(text(state / "errands.json"))[1].get("inside") is True,
+                 "the bridge records the arrival", timeout=2)
+        assert "Drop off forms" not in text(sent)
+    finally:
+        hold.unlink(missing_ok=True)
+        bridge.terminate()
+        bridge.wait(10)
 
-        wait_for(lambda: "Drop off forms" in text(sent), "the remaining errand reminder")
+    bridge = start(2)
+    unavailable.unlink()
+    try:
+        wait_for(lambda: "Drop off forms" in text(sent), "the remaining errand reminder", timeout=2)
         assert "Pick up books" not in text(sent)
         command("list-errands", "errands", "3. Collect mail")
         assert text(sent).count("You are near class.") == 1
     finally:
-        hold.unlink(missing_ok=True)
         bridge.terminate()
         bridge.wait(10)
 

@@ -1994,9 +1994,11 @@ async function pollErrands() {
     const errands = loadErrands(STATE);
     const step = stepErrands(errands, loadPlaces(STATE), loc);
     if (step.send.length) {
-      const dest = proactiveRef ?? latestRef;
-      if (!dest) return; // no chat yet; the next poll retries
-      for (const errand of step.send) queueQuietReply(dest, reminder(errand));
+      const dest = proactiveRef;
+      if (!dest) return;
+      for (const errand of step.send) {
+        if (!queueLocationNotice(dest, reminder(errand), `errand-arrival-${errand.id}-${errand.visit ?? 0}`)) return;
+      }
       trace(dest.id, "errand-nudge");
     }
     if (step.errands.some((e, i) => e !== errands[i])) saveErrands(STATE, step.errands);
@@ -2028,6 +2030,7 @@ async function quietGate(ref: Ref, text: string): Promise<boolean> {
   }
   const errand = parseErrandCommand(text);
   if (errand) {
+    if (!directChat.test(ref.space)) return true;
     const out = runErrand(loadErrands(STATE), loadPlaces(STATE), errand);
     if (errand.kind !== "list") saveErrands(STATE, out.errands);
     queueQuietReply(ref, out.reply, ref.id);
