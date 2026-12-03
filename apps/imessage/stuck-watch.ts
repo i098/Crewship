@@ -7,6 +7,7 @@
 import { Database } from "bun:sqlite";
 import { readdirSync, readFileSync, realpathSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { cleanText } from "./clean.ts";
+import { clockIn } from "./zone.ts";
 import type { Secondmate } from "./desk.ts";
 
 export const BUMP_MARK = "[desk stuck-check]"; // the bump note carries it, so it is not counted as an unread note
@@ -23,7 +24,7 @@ export type Action = { kind: "bump" | "owner"; id: string; key: string; text: st
 
 const span = (ms: number) => ms >= 3_600_000 ? `${Math.floor(ms / 3_600_000)} h ${Math.floor(ms % 3_600_000 / 60_000)} min` : `${Math.max(1, Math.floor(ms / 60_000))} min`;
 const clock = (t: number) => `${new Date(t).toISOString().slice(5, 16).replace("T", " ")} UTC`;
-const pt = (t: number) => `${new Date(t).toLocaleTimeString("en-US", { timeZone: "America/Los_Angeles", hour: "numeric", minute: "2-digit" })} PT`;
+const pt = (t: number, zone?: string) => zone ? clockIn(t, zone) : `${new Date(t).toLocaleTimeString("en-US", { timeZone: "America/Los_Angeles", hour: "numeric", minute: "2-digit" })} PT`;
 const notes = (n: number) => `${n} note${n === 1 ? "" : "s"}`;
 
 export class StuckWatch {
@@ -33,7 +34,7 @@ export class StuckWatch {
   private limit?: { resetAt: number; since: number; texted?: boolean; cleared?: boolean };
   private rung = new Map<string, number>();
 
-  constructor(private config: { stuckMs: number; graceMs: number; file?: string }) {
+  constructor(private config: { stuckMs: number; graceMs: number; file?: string; zone?: () => string | undefined }) {
     try {
       const state = JSON.parse(readFileSync(config.file ?? "", "utf8"));
       this.blockedAt = new Map(state.blockedAt);
@@ -86,7 +87,7 @@ export class StuckWatch {
     }
     if (ep.texted || !limited.length || now - ep.since < SETTLE_MS) return;
     const names = limited.map((s) => s.id.replace(/-mate-\w+$/, "")).join(", ");
-    return { kind: "owner", id: "fleet", key: `limit-${key}`, text: `Rate limit on ${limit.model}. Stopped: ${names}. It resets at ${pt(limit.resetAt)}. I ring each one again when it clears.`, done: this.persisted((ok) => { if (ok) ep.texted = true; }) };
+    return { kind: "owner", id: "fleet", key: `limit-${key}`, text: `Rate limit on ${limit.model}. Stopped: ${names}. It resets at ${pt(limit.resetAt, this.config.zone?.())}. I ring each one again when it clears.`, done: this.persisted((ok) => { if (ok) ep.texted = true; }) };
   }
 
   private step(s: Session, now: number, limit?: Limit): Action | undefined {

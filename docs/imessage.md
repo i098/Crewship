@@ -1193,3 +1193,9 @@ Link a task to a tagged place and the bridge reminds you once when you come near
 - `errand done <n>` closes one; a closed errand sends no reminders.
 
 Every 60 seconds the bridge compares the shared location with the radius of each open errand. Entering a radius sends one message that lists the open errands of that visit. The same visit sends no second reminder; leaving the radius rearms the next visit. The first fix for an errand only records whether you are inside, so adding an errand while you are there does not nudge. The raw fix is discarded; only the errands and one inside flag each persist in `state/errands.json`, private to the account. Nothing leaves the host.
+
+## Time zone follow
+
+Times the bridge shows you follow your shared location: the quiet-place digest and the rate-limit reset text use the zone where you are, with its short name beside the time (for example `9:05 AM PST`). Every 60 seconds the bridge maps the fix to the zone of the nearest city in a built-in table of about 50 cities. A fix more than 400 km from every listed city, or no fresh fix, gives no zone, and times use the home zone (the rate-limit text keeps `PT`, the digest uses the host zone). Near a zone border the table can pick the wrong side.
+
+Scheduled jobs keep their absolute time; a zone change only changes how the bridge prints times. The raw fix maps to a zone name in memory and is discarded; the zone is not stored. Nothing leaves the host.

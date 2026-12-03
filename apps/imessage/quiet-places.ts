@@ -1,6 +1,7 @@
 // Quiet places: while the owner's shared location is inside one, the bridge holds non-urgent texts and
 // sends one digest after he leaves (bridge.ts). Location is read and compared here and never stored;
 // only the tagged places and the held texts persist, in the private state directory.
+import { clockIn } from "./zone.ts";
 import { readFileSync, renameSync, writeFileSync } from "node:fs";
 
 export type QuietPlace = { name: string; lat: number; lon: number; radiusM: number };
@@ -96,10 +97,10 @@ export function saveHeld(dir: string, held: readonly HeldText[]) {
 }
 
 // One short digest of the held texts: place, count, and one line per text with its time and first words.
-export function digest(held: readonly HeldText[]): string {
+export function digest(held: readonly HeldText[], zone?: string): string {
   const first = held[0]!;
   const lines = held.map((h) => {
-    const time = new Date(h.at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+    const time = clockIn(h.at, zone);
     const snippet = h.text.replace(/\s+/g, " ").trim();
     const short = snippet.length > SNIPPET_MAX ? `${snippet.slice(0, SNIPPET_MAX)}…` : snippet;
     return `${time} — ${short}`;

@@ -55,6 +55,7 @@ import { openThreadSenders } from "./sender-log.ts";
 import { listenFrom, transcribe } from "./transcribe.ts";
 import { describePlaces, digest, insideAny, isUrgent, loadHeld, loadPlaces, parseQuietCommand, PLACE_RADIUS_M, saveHeld, savePlaces, type HeldText, type LocationPoint, type QuietCommand } from "./quiet-places.ts";
 import { loadErrands, parseErrandCommand, reminder, runErrand, saveErrands, stepErrands } from "./errands.ts";
+import { zoneFor } from "./zone.ts";
 import { loadMac, parseMacCommand, runMac, saveMac, stepHome } from "./mac-tasks.ts";
 import { commuteBrief, destinationPlaces, detectTrip, loadCommute, renderBrief, saveCommute } from "./commute.ts";
 
@@ -643,7 +644,7 @@ if (env.FM_IMESSAGE_HERDR_ALERTS === "true") {
 const stuckMs = Number(env.FM_IMESSAGE_STUCK_MS ?? 900_000);
 if (stuckMs > 0 && !Bun.which(env.FM_IMESSAGE_HERDR_BIN || "herdr")) console.log("fm-imessage: stuck supervisor check off, herdr not found");
 else if (stuckMs > 0) {
-  const watch = new StuckWatch({ stuckMs, graceMs: Number(env.FM_IMESSAGE_STUCK_GRACE_MS || 300_000), file: `${STATE}/stuck-watch.json` });
+  const watch = new StuckWatch({ stuckMs, graceMs: Number(env.FM_IMESSAGE_STUCK_GRACE_MS || 300_000), file: `${STATE}/stuck-watch.json`, zone: () => travelZone });
   const herdr = async (...args: string[]) => {
     const proc = track(Bun.spawn([env.FM_IMESSAGE_HERDR_BIN || "herdr", ...args], { stdout: "pipe", stderr: "ignore", timeout: 10_000 }));
     const out = await new Response(proc.stdout).text();
@@ -1835,7 +1836,14 @@ function rememberInbound(line: Line, message: LineMessage, ref: Ref, at: number)
 }
 // The Find My fix, fresh enough, as a point; cached briefly so a burst does not hammer the location client.
 let locationCache: { at: number; loc: LocationPoint } | undefined;
+// The zone of the latest fix, for times shown to him; undefined (the home zone) while the location is unknown.
+let travelZone: string | undefined;
 async function locationNow(fresh = false): Promise<LocationPoint | undefined> {
+  const loc = await readLocation(fresh);
+  travelZone = loc && zoneFor(loc);
+  return loc;
+}
+async function readLocation(fresh: boolean): Promise<LocationPoint | undefined> {
   if (!fresh && locationCache && Date.now() - locationCache.at < 30_000) return locationCache.loc;
   if (!raw) return undefined;
   try {
@@ -1896,7 +1904,7 @@ async function checkHeld() {
   saveHeld(STATE, []);
   const dest = proactiveRef ?? latestRef;
   if (!dest) return; // no chat to reach him yet; the next inbound text retries
-  queueQuietReply(dest, digest(held));
+  queueQuietReply(dest, digest(held, travelZone));
   trace(dest.id, "quiet-digest");
 }
 // Commute brief: while a place named "home" or "office" exists, each poll samples the location once. A fresh
@@ -1979,6 +1987,8 @@ async function pollMacHome() {
   }
 }
 if (COMMUTE_POLL_MS > 0) setInterval(() => void pollMacHome(), COMMUTE_POLL_MS);
+// Keeps the shown zone current while no place feature polls the location.
+if (COMMUTE_POLL_MS > 0) setInterval(() => void locationNow(), COMMUTE_POLL_MS);
 // Errand nudge: one reminder per visit when the fix enters an open errand's radius (errands.ts).
 let errandPolling = false;
 async function pollErrands() {
