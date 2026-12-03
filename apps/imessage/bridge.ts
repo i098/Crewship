@@ -1985,15 +1985,15 @@ async function pollErrands() {
   if (errandPolling || stopping) return;
   errandPolling = true;
   try {
-    const errands = loadErrands(STATE);
-    if (!errands.some((e) => !e.done)) return;
+    if (!loadErrands(STATE).some((e) => !e.done)) return;
     const loc = await locationNow(true);
     if (!loc) return;
+    const errands = loadErrands(STATE);
     const step = stepErrands(errands, loadPlaces(STATE), loc);
     if (step.send.length) {
       const dest = proactiveRef ?? latestRef;
       if (!dest) return; // no chat yet; the next poll retries
-      queueQuietReply(dest, reminder(step.send));
+      for (const errand of step.send) queueQuietReply(dest, reminder(errand));
       trace(dest.id, "errand-nudge");
     }
     if (step.errands.some((e, i) => e !== errands[i])) saveErrands(STATE, step.errands);

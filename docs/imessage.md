@@ -1192,4 +1192,9 @@ Link a task to a tagged place and the bridge reminds you once when you come near
 - `errands` lists the open errands.
 - `errand done <n>` closes one; a closed errand sends no reminders.
 
-Every 60 seconds the bridge compares the shared location with the radius of each open errand. Entering a radius sends one message that lists the open errands of that visit. The same visit sends no second reminder; leaving the radius rearms the next visit. The first fix for an errand only records whether you are inside, so adding an errand while you are there does not nudge. The raw fix is discarded; only the errands and one inside flag each persist in `state/errands.json`, private to the account. Nothing leaves the host.
+Every 60 seconds the bridge compares the shared location with the radius of each open errand.
+When you enter the radius, the bridge sends one reminder for that errand.
+There is no second reminder until you leave the radius and enter it again.
+If you add an errand while you are already inside, the bridge waits for the next visit.
+The bridge discards the location fix after the check.
+It keeps the errands and whether you are inside each radius in the private `state/errands.json` file.

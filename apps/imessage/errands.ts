@@ -83,4 +83,4 @@ export function stepErrands(errands: readonly Errand[], places: readonly QuietPl
   return { errands: next, send };
 }
 
-export const reminder = (sent: readonly Errand[]) => `You are near ${sent[0]!.place}. Errands:\n${sent.map((e) => `${e.id}. ${e.text}`).join("\n")}`;
+export const reminder = (errand: Errand) => `You are near ${errand.place}. Errand ${errand.id}: ${errand.text}`;
