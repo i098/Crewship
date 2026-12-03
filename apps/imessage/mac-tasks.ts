@@ -1,10 +1,10 @@
 // Mac-only tasks: texts like "mac task add <text>" keep a short list. When the shared location arrives inside
 // the quiet place named "home", the bridge sends the open list once (bridge.ts). The raw fix is compared and
-// discarded; only the tasks and one inside/outside flag persist, in the private state directory.
+// discarded; only the tasks, the inside/outside flag, and a visit number persist in private state.
 import { readFileSync, renameSync, writeFileSync } from "node:fs";
 
 export type MacTask = { id: number; text: string; done: boolean };
-export type MacState = { tasks: MacTask[]; atHome?: boolean };
+export type MacState = { tasks: MacTask[]; atHome?: boolean; visit?: number };
 
 const TEXT_MAX = 120;
 
@@ -28,7 +28,7 @@ export function loadMac(dir: string): MacState {
     const tasks = Array.isArray(parsed.tasks)
       ? parsed.tasks.filter((t) => Number.isInteger(t?.id) && typeof t.text === "string" && typeof t.done === "boolean")
       : [];
-    return { tasks, ...(typeof parsed.atHome === "boolean" ? { atHome: parsed.atHome } : {}) };
+    return { tasks, atHome: typeof parsed.atHome === "boolean" ? parsed.atHome : undefined, visit: parsed.visit };
   } catch {
     return { tasks: [] };
   }
@@ -58,11 +58,11 @@ export function runMac(tasks: readonly MacTask[], cmd: MacCommand): { reply: str
   return { reply: `Mac-only task ${cmd.id} done.`, tasks: tasks.map((t) => (t === hit ? { ...t, done: true } : t)) };
 }
 
-// One arrival sends one list. The first fix after a start only records where he is, so a restart at home does
-// not repeat a list; leaving home rearms the next arrival. `send` is the list text, or undefined for no message.
+// The first fix with no saved state only records where he is. Leaving rearms the next arrival.
 export function stepHome(state: MacState, inside: boolean): { state: MacState; send?: string } {
   if (state.atHome === inside) return { state };
-  const next = { ...state, atHome: inside };
-  const open = openList(state.tasks);
-  return state.atHome === false && inside && open.length ? { state: next, send: `You are home. Mac-only tasks:\n${describeMac(open)}` } : { state: next };
+  if (!inside) return { state: { ...state, atHome: false, visit: (state.visit ?? 0) + 1 } };
+  const next = { ...state, atHome: true };
+  if (state.atHome !== false || !state.tasks.some((t) => !t.done)) return { state: next };
+  return { state: next, send: `You are home. Mac-only tasks:\n${describeMac(state.tasks)}` };
 }

@@ -1857,6 +1857,10 @@ function queueQuietReply(ref: Ref, bubble: string, reply?: string) {
   outbox.add({ ...ref, requestId: guid, requests: [], kind: "desk", guid, at: Date.now(), bubbles: [bubble], deskGeneration, deskSession, ...(reply === undefined ? {} : { reply }), ste: true });
 }
 
+function queueLocationNotice(ref: Ref, bubble: string, requestId: string) {
+  return put({ ...ref, requestId, requests: [], bubbles: [bubble], ste: true });
+}
+
 async function answerQuietCommand(cmd: QuietCommand): Promise<string> {
   const places = loadPlaces(STATE);
   switch (cmd.kind) {
@@ -1966,9 +1970,8 @@ async function pollMacHome() {
     const st = loadMac(STATE);
     const step = stepHome(st, insideAny([home], loc) !== undefined);
     if (step.send) {
-      const dest = proactiveRef ?? latestRef;
-      if (!dest) return; // no chat yet; the arrival stays unrecorded and the next poll retries
-      queueQuietReply(dest, step.send);
+      const dest = proactiveRef;
+      if (!dest || !queueLocationNotice(dest, step.send, `mac-arrival-${st.visit ?? 0}`)) return;
       trace(dest.id, "mac-tasks");
     }
     if (step.state !== st) saveMac(STATE, step.state);
@@ -2015,6 +2018,7 @@ function appendHeld(text: string, ref: Ref, placeName: string) {
 async function quietGate(ref: Ref, text: string): Promise<boolean> {
   const mac = parseMacCommand(text);
   if (mac) {
+    if (!directChat.test(ref.space)) return true;
     const st = loadMac(STATE);
     const out = runMac(st.tasks, mac);
     if (mac.kind !== "list") saveMac(STATE, { ...st, tasks: out.tasks });
