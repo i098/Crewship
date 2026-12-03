@@ -429,6 +429,21 @@ def crewboard_firstmate(tmp_path):
     return checkout
 
 
+def test_approved_pr_check_reports_only_current_open_ready_heads(crewboard_firstmate):
+    """Run the approval check and watcher with controlled forge responses in a fresh home."""
+    env = {key: val for key, val in os.environ.items() if not key.startswith("FM_")}
+    result = subprocess.run(
+        ["bash", "tests/fm-pr-approval.test.sh"],
+        cwd=crewboard_firstmate,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=45,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    print(result.stdout, end="")
+
+
 def test_herdr_patch_layer_is_unchanged_on_repeat_apply(crewboard_firstmate):
     checkout = crewboard_firstmate
     before = git(checkout, "rev-parse", "HEAD")
