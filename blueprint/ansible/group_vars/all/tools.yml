@@ -1,6 +1,8 @@
 ---
 # --- Tool installer ---------------------------------------------------------
 crewship_core_tools: [herdr, node, bun, uv, btop, tuios, sentrux, fallow, pyrefly, nvim]
+# Use the first stable release that has a Linux x86-64 archive when available.
+crewship_blaze_version: v0.20261105.4
 # The terminal chat clients of the chat profile (docs/chat.md).
 crewship_chat_tools: [concord, slk]
 # The installer flags that choose which tools a run covers. tasks/preflight.yml
@@ -16,6 +18,7 @@ crewship_installer_selection: >-
                   + (['cloudflared'] if ((crewship_cfg.profiles.gateway | bool)
                                          or (crewship_cfg.imessage.cards is defined)) else []))
                  | join(',')]
+     + ['--blaze-version', crewship_blaze_version]
      + (['--npm'] if (crewship_cfg.profiles.agents | bool) else [])
      + (['--sgrep'] if (crewship_cfg.profiles.sgrep | default(false) | bool) else [])
      + (['--rust'] if (crewship_fleet_browsers_enabled | bool) else [])

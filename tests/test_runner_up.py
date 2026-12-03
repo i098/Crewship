@@ -1584,6 +1584,14 @@ def test_the_blaze_shim_gates_build_test_and_check_and_passes_other_subcommands_
     assert light.communicate(timeout=20)[0] == "real::--version\n"
 
 
+def test_the_blaze_shim_prefers_the_blaze_bin_beside_it_over_the_path(tmp_path):
+    pinned = tmp_path / "bin/blaze-bin"
+    pinned.parent.mkdir()
+    pinned.write_text('#!/bin/sh\necho "pinned:$*"\n')
+    pinned.chmod(0o755)
+    assert blaze_shim(tmp_path, "--version").communicate(timeout=20)[0] == "pinned:--version\n"
+
+
 def test_the_blaze_shim_holds_heavy_subcommands_at_the_gate(tmp_path):
     heavy = blaze_shim(tmp_path, "build")
     time.sleep(2.5)

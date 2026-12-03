@@ -3,10 +3,11 @@
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
 real=
+[ -x "$here/blaze-bin" ] && real=$here/blaze-bin
 old_ifs=$IFS
 IFS=:
 for d in $PATH; do
-  [ -n "$d" ] && [ "$(cd "$d" 2>/dev/null && pwd)" != "$here" ] && [ -x "$d/blaze" ] && { real=$d/blaze; break; }
+  [ -z "$real" ] && [ -n "$d" ] && [ "$(cd "$d" 2>/dev/null && pwd)" != "$here" ] && [ -x "$d/blaze" ] && { real=$d/blaze; break; }
 done
 IFS=$old_ifs
 [ -n "$real" ] || { echo "blaze-gate: no blaze on PATH besides $here" >&2; exit 127; }
