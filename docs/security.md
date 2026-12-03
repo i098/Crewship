@@ -179,24 +179,25 @@ A new host gets its own key; never copy `~/.ssh/id_ed25519_mac` from the old hos
 ### Reach a Mac without SSH (Rex)
 
 Use Rex to run the Mac's local Aside CLI without SSH or Aside Pro Remote Control.
-Install Superlogical Rex on both machines. Use the [Rex installation guide](https://www.superlogical.com/rex/docs/linux/installation) on the Linux host.
-Rex for macOS ships as the app, in invite beta, and the documentation notes that the app runs the server. See [the installation page](https://www.superlogical.com/rex/docs/installation).
-The `rex` command must be on the PATH of the shell that runs it: the documentation checks `~/.local/bin` explicitly, and a non-interactive shell, such as one over SSH, lacks it until the tool is installed or the path is added. See [remote access](https://www.superlogical.com/rex/docs/linux/remote-access).
-Sign in to Aside on the Mac as the macOS user that runs Rex.
+Install [Rex for Linux](https://www.superlogical.com/rex/docs/linux/installation) on the host.
+Make sure `rex` is on the host shell's `PATH`.
+Install [the Rex app for macOS](https://www.superlogical.com/rex/docs/installation) on the Mac.
+To use Aside, install its CLI on the Mac and sign in as the macOS user that runs Rex.
+Make sure `aside` is on the `PATH` of that user's Rex terminal.
 Use a tailnet with [MagicDNS and HTTPS enabled](https://tailscale.com/docs/how-to/set-up-https-certificates).
 Tailscale publishes certificate names in a public log, so choose a device name that contains no private details.
 Rex gives connected devices shell access as that Mac user, not just access to Aside.
 To allow only the Crewship host, restrict access to the Rex node in your Tailscale policy before you enable it.
 
 1. On the host, run `tailscale up` to join the tailnet.
-2. On the Mac, start Rex with `rex server start`.
-   Enable its built-in Tailscale service with `rex server tailscale on --hostname '<mac-device>'`.
-   Replace `<mac-device>` with the device name you chose.
-   On first use, get the sign-in URL from `rex server status`.
-   Sign in with the same Tailscale account as on the host.
-   Only the Rex node's owner can connect by default. Do not pass `--allow-tailnet-members`.
-   This setting does not persist after a Rex server restart.
-   On a Mac, use the Rex app's settings instead of the two commands: in Settings > Server > Tailscale, turn on Serve over Tailscale, keep Limit access to your Tailscale account on, and sign in there; read the Rex node address under Settings > Server > Remote Address. See [Mac Settings](https://www.superlogical.com/rex/docs/reference/mac-settings).
+2. On the Mac, open the Rex app. The app starts the Rex server.
+   Go to **Settings > Server > Tailscale**.
+   Set **Preferred Hostname** to the device name you chose.
+   Keep **Limit access to your Tailscale account** on.
+   Turn on **Serve over Tailscale** and sign in with the same Tailscale account as on the host.
+   Wait for the HTTPS certificate to be ready, then copy the assigned address from **Settings > Server > Remote Address**.
+   The assigned address can differ from the preferred hostname.
+   See [Mac Settings](https://www.superlogical.com/rex/docs/reference/mac-settings).
 3. On the host, replace the placeholders with the Rex node's DNS name and add it:
    Skip this command if `mac` already points to this Rex node.
    If `mac` belongs to a different host, choose an unused label and use it in the remaining commands.
@@ -207,15 +208,17 @@ To allow only the Crewship host, restrict access to the Rex node in your Tailsca
 
 4. On the host, create a new session with `rex -S mac new --json`.
    Copy the returned session ID to replace `<session-id>` in each command.
-   Run a read-only Aside command and capture its output:
+   Run a read-only command to check the connection:
 
    ```bash
-   rex -S mac send -s '<session-id>' 'aside --help'
+   rex -S mac send -s '<session-id>' 'uname -s'
    rex -S mac send-key -s '<session-id>' enter
    rex -S mac capture -s '<session-id>'
    ```
 
 Run `capture` again if the command has not finished.
+The output is `Darwin`.
+If you installed Aside, repeat the three commands with `aside --help` in place of `uname -s`.
 After you read the output, close only the session you created with `rex -S mac kill '<session-id>'`.
 
 `rex run --wait` reports the exit status, but the terminal output goes away when its block closes.
