@@ -2069,6 +2069,7 @@ function call(op) {
   const outage = existsSync(`${dir}/outage`); // set and cleared by the test only, so the bridge never writes it
   const left = outage ? Infinity : Number(readFileSync(`${dir}/down`, "utf8"));
   appendFileSync(`${dir}/calls`, `${op} ${left > 0 ? "UNAVAILABLE" : "ok"}\\n`);
+  if (op === "send" && existsSync(`${dir}/send-unavailable`)) throw unavailable();
   if (op === "send" && existsSync(`${dir}/send-unsure`)) throw Object.assign(new Error("write timed out"), { grpcCode: 4 });
   if (op === "send" && existsSync(`${dir}/send-refused`)) throw Object.assign(new Error("send refused"), { status: 404 });
   if (op === "react" && existsSync(`${dir}/react-refused`)) throw Object.assign(new Error("reaction refused"), { status: 404 });
@@ -4028,11 +4029,7 @@ def add_home_place(fake, text):
 def test_mac_tasks_send_once_per_arrival_and_do_not_send_when_empty(tmp_path):
     fake, state, _, _, start, _, _, text = fake_bridge(
         tmp_path, env_overrides={"FM_IMESSAGE_COMMUTE_POLL_MS": "100"})
-    tasks = yaml.safe_load((ROOT / "blueprint/ansible/tasks/imessage.yml").read_text())
-    installed = next(task["loop"] for task in tasks if task["name"] == "Install the iMessage bridge service")
-    for file in (tmp_path / "app").iterdir():
-        if file.is_file() and file.name not in installed:
-            file.unlink()
+    unavailable = fake / "send-unavailable"
 
     def fix(latitude):
         publish_json(fake / "location.json", fresh_location(latitude, 2.5))
@@ -4055,19 +4052,28 @@ def test_mac_tasks_send_once_per_arrival_and_do_not_send_when_empty(tmp_path):
     try:
         add_home_place(fake, text)
         command("mac-add", "mac task add Sign the form", "Mac-only task 1 added")
+        publish_json(fake / "inbound" / "group-list.json", {
+            "id": "group-list", "space": "iMessage;+;group", "sender": "+10000000000", "text": "mac tasks",
+        })
+        wait_for(lambda: "group-list\n" in text(fake / "read"), "group command read")
+        assert "1. Sign the form" not in text(fake / "sent")
         at_home(True)
         assert reminders() == 0
         fix(1.51)
         at_home(False)
+        unavailable.touch()
         fix(1.5)
-        wait_for(lambda: reminders() == 1, "the Mac reminder")
-        assert "1. Sign the form" in text(fake / "sent")
+        at_home(True)
+        assert reminders() == 0
     finally:
         bridge.terminate()
         bridge.wait(10)
 
     bridge = start(2, timeout=2)
+    unavailable.unlink()
     try:
+        wait_for(lambda: reminders() == 1, "the queued Mac reminder after restart")
+        assert "1. Sign the form" in text(fake / "sent")
         command("mac-done", "mac task done 1", "Mac-only task 1 done")
         fix(1.51)
         at_home(False)
