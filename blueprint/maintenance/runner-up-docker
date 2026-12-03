@@ -100,6 +100,8 @@ check-dind-storage)
   exit 125 ;;
 run|check-dind-runtime)
   probe=
+  # A placed runner that waits on disk or io gets no job in time and is removed, so the gate waits for a slot only; the guard pauses new places on a full disk.
+  [ -z "${RUNNER_UP_BUILD_GATE-}" ] || export BUILD_GATE_DISK_PCT=100 BUILD_GATE_IO_PCT=100
   network=
   if [ "$1" = check-dind-runtime ]; then
     probe=${2:?Specify the image to probe}

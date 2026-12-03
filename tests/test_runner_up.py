@@ -1592,6 +1592,16 @@ def test_the_blaze_shim_holds_heavy_subcommands_at_the_gate(tmp_path):
     heavy.communicate()
 
 
+def test_the_shim_makes_the_gate_wait_for_a_slot_only(stubs, tmp_path):
+    sock = tmp_path / "docker.sock"
+    sock.touch()
+    gate_stub = tmp_path / "gate-stub"
+    gate_stub.write_text(f'#!/bin/sh\necho "$BUILD_GATE_DISK_PCT $BUILD_GATE_IO_PCT" >> {stubs[1]}\n')
+    gate_stub.chmod(0o755)
+    env = {"RUNNER_UP_DOCKER_SOCK": str(sock), "RUNNER_UP_BUILD_GATE": str(gate_stub)}
+    assert run_script("runner-up-docker", stubs, "run", "img", env=env)[0] == "100 100"
+
+
 def test_build_gate_skips_when_off_or_already_held(tmp_path):
     pressure = tmp_path / "pressure"
     pressure.write_text("full avg10=0.00 avg60=99.00 avg300=0.00 total=0\n")
