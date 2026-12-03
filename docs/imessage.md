@@ -916,6 +916,7 @@ Add this block to `.local/host.yml`, then run `./ship.sh launch`. The `firstmate
 crewship:
   imessage:
     owner: "+<country code><number>"  # the owner's phone number, E.164 form
+    location_features: false        # optional; set true to enable Photon location features
     owner_name: the owner           # optional; this is the default; how the desk prompt names him
     desk_provider: omp              # optional; this is the default; or inception
     desk_model: claude-haiku-5-5    # optional; this is the default; mercury-3 with inception
@@ -925,6 +926,9 @@ crewship:
     herdr_alerts: false             # optional; true alerts you from herdr agent status
     supervisor_model: ""            # optional; the model that runs Firstmate
 ```
+
+Location features are off by default. This includes `fm-location`, quiet places, and commute briefs.
+When location features are off, the bridge does not read location or process held texts. It does not delete saved data.
 
 See [What it does](#what-it-does) for model-identity evidence and handoff rules.
 
@@ -943,6 +947,7 @@ A web page open in a browser on the host cannot set a custom header without a CO
 The `Host` check stops DNS rebinding.
 So a page cannot send messages as Firstmate or read the location.
 If you call the service with your own `curl`, add `-H "X-Firstmate: 1"`.
+The header and loopback address do not identify the local caller. Keep location features off on hosts with untrusted local users.
 
 On SIGTERM or SIGINT, the bridge refuses new work and sends SIGTERM to its running desk, compaction, and inbox-status children.
 During shutdown, the command endpoint and BlueBubbles webhook answer `503` before other request checks.

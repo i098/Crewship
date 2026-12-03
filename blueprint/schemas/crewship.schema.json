@@ -379,6 +379,9 @@
             "herdr_alerts": {
               "type": "boolean"
             },
+            "location_features": {
+              "type": "boolean"
+            },
             "desk_provider": {
               "enum": [
                 "omp",
