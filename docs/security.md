@@ -195,6 +195,7 @@ To allow only the Crewship host, restrict access to the Rex node in your Tailsca
    Set **Preferred Hostname** to the device name you chose.
    Keep **Limit access to your Tailscale account** on.
    Turn on **Serve over Tailscale** and sign in with the same Tailscale account as on the host.
+   Check that **Limit access to your Tailscale account** is still on after a Rex or Mac restart.
    Wait for the HTTPS certificate to be ready, then copy the assigned address from **Settings > Server > Remote Address**.
    The assigned address can differ from the preferred hostname.
    See [Mac Settings](https://www.superlogical.com/rex/docs/reference/mac-settings).
