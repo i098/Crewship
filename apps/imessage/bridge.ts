@@ -54,6 +54,7 @@ import { brief, deskLog, heartbeat, keyOf, ownership, permanent, probeKit, Queue
 import { openThreadSenders } from "./sender-log.ts";
 import { listenFrom, transcribe } from "./transcribe.ts";
 import { describePlaces, digest, insideAny, isUrgent, loadHeld, loadPlaces, parseQuietCommand, PLACE_RADIUS_M, saveHeld, savePlaces, type HeldText, type LocationPoint, type QuietCommand } from "./quiet-places.ts";
+import { loadMac, parseMacCommand, runMac, saveMac, stepHome } from "./mac-tasks.ts";
 import { commuteBrief, destinationPlaces, detectTrip, loadCommute, renderBrief, saveCommute } from "./commute.ts";
 
 
@@ -1951,6 +1952,32 @@ async function pollCommute() {
   }
 }
 if (COMMUTE_POLL_MS > 0) setInterval(() => void pollCommute(), COMMUTE_POLL_MS);
+// Mac-only tasks: the list goes out once when the fix arrives inside the place named "home" (mac-tasks.ts).
+let macPolling = false;
+async function pollMacHome() {
+  if (macPolling || stopping) return;
+  macPolling = true;
+  try {
+    const home = loadPlaces(STATE).find((p) => p.name.toLowerCase() === "home");
+    if (!home) return;
+    const loc = await locationNow(true);
+    if (!loc) return;
+    const st = loadMac(STATE);
+    const step = stepHome(st, insideAny([home], loc) !== undefined);
+    if (step.send) {
+      const dest = proactiveRef ?? latestRef;
+      if (!dest) return; // no chat yet; the arrival stays unrecorded and the next poll retries
+      queueQuietReply(dest, step.send);
+      trace(dest.id, "mac-tasks");
+    }
+    if (step.state !== st) saveMac(STATE, step.state);
+  } catch (e) {
+    log("mac tasks")(e);
+  } finally {
+    macPolling = false;
+  }
+}
+if (COMMUTE_POLL_MS > 0) setInterval(() => void pollMacHome(), COMMUTE_POLL_MS);
 function appendHeld(text: string, ref: Ref, placeName: string) {
   const held = loadHeld(STATE);
   held.push({ id: ref.id, at: Date.now(), text, place: placeName });
@@ -1960,6 +1987,15 @@ function appendHeld(text: string, ref: Ref, placeName: string) {
 // Quiet-place commands are answered here; every other text is held while he is inside a quiet place unless
 // it is urgent. Returns true when the message is consumed here and must not route to the desk or Firstmate.
 async function quietGate(ref: Ref, text: string): Promise<boolean> {
+  const mac = parseMacCommand(text);
+  if (mac) {
+    const st = loadMac(STATE);
+    const out = runMac(st.tasks, mac);
+    if (mac.kind !== "list") saveMac(STATE, { ...st, tasks: out.tasks });
+    queueQuietReply(ref, out.reply, ref.id);
+    trace(ref.id, "mac-command");
+    return true;
+  }
   const cmd = parseQuietCommand(text);
   if (cmd) {
     queueQuietReply(ref, await answerQuietCommand(cmd), ref.id);

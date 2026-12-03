@@ -1172,3 +1172,14 @@ Before the owner sends the first text, the commands fail with HTTP 503.
 Every home on this host calls `fm-location` from `~/.local/bin`; no key or setup is needed.
 
 `fm-location` works only while the owner shares his location with the line in Find My. The location is personal data. Use it only when the work needs it. Keep it on the host: do not put it in a commit, an issue, a PR, a log, or a chat.
+
+## Mac-only tasks
+
+Mark a task as Mac-only and the bridge sends you the open list once when you arrive home.
+The place must be tagged `home` with the quiet-place commands above.
+
+- `mac task add <text>` adds a task and answers with its number.
+- `mac tasks` lists the open tasks.
+- `mac task done <n>` closes one.
+
+Every 60 seconds the bridge compares the shared location with `home`. One arrival sends one list; leaving `home` rearms the next arrival. An empty list sends nothing. The first fix after the service starts only records where you are, so a restart at home does not repeat a list. The raw fix is discarded; only the tasks and one at-home flag persist in `state/mac-tasks.json`, private to the account. Nothing leaves the host.
