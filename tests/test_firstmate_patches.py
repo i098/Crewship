@@ -1,5 +1,8 @@
-"""tasks/firstmate.yml keeps the checkout at origin/main plus blueprint/patches/firstmate/.
+"""tasks/firstmate.yml keeps the checkout at the resolved target plus
+blueprint/patches/firstmate/.
 
+The target is origin/main, or the verified revision when the patch layer no
+longer applies to it.
 Patch-layer tests drive the real task file with ansible-playbook against
 throwaway repositories and two generated patches.
 Crew board tests apply the carried patch to an exported upstream checkout.
@@ -239,9 +242,80 @@ def test_a_patch_that_no_longer_applies_stops_and_leaves_the_checkout_as_it_was(
 
     result, _ = apply(host)
     assert result.returncode != 0
-    assert f"{host['first'].name} no longer applies to origin/main ({target})" in result.stdout
+    message = result.stdout + result.stderr
+    assert f"{host['first'].name} no longer applies" in message
+    assert target in message
     assert git(host["checkout"], "rev-parse", "HEAD") == before
     assert git(host["checkout"], "status", "--porcelain") == ""
+
+
+def write_verified(host, revision):
+    (host["patches"] / "verified-revision").write_text(f"{revision}\n")
+
+
+def layer_head_at(host, revision):
+    """Expected main head when the layer is built on <revision>."""
+    checkout = host["tmp"] / "expected"
+    subprocess.run(
+        ["git", "clone", "-q", "--no-checkout", str(host["upstream"]), str(checkout)],
+        check=True,
+    )
+    git(checkout, "checkout", "-q", "-B", "main", revision)
+    subprocess.run(
+        ["bash", SCRIPT, "apply", checkout, revision, host["patches"]],
+        check=True, capture_output=True,
+    )
+    return git(checkout, "rev-parse", "HEAD")
+
+
+def test_layer_refusal_falls_back_to_the_verified_revision(host):
+    assert apply(host)[0].returncode == 0
+    verified = git(host["dev"], "rev-parse", "HEAD")
+    write_verified(host, verified)
+    # Break the layer deterministically: upstream removes watch.sh.
+    git(host["dev"], "rm", "-q", "watch.sh")
+    git(host["dev"], "commit", "-q", "-m", "upstream: drop watch.sh")
+    git(host["dev"], "push", "-q", "origin", "HEAD:main")
+    live = git(host["dev"], "rev-parse", "HEAD")
+
+    result, changed = apply(host)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert f"{host['first'].name} no longer applies" in result.stdout
+    assert live in result.stdout
+    assert verified in result.stdout
+    assert git(host["checkout"], "rev-parse", "HEAD") == layer_head_at(host, verified)
+    assert git(host["checkout"], "rev-parse", "HEAD") != git(
+        host["checkout"], "rev-parse", "origin/main"
+    )
+    assert apply(host)[1] == 0
+
+
+def test_layer_fallback_accepts_a_fresh_clone_ahead_of_the_verified_revision(host):
+    verified = git(host["dev"], "rev-parse", "HEAD")
+    write_verified(host, verified)
+    # The clone starts on live origin/main, which no longer has watch.sh.
+    git(host["dev"], "rm", "-q", "watch.sh")
+    git(host["dev"], "commit", "-q", "-m", "upstream: drop watch.sh")
+    git(host["dev"], "push", "-q", "origin", "HEAD:main")
+
+    result, _ = apply(host)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert f"{host['first'].name} no longer applies" in result.stdout
+    assert git(host["checkout"], "rev-parse", "HEAD") == layer_head_at(host, verified)
+    assert git(host["checkout"], "rev-parse", "HEAD") != git(
+        host["checkout"], "rev-parse", "origin/main"
+    )
+
+
+def test_layer_apply_keeps_the_live_target(host):
+    write_verified(host, git(host["dev"], "rev-parse", "HEAD"))
+    result, changed = apply(host)
+    assert result.returncode == 0, result.stdout
+    assert (
+        "The Firstmate patch layer no longer applies to the live target"
+        not in result.stdout
+    )
+    assert verify(host).returncode == 0
 
 
 def test_an_unknown_local_commit_is_still_refused(host):
@@ -353,6 +427,21 @@ def crewboard_firstmate(tmp_path):
     for script in (*scripts, "fm-watch.sh", "fm-board-bridge.sh", "fm-task-inbox-lib.sh"):
         subprocess.run(["bash", "-n", checkout / "bin" / script], check=True)
     return checkout
+
+
+def test_approved_pr_check_reports_only_current_open_ready_heads(crewboard_firstmate):
+    """Run the approval check and watcher with controlled forge responses in a fresh home."""
+    env = {key: val for key, val in os.environ.items() if not key.startswith("FM_")}
+    result = subprocess.run(
+        ["bash", "tests/fm-pr-approval.test.sh"],
+        cwd=crewboard_firstmate,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=45,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    print(result.stdout, end="")
 
 
 def test_herdr_patch_layer_is_unchanged_on_repeat_apply(crewboard_firstmate):
@@ -531,6 +620,34 @@ def decision_queue_firstmate(tmp_path):
     subprocess.run(["bash", SCRIPT, "apply", checkout, target, patches], check=True, capture_output=True)
     return checkout
 
+@pytest.fixture
+def decision_queue_parent_firstmate(tmp_path):
+    """Apply the decision queue and its board-close fix to upstream Firstmate."""
+    source = os.environ.get("FIRSTMATE_TEST_SOURCE")
+    if not source:
+        pytest.skip("Set FIRSTMATE_TEST_SOURCE to an upstream Firstmate source tree")
+    checkout = tmp_path / "source"
+    subprocess.run(["git", "clone", "-q", "--no-checkout", source, str(checkout)], check=True)
+    target = git(Path(source), "rev-parse", "HEAD")
+    git(checkout, "checkout", "-q", "-B", "main", target)
+    patches = tmp_path / "patches"
+    patches.mkdir()
+    for patch in ("0006-*.patch", "0009-*.patch"):
+        shutil.copy(next((ROOT / "blueprint/patches/firstmate").glob(patch)), patches)
+    subprocess.run(["bash", SCRIPT, "apply", checkout, target, patches], check=True, capture_output=True)
+    return checkout
+
+
+def test_decision_queue_parent_suite_passes_on_the_patched_tree(decision_queue_parent_firstmate):
+    """Board close resolves the first mate's open decision for the same key."""
+    env = {k: v for k, v in os.environ.items() if not k.startswith("FM_")}
+    result = subprocess.run(
+        ["bash", "tests/fm-decision-queue-parent.test.sh"],
+        cwd=decision_queue_parent_firstmate, env=env, capture_output=True, text=True, timeout=300,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert result.stdout.count("ok - ") == 3
+
 
 def test_decision_queue_suite_passes_on_the_patched_tree(decision_queue_firstmate):
     """Drive the patched queue and watcher hook in their own shell suite."""
@@ -696,4 +813,26 @@ def test_webhook_events_suite_passes_on_the_patched_tree(tmp_path):
         cwd=checkout, env=env, capture_output=True, text=True, timeout=120,
     )
     assert result.returncode == 0, result.stdout + result.stderr
-    assert result.stdout.count("ok - ") == 7
+    assert result.stdout.count("ok - ") == 9
+
+
+def test_spawn_quota_gate_suite_passes_on_the_patched_tree(tmp_path):
+    """0008 alone on a clone of the supplied upstream; its shell suite drives fm-spawn.sh with a fake quota-axi."""
+    source = os.environ.get("FIRSTMATE_TEST_SOURCE")
+    if not source:
+        pytest.skip("Set FIRSTMATE_TEST_SOURCE to an upstream Firstmate source tree")
+    checkout = tmp_path / "source"
+    subprocess.run(["git", "clone", "-q", "--no-checkout", source, str(checkout)], check=True)
+    target = git(Path(source), "rev-parse", "HEAD")
+    git(checkout, "checkout", "-q", "-B", "main", target)
+    patches = tmp_path / "patches"
+    patches.mkdir()
+    shutil.copy(next((ROOT / "blueprint/patches/firstmate").glob("0008-*.patch")), patches)
+    subprocess.run(["bash", SCRIPT, "apply", checkout, target, patches], check=True, capture_output=True)
+    env = {k: v for k, v in os.environ.items() if not k.startswith("FM_")}
+    result = subprocess.run(
+        ["bash", ROOT / "tests/fm-spawn-quota-check.test.sh", checkout],
+        cwd=checkout, env=env, capture_output=True, text=True, timeout=240,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert result.stdout.count("ok - ") >= 10

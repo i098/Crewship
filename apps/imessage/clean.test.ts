@@ -44,3 +44,15 @@ test("ownerInThirdPerson refuses a bare mention and allows possessive, title and
   expect(ownerInThirdPerson("Ask the captain Jane about it.")).toBe(false);
   expect(ownerInThirdPerson("The captain of the ship agreed.")).toBe(false);
 });
+
+test("cleanText turns a literal backslash-n into a newline and keeps the link clear", () => {
+  expect(cleanText('See https://example.com/x\\n\\nIt works')).toBe("See https://example.com/x\n\nIt works");
+});
+
+test("cleanText converts a bare backslash-n but keeps an escaped one", () => {
+  expect(cleanText('keep \\\\n and \\n end')).toBe('keep \\\\n and \n end');
+});
+
+test("cleanText does not cut a URL at an escaped character", () => {
+  expect(cleanText('see https://en.wikipedia.org/wiki/C\\+')).toBe('see https://en.wikipedia.org/wiki/C\\+');
+});

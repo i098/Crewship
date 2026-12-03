@@ -15,18 +15,28 @@ const hashOf = (text: string) => new Bun.CryptoHasher("sha256").update(normal(te
 
 export type Send = { key?: string; sender?: string; text: string };
 
+const RECENT_WINDOW_MS = 30 * 60_000;
+
+const entries = (dir: string): Entry[] => {
+  try {
+    return readFileSync(`${dir}/${FILE}`, "utf8").split("\n")
+      .flatMap((line) => { try { return [JSON.parse(line) as Entry]; } catch { return []; } });
+  } catch { return []; }
+};
+
+// Minutes since the newest unkeyed row with the same content, or undefined when none is newer than 30 minutes.
+export function recentNoKey(dir: string, text: string, now = Date.now()): number | undefined {
+  const hash = hashOf(text);
+  const at = Math.max(-1, ...entries(dir).filter((e) => e.key === "-" && e.hash === hash).map((e) => e.at));
+  if (at < 0 || now - at >= RECENT_WINDOW_MS) return undefined;
+  return Math.round((now - at) / 60_000);
+}
+
 // True when this key already sent the same content today. No key: never.
 export function alreadySent(dir: string, o: Send, now = Date.now()): boolean {
   if (!o.key) return false;
   const hash = hashOf(o.text);
-  let lines: string[] = [];
-  try { lines = readFileSync(`${dir}/${FILE}`, "utf8").split("\n"); } catch { /* no log yet */ }
-  return lines.some((line) => {
-    try {
-      const seen = JSON.parse(line) as Entry;
-      return seen.key === o.key && seen.hash === hash && day(seen.at) === day(now);
-    } catch { return false; /* blank or damaged line */ }
-  });
+  return entries(dir).some((seen) => seen.key === o.key && seen.hash === hash && day(seen.at) === day(now));
 }
 
 // Logs a text that reached the outbox. No key: logged under "-".

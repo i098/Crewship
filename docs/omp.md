@@ -97,6 +97,16 @@ Each key under `modelRoles` picks the model for one kind of work. A role value i
 
 `retry.fallbackChains` lists, for a model id or role, the models to try when it keeps failing (rate limits, quota, outages). `retry.maxDelayMs` caps the retry backoff; a provider-stated wait longer than that fails fast instead of sleeping.
 
+Fallback chains for worker models list worker models only; they never name
+Fable, Opus, or a role. A chain starts at a worker-tier model and every model
+of it stays in `enabledModels`. Keep that shape when you edit
+`retry.fallbackChains`.
+
+The spawn gate reads provider headroom before starting a worker:
+`bin/fm-spawn.sh` defers with exit 75 when neither the chosen model nor any
+model of its chain has quota left. Set `FM_OMP_CONFIG` to point the gate at a
+different omp configuration file; the default is `~/.omp/agent/config.yml`.
+
 ## Changing models
 
 On one host, now: open `/model` in a session and use the **Roles** view, or edit `modelRoles` in `~/.omp/agent/config.yml`. Check the result with:

@@ -2158,7 +2158,7 @@ function message(m) {
 }
 async function* messages() {
   for (;;) {
-    for (const f of readdirSync(`${dir}/inbound`).sort()) {
+    for (const f of readdirSync(`${dir}/inbound`).filter((f) => f.endsWith(".json")).sort()) {
       renameSync(`${dir}/inbound/${f}`, `${dir}/messages/${f}`);
       const next = load(f.replace(/\\.json$/, ""));
       writeFileSync(lastFile(next.space.id), next.id);
@@ -2170,7 +2170,7 @@ async function* messages() {
 // The line's own client, which spectrum-ts keeps in its internals; its message events include edits.
 async function* lineEvents() {
   for (;;) {
-    for (const f of readdirSync(`${dir}/edits`).sort()) {
+    for (const f of readdirSync(`${dir}/edits`).filter((f) => f.endsWith(".json")).sort()) {
       const event = JSON.parse(readFileSync(`${dir}/edits/${f}`, "utf8"));
       renameSync(`${dir}/edits/${f}`, `${dir}/seen-${f}`);
       yield event;
@@ -2191,7 +2191,10 @@ const line = {
     const file = lastFile(chat);
     return { lastMessage: existsSync(file) ? { guid: readFileSync(file, "utf8") } : undefined };
   } },
-  locations: { async get(who) { return { latitude: 1.5, longitude: 2.5, accuracy: 5.6, locationTimestamp: "2020-01-01T00:00:00.000Z", who }; } },
+  locations: { async get(who) {
+    const f = `${dir}/location.json`;
+    return existsSync(f) ? { ...JSON.parse(readFileSync(f, "utf8")), who } : { latitude: 1.5, longitude: 2.5, accuracy: 5.6, locationTimestamp: "2020-01-01T00:00:00.000Z", who };
+  } },
 };
 export const Spectrum = async () => {
   if (process.env.FAKE_STARTUP_URL) await fetch(process.env.FAKE_STARTUP_URL);
@@ -2234,8 +2237,12 @@ def free_port():
             return s.getsockname()[1]
 
 
+_staged = itertools.count()
+
+
 def publish_json(path, record):
-    pending = path.parent.parent / path.name
+    # Stage beside the target under a unique non-.json name: the fake bridge ignores it until the rename.
+    pending = path.with_name(f".{path.name}.{os.getpid()}.{next(_staged)}.tmp")
     pending.write_text(json.dumps(record))
     pending.replace(path)
 
@@ -2610,9 +2617,11 @@ def test_cli_delimiter_preserves_payload_and_thread_selection(tmp_path):
             (["--no-thread", "--reply", "2"], "send"),
         ]
         expected = ""
-        for options, prefix in cases:
-            cli(*options, "--", payload)
-            expected += f"{prefix} {payload}\n"
+        # A unique payload per case keeps the keyless-repeat dedupe from dropping a send here.
+        for i, (options, prefix) in enumerate(cases):
+            p = f"{payload} [{i}]"
+            cli(*options, "--", p)
+            expected += f"{prefix} {p}\n"
             wait_for(lambda: text(fake / "sent") == expected, "the dash-leading list")
         inbound("m3", text="plain latest")
         cli("--", payload)
@@ -2622,6 +2631,20 @@ def test_cli_delimiter_preserves_payload_and_thread_selection(tmp_path):
         bridge.terminate()
         bridge.wait(10)
 
+@pytest.mark.skipif(not (shutil.which("bun") and shutil.which("curl")), reason="needs bun and curl")
+def test_two_identical_keyless_sends_within_30_minutes_send_once(tmp_path):
+    fake, _, _, _, start, inbound, cli, text = fake_bridge(tmp_path)
+    bridge = start(1)
+    try:
+        inbound("m1", text="earlier")
+        cli("the same content")
+        wait_for(lambda: text(fake / "sent").splitlines() == ["send the same content"], "the first send")
+        second = cli("the same content")
+        assert "skipped: the same text went to the owner" in second
+        wait_for(lambda: len(text(fake / "sent").splitlines()) == 1, "no second send")
+    finally:
+        bridge.terminate()
+        bridge.wait(10)
 
 @pytest.mark.skipif(not (shutil.which("bun") and shutil.which("curl")), reason="needs bun and curl")
 def test_bridge_rides_out_an_upstream_outage(tmp_path):
@@ -3919,6 +3942,132 @@ def test_bridge_serves_the_owners_location_from_the_line_client(tmp_path):
         body, status = got.stdout.rsplit("\n", 1)
         assert status == "200"
         assert json.loads(body)["who"] == "+10000000000"
+    finally:
+        bridge.terminate()
+        bridge.wait(10)
+def fresh_location(latitude, longitude):
+    return {"latitude": latitude, "longitude": longitude, "accuracy": 5.6,
+            "locationTimestamp": time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime())}
+
+
+def add_quiet_place(fake, text, mid="place"):
+    publish_json(fake / "inbound" / f"{mid}.json", {"id": mid, "space": "iMessage;-;+10000000000", "sender": "+10000000000", "text": "quiet place add class"})
+    wait_for(lambda: "Quiet place “class” added" in text(fake / "sent"), "the add reply")
+
+
+@pytest.mark.skipif(not (shutil.which("bun") and shutil.which("curl")), reason="needs bun and curl")
+def test_quiet_place_commands_add_list_remove(tmp_path):
+    """Quiet-place commands are answered by the bridge and never wake the desk or Firstmate."""
+    fake, state, notes, _, start, inbound, _, text = fake_bridge(tmp_path)
+    (fake / "location.json").write_text(json.dumps(fresh_location(1.5, 2.5)))
+    bridge = start(1)
+    try:
+        add_quiet_place(fake, text)
+        publish_json(fake / "inbound" / "list.json", {"id": "list", "space": "iMessage;-;+10000000000", "sender": "+10000000000", "text": "quiet places"})
+        wait_for(lambda: "class · 100 m" in text(fake / "sent"), "the list reply")
+        publish_json(fake / "inbound" / "rm.json", {"id": "rm", "space": "iMessage;-;+10000000000", "sender": "+10000000000", "text": "quiet place remove class"})
+        wait_for(lambda: "Quiet place “class” removed" in text(fake / "sent"), "the remove reply")
+        publish_json(fake / "inbound" / "list2.json", {"id": "list2", "space": "iMessage;-;+10000000000", "sender": "+10000000000", "text": "quiet places"})
+        wait_for(lambda: "No quiet places yet" in text(fake / "sent"), "the empty list reply")
+        assert "photon-place " not in text(notes) and "photon-list " not in text(notes)
+        # Nothing held, and outside any place: leaving sends no digest.
+        (fake / "location.json").write_text(json.dumps(fresh_location(40.0, -74.0)))
+        time.sleep(0.7)
+        assert "While you were in" not in text(fake / "sent")
+    finally:
+        bridge.terminate()
+        bridge.wait(10)
+
+
+@pytest.mark.skipif(not (shutil.which("bun") and shutil.which("curl")), reason="needs bun and curl")
+def test_quiet_place_holds_non_urgent_and_lets_urgent_pass(tmp_path):
+    """Inside a quiet place, a non-urgent text is held; an urgent one routes normally."""
+    fake, state, notes, _, start, inbound, _, text = fake_bridge(tmp_path)
+    (fake / "location.json").write_text(json.dumps(fresh_location(1.5, 2.5)))
+    bridge = start(1)
+    try:
+        add_quiet_place(fake, text)
+        publish_json(fake / "inbound" / "held.json", {"id": "held", "space": "iMessage;-;+10000000000", "sender": "+10000000000", "text": "can you send the notes"})
+        wait_for(lambda: '"place":"class"' in text(state / "held.json"), "the held text")
+        assert "photon-held " not in text(notes)
+        publish_json(fake / "inbound" / "urgent.json", {"id": "urgent", "space": "iMessage;-;+10000000000", "sender": "+10000000000", "text": "urgent: the server is down"})
+        wait_for(lambda: "photon-urgent " in text(notes), "the urgent text routed")
+        assert '"place":"class"' in text(state / "held.json")  # urgent is not held
+    finally:
+        bridge.terminate()
+        bridge.wait(10)
+
+
+@pytest.mark.skipif(not (shutil.which("bun") and shutil.which("curl")), reason="needs bun and curl")
+def test_quiet_place_sends_one_digest_after_leaving(tmp_path):
+    """After he leaves, one digest of the held texts goes out and the hold clears."""
+    fake, state, notes, _, start, inbound, _, text = fake_bridge(
+        tmp_path, env_overrides={"FM_IMESSAGE_TEST_HELD_CHECK_MS": "200"})
+    (fake / "location.json").write_text(json.dumps(fresh_location(1.5, 2.5)))
+    bridge = start(1)
+    try:
+        add_quiet_place(fake, text)
+        publish_json(fake / "inbound" / "held.json", {"id": "held", "space": "iMessage;-;+10000000000", "sender": "+10000000000", "text": "can you send the notes"})
+        wait_for(lambda: '"place":"class"' in text(state / "held.json"), "the held text")
+        (fake / "location.json").write_text(json.dumps(fresh_location(40.0, -74.0)))
+        wait_for(lambda: "While you were in class, 1 text came in" in text(fake / "sent"), "the digest")
+        assert "can you send the notes" in text(fake / "sent")
+        wait_for(lambda: text(state / "held.json").strip() == "[]", "the hold clears")
+        assert "photon-held " not in text(notes)
+    finally:
+        bridge.terminate()
+        bridge.wait(10)
+
+
+def add_home_place(fake, text):
+    publish_json(fake / "inbound" / "home.json", {"id": "home", "space": "iMessage;-;+10000000000", "sender": "+10000000000", "text": "quiet place add home"})
+    wait_for(lambda: "Quiet place “home” added" in text(fake / "sent"), "the home add reply")
+
+
+@pytest.mark.skipif(not (shutil.which("bun") and shutil.which("curl")), reason="needs bun and curl")
+def test_commute_brief_sends_one_card_per_trip(tmp_path):
+    """Movement toward home sends one card with open decisions and finished work, once per trip, no paths."""
+    fake, state, notes, _, start, inbound, _, text = fake_bridge(
+        tmp_path, env_overrides={"FM_IMESSAGE_COMMUTE_POLL_MS": "200"})
+    state.mkdir(parents=True, exist_ok=True)
+    now = int(time.time())
+    (state / "alpha.status").write_text(f"done [at={now}]: PR https://github.com/i098/Crewship/pull/1507\n")
+    (state / "beta.status").write_text(f"needs-decision [at={now}]: which option for the fallback file=/home/secret/path.txt\n")
+    (state / "gamma.status").write_text("done [at=1600000000]: older work, counted before any card\n")
+    (fake / "location.json").write_text(json.dumps(fresh_location(1.5, 2.5)))
+    bridge = start(1)
+    try:
+        add_home_place(fake, text)
+        (fake / "location.json").write_text(json.dumps(fresh_location(41.0, -74.0)))
+        time.sleep(0.6)
+        (fake / "location.json").write_text(json.dumps(fresh_location(40.9, -73.9)))
+        wait_for(lambda: "Commute brief" in text(fake / "sent"), "the commute brief")
+        sent = text(fake / "sent")
+        assert "pull/1507" in sent
+        assert "which option for the fallback" in sent
+        assert "older work" in sent
+        assert "/home/secret" not in sent
+        # Still closer, still outside: no second card for the same trip.
+        (fake / "location.json").write_text(json.dumps(fresh_location(40.8, -73.8)))
+        time.sleep(0.8)
+        assert text(fake / "sent").count("Commute brief") == 1
+        # Arrival ends the trip; the next approach sends again.
+        (fake / "location.json").write_text(json.dumps(fresh_location(1.5, 2.5)))
+        def commute_trip():
+            p = state / "commute.json"
+            return p.exists() and json.loads(p.read_text()).get("trip") is None
+        wait_for(commute_trip, "the trip clears")
+        # A second trip, with a fresh finished line, sends a second card and no third.
+        (state / "gamma.status").write_text(f"done [at={int(time.time())}]: second batch work\n")
+        (fake / "location.json").write_text(json.dumps(fresh_location(41.0, -74.0)))
+        time.sleep(0.6)
+        (fake / "location.json").write_text(json.dumps(fresh_location(40.9, -73.9)))
+        wait_for(lambda: text(fake / "sent").count("Commute brief") == 2, "the second trip's card")
+        assert "second batch work" in text(fake / "sent")
+        assert "pull/1507" in text(fake / "sent")
+        assert "/home/secret" not in text(fake / "sent")
+        time.sleep(0.8)
+        assert text(fake / "sent").count("Commute brief") == 2
     finally:
         bridge.terminate()
         bridge.wait(10)

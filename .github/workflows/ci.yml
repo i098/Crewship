@@ -136,7 +136,7 @@ jobs:
           persist-credentials: false
 
       - name: Install latest uv
-        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           version: latest
           enable-cache: true
@@ -167,6 +167,16 @@ jobs:
       # worker take the tail of a busy one's queue, so the long node tests do not set the finish.
       # A pull request that changes only apps/imessage/ runs the iMessage tests and the core
       # (changelog, instructions, README, skills); every other change and every push runs all.
+      # The patch-layer tests that exercise real upstream Firstmate need the
+      # revision the carried patches were verified against (blueprint/patches/
+      # firstmate/verified-revision); without it they skip.
+      - name: Clone the verified Firstmate revision for patch-layer tests
+        if: needs.changes.outputs.scope != 'imessage'
+        run: |
+          rev=$(cat blueprint/patches/firstmate/verified-revision)
+          git clone --quiet https://github.com/kunchenguid/firstmate.git "$RUNNER_TEMP/firstmate-verified"
+          git -C "$RUNNER_TEMP/firstmate-verified" checkout --quiet -B main "$rev"
+          echo "FIRSTMATE_TEST_SOURCE=$RUNNER_TEMP/firstmate-verified" >> "$GITHUB_ENV"
       - name: Python tests
         env:
           SCOPE: ${{ needs.changes.outputs.scope }}
@@ -206,7 +216,7 @@ jobs:
           persist-credentials: false
 
       - name: Install latest uv
-        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           version: latest
           enable-cache: true

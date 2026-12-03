@@ -5,7 +5,7 @@ import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readdirSync, rea
 export { heartbeat, Turns } from "./selfheal.ts";
 export { ownership, probeKit, standbyChecks } from "./standby.ts";
 import { routeRow, withTarget } from "./reply-target.ts";
-import { alreadySent, KEY_PATTERN, logSend, type Send } from "./sender-log.ts";
+import { alreadySent, KEY_PATTERN, logSend, recentNoKey, type Send } from "./sender-log.ts";
 
 const NETWORK = /^(TimeoutError|ETIMEDOUT|ECONNRESET|ECONNREFUSED|EAI_AGAIN|ENOTFOUND|ENETUNREACH|EHOSTUNREACH|EPIPE|ConnectionRefused|ConnectionClosed|FailedToOpenSocket|UND_ERR_SOCKET|UND_ERR_CONNECT_TIMEOUT|UND_ERR_HEADERS_TIMEOUT|UND_ERR_BODY_TIMEOUT|UND_ERR_CLOSED)$/;
 
@@ -215,6 +215,11 @@ export class Queue<T> {
 export function sendOnce(dir: string, o: Send & { alone?: boolean }, send: (dup: boolean) => Response): Response {
   if (!o.text) return send(false);
   if (alreadySent(dir, o)) return o.alone ? send(true) : new Response(`skipped: key ${o.key} already sent this content to the owner today; nothing queued\n`);
+  // A keyless repeat inside 30 minutes is noise (the slk digest burst); a desk answer never is.
+  if (!o.key && !o.alone && o.sender !== "desk") {
+    const mins = recentNoKey(dir, o.text);
+    if (mins !== undefined) return new Response(`skipped: the same text went to the owner ${mins} minutes ago; nothing queued\n`);
+  }
   const res = send(false);
   if (res.ok) logSend(dir, o);
   return res;

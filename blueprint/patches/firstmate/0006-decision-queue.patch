@@ -1,24 +1,15 @@
-From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From aa5771c0c41396b4ea83cb7f81a6d98bed39de67 Mon Sep 17 00:00:00 2001
 From: Crewship <noreply@example.invalid>
-Date: Wed, 28 Oct 2026 03:00:00 +0000
-Subject: [PATCH] feat(bin): queue needs-decision lines and hand each to one
- crewmate that texts the owner
+Date: Sat, 28 Nov 2026 20:34:41 +0000
+Subject: [PATCH 6/7] feat(bin): queue needs-decision lines and hand each to
+ one firstmate
 
-A needs-decision or blocked line from any mate now lands as one durable record
-under state/decision-queue/ (config/decision-queue turns it on). The watcher
-enqueues it and keeps it out of chat. fm-decision-queue.sh imports a home's open
-decisions (--dry-run counts first), spawns at most three crewmates, one per
-record, to text the owner and relay the answer with fm-send.sh --resolve-key,
-and batches the overflow into one digest text. A second mate's done line sends
-one rate-limited progress text.
-After the final failed attempt, the queue hands the exact open decision to
-the supervisor through the durable inbox. It does not text the raw record.
 ---
- bin/fm-decision-queue-lib.sh    | 157 ++++++++++++++++++++++
- bin/fm-decision-queue.sh        | 262 ++++++++++++++++++++++++++++++++++++
+ bin/fm-decision-queue-lib.sh    | 157 ++++++++++++++++++
+ bin/fm-decision-queue.sh        | 262 ++++++++++++++++++++++++++++++
  bin/fm-watch.sh                 |  10 +-
- tests/fm-decision-queue.test.sh | 272 ++++++++++++++++++++++++++++++++++++++
- 4 files changed, 700 insertions(+), 1 deletion(-)
+ tests/fm-decision-queue.test.sh | 274 ++++++++++++++++++++++++++++++++
+ 4 files changed, 702 insertions(+), 1 deletion(-)
  create mode 100755 bin/fm-decision-queue-lib.sh
  create mode 100755 bin/fm-decision-queue.sh
  create mode 100755 tests/fm-decision-queue.test.sh
@@ -455,10 +446,10 @@ index 00000000..38189043
 +  *) die "unknown command $cmd" ;;
 +esac
 diff --git a/bin/fm-watch.sh b/bin/fm-watch.sh
-index 98869602520a..206be626a115 100755
+index 14fbf701..e7f64f72 100755
 --- a/bin/fm-watch.sh
 +++ b/bin/fm-watch.sh
-@@ -305,6 +305,9 @@ WATCH_HOME_EXISTED=0
+@@ -306,6 +306,9 @@ WATCH_HOME_EXISTED=0
  # and wake emission (secondmate_liveness_tick below).
  # shellcheck source=/dev/null # Analyzed separately as a canonical lint root.
  . "$SCRIPT_DIR/fm-secondmate-liveness-lib.sh"
@@ -468,9 +459,9 @@ index 98869602520a..206be626a115 100755
  
  WATCH_LOCK="$STATE/.watch.lock"
  WATCH_PATH="$SCRIPT_DIR/fm-watch.sh"
-@@ -4148,6 +4151,9 @@ while :; do
-   # No conversation scraping; unresolved records are never silently expired.
-   fm_pending_reply_tick "$STATE" || true
+@@ -4245,6 +4248,9 @@ while :; do
+   fm_pending_reply_tick "$STATE" watcher_checkpoint || true
+   watcher_checkpoint
  
 +  # Queued decisions are picked up here about once a minute (config/decision-queue).
 +  dq_tick
@@ -478,7 +469,7 @@ index 98869602520a..206be626a115 100755
    open_decision_reminder_tick || {
      echo 'watcher: open-decision reminder check failed' >&2
      exit 1
-@@ -4508,7 +4514,9 @@ EOF
+@@ -4611,7 +4617,9 @@ EOF
        while IFS=$(printf '\t') read -r sf sig f; do
          [ -n "$sf" ] || continue
          file_reason="$reason"
@@ -491,10 +482,10 @@ index 98869602520a..206be626a115 100755
  $pending
 diff --git a/tests/fm-decision-queue.test.sh b/tests/fm-decision-queue.test.sh
 new file mode 100755
-index 00000000..e701f6f8
+index 00000000..540a6d22
 --- /dev/null
 +++ b/tests/fm-decision-queue.test.sh
-@@ -0,0 +1,272 @@
+@@ -0,0 +1,274 @@
 +#!/usr/bin/env bash
 +# Behavior tests for bin/fm-decision-queue.sh and its watcher hook.
 +# Cases drive the real script against a scratch home with stub spawn, brief, and text senders.
@@ -677,6 +668,8 @@ index 00000000..e701f6f8
 +  tick
 +  while [ ! -s "$h/spawned.log" ] && [ $n -lt 100 ]; do sleep 0.1; n=$((n + 1)); done
 +  assert_equals "dq-" "$(cut -c1-3 "$h/spawned.log")" "the tick imported and spawned a crewmate"
++  n=0
++  while [ -z "$(dq "$h" list dispatched)" ] && [ $n -lt 100 ]; do sleep 0.1; n=$((n + 1)); done
 +  assert_equals "w+k1" "$(dq "$h" list dispatched)" "record dispatched"
 +  tick; sleep 1
 +  assert_equals "1" "$(wc -l < "$h/spawned.log" | tr -d ' ')" "a second tick inside the interval does nothing"

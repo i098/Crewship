@@ -4,6 +4,7 @@ The task file runs against a throwaway home with no root and no real systemd or 
 The scripts run with stub `docker` and `sudo` commands.
 """
 
+import fcntl
 import getpass
 import importlib.util
 import json
@@ -1390,6 +1391,21 @@ def gate(tmp_path, *args, env=None, timeout=20, stdin=None):
     )
 
 
+def worker_gate(tmp_path, *args, slots="4\n", **kw):
+    (tmp_path / "worker-slots").write_text(slots)
+    return gate(
+        tmp_path,
+        *args,
+        env={
+            "BUILD_GATE_WORKER": "1",
+            "BUILD_GATE_WORKER_SLOTS_FILE": str(tmp_path / "worker-slots"),
+            "BUILD_GATE_WORKER_DIR": str(tmp_path / "worker-gate"),
+            **kw.pop("env", {}),
+        },
+        **kw,
+    )
+
+
 def test_build_gate_runs_the_command_and_passes_its_status(tmp_path):
     ok = gate(tmp_path, "sh", "-c", "echo $BUILD_GATE_HELD")
     assert ok.communicate(timeout=20)[0] == "1\n"
@@ -1433,6 +1449,48 @@ def test_build_gate_slot_count_comes_from_the_shared_file(tmp_path):
     first.communicate()
 
 
+def test_build_gate_worker_commands_take_worker_slots_and_not_ci_slots(tmp_path):
+    (tmp_path / "slots").write_text("16\n")  # the CI pool is free
+    occupied = worker_gate(tmp_path, "sleep", "4", slots="1\n")
+    time.sleep(1)
+    second = worker_gate(tmp_path, "echo", "second", slots="1\n")
+    time.sleep(1.5)
+    assert second.poll() is None  # waits: the one worker slot is taken, CI slots are not used
+    occupied.communicate()
+    assert second.communicate(timeout=20)[0] == "second\n"
+
+
+def test_build_gate_ci_commands_take_ci_slots_and_leave_worker_slots_free(tmp_path):
+    (tmp_path / "slots").write_text("1\n")
+    occupied = gate(tmp_path, "sleep", "4")
+    time.sleep(1)
+    worker = worker_gate(tmp_path, "echo", "worker", slots="4\n")
+    time.sleep(1.5)
+    assert worker.poll() is not None  # the worker pool is free while the CI slot is held
+    assert worker.communicate(timeout=20)[0] == "worker\n"
+    occupied.communicate()
+
+
+def test_build_gate_fifth_worker_command_waits_for_a_slot(tmp_path):
+    # Hold all four worker-slot locks from the test itself so the pool is full before the fifth
+    # gate starts. flock is per open file description: the gate sees the same locks a holder
+    # would hold, with no dependence on gate startup timing.
+    gate_dir = tmp_path / "worker-gate"
+    gate_dir.mkdir()
+    holders = []
+    for n in range(1, 5):
+        lock = open(gate_dir / f"slot-{n}", "a")
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        holders.append(lock)
+    fifth = worker_gate(tmp_path, "echo", "fifth")
+    time.sleep(1.5)
+    assert fifth.poll() is None
+    holders[0].close()
+    assert fifth.communicate(timeout=20)[0] == "fifth\n"
+    for lock in holders[1:]:
+        lock.close()
+
+
 def test_build_gate_fails_without_running_the_command_when_no_count_is_installed(tmp_path):
     marker = tmp_path / "ran"
     job = gate(
@@ -1452,38 +1510,48 @@ def test_build_gate_exits_zero_when_a_signalled_command_still_exits_zero(tmp_pat
     assert job.returncode == 0
 
 
-def cargo_shim(tmp_path, *args, io="99.00", wrap=False):
+def shim(tmp_path, tool, *args, io="99.00", wrap=False):
     bindir = tmp_path / "bin"
     realdir = tmp_path / "real"
     bindir.mkdir(exist_ok=True)
     realdir.mkdir(exist_ok=True)
-    for name in ("cargo-gate", "build-gate"):
-        target = bindir / ("cargo" if name == "cargo-gate" else name)
+    for shim_name in ("build-gate", tool):
+        target = bindir / shim_name
         if not target.exists():
-            target.write_text((MAINTENANCE / name).read_text())
+            source = "build-gate" if shim_name == "build-gate" else f"{tool}-gate"
+            target.write_text((MAINTENANCE / source).read_text())
             target.chmod(0o755)
-    real = realdir / "cargo"
+    real = realdir / tool
     real.write_text('#!/bin/sh\necho "real:$BUILD_GATE_HELD:$*"\n')
     real.chmod(0o755)
     if wrap:
-        (bindir / "cargo.wrap").write_text('#!/bin/sh\necho "wrap:$BUILD_GATE_HELD:$*"\n')
-        (bindir / "cargo.wrap").chmod(0o755)
-    if not (tmp_path / "slots").exists():
-        (tmp_path / "slots").write_text("4\n")
+        (bindir / f"{tool}.wrap").write_text('#!/bin/sh\necho "wrap:$BUILD_GATE_HELD:$*"\n')
+        (bindir / f"{tool}.wrap").chmod(0o755)
+    if not (tmp_path / "worker-slots").exists():
+        (tmp_path / "worker-slots").write_text("4\n")
     pressure = tmp_path / "pressure"
     pressure.write_text(f"full avg10=0.00 avg60={io} avg300=0.00 total=0\n")
     environment = {
         "PATH": f"{bindir}:{realdir}:/usr/bin:/bin",
-        "BUILD_GATE_DIR": str(tmp_path / "gate"),
-        "BUILD_GATE_SLOTS_FILE": str(tmp_path / "slots"),
+        "BUILD_GATE_WORKER": "1",
+        "BUILD_GATE_WORKER_DIR": str(tmp_path / "worker-gate"),
+        "BUILD_GATE_WORKER_SLOTS_FILE": str(tmp_path / "worker-slots"),
         "BUILD_GATE_DISK_PATH": str(tmp_path),
         "BUILD_GATE_DISK_PCT": "100",
         "BUILD_GATE_PRESSURE_FILE": str(pressure),
         "BUILD_GATE_POLL": "1",
     }
     return subprocess.Popen(
-        [str(bindir / "cargo"), *args], env=environment, stdout=subprocess.PIPE, text=True
+        [str(bindir / tool), *args], env=environment, stdout=subprocess.PIPE, text=True
     )
+
+
+def cargo_shim(tmp_path, *args, **kw):
+    return shim(tmp_path, "cargo", *args, **kw)
+
+
+def blaze_shim(tmp_path, *args, **kw):
+    return shim(tmp_path, "blaze", *args, **kw)
 
 
 def test_the_cargo_shim_holds_heavy_subcommands_at_the_gate_and_runs_the_real_cargo(tmp_path):
@@ -1506,6 +1574,22 @@ def test_the_cargo_shim_chains_the_gate_to_cargo_wrap_when_it_exists(tmp_path):
     assert heavy.communicate(timeout=20)[0] == "wrap:1:build\n"
     light = cargo_shim(tmp_path, "--version", wrap=True)
     assert light.communicate(timeout=20)[0] == "wrap::--version\n"
+
+
+def test_the_blaze_shim_gates_build_test_and_check_and_passes_other_subcommands_through(tmp_path):
+    for sub in ("build", "test", "check"):
+        job = blaze_shim(tmp_path, sub, io="1.00")
+        assert job.communicate(timeout=20)[0] == f"real:1:{sub}\n"
+    light = blaze_shim(tmp_path, "--version")
+    assert light.communicate(timeout=20)[0] == "real::--version\n"
+
+
+def test_the_blaze_shim_holds_heavy_subcommands_at_the_gate(tmp_path):
+    heavy = blaze_shim(tmp_path, "build")
+    time.sleep(2.5)
+    assert heavy.poll() is None
+    heavy.kill()
+    heavy.communicate()
 
 
 def test_build_gate_skips_when_off_or_already_held(tmp_path):
@@ -1550,6 +1634,36 @@ def test_the_build_gate_count_covers_the_jobs_the_coordinators_can_place(home):
     placed = sum(config(home, name)["machines"][0]["cores"] // 4 for name in instances(home))
     assert placed > 6
     assert slots >= placed
+
+
+def test_the_build_gate_install_writes_the_worker_slots_and_the_blaze_shim(home):
+    apply(home, runner(home, build_gate=True))
+    assert int((home / ".local/share/build-gate/worker-slots").read_text()) == 4
+    assert (home / ".local/bin/blaze").exists()
+    assert os.access(home / ".local/bin/blaze", os.X_OK)
+
+
+def test_the_build_gate_install_puts_the_shims_before_rustup_in_the_shell_path(home):
+    apply(home, runner(home, build_gate=True))
+    for shell in (".profile", ".bashrc"):
+        block = (home / shell).read_text().split("# BEGIN crewship build gate", 1)[1].split(
+            "# END crewship build gate", 1
+        )[0]
+        env = {
+            "HOME": str(home),
+            "PATH": f"{home}/.cargo/bin:{home}/.cargo/bin:{home}/.local/bin:/usr/bin:/bin",
+        }
+        out = subprocess.run(
+            ["sh", "-c", block + "\nprintf '%s' \"$PATH\"\n"],
+            env=env,
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout
+        parts = out.split(":")
+        assert parts.index(f"{home}/.local/bin") < parts.index(f"{home}/.cargo/bin")
+        assert parts.count(f"{home}/.local/bin") == 1
+        assert parts.count(f"{home}/.cargo/bin") == 1
 
 
 def test_the_runner_image_gives_sccache_a_longer_server_startup_timeout():

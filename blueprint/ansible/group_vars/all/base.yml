@@ -95,12 +95,14 @@ crewship_sccache_env:
   SCCACHE_DIR: "{{ crewship_data_dir }}/cache/sccache"
   SCCACHE_CACHE_SIZE: 20G
   CARGO_INCREMENTAL: "0"
+# blaze's shared store (the ra-jit cache) cap: issue 1497.
 crewship_data_cache_env: >-
   {{ {'DENO_DIR': crewship_data_dir ~ '/cache/deno',
       'BUN_RUNTIME_TRANSPILER_CACHE_PATH': crewship_data_dir ~ '/cache/bun-transpiler',
       'TMPDIR': crewship_data_dir ~ '/tmp',
       'TMP': crewship_data_dir ~ '/tmp',
-      'TEMP': crewship_data_dir ~ '/tmp'}
+      'TEMP': crewship_data_dir ~ '/tmp',
+      'BLAZE_CACHE_MAX': '20G'}
      | combine(crewship_sccache_env if (crewship_cfg.profiles | default({})).development | default(false) | bool else {})
      if crewship_data_dir else {} }}
 # Contract: compute the unit ExecStart directly, never /usr/local/bin or $PATH.

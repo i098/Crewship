@@ -7,22 +7,18 @@
 # See blueprint/config/crew-dispatch.json for Firstmate's crewmate selection policy.
 enabledModels:
   - anthropic/claude-opus-5-5
-  - anthropic/claude-fable-5-1
+  - anthropic/claude-fable-5-2
   - anthropic/claude-haiku-5-5
   - anthropic/claude-sonnet-5-5
-  - openai/gpt-6.1-sol
-  - openai/gpt-6-astra
   - openai/gpt-6-luna
-  - openai-codex/gpt-6.1-sol
-  - openai-codex/gpt-6-astra
   - openai-codex/gpt-6-luna
   - inception/mercury-3
 modelRoles:
-  designer: anthropic/claude-fable-5-1
+  designer: anthropic/claude-fable-5-2
   smol: anthropic/claude-sonnet-5-5:off
-  slow: anthropic/claude-fable-5-1:xhigh
+  slow: anthropic/claude-fable-5-2:xhigh
   vision: anthropic/claude-opus-5-5:auto
-  plan: anthropic/claude-fable-5-1
+  plan: anthropic/claude-fable-5-2
   commit: anthropic/claude-haiku-5-5
   tiny: anthropic/claude-haiku-5-5
   advisor: anthropic/claude-opus-5-5:auto
@@ -118,10 +114,24 @@ tools:
 retry:
   fallbackChains:
     anthropic/claude-opus-5-5:
-    - anthropic/claude-fable-5-1:medium
-    anthropic/claude-fable-5-1:
+    - anthropic/claude-fable-5-2:medium
+    anthropic/claude-fable-5-2:
     - anthropic/claude-opus-5-5
     anthropic/claude-sonnet-5-5:
-    - anthropic/claude-fable-5-1
-    - anthropic/claude-opus-5-5
+    - openai-codex/gpt-6-luna
+    - inception/mercury-3
+    - anthropic/claude-haiku-5-5
+    anthropic/claude-haiku-5-5:
+    - openai-codex/gpt-6-luna
+    - inception/mercury-3
+    inception/mercury-3:
+    - anthropic/claude-haiku-5-5
+    - openai-codex/gpt-6-luna
+    openai-codex/gpt-6-luna:
+    - anthropic/claude-haiku-5-5
+    - inception/mercury-3
+    openai/gpt-6-luna:
+    - openai-codex/gpt-6-luna
+    - anthropic/claude-haiku-5-5
+    - inception/mercury-3
   maxDelayMs: 60000

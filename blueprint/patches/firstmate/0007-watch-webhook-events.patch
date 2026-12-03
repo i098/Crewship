@@ -1,39 +1,29 @@
-From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From f2f6d69f29ab874cf4898e026d468d3f3c5045f1 Mon Sep 17 00:00:00 2001
 From: Crewship <noreply@example.invalid>
-Date: Sun, 1 Nov 2026 03:00:00 +0000
+Date: Sat, 28 Nov 2026 20:34:49 +0000
 Subject: [PATCH] feat(watch): read GitHub webhook events before polling the
  API
 
-The merged-PR poll first looks for merged/<owner>__<repo>__<number> that a
-webhook receiver wrote. Only then does it read the API, once per
-FM_GH_FALLBACK_POLL seconds per pull request (default 600). rate_limit is read
-at most once a minute; below 20 percent remaining the interval is four times
-longer, and below 5 percent no read is made. FM_GH_EVENTS_DIR moves the event
-directory (default $XDG_STATE_HOME or ~/.local/state, plus crewship/gh-webhook).
 ---
- bin/fm-pr-poll.sh                  | 40 +++++++++++++++++++++++++
+ bin/fm-pr-poll.sh                  | 36 +++++++++++++++++++
  tests/fm-pr-check-security.test.sh |  2 ++
- tests/fm-pr-poll-webhook.test.sh   | 48 ++++++++++++++++++++++++++++++
- 3 files changed, 90 insertions(+)
+ tests/fm-pr-poll-webhook.test.sh   | 56 ++++++++++++++++++++++++++++++
+ 3 files changed, 94 insertions(+)
  create mode 100755 tests/fm-pr-poll-webhook.test.sh
 
 diff --git a/bin/fm-pr-poll.sh b/bin/fm-pr-poll.sh
-index 0eee1795..9f595188 100755
+index ec30c3a7..9431a130 100755
 --- a/bin/fm-pr-poll.sh
 +++ b/bin/fm-pr-poll.sh
-@@ -73,6 +73,46 @@ case "$provider" in
-       .|..|*[!A-Za-z0-9._-]*) exit 0 ;;
-     esac
-     [ "$url" = "https://$host/$owner/$repo/pull/$number" ] || exit 0
+@@ -104,6 +104,42 @@ case "$provider" in
+       GH_HOST=$host gh pr view "$url" --json state,headRefOid,statusCheckRollup,reviewDecision 2>/dev/null || exit 3
+       exit 0
+     fi
 +    # Webhook events first: the receiver in Crewship (fm-gh-webhook) writes
 +    # merged/<owner>__<repo>__<number> for a verified merged pull_request post.
 +    # Only then does the API get read, as a slow fallback, so many homes on one
-+    # account do not drain the shared REST quota. FM_GH_FALLBACK_POLL is the
-+    # seconds between reads of one pull request (default 600). rate_limit does
-+    # not count against the quota; it is read at most once a minute for all
-+    # tasks. Below 20 percent remaining the interval is four times longer, and
-+    # below 5 percent no read is made. Nothing here can print merged except an
-+    # event file or a MERGED state from the API.
++    # account do not drain the shared REST quota. Nothing here can print merged
++    # except an event file or a MERGED state from the API.
 +    ev=${FM_GH_EVENTS_DIR:-${XDG_STATE_HOME:-${HOME:-/nonexistent}/.local/state}/crewship/gh-webhook}
 +    key=${owner}__${repo}__${number}
 +    if [ "$host" = github.com ] && [ -f "$ev/merged/$key" ]; then
@@ -44,7 +34,7 @@ index 0eee1795..9f595188 100755
 +    case "$interval" in
 +      ''|*[!0-9]*) interval=600 ;;
 +    esac
-+    if mkdir -p "$ev/poll" 2>/dev/null; then
++    if [ "$degraded_enabled" != 1 ] && [ "$unknown" = 0 ] && mkdir -p "$ev/poll" 2>/dev/null; then
 +      rate=$ev/rate
 +      if [ -z "$(find "$rate" -newermt '-60 seconds' 2>/dev/null)" ]; then
 +        GH_HOST=$host gh api rate_limit --jq '.resources.core | "\(.remaining) \(.limit)"' \
@@ -65,11 +55,11 @@ index 0eee1795..9f595188 100755
 +      [ -z "$(find "$stamp" -newermt "-$interval seconds" 2>/dev/null)" ] || exit 0
 +      : > "$stamp" 2>/dev/null
 +    fi
-     state=$(GH_HOST=$host gh pr view "$url" --json state -q .state 2>/dev/null) || exit 0
-     [ "$state" = MERGED ] && printf '%s\n' merged
-     ;;
+     if [ "$degraded_enabled" != 1 ]; then
+       result=$(GH_HOST=$host gh pr view "$url" --json state --jq '.state' 2>/dev/null) || exit $unknown
+       [ "$result" = MERGED ] && printf '%s\n' merged
 diff --git a/tests/fm-pr-check-security.test.sh b/tests/fm-pr-check-security.test.sh
-index 8d2aecd5..e18a1bac 100755
+index 420af5bb..79d84e1c 100755
 --- a/tests/fm-pr-check-security.test.sh
 +++ b/tests/fm-pr-check-security.test.sh
 @@ -17,6 +17,8 @@ WATCH="$ROOT/bin/fm-watch.sh"
@@ -83,10 +73,10 @@ index 8d2aecd5..e18a1bac 100755
  REAL_CP=$(command -v cp)
 diff --git a/tests/fm-pr-poll-webhook.test.sh b/tests/fm-pr-poll-webhook.test.sh
 new file mode 100755
-index 00000000..a7e9bdeb
+index 00000000..7ba02aa4
 --- /dev/null
 +++ b/tests/fm-pr-poll-webhook.test.sh
-@@ -0,0 +1,48 @@
+@@ -0,0 +1,56 @@
 +#!/usr/bin/env bash
 +# Webhook-first merged poll: an event file wins with no API read, the fallback
 +# read is throttled per pull request, and the rate_limit guard stretches the
@@ -134,4 +124,15 @@ index 00000000..a7e9bdeb
 +reset; echo "4000 5000" > "$TMP/rate-answer"; FM_GH_FALLBACK_POLL=5 run 6 >/dev/null; touch -d '-6 seconds' "$TMP/ev/poll/o__r__6"
 +FM_GH_FALLBACK_POLL=5 run 6 >/dev/null; check "FM_GH_FALLBACK_POLL sets the interval" 2 "$(views)"
 +
++reset; echo "4000 5000" > "$TMP/rate-answer"; mkdir -p "$TMP/ev/merged" "$TMP/cfg-follow"; : > "$TMP/ev/merged/o__r__7"; : > "$TMP/cfg-follow/pr-follow"
++out=$(FM_CONFIG_OVERRIDE="$TMP/cfg-follow" "$POLL" --snapshot github https://github.com/o/r/pull/7 github.com o/r 7)
++check "snapshot read with a merged event file still reads the API" "MERGED 1" "$out $(views)"
++
++reset; echo "4000 5000" > "$TMP/rate-answer"; mkdir -p "$TMP/cfg-degraded"; : > "$TMP/cfg-degraded/pr-degraded-watch"
++FM_CONFIG_OVERRIDE="$TMP/cfg-degraded" run 8 >/dev/null; FM_CONFIG_OVERRIDE="$TMP/cfg-degraded" run 8 >/dev/null
++check "with pr-degraded-watch on, every poll reads the API" 2 "$(views)"
++
 +[ "$fails" -eq 0 ]
+-- 
+2.53.0
+
