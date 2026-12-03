@@ -54,6 +54,7 @@ import { brief, deskLog, heartbeat, keyOf, ownership, permanent, probeKit, Queue
 import { openThreadSenders } from "./sender-log.ts";
 import { listenFrom, transcribe } from "./transcribe.ts";
 import { describePlaces, digest, insideAny, isUrgent, loadHeld, loadPlaces, parseQuietCommand, PLACE_RADIUS_M, saveHeld, savePlaces, type HeldText, type LocationPoint, type QuietCommand } from "./quiet-places.ts";
+import { loadErrands, parseErrandCommand, reminder, runErrand, saveErrands, stepErrands } from "./errands.ts";
 import { loadMac, parseMacCommand, runMac, saveMac, stepHome } from "./mac-tasks.ts";
 import { commuteBrief, destinationPlaces, detectTrip, loadCommute, renderBrief, saveCommute } from "./commute.ts";
 
@@ -1978,6 +1979,31 @@ async function pollMacHome() {
   }
 }
 if (COMMUTE_POLL_MS > 0) setInterval(() => void pollMacHome(), COMMUTE_POLL_MS);
+// Errand nudge: one reminder per visit when the fix enters an open errand's radius (errands.ts).
+let errandPolling = false;
+async function pollErrands() {
+  if (errandPolling || stopping) return;
+  errandPolling = true;
+  try {
+    const errands = loadErrands(STATE);
+    if (!errands.some((e) => !e.done)) return;
+    const loc = await locationNow(true);
+    if (!loc) return;
+    const step = stepErrands(errands, loadPlaces(STATE), loc);
+    if (step.send.length) {
+      const dest = proactiveRef ?? latestRef;
+      if (!dest) return; // no chat yet; the next poll retries
+      queueQuietReply(dest, reminder(step.send));
+      trace(dest.id, "errand-nudge");
+    }
+    if (step.errands.some((e, i) => e !== errands[i])) saveErrands(STATE, step.errands);
+  } catch (e) {
+    log("errands")(e);
+  } finally {
+    errandPolling = false;
+  }
+}
+if (COMMUTE_POLL_MS > 0) setInterval(() => void pollErrands(), COMMUTE_POLL_MS);
 function appendHeld(text: string, ref: Ref, placeName: string) {
   const held = loadHeld(STATE);
   held.push({ id: ref.id, at: Date.now(), text, place: placeName });
@@ -1994,6 +2020,14 @@ async function quietGate(ref: Ref, text: string): Promise<boolean> {
     if (mac.kind !== "list") saveMac(STATE, { ...st, tasks: out.tasks });
     queueQuietReply(ref, out.reply, ref.id);
     trace(ref.id, "mac-command");
+    return true;
+  }
+  const errand = parseErrandCommand(text);
+  if (errand) {
+    const out = runErrand(loadErrands(STATE), loadPlaces(STATE), errand);
+    if (errand.kind !== "list") saveErrands(STATE, out.errands);
+    queueQuietReply(ref, out.reply, ref.id);
+    trace(ref.id, "errand-command");
     return true;
   }
   const cmd = parseQuietCommand(text);

@@ -1183,3 +1183,13 @@ The place must be tagged `home` with the quiet-place commands above.
 - `mac task done <n>` closes one.
 
 Every 60 seconds the bridge compares the shared location with `home`. One arrival sends one list; leaving `home` rearms the next arrival. An empty list sends nothing. The first fix after the service starts only records where you are, so a restart at home does not repeat a list. The raw fix is discarded; only the tasks and one at-home flag persist in `state/mac-tasks.json`, private to the account. Nothing leaves the host.
+
+## Errand nudge
+
+Link a task to a tagged place and the bridge reminds you once when you come near it.
+
+- `errand add <text> at <place>` links the errand to a place tagged with the quiet-place commands above. Add `within <N> m` to set a radius; the default is the place's radius.
+- `errands` lists the open errands.
+- `errand done <n>` closes one; a closed errand sends no reminders.
+
+Every 60 seconds the bridge compares the shared location with the radius of each open errand. Entering a radius sends one message that lists the open errands of that visit. The same visit sends no second reminder; leaving the radius rearms the next visit. The first fix for an errand only records whether you are inside, so adding an errand while you are there does not nudge. The raw fix is discarded; only the errands and one inside flag each persist in `state/errands.json`, private to the account. Nothing leaves the host.
