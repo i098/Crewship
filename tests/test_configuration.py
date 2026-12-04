@@ -1942,6 +1942,6 @@ def test_both_blaze_stores_are_capped_with_or_without_a_data_disk(tmp_path, data
     ):
         shell = subprocess.run(
             ["/bin/sh", "-c", 'set -a; . "$1"; shift; exec "$@"', "sh", str(path), *reader],
-            env=environment | expected, capture_output=True, text=True, check=True,
+            env=environment | (expected if inherited else {}), capture_output=True, text=True, check=True,
         )
         assert json.loads(shell.stdout) == expected, path
