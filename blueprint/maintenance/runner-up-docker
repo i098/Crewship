@@ -117,7 +117,7 @@ run|check-dind-runtime)
     [ -n "$dind_image" ] && [ "$arg" = "$dind_image" ] || continue
     if [ -z "$probe" ] && [ -n "${RUNNER_UP_BUILD_GATE-}" ]; then
       gate=$RUNNER_UP_BUILD_GATE
-      RUNNER_UP_BUILD_GATE='' exec "$gate" "$0" run "$@"
+      RUNNER_UP_BUILD_GATE='' BUILD_GATE_SLOTS_ONLY=1 exec "$gate" "$0" run "$@"
     fi
     check_dind_release
     # shellcheck disable=SC2086
@@ -173,8 +173,11 @@ run|check-dind-runtime)
       --network "$network" $jobs "$@"
   fi
   # RUNNER_UP_BUILD_GATE names build-gate (docs/runner-up.md#build-gate): the job starts when the host has a free slot.
-  # shellcheck disable=SC2086 # $docker is a command and its arguments; $cache and $jobs hold no spaces inside a word
-  run_watched ${RUNNER_UP_BUILD_GATE-} $docker run --cgroup-parent "$slice" --pids-limit 8192 $jobs $cache "$@" ;;
+  # BUILD_GATE_SLOTS_ONLY tells that gate the runner is already placed, so it waits for a slot and not for disk or io (#1519).
+  gate_cmd=
+  [ -z "${RUNNER_UP_BUILD_GATE-}" ] || gate_cmd="env BUILD_GATE_SLOTS_ONLY=1 RUNNER_UP_BUILD_GATE= $RUNNER_UP_BUILD_GATE"
+  # shellcheck disable=SC2086 # $docker is a command and its arguments; $gate_cmd, $cache and $jobs hold no spaces inside a word
+  run_watched $gate_cmd $docker run --cgroup-parent "$slice" --pids-limit 8192 $jobs $cache "$@" ;;
 build)
   shift
   # shellcheck disable=SC2086

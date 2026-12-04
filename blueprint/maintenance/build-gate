@@ -3,7 +3,7 @@
 # It waits, and never fails, while the data disk is above BUILD_GATE_DISK_PCT or the io `full` avg60 pressure is
 # above BUILD_GATE_IO_PCT. Then it takes one flock slot out of the host-wide count in $BUILD_GATE_SLOTS_FILE (required)
 # or, when BUILD_GATE_WORKER is set, out of $BUILD_GATE_WORKER_SLOTS_FILE (worker builds and tests; default 4).
-# BUILD_GATE=off runs the command at once. A command that runs under a gate (BUILD_GATE_HELD) does not wait again.
+# BUILD_GATE_SLOTS_ONLY=1 skips the disk and io wait and takes a slot only (a placed runner-up job). BUILD_GATE=off runs the command at once. A command that runs under a gate (BUILD_GATE_HELD) does not wait again.
 set -eu
 [ "$#" -gt 0 ] || { echo "usage: build-gate <command...>" >&2; exit 2; }
 if [ "${BUILD_GATE-}" = off ] || [ -n "${BUILD_GATE_HELD-}" ]; then exec "$@"; fi
@@ -25,6 +25,8 @@ mkdir -p "$dir" 2>/dev/null && chmod 1777 "$dir" 2>/dev/null || true
 
 # Prints why the host is too busy, or nothing. A path or file that does not exist does not block.
 busy() {
+  # A runner-up job that is already placed waits for a slot only: the guard pauses new places, and a job that waits here is removed at its idle timeout (#1519).
+  [ -z "${BUILD_GATE_SLOTS_ONLY-}" ] || return 0
   used=$(df --output=pcent "$path" 2>/dev/null | tail -n 1 | tr -dc 0-9) || used=
   [ -z "$used" ] || [ "$used" -le "$max_disk" ] || { echo "$path at $used% (limit $max_disk%)"; return; }
   io=$(sed -n 's/^full .*avg60=\([0-9]*\).*/\1/p' "$pressure" 2>/dev/null) || io=
