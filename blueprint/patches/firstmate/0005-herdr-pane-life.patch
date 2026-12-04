@@ -1,6 +1,6 @@
-From 21581aa28eaeac958896289d713f58c7e20f3965 Mon Sep 17 00:00:00 2001
+From 0ee38453c349c8ab7c029d65eab4662111e3cfb1 Mon Sep 17 00:00:00 2001
 From: Crewship <noreply@example.invalid>
-Date: Sat, 28 Nov 2026 20:34:34 +0000
+Date: Fri, 4 Dec 2026 22:59:43 +0000
 Subject: [PATCH] fix(herdr): close a pane on clean agent exit and never
  relaunch closed panes
 
@@ -32,10 +32,10 @@ index b366ab8c..9777208a 100644
  On tmux there is no reclaim: a task record carries no socket identity for its endpoint, so a `missing` window cannot be told apart from one on a tmux server this seat cannot address, and both `exit` and `relaunch` refuse.
  On T3 Code there is no replacement relaunch: the thread keeps its conversation, so a turn or provider change continues the same agent; preserve the task record and worktree and follow [`docs/t3code-backend.md`](../../../docs/t3code-backend.md#restart-and-liveness-behavior) instead of trying to respawn it.
 diff --git a/bin/fm-control.sh b/bin/fm-control.sh
-index 590c3dfe..ea756259 100755
+index eea172de..16f01775 100755
 --- a/bin/fm-control.sh
 +++ b/bin/fm-control.sh
-@@ -813,6 +813,10 @@ do_exit() {
+@@ -817,6 +817,10 @@ do_exit() {
    # interacting with the typed submit verification. A Ctrl-C over leftover
    # composer text only clears it, so Ctrl-U clears the composer first and one
    # more Ctrl-C follows if the agent is still alive.
@@ -47,10 +47,10 @@ index 590c3dfe..ea756259 100755
      C-c)
        fm_backend_send_key "$BACKEND" "$T" C-u "$LABEL" \
 diff --git a/bin/fm-secondmate-liveness-lib.sh b/bin/fm-secondmate-liveness-lib.sh
-index 40ff6bd1..393b404c 100644
+index 0cef94ee..e4cf30f0 100644
 --- a/bin/fm-secondmate-liveness-lib.sh
 +++ b/bin/fm-secondmate-liveness-lib.sh
-@@ -249,6 +249,16 @@ fm_secondmate_liveness_probe() {  # <meta> <id> <full|poll>
+@@ -246,6 +246,16 @@ fm_secondmate_liveness_probe() {  # <meta> <id> <full|poll>
        FM_SM_LIVE_LINE="secondmate $id already live (backend=$backend)"
        ;;
      dead|missing)
@@ -68,10 +68,10 @@ index 40ff6bd1..393b404c 100644
        if [ "$agent_state" = dead ] && [ "$backend" = t3code ]; then
          FM_SM_LIVE_RESUME=1
 diff --git a/bin/fm-spawn.sh b/bin/fm-spawn.sh
-index 9c9cebe0..f031066e 100755
+index 731dc27a..40b2517e 100755
 --- a/bin/fm-spawn.sh
 +++ b/bin/fm-spawn.sh
-@@ -2577,7 +2577,7 @@ if [ "$RELAUNCH" -eq 1 ]; then
+@@ -2593,7 +2593,7 @@ if [ "$RELAUNCH" -eq 1 ]; then
    # here as well would be a second path to the same outcome, so this refuses
    # and names the one that owns it.
    if [ "$RELAUNCH_REBIND" -eq 1 ] && [ "$KIND" = secondmate ]; then
@@ -80,7 +80,7 @@ index 9c9cebe0..f031066e 100755
      exit 1
    fi
    MODE=$(fm_meta_get "$RELAUNCH_META" mode)
-@@ -8035,6 +8035,19 @@ if [ "$LAUNCH_ENV_ENABLED" = 1 ]; then
+@@ -8069,6 +8069,19 @@ if [ "$LAUNCH_ENV_ENABLED" = 1 ]; then
    fi
    LAUNCH="$LAUNCH_ENV_PREFIX /bin/sh -c $(shell_quote "$LAUNCH")"
  fi
@@ -101,25 +101,25 @@ index 9c9cebe0..f031066e 100755
    # No pane: the launch is the thread's first message, carrying the same
    # encoded brief the LAUNCH template embeds; MODEL/EFFORT were fixed as the
 diff --git a/bin/fm-teardown.sh b/bin/fm-teardown.sh
-index a9087809..427454ac 100755
+index 211606b7..88abb757 100755
 --- a/bin/fm-teardown.sh
 +++ b/bin/fm-teardown.sh
 @@ -4270,8 +4270,8 @@ rm -f "$STATE/$ID.turn-ended" "$STATE/$ID.progress" \
    "$STATE/$ID.polytoken-busy.sh" "$STATE/$ID.pr-register-refused" \
    "$STATE/$ID.review-park" "$STATE/.review-park-closed-$ID" \
    "$STATE/$ID.pr-register-timed-out" \
--  "$STATE/.$ID.branch-outcome-index" \
+-  "$STATE/.$ID.branch-outcome-index" "$STATE/.parked-gate-wake-$ID" \
 -  "$STATE/.secondmate-relaunch-$ID" "$STATE/.secondmate-relaunch-bound-$ID"
-+  "$STATE/.$ID.branch-outcome-index" "$STATE/$ID.keep-pane" \
++  "$STATE/.$ID.branch-outcome-index" "$STATE/.parked-gate-wake-$ID" "$STATE/$ID.keep-pane" \
 +  "$STATE/.secondmate-relaunch-$ID" "$STATE/.secondmate-relaunch-bound-$ID" "$STATE/.secondmate-closed-$ID"
  # kiro's per-task home is a directory (its relocated KIRO_HOME holds the hook
  # agent config, the trust setting, and this task's sessions), so it needs a
  # recursive removal rather than the file rm above.
 diff --git a/bin/fm-watch.sh b/bin/fm-watch.sh
-index a9fe011a..3c6c83ac 100755
+index 41a6b9b2..0ecfdbc5 100755
 --- a/bin/fm-watch.sh
 +++ b/bin/fm-watch.sh
-@@ -1947,7 +1947,7 @@ wedge_dead_record() {  # <window> <since-file> <triage-label> <idle-age> <pane-h
+@@ -2053,7 +2053,7 @@ wedge_dead_record() {  # <window> <since-file> <triage-label> <idle-age> <pane-h
    agent_state=$(fm_backend_agent_state "$(window_backend "$win")" "$win" 2>/dev/null) || agent_state=unreadable
    case "$agent_state" in
      dead) detail='the endpoint is still there with no agent running in it' ;;
@@ -129,10 +129,10 @@ index a9fe011a..3c6c83ac 100755
    esac
    # Re-arm the idle timer on BOTH paths below, so the backend probe above stays on
 diff --git a/docs/herdr-backend.md b/docs/herdr-backend.md
-index 3d471020..a3e5ba63 100644
+index dca84afd..03e2d2bb 100644
 --- a/docs/herdr-backend.md
 +++ b/docs/herdr-backend.md
-@@ -832,6 +832,14 @@ A restored same-labeled tab with a missing pane or no registered agent is a husk
+@@ -854,6 +854,14 @@ A restored same-labeled tab with a missing pane or no registered agent is a husk
  Create replaces only a confidently dead or no-agent husk, creates the replacement before closing the old tab, and refuses live or unknown states.
  This prevents closing the workspace's last tab before a replacement exists.
  
