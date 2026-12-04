@@ -401,6 +401,22 @@
   loop: [".profile", ".bashrc"]
   when: crewship_account_ready | bool
 
+- name: Cap the blaze stores in shell profiles
+  ansible.builtin.blockinfile:
+    path: "{{ crewship_cfg.home }}/{{ item }}"
+    create: true
+    owner: "{{ crewship_cfg.user }}"
+    group: "{{ crewship_group }}"
+    marker: "# {mark} crewship blaze caps"
+    block: |
+      {% for key, value in crewship_blaze_cache_env | dictsort %}
+      export {{ key }}="${{ '{' }}{{ key }}:-{{ value }}{{ '}' }}"
+      {% endfor %}
+  become: "{{ crewship_become_target | bool }}"
+  become_user: "{{ crewship_cfg.user }}"
+  loop: [".profile", ".bashrc"]
+  when: crewship_account_ready | bool
+
 - name: Give interactive Bash the zoxide directory jump
   ansible.builtin.blockinfile:
     path: "{{ crewship_cfg.home }}/.bashrc"
@@ -425,6 +441,19 @@
       {{ key }}={{ value }}
       {% endfor %}
       NODE_OPTIONS=${NODE_OPTIONS:+${NODE_OPTIONS} }--no-use-system-ca --no-use-bundled-ca --use-openssl-ca
+    mode: "0600"
+  become: "{{ crewship_become_target | bool }}"
+  become_user: "{{ crewship_cfg.user }}"
+  notify: reload user systemd
+  when: crewship_account_ready | bool
+
+- name: Cap the blaze stores for future user-manager processes
+  ansible.builtin.copy:
+    dest: "{{ crewship_cfg.home }}/.config/environment.d/60-crewship-blaze.conf"
+    content: |
+      {% for key, value in crewship_blaze_cache_env | dictsort %}
+      {{ key }}=${{ '{' }}{{ key }}:-{{ value }}{{ '}' }}
+      {% endfor %}
     mode: "0600"
   become: "{{ crewship_become_target | bool }}"
   become_user: "{{ crewship_cfg.user }}"

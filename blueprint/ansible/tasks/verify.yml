@@ -371,7 +371,7 @@
           - (crewship_verify_profile.content | b64decode) is search('export ' ~ item.key ~ '=')
         fail_msg: "{{ crewship_cfg.home }}/.profile has no default for {{ item.key }}."
         quiet: true
-      loop: "{{ crewship_data_cache_env | dict2items }}"
+      loop: "{{ crewship_data_cache_env | combine(crewship_blaze_cache_env) | dict2items }}"
       when: crewship_manage_profile_path | bool
 
     - name: Read the Docker daemon configuration

@@ -431,7 +431,7 @@ See [Storage guard](fleet-guards.md#storage-guard) for guard state placement and
 | Deno cache | `<data_dir>/cache/deno` | `DENO_DIR` |
 | Bun transpiler cache | `<data_dir>/cache/bun-transpiler` | `BUN_RUNTIME_TRANSPILER_CACHE_PATH` |
 | Temporary files, including new installer Cargo install builds | `<data_dir>/tmp` | `TMPDIR`, `TMP`, `TEMP` |
-| Blaze stores (ra-jit cache, shared store) | `~/.cache/ra-jit/store`, `~/.blaze/store`; 20 GB cap each, on every host | `BLAZE_CACHE_MAX=20G`, `BLAZE_STORE_MAX_GB=20` |
+| Blaze stores (ra-jit cache, shared store) | `~/.cache/ra-jit/store` with a 20 GB cap, `~/.blaze/store` with the 12 GiB budget of blaze; on every host | `BLAZE_CACHE_MAX=20G`, `BLAZE_STORE_MAX_GB=12` |
 | Downloads | `<data_dir>/downloads` | XDG `user-dirs.dirs` |
 | General syslog | `<data_dir>/host-logs/rsyslog/syslog` | [Bounded general syslog](#bounded-general-syslog) |
 
@@ -454,6 +454,8 @@ Unsupported TOML table layouts fail without replacing the file.
 Alternate configuration roots and explicit configuration files remain operator choices.
 
 The inherited defaults enter `~/.profile`, interactive `~/.bashrc`, and `~/.config/environment.d/60-crewship-bulk.conf`.
+The blaze caps use the same three places: `~/.profile`, interactive `~/.bashrc`, and `~/.config/environment.d/60-crewship-blaze.conf`.
+Crewship writes them on every host, also without `data_dir`.
 An existing, non-empty environment variable wins in a new shell or installer process.
 A changed file notifies the existing user-manager reload, which runs before service starts when `start_services` is true.
 Apply does not import shell values or restart a service for this file.

@@ -98,17 +98,18 @@ crewship_sccache_env:
 # Size caps for blaze's two stores, on every host (issue 1497). BLAZE_CACHE_MAX caps the ra-jit
 # cache that `blaze cache gc` collects; BLAZE_STORE_MAX_GB caps the shared store of `blaze gc`
 # (docs/gc.md in indexable-inc/blaze), which the pinned release replaces the ra-jit one with.
+# BLAZE_STORE_MAX_GB stays at the 12 GiB budget that blaze ships: a larger value raises the budget.
 crewship_blaze_cache_env:
   BLAZE_CACHE_MAX: 20G
-  BLAZE_STORE_MAX_GB: "20"
+  BLAZE_STORE_MAX_GB: "12"
 crewship_data_cache_env: >-
-  {{ crewship_blaze_cache_env
-     | combine({'DENO_DIR': crewship_data_dir ~ '/cache/deno',
+  {{ {'DENO_DIR': crewship_data_dir ~ '/cache/deno',
       'BUN_RUNTIME_TRANSPILER_CACHE_PATH': crewship_data_dir ~ '/cache/bun-transpiler',
       'TMPDIR': crewship_data_dir ~ '/tmp',
       'TMP': crewship_data_dir ~ '/tmp',
-      'TEMP': crewship_data_dir ~ '/tmp'} if crewship_data_dir else {})
-     | combine(crewship_sccache_env if crewship_data_dir and (crewship_cfg.profiles | default({})).development | default(false) | bool else {}) }}
+      'TEMP': crewship_data_dir ~ '/tmp'}
+     | combine(crewship_sccache_env if (crewship_cfg.profiles | default({})).development | default(false) | bool else {})
+     if crewship_data_dir else {} }}
 # Contract: compute the unit ExecStart directly, never /usr/local/bin or $PATH.
 crewship_herdr_bin: "{{ crewship_tools_root }}/herdr/{{ crewship_herdr_version }}/{{ crewship_platform }}/herdr"
 crewship_herdr_config_dir: "{{ crewship_cfg.home }}/.config/herdr"
