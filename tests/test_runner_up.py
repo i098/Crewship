@@ -1592,14 +1592,33 @@ def test_the_blaze_shim_holds_heavy_subcommands_at_the_gate(tmp_path):
     heavy.communicate()
 
 
-def test_the_shim_makes_the_gate_wait_for_a_slot_only(stubs, tmp_path):
+def test_the_shim_asks_the_gate_for_a_slot_only_and_sets_no_disk_or_io_limit(stubs, tmp_path):
     sock = tmp_path / "docker.sock"
     sock.touch()
     gate_stub = tmp_path / "gate-stub"
-    gate_stub.write_text(f'#!/bin/sh\necho "$BUILD_GATE_DISK_PCT $BUILD_GATE_IO_PCT" >> {stubs[1]}\n')
+    gate_stub.write_text(
+        f'#!/bin/sh\necho "disk=${{BUILD_GATE_DISK_PCT-}} io=${{BUILD_GATE_IO_PCT-}} slots=${{BUILD_GATE_SLOTS_ONLY-}}" >> {stubs[1]}\n'
+    )
     gate_stub.chmod(0o755)
     env = {"RUNNER_UP_DOCKER_SOCK": str(sock), "RUNNER_UP_BUILD_GATE": str(gate_stub)}
-    assert run_script("runner-up-docker", stubs, "run", "img", env=env)[0] == "100 100"
+    assert run_script("runner-up-docker", stubs, "run", "img", env=env)[0] == "disk= io= slots=1"
+
+
+def test_build_gate_slots_only_runs_where_a_place_waiting_on_disk_and_io_does_not(tmp_path):
+    pressure = tmp_path / "pressure"
+    pressure.write_text("full avg10=0.00 avg60=90.00 avg300=0.00 total=0\n")
+    place = gate(tmp_path, "echo", "ran", env={"BUILD_GATE_DISK_PCT": "0"})
+    time.sleep(2.5)
+    assert place.poll() is None
+    place.kill()
+    place.communicate()
+    job = gate(
+        tmp_path,
+        "echo",
+        "ran",
+        env={"BUILD_GATE_SLOTS_ONLY": "1", "BUILD_GATE_DISK_PCT": "0", "BUILD_GATE_POLL": "1"},
+    )
+    assert job.communicate(timeout=20)[0] == "ran\n"
 
 
 def test_build_gate_skips_when_off_or_already_held(tmp_path):
