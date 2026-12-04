@@ -431,7 +431,7 @@ See [Storage guard](fleet-guards.md#storage-guard) for guard state placement and
 | Deno cache | `<data_dir>/cache/deno` | `DENO_DIR` |
 | Bun transpiler cache | `<data_dir>/cache/bun-transpiler` | `BUN_RUNTIME_TRANSPILER_CACHE_PATH` |
 | Temporary files, including new installer Cargo install builds | `<data_dir>/tmp` | `TMPDIR`, `TMP`, `TEMP` |
-| Blaze store (ra-jit cache) | `~/.cache/ra-jit/store`, 20 GB cap | `BLAZE_CACHE_MAX=20G` |
+| Blaze stores (ra-jit cache, shared store) | `~/.cache/ra-jit/store`, `~/.blaze/store`; 20 GB cap each, on every host | `BLAZE_CACHE_MAX=20G`, `BLAZE_STORE_MAX_GB=20` |
 | Downloads | `<data_dir>/downloads` | XDG `user-dirs.dirs` |
 | General syslog | `<data_dir>/host-logs/rsyslog/syslog` | [Bounded general syslog](#bounded-general-syslog) |
 

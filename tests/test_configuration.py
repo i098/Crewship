@@ -1905,3 +1905,20 @@ def test_auto_data_dir_resolution(tmp_path, mounts, legacy, record, expected):
         return
     assert result.returncode == 0, result.stdout + result.stderr
     assert (tmp_path / "out").read_text() == expected
+
+
+@pytest.mark.parametrize("data_dir", ["", "/data"])
+def test_both_blaze_stores_are_capped_with_or_without_a_data_disk(tmp_path, data_dir):
+    variables = {"crewship_cfg": {"home": str(tmp_path), "data_dir": data_dir}}
+    result = subprocess.run(
+        [
+            Path(sys.executable).parent / "ansible", "localhost", "-i", "localhost,", "-c", "local",
+            "-m", "ansible.builtin.debug", "-a", "var=crewship_data_cache_env",
+            *GROUP_VARS_ARGS, "-e", json.dumps(variables),
+        ],
+        cwd=tmp_path, capture_output=True, text=True,
+    )
+    assert result.returncode == 0, result.stdout
+    env = json.loads(result.stdout.split("=>", 1)[1])["crewship_data_cache_env"]
+    assert env["BLAZE_CACHE_MAX"] == "20G"
+    assert env["BLAZE_STORE_MAX_GB"] == "20"
