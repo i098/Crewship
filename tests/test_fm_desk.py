@@ -1,30 +1,29 @@
-"""fm-desk: list the desk session's turns and open the chosen one in omp over a read-only copy."""
+"""fm-desk: a read-only, redacted view of recent front desk messages, with live follow."""
 
 import json
 import os
+import queue
 import stat
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
 FM_DESK = Path(__file__).resolve().parents[1] / "apps" / "imessage" / "fm-desk"
+GAP = "fm-desk: some messages are not shown"
 
 
-def entry(kind, text, stamp, stop=None):
-    message = {"role": kind, "content": [{"type": "text", "text": text}]}
-    if stop:
-        message["stopReason"] = stop
-    return json.dumps({"type": "message", "timestamp": stamp, "message": message}) + "\n"
-
-
-def write_session(path, turns):
-    path.write_text(
-        "".join(
-            entry("user", text, stamp) + entry("assistant", f"reply to {text[:5]}", stamp)
-            for text, stamp in turns
-        )
+def entry(role, content, stamp="2026-11-05T03:30:00Z", **extra):
+    message = {"role": role, "content": content, **extra}
+    return (
+        json.dumps({"type": "message", "timestamp": stamp, "message": message}, ensure_ascii=False)
+        + "\n"
     )
+
+
+def text(role, words, stamp="2026-11-05T03:30:00Z"):
+    return entry(role, [{"type": "text", "text": words}], stamp)
 
 
 def rig(tmp_path):
@@ -32,172 +31,221 @@ def rig(tmp_path):
     sessions.mkdir()
     omp = tmp_path / "bin" / "omp"
     omp.parent.mkdir()
-    omp.write_text(
-        f'#!/bin/sh\nprintf "%s\\n" "$@" > {tmp_path}/argv\ncp "$(printf "%s\\n" "$@" | sed -n "/jsonl$/p")" {tmp_path}/seen\n'
-    )
+    omp.write_text(f"#!/bin/sh\ntouch {tmp_path}/omp-ran\n")
     omp.chmod(omp.stat().st_mode | stat.S_IEXEC)
     env = {
         **os.environ,
         "FM_DESK_SESSIONS": str(sessions),
         "PATH": f"{omp.parent}:{os.environ['PATH']}",
-        "FM_DESK_SETTLE": "0",
-        "FM_DESK_GRACE": "1",
         "TZ": "UTC",
     }
     return sessions, env
 
 
-def run(env, *args, **kw):
+def run(env, *args):
     return subprocess.run(
         [sys.executable, str(FM_DESK), *args],
         env=env,
         capture_output=True,
         text=True,
         timeout=30,
-        **kw,
+        stdin=subprocess.DEVNULL,
     )
 
 
-def test_lists_newest_first_with_kind_and_words(tmp_path):
+def test_history_is_the_newest_window_oldest_first(tmp_path):
     sessions, env = rig(tmp_path)
-    write_session(
-        sessions / "a.jsonl",
-        [
-            ("<chat>\nold history", "2026-11-05T01:00:00Z"),
-            (
-                "The owner's new texts. Answer them together once, with one action.\n1: Use podman please",
-                "2026-11-05T02:00:00Z",
-            ),
-            ("You ended your turn without an action tool. Send it.", "2026-11-05T03:30:00Z"),
-        ],
-    )
+    old, new = sessions / "a.jsonl", sessions / "b.jsonl"
+    old.write_text("".join(text("user", f"old {i}") for i in range(5)))
+    new.write_text("".join(text("assistant", f"new {i}") for i in range(30)))
+    os.utime(old, (1, 1))
     out = run(env).stdout.splitlines()
-    assert [line.split()[3] for line in out] == ["retry", "owner", "seed"]
-    assert "2026-11-05 03:30:00" in out[0] and "Use podman please" in out[1]
-
-
-def test_open_cuts_after_chosen_turn_on_a_copy_and_leaves_original(tmp_path):
-    sessions, env = rig(tmp_path)
-    f = sessions / "a.jsonl"
-    write_session(
-        f,
-        [
-            ("first one", "2026-11-05T01:00:00Z"),
-            ("second one", "2026-11-05T02:00:00Z"),
-            ("third one", "2026-11-05T03:00:00Z"),
-        ],
+    assert [line.split(": ", 1)[1] for line in out] == [f"new {i}" for i in range(10, 30)]
+    out = run(env, "-n", "33").stdout.splitlines()
+    assert (
+        out[0].endswith("user: old 2") and out[-1].endswith("assistant: new 29") and len(out) == 33
     )
-    before = f.read_text()
-    assert run(env, "2").returncode == 0
-    seen = (tmp_path / "seen").read_text()
-    assert "second one" in seen and "third one" not in seen
-    argv = (tmp_path / "argv").read_text()
-    assert str(sessions) not in argv and "--no-tools" in argv
-    assert f.read_text() == before
+    assert out[0].startswith("2026-11-05 03:30:00  ")
+    for bad in ("0", "101", "x", ""):
+        result = run(env, "-n", bad) if bad else run(env, "-n")
+        assert result.returncode == 2 and "Traceback" not in result.stderr
+    assert run(env, "3").returncode == 2
+    assert not (tmp_path / "omp-ran").exists()
 
 
-def test_bad_pick_and_empty_dir(tmp_path):
+def test_only_user_and_assistant_text_is_shown_and_secrets_mask(tmp_path):
     sessions, env = rig(tmp_path)
-    assert run(env).returncode == 1
-    write_session(sessions / "a.jsonl", [("only", "2026-11-05T01:00:00Z")])
-    assert run(env, "5").returncode == 2
-
-
-def test_follow_streams_entries_as_appended_and_never_launches_omp(tmp_path):
-    sessions, env = rig(tmp_path)
-    env["FM_DESK_SETTLE"] = "2"
-    f = sessions / "a.jsonl"
-    write_session(f, [("old turn", "2026-11-05T01:00:00Z")])
-    before = f.read_text()
-    proc = subprocess.Popen(
-        [sys.executable, str(FM_DESK), "--follow"], env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True
+    canaries = {
+        "reasoning": entry(
+            "assistant",
+            [
+                {"type": "thinking", "thinking": "CANARY-THINK"},
+                {"type": "text", "text": "visible one"},
+            ],
+        ),
+        "tool": entry(
+            "assistant",
+            [{"type": "toolCall", "name": "CANARY-TOOLNAME", "arguments": {"cmd": "CANARY-ARG"}}],
+        ),
+        "result": entry("toolResult", [{"type": "text", "text": "CANARY-RESULT"}]),
+        "image": entry(
+            "user",
+            [{"type": "image", "data": "CANARY-IMAGE"}, {"type": "text", "text": "visible two"}],
+        ),
+        "seed": text("user", "<chat>CANARY-SEED</chat>"),
+        "retry": text("user", "You ended your turn without an action tool. CANARY-RETRY"),
+        "meta": entry(
+            "assistant", "visible three", provider="CANARY-PROVIDER", usage={"x": "CANARY-USAGE"}
+        ),
+        "settings": json.dumps({"type": "model_change", "model": "CANARY-MODEL"}) + "\n",
+        "split": entry(
+            "user",
+            [
+                {"type": "text", "text": "key sk-CANARYAAAA"},
+                {"type": "text", "text": "BBBBCCCCDDDD end"},
+            ],
+        ),
+        "secrets": text(
+            "assistant",
+            "mail CANARY@example.com call +1 (415) 555-0199 at /home/CANARYUSER/x Bearer CANARYTOKEN password=CANARYPW "
+            "https://u:CANARYURLPW@host ghp_CANARYGH1234567890 Zm9vYmFyQ0FOQVJZMTIzNDU2Nzg5MDEyMzQ1Njc4 on 2026-11-05 10:00",
+        ),
+        "controls": text(
+            "user", "red\x1b[31mtext\x1b]0;title\x07 cr\rline\nnext \u202eevil\u2028tail \x9bc1"
+        ),
+    }
+    (sessions / "s.jsonl").write_text("".join(canaries.values()))
+    result = run(env, "-n", "100")
+    shown = result.stdout + result.stderr
+    assert "CANARY" not in shown
+    out = result.stdout.splitlines()
+    assert len(out) == 6
+    assert out[0].endswith("assistant: visible one") and out[1].endswith("user: visible two")
+    assert out[2].endswith("assistant: visible three") and out[3].endswith("user: key [secret] end")
+    assert (
+        "[email]" in out[4]
+        and "[phone]" in out[4]
+        and "[path]" in out[4]
+        and "2026-11-05 10:00" in out[4]
     )
-    time.sleep(1)
-    with f.open("a") as h:
-        h.write(entry("user", "brand new turn", "2026-11-05T04:00:00Z"))
-    first = proc.stdout.readline()
-    assert "user: brand new turn" in first
-    with f.open("a") as h:
-        h.write(entry("assistant", "second line out", "2026-11-05T04:00:01Z"))
-    out = proc.stdout.read()
-    proc.wait(timeout=20)
-    assert proc.returncode == 0
-    assert "assistant: second line out" in out
-    out = first + out
-    assert "old turn" not in out
-    assert not (tmp_path / "argv").exists()
-    assert f.read_text().startswith(before)
+    assert not any(c in result.stdout for c in "\x1b\x07\r\u202e\u2028\x9b")
+    assert out[5].endswith("user: red [31mtext ]0;title cr line next evil tail c1")
 
 
-def test_follow_exits_at_end_marker_well_before_settle(tmp_path):
+def test_bad_records_and_files_are_skipped_without_echo(tmp_path):
     sessions, env = rig(tmp_path)
-    env["FM_DESK_SETTLE"] = "60"
-    f = sessions / "a.jsonl"
-    write_session(f, [("old turn", "2026-11-05T01:00:00Z")])
-    proc = subprocess.Popen([sys.executable, str(FM_DESK), "--follow"], env=env, stdout=subprocess.PIPE, text=True)
-    time.sleep(1)
-    with f.open("a") as h:
-        h.write(entry("user", "go", "2026-11-05T04:00:00Z"))
-        h.write(entry("assistant", "working", "2026-11-05T04:00:01Z", "toolUse"))
-    time.sleep(1.5)
-    assert proc.poll() is None
-    with f.open("a") as h:
-        h.write(entry("assistant", "all done", "2026-11-05T04:00:02Z", "stop"))
-    out, _ = proc.communicate(timeout=10)
-    assert proc.returncode == 0 and "assistant: all done" in out
+    good = text("user", "good one")
+    lines = [
+        good,
+        "{CANARY-JSON\n",
+        '{"type": "message", "type": "message", "timestamp": "2026-11-05T03:30:00Z", "message": {"role": "user", "content": "CANARY-DUP"}}\n',
+        entry("user", "CANARY-TIME", stamp="yesterday"),
+        entry("user", "CANARY-TIME2", stamp=5),
+        entry("user", "CANARY-OVF", stamp="0001-01-01T00:00:00+14:00"),
+        "[" * 30000 + "\n",
+        entry("user", 7),
+        text("user", "x" * (70 << 10) + "CANARY-BIG"),
+    ]
+    data = (
+        "".join(lines).encode()
+        + b'{"type":"message","timestamp":"2026-11-05T03:30:00Z","message":{"role":"user","content":"\xff CANARY-UTF"}}\n'
+    )
+    (sessions / "s.jsonl").write_bytes(
+        data + text("user", "good two").encode() + b'{"partial": "CANARY-PART'
+    )
+    secret = tmp_path / "secret.jsonl"
+    secret.write_text(text("user", "CANARY-LINK"))
+    (sessions / "link.jsonl").symlink_to(secret)
+    os.mkfifo(sessions / "pipe.jsonl")
+    (sessions / "dir.jsonl").mkdir()
+    (sessions / "dir.jsonl" / "nested.jsonl").write_text(text("user", "CANARY-NESTED"))
+    before = (sessions / "s.jsonl").read_bytes()
+    result = run(env)
+    assert result.returncode == 0 and result.stderr == ""
+    assert [line.split(": ", 1)[1] for line in result.stdout.splitlines()] == [
+        "good one",
+        "good two",
+    ]
+    assert (sessions / "s.jsonl").read_bytes() == before
 
 
-def test_follow_keeps_going_when_retry_follows_stop(tmp_path):
+def test_limits_fail_closed_or_report_a_gap(tmp_path):
     sessions, env = rig(tmp_path)
-    env["FM_DESK_SETTLE"] = "60"
-    env["FM_DESK_GRACE"] = "2"
-    f = sessions / "a.jsonl"
-    write_session(f, [("old turn", "2026-11-05T01:00:00Z")])
-    proc = subprocess.Popen([sys.executable, str(FM_DESK), "--follow"], env=env, stdout=subprocess.PIPE, text=True)
-    time.sleep(1)
-    with f.open("a") as h:
-        h.write(entry("user", "go", "2026-11-05T04:00:00Z"))
-        h.write(entry("assistant", "no action", "2026-11-05T04:00:01Z", "stop"))
-    time.sleep(1)
-    with f.open("a") as h:
-        h.write(entry("user", "You ended your turn without an action tool.", "2026-11-05T04:00:02Z"))
-        h.write(entry("assistant", "real reply", "2026-11-05T04:00:03Z", "stop"))
-    out, _ = proc.communicate(timeout=15)
-    assert proc.returncode == 0
-    assert out.index("assistant: no action") < out.index("You ended your turn") < out.index("assistant: real reply")
+    big = sessions / "big.jsonl"
+    filler = entry("toolResult", [{"type": "text", "text": "f" * 1000}])
+    big.write_text(text("user", "too far back") + filler * 3000)
+    out = run(env).stdout.splitlines()
+    assert out[0].startswith(GAP) and "too far back" not in "".join(out)
+    for i in range(1030):
+        (sessions / f"x{i}").touch()
+    result = run(env)
+    assert result.returncode == 1 and result.stdout == "" and "1024" in result.stderr
 
 
-def test_follow_ends_after_grace_when_nothing_follows_stop(tmp_path):
+class Viewer:
+    def __init__(self, env, *args):
+        self.proc = subprocess.Popen(
+            [sys.executable, str(FM_DESK), *args],
+            env=env,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        self.lines = queue.Queue()
+        threading.Thread(
+            target=lambda: [self.lines.put(line.rstrip("\n")) for line in self.proc.stdout],
+            daemon=True,
+        ).start()
+
+    def take(self, count, timeout=10):
+        out = [self.lines.get(timeout=timeout) for _ in range(count)]
+        return [line.split(": ", 1)[1] if line[:4].isdigit() else line for line in out]
+
+    def quiet(self, wait=1.5):
+        time.sleep(wait)
+        return self.lines.empty()
+
+    def stop(self):
+        self.proc.send_signal(2)
+        assert self.proc.wait(timeout=10) == 130
+        return self.proc.stderr.read()
+
+
+def test_follow_partial_lines_rotation_truncation_and_overflow(tmp_path):
     sessions, env = rig(tmp_path)
-    env["FM_DESK_SETTLE"] = "60"
-    env["FM_DESK_GRACE"] = "2"
-    f = sessions / "a.jsonl"
-    write_session(f, [("old turn", "2026-11-05T01:00:00Z")])
-    proc = subprocess.Popen([sys.executable, str(FM_DESK), "--follow"], env=env, stdout=subprocess.PIPE, text=True)
+    f = sessions / "s.jsonl"
+    first = text("user", "before")
+    f.write_bytes(first.encode() + b'{"type": "message", "time')  # unfinished at startup
+    view = Viewer(env, "-n", "5", "--follow")
+    assert view.take(1) == ["before"]
+    with f.open("ab") as handle:
+        rest = text("assistant", "ok café")[len('{"type": "message", "time') :].encode()
+        cut = rest.index("é".encode()) + 1
+        handle.write(rest[:cut])
+        handle.flush()
+        assert view.quiet()
+        handle.write(rest[cut:])
+        handle.flush()
+        assert view.take(1) == ["ok café"]
+        handle.write(text("assistant", "old descriptor tail").encode())
+        handle.flush()
+        tmp = sessions / "new.tmp"
+        tmp.write_text(text("user", "replacement"))
+        os.replace(tmp, f)
+    assert view.take(2) == ["old descriptor tail", "replacement"]
+    f.write_text("")
     time.sleep(1)
-    with f.open("a") as h:
-        h.write(entry("user", "go", "2026-11-05T04:00:00Z"))
-        h.write(entry("assistant", "done", "2026-11-05T04:00:01Z", "stop"))
-    time.sleep(0.8)
-    assert proc.poll() is None
-    out, _ = proc.communicate(timeout=10)
-    assert proc.returncode == 0 and "assistant: done" in out
-
-
-def test_follow_with_zero_settle_still_prints_the_appended_turn(tmp_path):
-    sessions, env = rig(tmp_path)
-    f = sessions / "a.jsonl"
-    write_session(f, [("old turn", "2026-11-05T01:00:00Z")])
-    proc = subprocess.Popen([sys.executable, str(FM_DESK), "--follow"], env=env, stdout=subprocess.PIPE, text=True)
-    time.sleep(1)
-    with f.open("a") as h:
-        h.write(entry("user", "zero settle turn", "2026-11-05T04:00:00Z"))
-    out, _ = proc.communicate(timeout=10)
-    assert proc.returncode == 0 and "user: zero settle turn" in out
-
-
-def test_bad_count_is_a_usage_error(tmp_path):
-    sessions, env = rig(tmp_path)
-    for bad in ("abc", "0"):
-        r = run(env, "-n", bad)
-        assert r.returncode == 2 and "Traceback" not in r.stderr
+    f.write_text(text("user", "after truncate"))
+    gap, row = view.take(2)
+    assert gap.startswith(GAP) and row == "after truncate"
+    with f.open("a") as handle:
+        handle.write("y" * (80 << 10))
+        handle.flush()
+        time.sleep(1)
+        handle.write("CANARY-OVERFLOW\n" + text("user", "after overflow"))
+    assert view.take(1) == ["after overflow"]
+    (sessions / "other.jsonl").write_text(text("assistant", "a new file"))
+    assert view.take(1) == ["a new file"]
+    assert view.quiet()
+    assert "CANARY" not in view.stop()
+    assert not (tmp_path / "omp-ran").exists()

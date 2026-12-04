@@ -1,213 +1,317 @@
 #!/usr/bin/env python3
-"""Open the front desk's omp session in a terminal, read-only (docs/imessage.md#fm-desk).
+"""Show the front desk's recent messages in a terminal, read-only (docs/imessage.md#fm-desk).
 
-Usage: fm-desk [-n COUNT]    list the recent desk turns, then ask which one to open
-       fm-desk N             open turn N of that list (1 is the newest)
-       fm-desk --follow      wait for the next desk turn and print its entries live; exits when the turn settles
-       fm-desk --loop        like --follow, then wait for the next turn again
-omp has no read-only viewer, so the viewer opens a temporary copy of the session cut after the chosen turn.
-The session file itself is only read. Follow mode never starts omp.
+Usage: fm-desk [-n COUNT]           print the newest COUNT desk messages (default 20, 1 to 100), oldest first
+       fm-desk [-n COUNT] --follow  print them, then print new messages as the desk writes them (Ctrl-C stops)
+       fm-desk --loop               the same as --follow
+Only user and assistant text is shown. Reasoning, tool calls, tool results and attachments are left out.
+Known secrets, emails, phone numbers and home paths are masked. The session files are only read.
 """
 import json
 import os
-import shutil
-import subprocess
+import re
+import stat
 import sys
-import tempfile
 import time
+import unicodedata
 from datetime import datetime
-from pathlib import Path
 
-RETRY = "You ended your turn without an action tool."
+MAX_ENTRIES = 1024  # directory entries; more fails closed
+MAX_FILES = 8  # session files read and followed
+HISTORY_BUDGET = 2 << 20  # bytes read for history, all files together
+RECORD_MAX = 64 << 10  # bytes in one JSON line
+DISPLAY_MAX = 2 << 10  # bytes of text shown for one message
+CHUNK = 256 << 10  # bytes read per step, backward in history and per file per poll in follow
+POLL = 0.5
+GAP = "fm-desk: some messages are not shown (limit reached or file changed)"
+OPEN_FLAGS = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
+SKIP_USER = ("<chat>", "You ended your turn without an action tool.")  # conversation seed and retry reminder
+
+# Masks run on whitespace-collapsed text; every quantifier is bounded.
+MASKS = [
+    (re.compile(r"-----BEGIN [A-Z ]{0,40}PRIVATE KEY-----.*?(?:-----END [A-Z ]{0,40}PRIVATE KEY-----|$)"), "[key]"),
+    (re.compile(r"(?i)\bbearer\s+[\w.~+/=-]{1,4096}"), "Bearer [secret]"),
+    (re.compile(r"://[^\s/@:]{1,256}:[^\s/@]{1,256}@"), "://[secret]@"),
+    (re.compile(r"(?i)\b(api[_-]?key|access[_-]?token|token|secret|password|passwd|pwd|auth|sig|signature|credential)s?(\s{0,3}[:=]\s{0,3})\S{1,4096}"), r"\1\2[secret]"),
+    (re.compile(r"\b(?:sk|pk|rk)-[\w-]{12,4096}|\b(?:ghp|gho|ghu|ghs|ghr|github_pat|glpat|xox[abprs])[_-][\w-]{8,4096}|\bAKIA[0-9A-Z]{16}\b|\bAIza[\w-]{30,4096}|\beyJ[\w-]{4,4096}\.[\w-]{4,4096}\.[\w-]{0,4096}"), "[secret]"),
+    (re.compile(r"[\w.+-]{1,64}@[A-Za-z0-9-]{1,63}(?:\.[A-Za-z0-9-]{1,63}){1,8}"), "[email]"),
+    (re.compile(r"(?:~|/home|/Users|/root|/sdc-disk|/var/lib|/run/user)/\S{0,4096}|\b[A-Za-z]:\\Users\\\S{0,4096}"), "[path]"),
+]
+TOKEN = re.compile(r"[A-Za-z0-9+/_=-]{32,}")  # a long run with letters and digits looks like a key
+PHONE = re.compile(r"(?<![\w+])\+?\d[\d ().-]{6,22}\d(?!\w)")
+DATE = re.compile(r"\d{4}-\d\d-\d\d")
 
 
-def sessions_dir() -> Path:
+def sessions_dir() -> str:
     state = os.environ.get("STATE_DIRECTORY") or f"{os.environ['HOME']}/.local/state/fm-imessage"
-    return Path(os.environ.get("FM_DESK_SESSIONS") or f"{state}/desk-session/sessions")
+    return os.environ.get("FM_DESK_SESSIONS") or f"{state}/desk-session/sessions"
 
 
-def kind_and_words(text: str) -> tuple[str, str]:
-    if text.startswith("<chat>"):
-        return "seed", "chat history"
-    lines = [line for line in text.splitlines() if line.strip()]
-    owner = next((line for line in lines if line[:2].rstrip(":").isdigit() and ":" in line[:4]), None)
-    if owner:
-        return "owner", owner.split(":", 1)[1].strip()
-    if text.startswith(RETRY):
-        return "retry", "reminder to send a reply"
-    return "other", lines[0] if lines else ""
+def no_duplicates(pairs: list) -> dict:
+    keys = [key for key, _ in pairs]
+    if len(set(keys)) != len(keys):
+        raise ValueError("duplicate key")
+    return dict(pairs)
 
 
-def read_turns(path: Path) -> list[dict]:
-    """One row per user message: line number, time, kind, first words."""
-    turns = []
-    for number, line in enumerate(path.read_text(errors="replace").splitlines()):
-        try:
-            entry = json.loads(line)
-        except ValueError:
-            continue
-        message = entry.get("message") or {}
-        if entry.get("type") != "message" or message.get("role") != "user":
-            continue
-        content = message.get("content")
-        text = content if isinstance(content, str) else "".join(p.get("text", "") for p in content or [] if isinstance(p, dict))
-        kind, words = kind_and_words(text)
-        when = datetime.fromisoformat(entry["timestamp"].replace("Z", "+00:00")).astimezone()
-        turns.append({"path": path, "line": number, "time": when, "kind": kind, "words": " ".join(words.split())[:60]})
-    return turns
+def token(match: re.Match) -> str:
+    text = match.group()
+    return "[secret]" if any(c.isdigit() for c in text) and any(c.isalpha() for c in text) else text
 
 
-def recent_turns(directory: Path, count: int) -> list[dict]:
-    """The newest turns first, across session files newest first."""
-    out: list[dict] = []
-    for path in sorted(directory.glob("*.jsonl"), key=lambda p: p.stat().st_mtime, reverse=True):
-        out += reversed(read_turns(path))
-        if len(out) >= count:
-            break
-    return out[:count]
+def phone(match: re.Match) -> str:
+    text = match.group()
+    digits = sum(c.isdigit() for c in text)
+    return "[phone]" if 9 <= digits <= 15 and not DATE.match(text) else text
 
 
-def render(turns: list[dict]) -> str:
-    return "\n".join(f"{i:>3}  {t['time']:%Y-%m-%d %H:%M:%S}  {t['kind']:<5}  {t['words']}" for i, t in enumerate(turns, 1))
+def sanitize(text: str) -> str:
+    """One inert line: controls become spaces, whitespace collapses, secrets mask, then the display cap."""
+    text = "".join(" " if unicodedata.category(c) in ("Cc", "Cf", "Cs", "Zl", "Zp") else c for c in text)
+    text = " ".join(text.split())
+    for pattern, mask in MASKS:
+        text = pattern.sub(mask, text)
+    text = PHONE.sub(phone, TOKEN.sub(token, text))
+    data = text.encode()
+    return data[:DISPLAY_MAX].decode(errors="ignore") + "…" if len(data) > DISPLAY_MAX else text
 
 
-def open_turn(turn: dict) -> int:
-    """Open a copy of the session up to the end of this turn in omp; the original is never opened for writing."""
-    lines = turn["path"].read_text(errors="replace").splitlines(keepends=True)
-    stop = len(lines)
-    for number in range(turn["line"] + 1, len(lines)):
-        if read_turn_start(lines[number]):
-            stop = number
-            break
-    tmp = Path(tempfile.mkdtemp(prefix="fm-desk-"))
-    try:
-        copy = tmp / turn["path"].name
-        copy.write_text("".join(lines[:stop]))
-        return subprocess.call(["omp", "--no-extensions", "--no-tools", "--no-skills", "--no-rules", "--no-context-files",
-                                "--session-dir", str(tmp), "--resume", str(copy)])
-    finally:
-        shutil.rmtree(tmp, ignore_errors=True)
-
-
-def read_turn_start(line: str) -> bool:
-    try:
-        entry = json.loads(line)
-    except ValueError:
-        return False
-    return entry.get("type") == "message" and (entry.get("message") or {}).get("role") == "user"
-
-
-def render_entry(line: str) -> str | None:
-    try:
-        entry = json.loads(line)
-        message = entry["message"]
-        when = datetime.fromisoformat(entry["timestamp"].replace("Z", "+00:00")).astimezone()
-    except (ValueError, KeyError, TypeError, AttributeError):
+def render(line: bytes) -> str | None:
+    """One display row for an allowed desk message, or None. Never raises on bad input."""
+    if len(line) > RECORD_MAX:
         return None
-    if entry.get("type") != "message" or not isinstance(message, dict):
-        return None
-    content = message.get("content")
-    parts = [{"type": "text", "text": content}] if isinstance(content, str) else [p for p in content or [] if isinstance(p, dict)]
-    role, out = message.get("role", "?"), []
-    for part in parts:
-        if part.get("type") == "text" and part.get("text", "").strip():
-            body = part["text"].strip()
-            out.append(f"{when:%H:%M:%S}  {role}: {body}" if role != "toolResult" else f"{when:%H:%M:%S}  result: {' '.join(body.split())[:100]}")
-        elif part.get("type") == "toolCall":
-            args = " ".join(json.dumps(part.get("arguments", {}), ensure_ascii=False).split())[:100]
-            out.append(f"{when:%H:%M:%S}  tool: {part.get('name', '?')} {args}")
-    return "\n".join(out) or None
-
-
-def message_of(line: str) -> dict | None:
     try:
-        message = json.loads(line).get("message")
-    except (ValueError, AttributeError):
+        entry = json.loads(line.decode("utf-8"), object_pairs_hook=no_duplicates)
+    except (ValueError, RecursionError):  # bad UTF-8, bad JSON, duplicate keys, deep nesting
         return None
-    return message if isinstance(message, dict) and message.get("role") else None
+    if not isinstance(entry, dict) or entry.get("type") != "message":
+        return None
+    message, stamp = entry.get("message"), entry.get("timestamp")
+    if not isinstance(message, dict) or not isinstance(stamp, str) or len(stamp) > 40:
+        return None
+    role, content = message.get("role"), message.get("content")
+    if role not in ("user", "assistant"):
+        return None
+    try:
+        when = datetime.fromisoformat(stamp).astimezone()
+    except (ValueError, OverflowError):
+        return None
+    if isinstance(content, str):
+        text = content
+    elif isinstance(content, list):
+        groups, run = [], []  # adjacent text parts join first, so a secret split over two parts still masks
+        for part in content:
+            if isinstance(part, dict) and part.get("type") == "text" and isinstance(part.get("text"), str):
+                run.append(part["text"])
+            elif run:
+                groups.append("".join(run))
+                run = []
+        text = "\n".join(groups + ["".join(run)])
+    else:
+        return None
+    if role == "user" and text.lstrip().startswith(SKIP_USER):
+        return None
+    text = sanitize(text)
+    return f"{when:%Y-%m-%d %H:%M:%S}  {role}: {text}" if text else None
 
 
-def follow(directory: Path, loop: bool) -> int:
-    settle = float(os.environ.get("FM_DESK_SETTLE", "60"))
-    grace = float(os.environ.get("FM_DESK_GRACE", "10"))
-    sizes = {p: p.stat().st_size for p in directory.glob("*.jsonl")}
-    print("fm-desk: waiting for the next desk turn (Ctrl-C stops)", file=sys.stderr)
+def listing(dfd: int) -> dict[str, tuple[int, int, int, int]] | None:
+    """Regular *.jsonl files at the top of the directory: name -> (dev, ino, size, mtime_ns). None when too many entries."""
+    out = {}
+    with os.scandir(dfd) as entries:
+        for number, item in enumerate(entries):
+            if number >= MAX_ENTRIES:
+                return None
+            if not item.name.endswith(".jsonl"):
+                continue
+            try:
+                st = os.stat(item.name, dir_fd=dfd, follow_symlinks=False)
+            except OSError:
+                continue
+            if stat.S_ISREG(st.st_mode):
+                out[item.name] = (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns)
+    return out
+
+
+def open_file(dfd: int, name: str, key: tuple[int, int]) -> int | None:
+    """A read-only descriptor for name, only if it is still the same regular file."""
+    try:
+        fd = os.open(name, OPEN_FLAGS, dir_fd=dfd)
+    except OSError:
+        return None
+    st = os.fstat(fd)
+    if stat.S_ISREG(st.st_mode) and (st.st_dev, st.st_ino) == key:
+        return fd
+    os.close(fd)
+    return None
+
+
+def history(fd: int, size: int, budget: int, need: int) -> tuple[list[str], int, bool]:
+    """Rows newest first from the complete lines of the file, the bytes read, and whether the budget cut the scan."""
+    # carry: the line that crosses pos, newline included. skipping: the bytes after the next newline found are unusable.
+    rows, pos, carry, used = [], size, b"", 0
+    skipping = size > 0 and os.pread(fd, 1, size - 1) != b"\n"
+    while pos > 0 and len(rows) < need:
+        take = min(CHUNK, pos, budget - used)
+        if take <= 0:
+            return rows, used, True
+        pos -= take
+        used += take
+        data = os.pread(fd, take, pos) + carry
+        if skipping:
+            last = data.rfind(b"\n")
+            if last < 0:
+                continue
+            data, skipping = data[: last + 1], False
+        cut = data.find(b"\n") + 1 if pos > 0 else 0
+        carry, body = data[:cut], data[cut:]
+        if len(carry) > RECORD_MAX:
+            carry, skipping = b"", True
+        for line in reversed(body.split(b"\n")[:-1]):
+            row = render(line)
+            if row:
+                rows.append(row)
+                if len(rows) >= need:
+                    break
+    return rows, used, False
+
+
+def follow_start(fd: int, size: int) -> tuple[int, bool]:
+    """Follow from the last newline; an unfinished last line longer than RECORD_MAX is skipped."""
+    take = min(size, RECORD_MAX + 1)
+    cut = os.pread(fd, take, size - take).rfind(b"\n")
+    if cut >= 0 or size <= RECORD_MAX:
+        return size - take + cut + 1, False
+    return size, True
+
+
+class Tail:
+    """Follow state for one file, by descriptor and (dev, ino), not by name."""
+
+    def __init__(self, fd: int, offset: int, skipping: bool = False):
+        self.fd, self.offset, self.pending, self.skipping = fd, offset, b"", skipping
+
+    def poll(self, emit) -> bool:
+        """Print the complete new records; True when the file has no more bytes now."""
+        size = os.fstat(self.fd).st_size
+        if size < self.offset:  # truncated in place: what was cut is lost
+            emit(GAP)
+            self.offset, self.pending, self.skipping = 0, b"", False
+        data = os.pread(self.fd, CHUNK, self.offset)
+        self.offset += len(data)
+        if self.skipping:
+            cut = data.find(b"\n")
+            if cut < 0:
+                return self.offset >= size
+            data, self.skipping = data[cut + 1 :], False
+        lines = (self.pending + data).split(b"\n")
+        self.pending = lines.pop()
+        if len(self.pending) > RECORD_MAX:
+            self.pending, self.skipping = b"", True
+        for line in lines:
+            row = render(line)
+            if row:
+                emit(row)
+        return self.offset >= size
+
+
+def follow(dfd: int, tails: dict, baseline: dict, emit) -> None:
+    """Poll forever. A replaced file drains through its old descriptor before new files are read."""
+    crowded = False
     while True:
-        grown = next((p for p in directory.glob("*.jsonl") if p.stat().st_size > sizes.get(p, 0)), None)
-        if grown is None:
-            time.sleep(0.5)
+        files = listing(dfd)
+        if files is None:
+            if not crowded:
+                emit(GAP)
+            crowded = True
+            time.sleep(POLL)
             continue
-        offset, quiet_since, stopped_at, ended = sizes.get(grown, 0), time.monotonic(), None, False
-        while not ended:
-            with grown.open("rb") as handle:
-                handle.seek(offset)
-                data = handle.read()
-            complete = data[: data.rfind(b"\n") + 1]
-            if complete:
-                offset += len(complete)
-                quiet_since = time.monotonic()
-                for raw in complete.decode(errors="replace").splitlines():
-                    text = render_entry(raw)
-                    if text:
-                        print(text, flush=True)
-                    message = message_of(raw)
-                    if message:
-                        reason = message.get("stopReason") if message["role"] == "assistant" else None
-                        stopped_at = quiet_since if reason == "stop" else None
-                        ended = ended or reason not in (None, "toolUse", "stop")
-            elif stopped_at is not None and time.monotonic() - stopped_at >= grace:
-                break
-            elif time.monotonic() - quiet_since >= settle:
-                break
-            else:
-                time.sleep(0.2)
-        sizes[grown] = offset
-        if not loop:
-            return 0
-        print("fm-desk: turn ended, waiting for the next one", file=sys.stderr)
+        crowded = False
+        live = {(dev, ino) for dev, ino, _, _ in files.values()}
+        for key in [key for key in baseline if key not in live]:  # a reused inode must start at zero
+            del baseline[key]
+        drained = True
+        for key in list(tails):
+            done = tails[key].poll(emit)
+            if key not in live:
+                drained = drained and done
+                if done:
+                    os.close(tails.pop(key).fd)
+        if drained:
+            for name, (dev, ino, size, _) in sorted(files.items(), key=lambda kv: (kv[1][3], kv[0])):
+                key = (dev, ino)
+                if key in tails or size <= baseline.get(key, -1):
+                    continue
+                fd = open_file(dfd, name, key)
+                if fd is None:
+                    continue
+                if len(tails) >= MAX_FILES:  # abandon the oldest followed file; it resumes at its offset if it grows
+                    old = next(iter(tails))
+                    baseline[old] = tails[old].offset
+                    os.close(tails.pop(old).fd)
+                    emit(GAP)
+                tails[key] = Tail(fd, baseline.pop(key, 0))
+        time.sleep(POLL)
 
 
 def main(argv: list[str]) -> int:
-    count, pick, follow_mode, loop = 20, None, False, False
+    count, follow_mode = 20, False
     args = iter(argv)
     for arg in args:
         if arg in ("-h", "--help"):
-            print((__doc__ or "").split("omp has no", 1)[0].strip())
+            print((__doc__ or "").strip())
             return 0
-        if arg == "--follow":
+        if arg in ("--follow", "--loop"):
             follow_mode = True
-        elif arg == "--loop":
-            loop = follow_mode = True
         elif arg == "-n":
             value = next(args, "")
-            if not value.isdigit() or int(value) < 1:
-                print("fm-desk: -n needs a positive whole number", file=sys.stderr)
+            if not (value.isascii() and value.isdigit() and 1 <= int(value) <= 100):
+                print("fm-desk: -n needs a whole number from 1 to 100", file=sys.stderr)
                 return 2
             count = int(value)
-        elif arg.isdigit():
-            pick = int(arg)
         else:
-            print(f"fm-desk: unknown argument {arg}", file=sys.stderr)
+            print("fm-desk: unknown argument (see fm-desk --help)", file=sys.stderr)
             return 2
-    directory = sessions_dir()
-    if follow_mode:
-        return follow(directory, loop)
-    turns = recent_turns(directory, max(count, pick or 0))
-    if not turns:
-        print(f"fm-desk: no desk turns in {directory}", file=sys.stderr)
+    try:
+        dfd = os.open(sessions_dir(), os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+    except OSError:
+        print("fm-desk: cannot open the desk session directory", file=sys.stderr)
         return 1
-    if pick is None:
-        print(render(turns))
-        if not sys.stdin.isatty():
-            return 0
-        answer = input("open which turn? [1] ").strip() or "1"
-        if not answer.isdigit():
-            return 0
-        pick = int(answer)
-    if not 1 <= pick <= len(turns):
-        print(f"fm-desk: no turn {pick} (1 to {len(turns)})", file=sys.stderr)
-        return 2
-    return open_turn(turns[pick - 1])
+    files = listing(dfd)
+    if files is None:
+        print(f"fm-desk: the desk session directory has more than {MAX_ENTRIES} entries", file=sys.stderr)
+        return 1
+    ranked = sorted(files.items(), key=lambda kv: (kv[1][3], kv[0]), reverse=True)
+    rows, budget, gap, tails = [], HISTORY_BUDGET, len(ranked) > MAX_FILES, {}
+    for name, (dev, ino, _, _) in ranked[:MAX_FILES]:
+        key = (dev, ino)
+        fd = open_file(dfd, name, key)
+        if fd is None:
+            continue
+        size = os.fstat(fd).st_size
+        if len(rows) < count:
+            found, used, cut = history(fd, size, budget, count - len(rows))
+            rows += found
+            budget -= used
+            gap = gap or cut
+        if follow_mode:
+            tails[key] = Tail(fd, *follow_start(fd, size))
+        else:
+            os.close(fd)
+    baseline = {(dev, ino): size for dev, ino, size, _ in files.values()}
+    if gap and len(rows) < count:
+        print(GAP)
+    for row in reversed(rows[:count]):
+        print(row)
+    sys.stdout.flush()
+    if not follow_mode:
+        if not rows:
+            print("fm-desk: no desk messages", file=sys.stderr)
+            return 1
+        return 0
+    print("fm-desk: following new desk messages (Ctrl-C stops)", file=sys.stderr)
+    follow(dfd, tails, baseline, lambda row: print(row, flush=True))
+    return 0
 
 
 if __name__ == "__main__":
@@ -215,3 +319,6 @@ if __name__ == "__main__":
         sys.exit(main(sys.argv[1:]))
     except KeyboardInterrupt:
         sys.exit(130)
+    except Exception:  # a traceback can quote session bytes; keep stderr fixed
+        print("fm-desk: internal error", file=sys.stderr)
+        sys.exit(1)

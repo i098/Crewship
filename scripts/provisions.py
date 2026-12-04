@@ -1023,6 +1023,29 @@ OMP_PLUGINS = {
 }
 
 
+def bun_lockfile(home, name, environment):
+    """Write the bun lockfile omp's frozen install needs when a marketplace ships a pnpm one.
+
+    Bun migrates the pnpm lockfile on every frozen install and then refuses it
+    as changed, so a plugin whose marketplace ships only pnpm-lock.yaml cannot
+    install until its clone holds a bun.lock.
+    """
+    clone = home / ".omp/plugins/cache/marketplaces" / name
+    if not (clone / "pnpm-lock.yaml").is_file() or (clone / "bun.lock").exists():
+        return
+    bun = home / ".local/bin/bun"
+    if not bun.is_file():
+        return
+    subprocess.run(
+        [str(bun), "install", "--lockfile-only"],
+        env=environment,
+        cwd=clone,
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+
+
 def omp_plugins(home, environment):
     """Install missing plugins and update previously installed marketplace plugins."""
 
@@ -1080,6 +1103,7 @@ def omp_plugins(home, environment):
         if repository not in known:
             omp("marketplace", "add", repository)
             changed = True
+        bun_lockfile(home, name, environment)
         if f"{name}@{name}" not in installed:
             omp("install", f"{name}@{name}")
             changed = True
