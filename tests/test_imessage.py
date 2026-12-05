@@ -108,6 +108,7 @@ def test_service_loads_shell_secrets_without_systemd_parsing(tmp_path, unit, bin
         expected_session = "true" if desk_session is None else str(desk_session).lower()
         assert f'Environment="FM_IMESSAGE_DESK_SESSION={expected_session}"' in rendered
         assert f'Environment="FM_IMESSAGE_HERDR_ALERTS={str(bool(herdr_alerts)).lower()}"' in rendered
+        assert 'Environment="FM_IMESSAGE_LOCATION_FEATURES=false"' in rendered
 
 
 def send(tmp_path, *args):
@@ -2192,6 +2193,7 @@ const line = {
     return { lastMessage: existsSync(file) ? { guid: readFileSync(file, "utf8") } : undefined };
   } },
   locations: { async get(who) {
+    appendFileSync(`${dir}/calls`, "location ok\\n");
     const f = `${dir}/location.json`;
     return existsSync(f) ? { ...JSON.parse(readFileSync(f, "utf8")), who } : { latitude: 1.5, longitude: 2.5, accuracy: 5.6, locationTimestamp: "2020-01-01T00:00:00.000Z", who };
   } },
@@ -3931,9 +3933,46 @@ def test_a_refused_card_files_a_note_and_the_texts_behind_it_go_on(tmp_path):
 
 
 @pytest.mark.skipif(not (shutil.which("bun") and shutil.which("curl")), reason="needs bun and curl")
+@pytest.mark.parametrize("setting", [None, "false"])
+def test_location_stays_off_without_opt_in(tmp_path, monkeypatch, setting):
+    monkeypatch.delenv("FM_IMESSAGE_LOCATION_FEATURES", raising=False)
+    env = {"FM_IMESSAGE_TEST_HELD_CHECK_MS": "50", "FM_IMESSAGE_COMMUTE_POLL_MS": "50"}
+    if setting is not None:
+        env["FM_IMESSAGE_LOCATION_FEATURES"] = setting
+    fake, state, notes, err, start, _, _, text = fake_bridge(tmp_path, env_overrides=env)
+    state.mkdir(exist_ok=True)
+    publish_json(state / "quiet-places.json", [{"name": "home", "lat": 1.5, "lon": 2.5, "radiusM": 100}])
+    held = [{"id": "held", "at": 1, "text": "Held text", "place": "home"}]
+    publish_json(state / "held.json", held)
+    publish_json(fake / "location.json", fresh_location(1.5, 2.5))
+    bridge = start(1)
+    try:
+        port = re.search(r"listening on 127\.0\.0\.1:(\d+)", text(tmp_path / "out")).group(1)
+        publish_json(fake / "inbound" / "normal.json", {
+            "id": "normal", "space": "iMessage;-;+10000000000",
+            "sender": "+10000000000", "text": "Routine text",
+        })
+        got = subprocess.run(
+            ["curl", "-s", "-o", "/dev/null", "-w", "%{http_code}", "-H", "X-Firstmate: 1",
+             f"http://127.0.0.1:{port}/location"],
+            capture_output=True, text=True, timeout=30, check=True,
+        )
+        assert got.stdout == "403"
+        wait_for(lambda: "photon-normal " in text(notes), "the ordinary text routed")
+        assert json.loads(text(state / "held.json")) == held
+        wait_for(lambda: "location features are off; held texts stay" in text(err), "the held warning")
+        assert "Held text" not in text(fake / "sent")
+        assert "location " not in text(fake / "calls")
+    finally:
+        bridge.terminate()
+        bridge.wait(10)
+
+
+@pytest.mark.skipif(not (shutil.which("bun") and shutil.which("curl")), reason="needs bun and curl")
 def test_bridge_serves_the_owners_location_from_the_line_client(tmp_path):
     """GET /location on the real bridge returns the line client's location; an inner `raw` shadowing the client made it 500."""
-    fake, _, _, _, start, _, _, text = fake_bridge(tmp_path)
+    fake, _, _, _, start, _, _, text = fake_bridge(
+        tmp_path, env_overrides={"FM_IMESSAGE_LOCATION_FEATURES": "true"})
     bridge = start(1)
     try:
         port = re.search(r"listening on 127\.0\.0\.1:(\d+)", text(tmp_path / "out")).group(1)
@@ -3958,7 +3997,8 @@ def add_quiet_place(fake, text, mid="place"):
 @pytest.mark.skipif(not (shutil.which("bun") and shutil.which("curl")), reason="needs bun and curl")
 def test_quiet_place_commands_add_list_remove(tmp_path):
     """Quiet-place commands are answered by the bridge and never wake the desk or Firstmate."""
-    fake, state, notes, _, start, inbound, _, text = fake_bridge(tmp_path)
+    fake, state, notes, _, start, inbound, _, text = fake_bridge(
+        tmp_path, env_overrides={"FM_IMESSAGE_LOCATION_FEATURES": "true"})
     (fake / "location.json").write_text(json.dumps(fresh_location(1.5, 2.5)))
     bridge = start(1)
     try:
@@ -3982,7 +4022,8 @@ def test_quiet_place_commands_add_list_remove(tmp_path):
 @pytest.mark.skipif(not (shutil.which("bun") and shutil.which("curl")), reason="needs bun and curl")
 def test_quiet_place_holds_non_urgent_and_lets_urgent_pass(tmp_path):
     """Inside a quiet place, a non-urgent text is held; an urgent one routes normally."""
-    fake, state, notes, _, start, inbound, _, text = fake_bridge(tmp_path)
+    fake, state, notes, _, start, inbound, _, text = fake_bridge(
+        tmp_path, env_overrides={"FM_IMESSAGE_LOCATION_FEATURES": "true"})
     (fake / "location.json").write_text(json.dumps(fresh_location(1.5, 2.5)))
     bridge = start(1)
     try:
@@ -4002,7 +4043,7 @@ def test_quiet_place_holds_non_urgent_and_lets_urgent_pass(tmp_path):
 def test_quiet_place_sends_one_digest_after_leaving(tmp_path):
     """After he leaves, one digest of the held texts goes out and the hold clears."""
     fake, state, notes, _, start, inbound, _, text = fake_bridge(
-        tmp_path, env_overrides={"FM_IMESSAGE_TEST_HELD_CHECK_MS": "200"})
+        tmp_path, env_overrides={"FM_IMESSAGE_LOCATION_FEATURES": "true", "FM_IMESSAGE_TEST_HELD_CHECK_MS": "200"})
     (fake / "location.json").write_text(json.dumps(fresh_location(1.5, 2.5)))
     bridge = start(1)
     try:
@@ -4028,7 +4069,7 @@ def add_home_place(fake, text):
 def test_commute_brief_sends_one_card_per_trip(tmp_path):
     """Movement toward home sends one card with open decisions and finished work, once per trip, no paths."""
     fake, state, notes, _, start, inbound, _, text = fake_bridge(
-        tmp_path, env_overrides={"FM_IMESSAGE_COMMUTE_POLL_MS": "200"})
+        tmp_path, env_overrides={"FM_IMESSAGE_LOCATION_FEATURES": "true", "FM_IMESSAGE_COMMUTE_POLL_MS": "200"})
     state.mkdir(parents=True, exist_ok=True)
     now = int(time.time())
     (state / "alpha.status").write_text(f"done [at={now}]: PR https://github.com/i098/Crewship/pull/1507\n")
