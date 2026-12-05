@@ -43,6 +43,7 @@ function rows(): Row[] {
     } else if (latest === null && !c.custom?.test(have)) note = cache[c.name]?.error ?? (cache[c.name] ? "no release published" : "checking…")
     else state = c.source.kind === "head" ? (have === latest ? "up to date" : "outdated") : classify(have, latest, c.custom)
     if (state === "custom") note = "custom build"
+    else if (state !== "unknown" && cache[c.name]?.limit) note = cache[c.name]!.limit!
     if (state !== "unknown" && cache[c.name]?.error) note = `stale: ${cache[c.name]!.error}`
     return { name: c.name, group: c.group, installed: have, latest, state, note, used: have === null ? "—" : lastUsed.get(c.name) ?? "…" }
   })
