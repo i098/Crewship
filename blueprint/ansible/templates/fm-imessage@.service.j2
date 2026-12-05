@@ -70,6 +70,8 @@ WatchdogSignal=SIGTERM
 NotifyAccess=all
 # Check the pi-natives .node files and repair them from the omp binary before the bridge starts.
 ExecStartPre=/bin/sh -c 'exec "{{ crewship_local_bin }}/bun" selfheal.ts start'
+# Every start of a slot (systemd's Restart=, a hand restart, recover, a rollback) also starts the front unit, which a 78 exit leaves down.
+ExecStartPost=-/bin/sh -c 'exec systemctl --user start --no-block fm-imessage.service'
 KillMode=mixed
 TimeoutStopSec=10
 Restart=always
