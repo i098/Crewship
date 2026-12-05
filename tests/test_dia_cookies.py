@@ -3,6 +3,7 @@
 import importlib.util
 import json
 import os
+import re
 import subprocess
 import sys
 import time
@@ -111,6 +112,20 @@ def test_refresh_exit_codes_separate_stale_profile_from_failure(tmp_path):
     assert _refresh(tmp_path, "true").returncode == 1
     ok = json.dumps({"profiles": {"P1": PROFILE}, "unread": {}})
     assert _refresh(tmp_path, f"echo '{ok}'").returncode == 0
+
+
+def test_unit_tolerates_only_the_stale_exit_code_not_a_failed_read(tmp_path):
+    unit = (ROOT / "blueprint/ansible/templates/dia-cookies.service.j2").read_text()
+    tolerated = {int(c) for c in re.search(r"^SuccessExitStatus=(.*)$", unit, re.M).group(1).split()}
+    stale = json.dumps({"profiles": {"P1": PROFILE}, "unread": {"P2": "Home"}})
+    assert _refresh(tmp_path, f"echo '{stale}'").returncode in tolerated
+    assert _refresh(tmp_path, "echo boom >&2; exit 255").returncode not in tolerated
+
+
+def test_debug_port_404_names_the_cause(tmp_path):
+    result = _refresh(tmp_path, "echo 'urllib.error.HTTPError: HTTP Error 404: Not Found' >&2; exit 1")
+    assert result.returncode == 1
+    assert b"--remote-debugging-port=9222" in result.stderr and b"local.dia-debug" in result.stderr
 
 
 def test_dia_notice_only_for_an_agent_not_the_timer(tmp_path):
