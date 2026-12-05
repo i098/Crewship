@@ -1178,6 +1178,16 @@ Every home on this host calls `fm-location` from `~/.local/bin`; no key or setup
 
 `fm-location` works only while the owner shares his location with the line in Find My. The location is personal data. Use it only when the work needs it. Keep it on the host: do not put it in a commit, an issue, a PR, a log, or a chat.
 
+## Time zone follow
+
+While you travel, the bridge shows its times in your local time zone, taken from your shared location. When you are back, it returns to the home zone.
+Each time has its zone name next to it, for example `4:51 PM PST`. This covers the quiet-place digest and the rate-limit text.
+The home zone is `FM_IMESSAGE_HOME_TZ` (default `America/Los_Angeles`). It is also the zone while the location is unknown, too old, or when `tz-lookup` is missing.
+The zone changes only after two reads of the same new zone, at least 10 minutes apart, so a weak fix does not flip it.
+A zone change moves only the display: a stored time stays the same instant, so no scheduled job moves.
+Location data stays on the host: the bridge keeps the coordinates in memory for one lookup, and never logs, sends or stores them. Only the zone name is kept.
+It runs only with `location_features: true`; otherwise the home zone shows.
+
 ## Mac-only tasks
 
 Mark a task as Mac-only and the bridge sends you the open list once when you arrive home.

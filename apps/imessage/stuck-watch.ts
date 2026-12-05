@@ -6,6 +6,7 @@
 // of the bridge so tests run on recorded JSON and plain files.
 import { Database } from "bun:sqlite";
 import { readdirSync, readFileSync, realpathSync, renameSync, statSync, writeFileSync } from "node:fs";
+import { DEFAULT_HOME_ZONE, zoned } from "./zone.ts";
 import { cleanText } from "./clean.ts";
 import type { Secondmate } from "./desk.ts";
 
@@ -22,7 +23,6 @@ type Incident = { since: number; bumpedAt?: number; nudged?: boolean; texted?: b
 export type Action = { kind: "bump" | "owner"; id: string; key: string; text: string; done(ok: boolean): void };
 
 const span = (ms: number) => ms >= 3_600_000 ? `${Math.floor(ms / 3_600_000)} h ${Math.floor(ms % 3_600_000 / 60_000)} min` : `${Math.max(1, Math.floor(ms / 60_000))} min`;
-const pt = (t: number) => `${new Date(t).toLocaleTimeString("en-US", { timeZone: "America/Los_Angeles", hour: "numeric", minute: "2-digit" })} PT`;
 const clock = (t: number) => `${new Date(t).toISOString().slice(5, 16).replace("T", " ")} UTC`; // for a mate, never the owner
 const messages = (n: number) => `${n} message${n === 1 ? "" : "s"}`;
 // The owner's name for a session: "crewship-mate-c1" reads "Crewship mate"; the main session is "Firstmate".
@@ -38,7 +38,7 @@ export class StuckWatch {
   private limit?: { resetAt: number; since: number; texted?: boolean; cleared?: boolean };
   private rung = new Map<string, number>();
 
-  constructor(private config: { stuckMs: number; graceMs: number; file?: string }) {
+  constructor(private config: { stuckMs: number; graceMs: number; file?: string; zone?: () => string }) {
     try {
       const state = JSON.parse(readFileSync(config.file ?? "", "utf8"));
       this.blockedAt = new Map(state.blockedAt);
@@ -92,7 +92,7 @@ export class StuckWatch {
     if (ep.texted || !limited.length || now - ep.since < SETTLE_MS) return;
     const names = limited.map((s) => person(s.id)).join(", ");
     const many = limited.length > 1;
-    return { kind: "owner", id: "fleet", key: `limit-${key}`, text: `${limit.model} hit its rate limit, so ${names} ${many ? "are" : "is"} paused until ${pt(limit.resetAt)}. I start ${many ? "them" : "it"} again then.`, done: this.persisted((ok) => { if (ok) ep.texted = true; }) };
+    return { kind: "owner", id: "fleet", key: `limit-${key}`, text: `${limit.model} hit its rate limit, so ${names} ${many ? "are" : "is"} paused until ${zoned(limit.resetAt, this.config.zone?.() ?? DEFAULT_HOME_ZONE)}. I start ${many ? "them" : "it"} again then.`, done: this.persisted((ok) => { if (ok) ep.texted = true; }) };
   }
 
   private step(s: Session, now: number, limit?: Limit): Action | undefined {
