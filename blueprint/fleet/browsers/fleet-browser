@@ -147,8 +147,10 @@ cmd_down() {
   systemctl --user stop "$(unit_of "$t")" && log "down $t" && echo "$t stopped"
 }
 
+# sync-stamp tells voxl_guard that a sync is running (content "running") or when the last one ended (mtime).
 cmd_sync() {
   local out rc
+  echo running > "$STATE/sync-stamp"
   out=$("$BUN" "$HERE/cookie-sync.ts" --state "$STATE" $(tiers_arg) 2>&1); rc=$?
   # Exit 3: obscura holds cookies to delete (a replayed Google copy), which it
   # ignores over CDP. Sync again with it stopped so its file is rewritten, then
@@ -158,6 +160,7 @@ cmd_sync() {
     out="$out; $("$BUN" "$HERE/cookie-sync.ts" --state "$STATE" $(tiers_arg) 2>&1)"
     systemctl --user start "$(unit_of obscura)" && wait_alive obscura 20 && log "obscura restarted to drop cookies it ignores over CDP"
   fi
+  echo done > "$STATE/sync-stamp"
   printf '[%s] %s\n' "$(date -u +%FT%TZ)" "$out" >> "$STATE/sync.log"
   echo "$out"
   refresh_obscura_if_idle
@@ -286,15 +289,18 @@ wait_jar() {
 
 # Refuse to keep running while the shared jar loses cookies: a headed browser that joins the
 # sync with fewer logins can drag the canonical jar down. Log the drop and stop the unit.
+# A fall that cmd_sync wrote (a sync that deletes stale cookies lowers the count by design) is
+# the expected jar: a check that overlaps a sync (see sync-stamp) takes the new count as its baseline.
 voxl_guard() {
-  local prev now; prev=$(jar_count); prev=${prev:-0}
+  local prev now t since; since=$(date +%s); prev=$(jar_count); prev=${prev:-0}
   while sleep "$VOXL_GUARD_SECS"; do
-    now=$(jar_count); [ -n "$now" ] || continue
-    if [ "$now" -lt $(( prev - prev * VOXL_JAR_DROP_PCT / 100 )) ]; then
+    t=$(date +%s); now=$(jar_count); [ -n "$now" ] || continue
+    if [ "$(cat "$STATE/sync-stamp" 2>/dev/null)" != running ] && [ "$(stat -c %Y "$STATE/sync-stamp" 2>/dev/null || echo 0)" -lt "$since" ] \
+       && [ "$now" -lt $(( prev - prev * VOXL_JAR_DROP_PCT / 100 )) ]; then
       log "voxl guard: shared jar fell from $prev to $now cookies; stopping voxl"
       systemctl --user stop "$(unit_of voxl)"; return
     fi
-    prev=$now
+    prev=$now; since=$t
   done
 }
 

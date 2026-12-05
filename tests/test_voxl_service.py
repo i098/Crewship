@@ -48,6 +48,30 @@ def test_guard_stops_voxl_only_when_the_jar_count_falls(tmp_path, after, stopped
         assert not calls.exists()
 
 
+@pytest.mark.parametrize("by_sync,stopped", [(True, False), (False, True)])
+def test_guard_keeps_voxl_when_a_sync_wrote_the_smaller_jar(tmp_path, by_sync, stopped):
+    home, jar, calls, env = _home(tmp_path, 100)
+    smaller = tmp_path / "smaller.json"
+    smaller.write_text(json.dumps({f"c{i}": {} for i in range(60)}))
+    (tmp_path / "stubs/bun").write_text(f"#!/bin/sh\nsleep 0.5\ncp {smaller} {jar}\nsleep 0.5\n")
+    (tmp_path / "stubs/curl").write_text("#!/bin/sh\nexit 1\n")
+    for name in ("bun", "curl"):
+        (tmp_path / "stubs" / name).chmod(0o755)
+    guard = subprocess.Popen([str(SCRIPT), "_voxl-guard"], env=env)
+    try:
+        time.sleep(0.6)
+        if by_sync:
+            subprocess.run([str(SCRIPT), "sync"], env=env, capture_output=True, timeout=30)
+        else:
+            jar.write_text(smaller.read_text())
+        time.sleep(1.0)
+        assert (guard.poll() is not None) == stopped
+    finally:
+        guard.kill()
+        guard.wait()
+    assert calls.exists() == stopped
+
+
 def test_guard_keeps_voxl_through_a_slow_decline_from_cookie_expiry(tmp_path):
     home, jar, calls, env = _home(tmp_path, 200)
     guard = subprocess.Popen([str(SCRIPT), "_voxl-guard"], env=env)
