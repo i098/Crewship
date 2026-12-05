@@ -1,6 +1,6 @@
 import { readdirSync, readFileSync } from "node:fs";
 import { cleanText } from "./clean.ts";
-import { type Secondmate, supervisorOnly } from "./desk.ts";
+import { approvalContext, type Secondmate, supervisorOnly } from "./desk.ts";
 
 export type RelayRequest = Readonly<{
   requestId: string;
@@ -14,7 +14,7 @@ export type RelayRequest = Readonly<{
 // Decisions, money, deploys, credentials, writes and unclear approvals stay with Firstmate.
 export function deskMayAct(requests: readonly RelayRequest[]): boolean {
   return requests.length > 0 && !requests.some((request) => request.firstmate || !request.mateEligible || request.mutationPath
-    || supervisorOnly(request.authored ?? request.text));
+    || approvalContext(request.authored ?? request.text));
 }
 
 export function relayTarget(requests: readonly RelayRequest[], metadata: unknown, mates: Secondmate[]): Secondmate | undefined {

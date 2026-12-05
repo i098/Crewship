@@ -187,6 +187,14 @@ test("message_mate sends a listed mate a text and keeps the turn open; mate_repl
   await expect(h.run("mate_replies", { mate: "ghost" })).rejects.toThrow("not a listed mate");
 });
 
+test("message_mate passes a credential word but refuses a secret value", async () => {
+  const h = host(["ask mate1 to rotate the api key"]);
+  await h.run("message_mate", { mate: "mate1", text: "rotate the api key" });
+  expect(h.calls).toEqual([["message", "mate1", "rotate the api key"]]);
+  await expect(h.run("message_mate", { mate: "mate1", text: "the password is hunter2" })).rejects.toThrow("protected content");
+  expect(h.calls).toHaveLength(1);
+});
+
 test("reply with a key already sent today is refused and leaves the turn open", async () => {
   const h = host(["numbers?"]);
   await expect(h.run("reply", { text: "Up 4 percent.", key: "seen" })).rejects.toThrow("already got this");
