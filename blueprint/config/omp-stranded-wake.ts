@@ -12,8 +12,9 @@
  *
  * What: it watches the home's state/inbox directory and state/.wake-queue with
  * fs.watch (events, no polling timer). When either holds something older than
- * GRACE_MS and the session is idle, it sends one plain user message. That starts
- * a prompt turn, which drains the stranded follow-ups. Each waiting item (inbox
+ * GRACE_MS and the session is idle, it sends one user message with deliverAs
+ * "steer". A steer message is drained on an idle session whatever the context
+ * tail is. That starts a turn, which drains the stranded follow-ups. Each waiting item (inbox
  * note name, or queue mtime+size) wakes at most once; fired ids persist in
  * state/.stranded-wake.fired. A busy session is retried on agent_end. Every wake
  * appends a line to state/.stranded-wake.log for the desk.
@@ -34,7 +35,7 @@ interface Ctx {
 }
 interface Api {
 	on(event: string, handler: (event: unknown, ctx: Ctx) => unknown): void;
-	sendUserMessage(text: string): unknown;
+	sendUserMessage(text: string, options?: { deliverAs?: "steer" }): unknown;
 }
 
 /** Oldest waiting item in the home as an epoch-ms mtime, with a count; undefined when nothing waits. */
@@ -118,6 +119,7 @@ export default function (pi: Api) {
 			pi.sendUserMessage(
 				`STRANDED WAKE: ${waiting.notes} inbox note(s)${waiting.queued ? " and queued watcher wakes" : ""} waited over 45 s while this session was idle. ` +
 					"omp did not start a turn for them. Run bin/fm-wake-drain.sh first and handle everything it prints.",
+				{ deliverAs: "steer" },
 			);
 		}
 	}
