@@ -10,7 +10,7 @@ const BIN = `${HOME}/.local/bin`
 const PATH = `${BIN}:${HOME}/.cargo/bin:${HOME}/.bun/bin:${process.env.PATH}:/usr/local/bin:${HOME}/oss-fleet/browsers`
 
 export type Source =
-  | { kind: "github"; repo: string; prefix?: string; prerelease?: boolean }
+  | { kind: "github"; repo: string; prefix?: string; prerelease?: boolean; asset?: string } // asset: text an asset name must contain; {arch} is the host CPU, x86_64 or aarch64
   | { kind: "npm"; pkg: string }
   | { kind: "node" }
   | { kind: "rustup" }
@@ -123,8 +123,8 @@ const npmInstalled = (command: string, pkg: string) => async () => {
   return cmd(command)()
 }
 
-const github = (name: string, repo: string, prefix = "v", opts: { prerelease?: boolean; command?: string } = {}): Component => ({
-  name, group: "native", source: { kind: "github", repo, prefix, prerelease: opts.prerelease }, installed: cmd(opts.command ?? name), bin: opts.command ?? name,
+const github = (name: string, repo: string, prefix = "v", opts: { prerelease?: boolean; command?: string; asset?: string } = {}): Component => ({
+  name, group: "native", source: { kind: "github", repo, prefix, prerelease: opts.prerelease, asset: opts.asset }, installed: cmd(opts.command ?? name), bin: opts.command ?? name,
 })
 const npm = (name: string, pkg: string): Component => ({
   name, group: "bun", source: { kind: "npm", pkg }, installed: npmInstalled(name, pkg), bin: name,
@@ -188,7 +188,7 @@ export const components: Component[] = [
   github("gws", "googleworkspace/cli"),
   github("rtk", "rtk-ai/rtk"),
   github("sccache", "mozilla/sccache"),
-  github("blaze", "indexable-inc/blaze", "v", { command: "blaze-bin" }),
+  github("blaze", "indexable-inc/blaze", "v", { command: "blaze-bin", asset: "{arch}-unknown-linux-gnu" }),
   { name: "node", group: "runtime", source: { kind: "node" }, installed: cmd("node"), bin: "node" },
   { name: "rustup-init", group: "runtime", source: { kind: "rustup" }, installed: cmd("rustup"), bin: "rustup" },
   npm("omp", "@oh-my-pi/pi-coding-agent"),

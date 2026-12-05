@@ -10,7 +10,8 @@ const RETRY_MS = 5 * 60_000
 const TOKEN = process.env.GITHUB_TOKEN ?? process.env.GH_TOKEN
 const GAP_MS = 300
 
-export type Latest = { version: string | null; at: number; error?: string }
+// limit: set when the newest release is not the one compared (it has no archive for this host)
+export type Latest = { version: string | null; at: number; error?: string; limit?: string }
 export type Cache = Record<string, Latest>
 
 export const loadCache = (): Cache => {
@@ -47,7 +48,25 @@ export const classify = (have: string, latest: string | null, custom?: RegExp): 
   custom?.test(have) ? "custom" : latest === null ? "unknown" : compare(have, latest) >= 0 ? "up to date" : "outdated"
 const newest = (versions: string[]) => versions.reduce((a, b) => (compare(a, b) >= 0 ? a : b))
 
-async function fetchLatest(source: Source): Promise<string | null> {
+const ARCH: Record<string, string> = { x64: "x86_64", arm64: "aarch64" }
+export const hostArch = () => ARCH[process.arch] ?? process.arch
+
+// The newest non-draft release with an asset matching the filter; `limit` says so when a newer release lacks one.
+export function pickRelease(releases: any[], prefix: string, asset: string, arch = hostArch()): { version: string | null; limit?: string } {
+  const live = releases.filter(r => !r.draft)
+  const want = asset.replace("{arch}", arch)
+  const version = (r: any) => String(r.tag_name).slice(prefix.length)
+  const hit = live.find(r => (r.assets ?? []).some((a: any) => String(a.name).includes(want)))
+  if (!hit) return { version: null }
+  return live[0] === hit ? { version: version(hit) } : { version: version(hit), limit: `newest release ${version(live[0])} has no ${arch} archive` }
+}
+
+async function fetchLatest(source: Source): Promise<{ version: string | null; limit?: string }> {
+  if (source.kind === "github" && source.asset) return pickRelease(await getJson(`https://api.github.com/repos/${source.repo}/releases?per_page=30`), source.prefix ?? "", source.asset)
+  return { version: await fetchVersion(source) }
+}
+
+async function fetchVersion(source: Source): Promise<string | null> {
   switch (source.kind) {
     case "github": {
       const api = `https://api.github.com/repos/${source.repo}/releases`
@@ -87,7 +106,7 @@ export async function refreshLatest(list: Component[], cache: Cache, onUpdate: (
     const hit = cache[c.name]
     if (hit && now - hit.at < (hit.error ? RETRY_MS : CACHE_MS)) continue
     try {
-      cache[c.name] = { version: await fetchLatest(c.source), at: Date.now() }
+      cache[c.name] = { ...(await fetchLatest(c.source)), at: Date.now() }
     } catch (e) {
       cache[c.name] = { version: hit?.version ?? null, at: Date.now(), error: (e as Error).message }
     }

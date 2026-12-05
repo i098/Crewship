@@ -236,3 +236,22 @@ def test_every_installed_kunchenguid_tool_is_tracked():
     assert {n: s["repo"] for n, s in listed.items() if s["kind"] == "github"}.get(
         "no-mistakes"
     ) == "kunchenguid/no-mistakes"
+
+
+def test_blaze_latest_is_newest_release_with_a_host_archive():
+    code = """
+import {pickRelease} from "./latest.ts"
+const rel = (tag, ...assets) => ({tag_name: tag, assets: assets.map(name => ({name}))})
+const list = [rel("v0.20261203.1", "blaze-aarch64-unknown-linux-gnu.tar.gz"), rel("v0.20261127.0", "blaze-aarch64-unknown-linux-gnu.tar.gz"),
+  rel("v0.20261122.0", "blaze-x86_64-unknown-linux-gnu.tar.gz", "blaze-aarch64-unknown-linux-gnu.tar.gz")]
+const a = "{arch}-unknown-linux-gnu"
+console.log(JSON.stringify([pickRelease(list, "v", a, "x86_64"), pickRelease(list, "v", a, "aarch64")]))
+"""
+    try:
+        out = subprocess.run(["bun", "-e", code], cwd=TOOL, capture_output=True, text=True, check=True, timeout=60).stdout
+    except FileNotFoundError:
+        pytest.skip("bun not installed")
+    assert json.loads(out) == [
+        {"version": "0.20261122.0", "limit": "newest release 0.20261203.1 has no x86_64 archive"},
+        {"version": "0.20261203.1"},
+    ]
