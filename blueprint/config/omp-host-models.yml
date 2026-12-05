@@ -1,0 +1,79 @@
+# Tracked copy of the model sections of the host ~/.omp/agent/config.yml. The host file itself stays out of the repository.
+enabledModels:
+- anthropic/claude-opus-5-5
+- anthropic/claude-haiku-5-5
+- anthropic/claude-sonnet-5-5
+- anthropic/claude-fable-5-2
+- openai/gpt-6.2-sol
+- openai/gpt-6.2-astra
+- openai/gpt-6-luna
+- openai-codex/gpt-6.2-sol
+- openai-codex/gpt-6.2-astra
+- openai-codex/gpt-6-luna
+- inception/mercury-3
+- deepseek/deepseek-flash
+modelRoles:
+  designer: anthropic/claude-opus-5-5
+  smol: anthropic/claude-sonnet-5-5:off
+  slow: anthropic/claude-opus-5-5:xhigh
+  vision: anthropic/claude-opus-5-5:auto
+  plan: anthropic/claude-opus-5-5
+  commit: anthropic/claude-haiku-5-5
+  tiny: anthropic/claude-haiku-5-5
+  advisor: anthropic/claude-opus-5-5:auto
+  task: anthropic/claude-opus-5-5:auto
+  subagent: anthropic/claude-opus-5-5:auto
+  memory: anthropic/claude-haiku-5-5
+  judge: anthropic/claude-haiku-5-5
+  web: web/duckduckgo
+  default: anthropic/claude-opus-5-5
+composer:
+  shape: borderless
+  tokenRate: true
+compaction:
+  thresholdTokens: 200000
+  v2RetainedMessageBudget: 32000
+  methodOrder:
+  - snapcompact
+  - remote
+  - handoff
+  - shake
+  - soft
+retry:
+  fallbackChains:
+    anthropic/claude-opus-5-5:
+    - openai-codex/gpt-6.2-sol
+    - deepseek/deepseek-flash
+    anthropic/claude-sonnet-5-5:
+    - openai-codex/gpt-6.2-sol
+    - deepseek/deepseek-flash
+    anthropic/claude-haiku-5-5:
+    - openai-codex/gpt-6.2-sol
+    - deepseek/deepseek-flash
+    openai-codex/gpt-6.2-astra:
+    - openai-codex/gpt-6.2-sol
+    - deepseek/deepseek-flash
+    - anthropic/claude-sonnet-5-5
+    openai-codex/gpt-6.2-sol:
+    - deepseek/deepseek-flash
+    - anthropic/claude-sonnet-5-5
+    openai-codex/gpt-6-luna:
+    - openai-codex/gpt-6.2-sol
+    - deepseek/deepseek-flash
+    - anthropic/claude-sonnet-5-5
+    deepseek/deepseek-flash:
+    - openai-codex/gpt-6.2-sol
+    - anthropic/claude-sonnet-5-5
+    deepseek/deepseek-v4-pro:
+    - openai-codex/gpt-6.2-sol
+    - anthropic/claude-sonnet-5-5
+    deepseek/deepseek-v4-flash:
+    - openai-codex/gpt-6.2-sol
+    - anthropic/claude-sonnet-5-5
+    judge:
+    - anthropic/claude-sonnet-5-5
+    web:
+    - web/startpage
+    image: []
+    speech: []
+    dictation: []
