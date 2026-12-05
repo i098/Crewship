@@ -17,6 +17,8 @@ crewship_omp_no_pattern_kill_extension: "{{ crewship_cfg.home }}/.omp/agent/exte
 crewship_omp_browser_notice_extension: "{{ crewship_cfg.home }}/.omp/agent/extensions/fm-browser-notice.ts"
 # Starts a turn for a note or wake that waits over 45 s in an idle firstmate home (docs/omp.md).
 crewship_omp_stranded_wake_extension: "{{ crewship_cfg.home }}/.omp/agent/extensions/fm-stranded-wake.ts"
+# The host rules and skill gate (ratchet); approve takes arguments and an output pipe (docs/omp.md).
+crewship_omp_ratchet_extension: "{{ crewship_cfg.home }}/.omp/agent/extensions/ratchet-omp.ts"
 crewship_omp_opus_effort_cap_extension: "{{ crewship_cfg.home }}/.omp/agent/extensions/fm-opus-effort-cap.ts"
 # The sentrux/fallow quality gate at the end of every omp agent turn (docs/omp.md#quality-gate).
 crewship_omp_quality_gate_extension: "{{ crewship_cfg.home }}/.omp/agent/extensions/crewship-quality-gate.ts"

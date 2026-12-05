@@ -329,6 +329,17 @@
     remote_src: true
   become: true
 
+# The ratchet host rules and skill gate for every omp session (docs/omp.md). Managed.
+- name: Install the ratchet omp extension
+  ansible.builtin.copy:
+    src: "{{ crewship_blueprint }}/config/ratchet-omp.ts"
+    dest: "{{ crewship_omp_ratchet_extension }}"
+    owner: "{{ crewship_cfg.user }}"
+    group: "{{ crewship_group }}"
+    mode: "0644"
+    remote_src: true
+  become: true
+
 # omp loads extensions only at process start. A main without the extension's load marker
 # has no stranded-wake guard, so name it instead of leaving it silent (docs/omp.md).
 - name: Find firstmate omp sessions without the stranded-wake load marker
