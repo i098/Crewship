@@ -348,30 +348,35 @@ async function fetchZai(): Promise<ZaiQuota> {
   return (await res.json()) as ZaiQuota
 }
 
-// omp session files are append-only JSONL; read each Mercury file once and then only its new bytes.
-const files = new Map<string, number>() // path -> bytes already read
-const tokens: Record<string, number> = {}
-let scannedAt = 0
-async function mercuryTokens(): Promise<Record<string, number>> {
-  const since = scannedAt ? ["-newermt", `@${Math.floor(scannedAt / 1000) - 5}`] : []
-  scannedAt = Date.now()
+// omp session files are append-only JSONL. The byte offsets and token sums persist in a state file next to the
+// snapshot, so a restart reads only new bytes of known files and files modified since the last scan.
+const MERCURY_STATE = () => join(dirname(SNAPSHOT_PATH()), "mercury-state.json")
+type MercuryState = { scannedAt: number; files: Record<string, number>; tokens: Record<string, number> }
+export async function mercuryTokens(sessions = SESSIONS, statePath = MERCURY_STATE()): Promise<Record<string, number>> {
+  const st: MercuryState = await Bun.file(statePath).json().catch(() => ({ scannedAt: 0, files: {}, tokens: {} }))
+  const since = st.scannedAt ? ["-newermt", `@${Math.floor(st.scannedAt / 1000) - 5}`] : []
+  st.scannedAt = Date.now()
   // grep exits 1 for xargs batches with no match, so `|| true`.
   const script = 'find "$1" -name "*.jsonl" "${@:2}" -print0 | xargs -0 -r grep -lF \'"provider":"inception"\' || true'
-  const found = await run(["bash", "-c", script, "bash", SESSIONS, ...since]).catch(() => "")
-  for (const f of found.split("\n").filter(Boolean)) if (!files.has(f)) files.set(f, 0)
-  for (const [f, off] of files) {
+  const found = await run(["bash", "-c", script, "bash", sessions, ...since]).catch(() => "")
+  for (const f of found.split("\n").filter(Boolean)) if (!(f in st.files)) st.files[f] = 0
+  for (const [f, off] of Object.entries(st.files)) {
     const buf = new Uint8Array(await Bun.file(f).slice(off).arrayBuffer().catch(() => new ArrayBuffer(0))) // a deleted session file adds nothing
     const end = buf.lastIndexOf(10) + 1 // complete lines only
-    files.set(f, off + end)
+    st.files[f] = off + end
     for (const line of new TextDecoder().decode(buf.subarray(0, end)).split("\n")) {
       if (!line.includes('"provider":"inception"')) continue
       try {
         const m = JSON.parse(line).message
-        if (m?.provider === "inception" && finite(m.usage?.totalTokens) && finite(m.credentialId)) tokens[m.credentialId] = (tokens[m.credentialId] ?? 0) + m.usage.totalTokens
+        if (m?.provider === "inception" && finite(m.usage?.totalTokens) && finite(m.credentialId)) st.tokens[m.credentialId] = (st.tokens[m.credentialId] ?? 0) + m.usage.totalTokens
       } catch {}
     }
   }
-  return tokens
+  const tmp = `${statePath}.${process.pid}.tmp`
+  mkdirSync(dirname(statePath), { recursive: true })
+  writeFileSync(tmp, JSON.stringify(st), { mode: 0o600 })
+  renameSync(tmp, statePath)
+  return st.tokens
 }
 
 function mercuryKeyIds(): number[] {
