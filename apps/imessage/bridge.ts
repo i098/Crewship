@@ -53,7 +53,8 @@ import { claim, claimHolder, claimsDir, deskActions } from "./desk-claim.ts";
 import { brief, deskLog, heartbeat, keyOf, ownership, permanent, probeKit, Queue, sendReply, standbyChecks, transient, Turns } from "./outbox.ts";
 import { openThreadSenders } from "./sender-log.ts";
 import { listenFrom, transcribe } from "./transcribe.ts";
-import { describePlaces, digest, insideAny, isUrgent, loadHeld, loadPlaces, parseQuietCommand, PLACE_RADIUS_M, saveHeld, savePlaces, type HeldText, type LocationPoint, type QuietCommand } from "./quiet-places.ts";
+import { describePlaces, digest, insideAny, isUrgent, loadHeld, loadPlaces, metersBetween, parseQuietCommand, PLACE_RADIUS_M, saveHeld, savePlaces, type HeldText, type LocationPoint, type QuietCommand } from "./quiet-places.ts";
+import { clearMacVisit, loadMac, parseMacCommand, runMac, saveMac, stepHome, type MacCommand, type MacState } from "./mac-tasks.ts";
 import { commuteBrief, destinationPlaces, detectTrip, loadCommute, renderBrief, saveCommute } from "./commute.ts";
 
 
@@ -490,6 +491,9 @@ if (loadHeld(STATE).length) {
   if (LOCATION_ENABLED) { scheduleHeldCheck(); void checkHeld(); }
   else console.warn("fm-imessage: location features are off; held texts stay in held.json until location features are on");
 }
+if (!LOCATION_ENABLED) {
+  try { clearMacVisit(STATE); } catch (e) { log("mac tasks")(e); }
+}
 if (pendingRoutes().length) {
   if (!DESK_V2) prefetchInboxStatus();
   desk.inboundText();
@@ -772,6 +776,7 @@ function checkDeskDelivery(o: Out) {
 
 async function deliver(o: Out, save: (o: Out) => void, replayed: boolean) {
   if (stopping) throw new Error("bridge stopping");
+  if (!LOCATION_ENABLED && o.requestId?.startsWith("mac-arrival-")) return; // opted out: a queued location reminder is cancelled
   const kind = o.kind ?? "supervisor";
   if (o.card) return deliverCard(o, kind);
   if (o.done) recordResponse(o);
@@ -1846,9 +1851,15 @@ function rememberInbound(line: Line, message: LineMessage, ref: Ref, at: number)
 }
 // The Find My fix, fresh enough, as a point; cached briefly so a burst does not hammer the location client.
 let locationCache: { at: number; loc: LocationPoint } | undefined;
+let locationPending: Promise<LocationPoint | undefined> | undefined;
 async function locationNow(fresh = false): Promise<LocationPoint | undefined> {
+  if (!LOCATION_ENABLED) return undefined;
   if (!fresh && locationCache && Date.now() - locationCache.at < 30_000) return locationCache.loc;
-  if (!LOCATION_ENABLED || !raw) return undefined;
+  return locationPending ??= readLocation().finally(() => { locationPending = undefined; });
+}
+
+async function readLocation(): Promise<LocationPoint | undefined> {
+  if (!raw) return undefined;
   try {
     const got = (await raw.locations.get(OWNER)) as LocationPoint & { locationTimestamp?: string };
     if (!Number.isFinite(got.latitude) || !Number.isFinite(got.longitude)) return undefined;
@@ -1866,6 +1877,10 @@ async function locationNow(fresh = false): Promise<LocationPoint | undefined> {
 function queueQuietReply(ref: Ref, bubble: string, reply?: string) {
   const guid = `quiet-${crypto.randomUUID()}`;
   outbox.add({ ...ref, requestId: guid, requests: [], kind: "desk", guid, at: Date.now(), bubbles: [bubble], deskGeneration, deskSession, ...(reply === undefined ? {} : { reply }), ste: true });
+}
+
+function queueLocationNotice(ref: Ref, bubble: string, requestId: string) {
+  return put({ ...ref, requestId, requests: [], bubbles: [bubble], ste: true });
 }
 
 async function answerQuietCommand(cmd: QuietCommand): Promise<string> {
@@ -1963,17 +1978,69 @@ async function pollCommute() {
     commuting = false;
   }
 }
-if (COMMUTE_POLL_MS > 0) setInterval(() => void pollCommute(), COMMUTE_POLL_MS);
+// Mac-only tasks: the list goes out once when the fix arrives inside the place named "home" (mac-tasks.ts).
+let macPolling = false;
+async function pollMacHome() {
+  if (macPolling || stopping) return;
+  macPolling = true;
+  try {
+    const home = loadPlaces(STATE).find((p) => p.name.toLowerCase() === "home");
+    if (!home) return;
+    const loc = await locationNow(true);
+    if (!loc) return;
+    const st = loadMac(STATE);
+    const distance = metersBetween(loc, { latitude: home.lat, longitude: home.lon });
+    const accuracy = loc.accuracy ?? 0;
+    if (distance - accuracy <= home.radiusM && distance + accuracy > home.radiusM) return;
+    const step = stepHome(st, distance <= home.radiusM);
+    if (step.send) {
+      const dest = proactiveRef;
+      if (!dest || !queueLocationNotice(dest, step.send, `mac-arrival-${st.visit ?? 0}`)) return;
+      trace(dest.id, "mac-tasks");
+    }
+    if (step.state !== st) saveMac(STATE, step.state);
+  } catch (e) {
+    log("mac tasks")(e);
+  } finally {
+    macPolling = false;
+  }
+}
+if (COMMUTE_POLL_MS > 0) setInterval(() => {
+  void pollCommute();
+  void pollMacHome();
+}, COMMUTE_POLL_MS);
 function appendHeld(text: string, ref: Ref, placeName: string) {
   const held = loadHeld(STATE);
   held.push({ id: ref.id, at: Date.now(), text, place: placeName });
   saveHeld(STATE, held);
 }
 
+// A Mac-only task command is consumed here; only the direct chat can use it.
+function macCommand(ref: Ref, mac: MacCommand) {
+  if (!directChat.test(ref.space)) return;
+  const source = `mac-command-${ref.line ?? "photon"}:${ref.space}:${ref.id}`;
+  let st: MacState;
+  try {
+    st = loadMac(STATE);
+  } catch {
+    queueLocationNotice(ref, "I cannot read the Mac-only tasks.", source);
+    return;
+  }
+  const out = runMac(st.tasks, mac, source);
+  if (out.tasks !== st.tasks) saveMac(STATE, { ...st, tasks: out.tasks });
+  queueLocationNotice(ref, out.reply, source);
+  trace(ref.id, "mac-command");
+}
+
 // Quiet-place commands are answered here; every other text is held while he is inside a quiet place unless
 // it is urgent. Returns true when the message is consumed here and must not route to the desk or Firstmate.
 async function quietGate(ref: Ref, text: string): Promise<boolean> {
   if (!LOCATION_ENABLED) return false;
+  const mac = parseMacCommand(text);
+  if (mac) {
+    macCommand(ref, mac);
+    return true;
+  }
   const cmd = parseQuietCommand(text);
   if (cmd) {
     queueQuietReply(ref, await answerQuietCommand(cmd), ref.id);

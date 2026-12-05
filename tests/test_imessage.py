@@ -2070,6 +2070,7 @@ function call(op) {
   const outage = existsSync(`${dir}/outage`); // set and cleared by the test only, so the bridge never writes it
   const left = outage ? Infinity : Number(readFileSync(`${dir}/down`, "utf8"));
   appendFileSync(`${dir}/calls`, `${op} ${left > 0 ? "UNAVAILABLE" : "ok"}\\n`);
+  if (op === "send" && existsSync(`${dir}/send-unavailable`)) throw unavailable();
   if (op === "send" && existsSync(`${dir}/send-unsure`)) throw Object.assign(new Error("write timed out"), { grpcCode: 4 });
   if (op === "send" && existsSync(`${dir}/send-refused`)) throw Object.assign(new Error("send refused"), { status: 404 });
   if (op === "react" && existsSync(`${dir}/react-refused`)) throw Object.assign(new Error("reaction refused"), { status: 404 });
@@ -2193,7 +2194,7 @@ const line = {
     return { lastMessage: existsSync(file) ? { guid: readFileSync(file, "utf8") } : undefined };
   } },
   locations: { async get(who) {
-    appendFileSync(`${dir}/calls`, "location ok\\n");
+    call("location");
     const f = `${dir}/location.json`;
     return existsSync(f) ? { ...JSON.parse(readFileSync(f, "utf8")), who } : { latitude: 1.5, longitude: 2.5, accuracy: 5.6, locationTimestamp: "2020-01-01T00:00:00.000Z", who };
   } },
@@ -4063,6 +4064,107 @@ def test_quiet_place_sends_one_digest_after_leaving(tmp_path):
 def add_home_place(fake, text):
     publish_json(fake / "inbound" / "home.json", {"id": "home", "space": "iMessage;-;+10000000000", "sender": "+10000000000", "text": "quiet place add home"})
     wait_for(lambda: "Quiet place “home” added" in text(fake / "sent"), "the home add reply")
+
+
+@pytest.mark.skipif(not (shutil.which("bun") and shutil.which("curl")), reason="needs bun and curl")
+def test_mac_tasks_send_once_per_arrival_and_do_not_send_when_empty(tmp_path):
+    fake, state, _, _, start, _, _, text = fake_bridge(
+        tmp_path, env_overrides={"FM_IMESSAGE_LOCATION_FEATURES": "true", "FM_IMESSAGE_COMMUTE_POLL_MS": "100"})
+    unavailable = fake / "send-unavailable"
+
+    def fix(latitude):
+        publish_json(fake / "location.json", fresh_location(latitude, 2.5))
+
+    def command(mid, message, reply):
+        publish_json(fake / "inbound" / f"{mid}.json", {
+            "id": mid, "space": "iMessage;-;+10000000000", "sender": "+10000000000", "text": message,
+        })
+        wait_for(lambda: reply in text(fake / "sent"), reply)
+
+    def at_home(expected):
+        wait_for(lambda: json.loads(text(state / "mac-tasks.json") or "{}").get("atHome") is expected,
+                 f"the bridge records atHome={expected}")
+
+    def reminders():
+        return text(fake / "sent").count("You are home. Mac-only tasks:")
+
+    fix(1.5)
+    bridge = start(1, timeout=2)
+    try:
+        add_home_place(fake, text)
+        command("mac-add", "mac task add Sign the form", "Mac-only task 1 added")
+        publish_json(fake / "inbound" / "group-list.json", {
+            "id": "group-list", "space": "iMessage;+;group", "sender": "+10000000000", "text": "mac tasks",
+        })
+        wait_for(lambda: "group-list\n" in text(fake / "read"), "group command read")
+        assert "1. Sign the form" not in text(fake / "sent")
+        at_home(True)
+        assert reminders() == 0
+        fix(1.51)
+        at_home(False)
+        fix(1.5009)
+        calls = text(fake / "calls").count("location ")
+        wait_for(lambda: text(fake / "calls").count("location ") >= calls + 2,
+                 "the uncertain boundary readings", timeout=2)
+        assert json.loads(text(state / "mac-tasks.json"))["atHome"] is False
+        assert reminders() == 0
+        unavailable.touch()
+        fix(1.5)
+        at_home(True)
+        assert reminders() == 0
+    finally:
+        bridge.terminate()
+        bridge.wait(10)
+
+    bridge = start(2, timeout=2)
+    unavailable.unlink()
+    try:
+        wait_for(lambda: reminders() == 1, "the queued Mac reminder after restart")
+        assert "1. Sign the form" in text(fake / "sent")
+        fix(1.51)
+        at_home(False)
+    finally:
+        bridge.terminate()
+        bridge.wait(10)
+
+    fix(1.5)
+    bridge = start(3, timeout=2)
+    try:
+        wait_for(lambda: reminders() == 2, "the arrival after a restart from away")
+        command("mac-done", "mac task done 1", "Mac-only task 1 done")
+        fix(1.51)
+        at_home(False)
+        fix(1.5)
+        at_home(True)
+        command("mac-list", "mac tasks", "No open Mac-only tasks.")
+        assert reminders() == 2
+        corrupt = state / "mac-tasks.json"
+        corrupt.write_text("not JSON")
+        command("mac-corrupt", "mac task add Do not overwrite", "I cannot read the Mac-only tasks.")
+        assert corrupt.read_text() == "not JSON"
+    finally:
+        bridge.terminate()
+        bridge.wait(10)
+
+
+@pytest.mark.skipif(not (shutil.which("bun") and shutil.which("curl")), reason="needs bun and curl")
+def test_mac_opt_out_cancels_the_reminder_and_clears_visit_state(tmp_path):
+    fake, state, _, _, start, _, _, text = fake_bridge(tmp_path, env_overrides={"FM_IMESSAGE_LOCATION_FEATURES": "false"})
+    (state / "outbox").mkdir(parents=True)
+    tasks = [{"id": 1, "text": "Sign the form", "done": False}]
+    publish_json(state / "mac-tasks.json", {"tasks": tasks, "atHome": False, "visit": 3})
+    publish_json(state / "outbox/1.json", {
+        "space": "iMessage;-;+10000000000", "requestId": "mac-arrival-3", "requests": [], "kind": "desk",
+        "guid": "queued-mac", "at": 1, "bubbles": ["You are home. Mac-only tasks:\n1. Sign the form"], "ste": True,
+    })
+    bridge = start(1, timeout=5)
+    try:
+        wait_for(lambda: json.loads(text(state / "mac-tasks.json")) == {"tasks": tasks}, "the visit state to clear")
+        wait_for(lambda: not (state / "outbox/1.json").exists(), "the queued reminder to leave the outbox")
+        assert "Sign the form" not in text(fake / "sent")
+    finally:
+        bridge.terminate()
+        bridge.wait(10)
 
 
 @pytest.mark.skipif(not (shutil.which("bun") and shutil.which("curl")), reason="needs bun and curl")
