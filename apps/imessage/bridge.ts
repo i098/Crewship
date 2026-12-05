@@ -32,6 +32,7 @@ import { Database } from "bun:sqlite";
 import type { AdvancedIMessage, EventTypeMap } from "@photon-ai/advanced-imessage/grpc";
 import { app as appCard, attachment, edit, Spectrum } from "spectrum-ts";
 import { imessage } from "spectrum-ts/providers/imessage";
+import { DEFAULT_HOME_ZONE, ZoneFollower } from "./zone.ts";
 import { BlueBubbles } from "./bluebubbles.ts";
 import { cardLayout, cardRoutes, Cards, letter, type Layout, parseCard, type Stored } from "./cards.ts";
 import { MIN_SECRET, WEB_MARK, webchatRoutes } from "./webchat.ts";
@@ -131,6 +132,10 @@ const RETRY_MS = Number(env.FM_IMESSAGE_RETRY_MS || 1000); // the first retry st
 const REACT_MAX_MS = Number(env.FM_IMESSAGE_REACT_MAX_MS || 120_000); // a tapback older than this is dropped, not retried
 const HELD_CHECK_MS = env.FM_IMESSAGE_TEST === "1" && env.FM_IMESSAGE_TEST_HELD_CHECK_MS ? Number(env.FM_IMESSAGE_TEST_HELD_CHECK_MS) : 60_000; // how often a held set re-checks the location
 const LOCATION_ENABLED = env.FM_IMESSAGE_LOCATION_FEATURES === "true";
+// Every time sent to the owner is shown in the zone of his shared location, or the home zone (docs/imessage.md#time-zone-follow).
+const zoneFollower = new ZoneFollower(env.FM_IMESSAGE_HOME_TZ || DEFAULT_HOME_ZONE, () => locationNow());
+const zoneNow = () => zoneFollower.refresh();
+if (LOCATION_ENABLED) setInterval(() => void zoneFollower.refresh(), 300_000).unref();
 const COMMUTE_POLL_MS = LOCATION_ENABLED ? Number(env.FM_IMESSAGE_COMMUTE_POLL_MS || 60_000) : 0;
 const LOCATION_MAX_AGE_MS = 300_000; // an older Find My fix decides neither a hold nor a release
 // systemd's StateDirectory= sets STATE_DIRECTORY; the directory is private to the account.
@@ -655,7 +660,7 @@ if (env.FM_IMESSAGE_HERDR_ALERTS === "true") {
 const stuckMs = Number(env.FM_IMESSAGE_STUCK_MS ?? 900_000);
 if (stuckMs > 0 && !Bun.which(env.FM_IMESSAGE_HERDR_BIN || "herdr")) console.log("fm-imessage: stuck supervisor check off, herdr not found");
 else if (stuckMs > 0) {
-  const watch = new StuckWatch({ stuckMs, graceMs: Number(env.FM_IMESSAGE_STUCK_GRACE_MS || 300_000), file: `${STATE}/stuck-watch.json` });
+  const watch = new StuckWatch({ zone: () => zoneFollower.zone, stuckMs, graceMs: Number(env.FM_IMESSAGE_STUCK_GRACE_MS || 300_000), file: `${STATE}/stuck-watch.json` });
   const herdr = async (...args: string[]) => {
     const proc = track(Bun.spawn([env.FM_IMESSAGE_HERDR_BIN || "herdr", ...args], { stdout: "pipe", stderr: "ignore", timeout: 10_000 }));
     const out = await new Response(proc.stdout).text();
@@ -1927,7 +1932,7 @@ async function checkHeld() {
   saveHeld(STATE, []);
   const dest = proactiveRef ?? latestRef;
   if (!dest) return; // no chat to reach him yet; the next inbound text retries
-  queueQuietReply(dest, digest(held));
+  queueQuietReply(dest, digest(held, await zoneNow()));
   trace(dest.id, "quiet-digest");
 }
 // Commute brief: while a place named "home" or "office" exists, each poll samples the location once. A fresh

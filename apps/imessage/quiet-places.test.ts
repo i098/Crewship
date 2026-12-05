@@ -76,13 +76,14 @@ test("the digest is one short text with time, place and count", () => {
     { id: "p1", at: Date.parse("2026-11-29T09:12:00Z"), text: "can you send the notes", place: "class" },
     { id: "p2", at: Date.parse("2026-11-29T09:20:00Z"), text: "where are we meeting", place: "class" },
   ];
-  const out = digest(held);
+  const out = digest(held, "Europe/Paris");
+  expect(out).toContain("10:12 AM GMT+1");
   expect(out).toContain("While you were in class, 2 texts came in:");
   expect(out).toContain("can you send the notes");
   expect(out).toContain("where are we meeting");
   expect(out).toContain("Reply to any of them to act on it.");
-  expect(digest([held[0]!])).toContain("1 text came in");
-  const long = digest([{ ...held[0]!, text: "x".repeat(200) }]);
+  expect(digest([held[0]!], "UTC")).toContain("1 text came in");
+  const long = digest([{ ...held[0]!, text: "x".repeat(200) }], "UTC");
   expect(long).toContain(`${"x".repeat(80)}…`);
 });
 

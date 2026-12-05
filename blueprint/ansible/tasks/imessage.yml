@@ -28,7 +28,7 @@
     dest: "{{ crewship_imessage_dir }}/stage/{{ item }}"
     mode: "0644"
     remote_src: true
-  loop: [bridge.ts, bluebubbles.ts, cards.ts, clean.ts, commute.ts, desk.ts, desk-actions.ts, desk-claim.ts, desk-files.ts, desk-deadline.ts, desk-delegate.ts, desk-deny.ts, desk-helper.ts, desk-pane.ts, desk-scripts.ts, desk-session.ts, desk-session-turn.ts, desk-tools.yml, dispatch-policy.ts, errands.ts, front.ts, herdr-watch.ts, image.ts, inception-desk.ts, instagram-webhook.ts, mac-tasks.ts, memory.ts, outbox.ts, ownership.ts, quiet-places.ts, relay.ts, standby.ts, reply-target.ts, selfheal.ts, sender-log.ts, ste.ts, stuck-watch.ts, subagent.ts, tokenlog.ts, transcribe.ts, webchat.ts, zoom.ts]
+  loop: [bridge.ts, bluebubbles.ts, cards.ts, clean.ts, commute.ts, desk.ts, desk-actions.ts, desk-claim.ts, desk-files.ts, desk-deadline.ts, desk-delegate.ts, desk-deny.ts, desk-helper.ts, desk-pane.ts, desk-scripts.ts, desk-session.ts, desk-session-turn.ts, desk-tools.yml, dispatch-policy.ts, errands.ts, front.ts, herdr-watch.ts, image.ts, inception-desk.ts, instagram-webhook.ts, mac-tasks.ts, memory.ts, outbox.ts, ownership.ts, quiet-places.ts, relay.ts, standby.ts, reply-target.ts, selfheal.ts, sender-log.ts, ste.ts, stuck-watch.ts, subagent.ts, tokenlog.ts, transcribe.ts, webchat.ts, zone.ts, zoom.ts]
   notify: deploy fm-imessage
 
 - name: Install the STE style files for the bridge
@@ -73,27 +73,36 @@
   failed_when: false
   check_mode: false
 
+- name: Read the installed tz-lookup version
+  ansible.builtin.slurp:
+    src: "{{ crewship_imessage_dir }}/node_modules/tz-lookup/package.json"
+  register: crewship_imessage_tz
+  failed_when: false
+  check_mode: false
+
 - name: Record whether spectrum-ts needs the resolved release
   ansible.builtin.set_fact:
     crewship_imessage_sdk_stale: >-
       {{ crewship_imessage_sdk.content is not defined
-         or (crewship_imessage_sdk.content | b64decode | from_json).version != crewship_latest['spectrum-ts'] }}
+         or (crewship_imessage_sdk.content | b64decode | from_json).version != crewship_latest['spectrum-ts']
+         or crewship_imessage_tz.content is not defined }}
 
 - name: Report the spectrum-ts install that check mode cannot perform
   ansible.builtin.debug:
-    msg: "check mode: would run `bun add` in {{ crewship_imessage_dir }} for spectrum-ts {{ crewship_latest['spectrum-ts'] }}."
+    msg: "check mode: would run `bun add` in {{ crewship_imessage_dir }} for spectrum-ts {{ crewship_latest['spectrum-ts'] }} and tz-lookup."
   when:
     - ansible_check_mode
     - crewship_imessage_sdk_stale | bool
 
 # bun checks the integrity the registry records for the resolved version.
-- name: Install the latest spectrum-ts
+- name: Install the latest spectrum-ts and tz-lookup
   ansible.builtin.command:
     argv:
       - "{{ crewship_local_bin }}/bun"
       - add
       - --exact
       - "spectrum-ts@{{ crewship_latest['spectrum-ts'] }}"
+      - tz-lookup
     chdir: "{{ crewship_imessage_dir }}"
   changed_when: true
   when:

@@ -159,7 +159,7 @@ test("a rate limit gives one fleet text with the reset in PT, no text for each s
   expect(w.poll(stopped, T0, limit)).toEqual([]);
   const [text, ...rest] = w.poll(stopped, T0 + 2 * MIN, { ...limit, at: T0 + MIN, resetAt: limit.resetAt - 9 * MIN }); // a later 429 gives a reset some minutes away
   expect(rest).toEqual([]);
-  expect(text!.text).toBe("claude-fable-5-2 hit its rate limit, so Firstmate, Oss mate, Codex mate are paused until 4:51 PM PT. I start them again then.");
+  expect(text!.text).toBe("claude-fable-5-2 hit its rate limit, so Firstmate, Oss mate, Codex mate are paused until 4:51 PM PST. I start them again then.");
   text!.done(true);
   expect(w.poll(stopped, T0 + 20 * MIN, limit)).toEqual([]); // past stuckMs: still no text for each session and no bump
   const rings = w.poll(stopped, T0 + 21 * MIN, { ...limit, cleared: true });
