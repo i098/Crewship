@@ -97,6 +97,7 @@ jq -nc --arg id "$3" --argjson announced "$announced" \
             "STUB": str(self.stub),
             "FM_HOME": str(home),
             "HOSTNAME": "fixture",
+            "STORAGE_WRITER_WINDOW": "0",  # tests of the writer line turn it on
         }
         self.fs({"/": 50})
 
@@ -317,6 +318,53 @@ def test_fill_rate_alarm_fires_below_warn_and_names_the_fastest_grower(guard):
     assert "under /: var 40.0G, home 20.0G; under /var/log: syslog 11.0G" in diagnostics
     assert "under /home/tester: work 5.0G" in diagnostics
     assert guard.prunes() == []
+
+
+def test_fill_line_names_the_heaviest_leaf_writers_with_cgroup_and_process(guard):
+    state = guard.doctor / ".storage-guard"
+    state.mkdir()
+    (state / "_").write_text(f"{int(time.time()) - 600} {40 * G} 0 0 0\n")
+    cg, proc = guard.stub / "cg", guard.stub / "proc"
+    docker = "docker-0123456789ab" + "cdef" * 13 + ".scope"
+
+    def cgroup(path, before, after, pids=(), dev="0:1"):
+        d = cg / path
+        d.mkdir(parents=True, exist_ok=True)
+        (d / "io.stat").write_text(f"{dev} rbytes=1 wbytes={before}\n")
+        (d / "io.stat.next").write_text(f"{dev} rbytes=1 wbytes={after}\n")
+        (d / "cgroup.procs").write_text("".join(f"{p}\n" for p in pids))
+
+    def process(pid, comm, before, after):
+        (proc / str(pid)).mkdir(parents=True)
+        for name, ticks in (("stat", before), ("stat.next", after)):
+            (proc / str(pid) / name).write_text(f"{pid} ({comm}) S 1 1 1 0 -1 0 0 0 0 0 {ticks} 0 0 0 20 0 1 0 1 0 0\n")
+
+    M = 1 << 20
+    cgroup(f"system.slice/{docker}", 7 * G, 10 * G, [300, 301])  # +3G
+    cgroup("system.slice/logger.service", G, 2 * G, [200])  # +1G
+    cgroup("system.slice/rotate.service", 0, 100 * M)  # +100M
+    cgroup("system.slice/tiny.service", 0, 50 * M)  # fourth: cut
+    cgroup("system.slice", 8 * G, 8 * G + 4 * G + 150 * M)  # parent already counts its children
+    cgroup("system.slice/other-disk.service", 0, 90 * G, dev="0:9")
+    process(300, "cargo test", 10, 500)
+    process(301, "bash", 1, 2)
+    process(200, "rsync", 0, 5)
+    sleep = guard.stub / "bin/sleep"
+    sleep.write_text(
+        '#!/bin/sh\necho "$*" >> "$STUB/sleeps"\n'
+        'for f in $(find "$STUB/cg" "$STUB/proc" -name "*.next"); do mv "$f" "${f%.next}"; done\n'
+    )
+    sleep.chmod(0o755)
+    guard.run(STORAGE_FILL_MIN_PCT="0", STORAGE_WRITER_WINDOW="60",
+              STORAGE_CGROUP_ROOT=str(cg), STORAGE_PROC_ROOT=str(proc))
+    line = next(x for x in (state / "storage-guard.log").read_text().splitlines() if "  FILL / " in x)
+    assert line.endswith(
+        "; writers 3.0G/min docker-0123456789ab.scope (cargo test pid 300), "
+        "1.0G/min logger.service (rsync pid 200), 100.0M/min rotate.service"
+    )
+    assert (guard.stub / "sleeps").read_text() == "60\n"
+    (alert,) = guard.alerts()
+    assert "; writers 3.0G/min docker-0123456789ab.scope (cargo test pid 300)" in alert
 
 
 def test_every_real_block_filesystem_is_measured_once_and_pseudo_ones_are_skipped(guard):
