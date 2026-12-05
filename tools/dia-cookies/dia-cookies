@@ -100,6 +100,16 @@ def slug(name):
     return "".join(c if c.isalnum() else "-" for c in name.lower()).strip("-")
 
 
+def read_failure(returncode, stderr):
+    tail = stderr.strip().splitlines()[-1:]
+    if any("HTTP Error 404" in line for line in tail):
+        return (
+            "read failed: the Dia debug port answers 404; Dia runs without --remote-debugging-port=9222, "
+            "or another process holds port 9222; start Dia again through local.dia-debug"
+        )
+    return f"read failed ({returncode}): {tail}"
+
+
 def cmd_refresh(a):
     # the owner's text that an agent uses Dia; the systemd timer has no agent
     if os.environ.get("FLEET_BROWSER_AGENT"):
@@ -119,9 +129,7 @@ def cmd_refresh(a):
         timeout=180,
     )
     if r.returncode:
-        sys.exit(
-            f"read failed ({r.returncode}): {r.stderr.decode(errors='replace').strip().splitlines()[-1:]}"
-        )
+        sys.exit(read_failure(r.returncode, r.stderr.decode(errors="replace")))
     res = json.loads(r.stdout.splitlines()[-1])
     STORE.mkdir(parents=True, exist_ok=True, mode=0o700)
     STORE.chmod(0o700)
