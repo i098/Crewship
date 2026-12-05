@@ -1,5 +1,6 @@
 """Dia cookie sync: offered only after `ssh mac`, off unless accepted, idempotent when on."""
 
+import importlib.machinery
 import importlib.util
 import json
 import os
@@ -145,6 +146,60 @@ def test_get_requires_explicit_output(tmp_path):
     env = {**os.environ, "HOME": str(tmp_path), "DIA_COOKIES_DIR": str(tmp_path / "store")}
     result = subprocess.run([sys.executable, str(ROOT / "tools/dia-cookies/dia-cookies"), "get", "work"], env=env, capture_output=True)
     assert result.returncode == 2 and b"--output" in result.stderr
+
+
+def _import_fleet(tmp_path, monkeypatch, argv, jar=None):
+    loader = importlib.machinery.SourceFileLoader("dia_cookies_tool", str(ROOT / "tools/dia-cookies/dia-cookies"))
+    tool = types.ModuleType(loader.name)
+    loader.exec_module(tool)
+    fernet = tool.Fernet(tool.Fernet.generate_key())
+    cookie = lambda domain, name, value: {  # noqa: E731
+        "name": name, "value": value, "domain": domain, "path": "/", "expires": -1,
+        "secure": True, "httpOnly": False, "sameSite": None,
+    }
+    store = tmp_path / "store/work"
+    store.mkdir(parents=True)
+    cookies = [cookie(".a.example", "sid", "fake-a"), cookie("b.example", "sid", "fake-b"), cookie(".google.com", "SID", "fake-g")]
+    (store / "cookies.enc").write_bytes(fernet.encrypt(json.dumps(cookies).encode()))
+    fleet_jar = tmp_path / "fleet/cookies.json"
+    if jar is not None:
+        fleet_jar.parent.mkdir()
+        fleet_jar.write_text(json.dumps(jar))
+    runs = []
+    monkeypatch.setattr(tool, "STORE", tmp_path / "store")
+    monkeypatch.setattr(tool, "FLEET_JAR", fleet_jar)
+    monkeypatch.setattr(tool, "fernet", lambda: fernet)
+    monkeypatch.setattr(tool.subprocess, "run", lambda argv, **kw: runs.append(argv))
+    monkeypatch.setattr(sys, "argv", ["dia-cookies", "import-fleet", *argv])
+    return tool, fleet_jar, runs
+
+
+def test_import_fleet_needs_a_domain_and_writes_nothing(tmp_path, monkeypatch):
+    tool, fleet_jar, runs = _import_fleet(tmp_path, monkeypatch, ["work"])
+    with pytest.raises(SystemExit) as stop:
+        tool.main()
+    assert stop.value.code != 0 and "--domain" in str(stop.value.code)
+    assert not fleet_jar.exists() and runs == []
+
+
+def test_import_fleet_merges_one_site_without_google_and_syncs(tmp_path, monkeypatch):
+    tool, fleet_jar, runs = _import_fleet(tmp_path, monkeypatch, ["work", "--domain", "a.example"])
+    with pytest.raises(SystemExit) as stop:
+        tool.main()
+    assert stop.value.code == 0
+    jar = json.loads(fleet_jar.read_text())
+    assert list(jar) == ["a.example|/|sid"]
+    assert "sameSite" not in jar["a.example|/|sid"] and jar["a.example|/|sid"]["value"] == "fake-a"
+    assert fleet_jar.stat().st_mode & 0o777 == 0o600
+    assert runs == [["fleet-browser", "sync"]]
+
+
+def test_import_fleet_keeps_other_jar_entries(tmp_path, monkeypatch):
+    other = {"name": "x", "value": "fake-x", "domain": "c.example", "path": "/"}
+    tool, fleet_jar, _ = _import_fleet(tmp_path, monkeypatch, ["work", "--domain", "b.example"], jar={"c.example|/|x": other})
+    with pytest.raises(SystemExit):
+        tool.main()
+    assert json.loads(fleet_jar.read_text()).keys() == {"c.example|/|x", "b.example|/|sid"}
 
 
 def _apply(tmp_path, home, enabled):

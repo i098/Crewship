@@ -138,6 +138,8 @@ When `mac_ssh.dia_cookies` is true, apply installs [`tools/dia-cookies/dia-cooki
 
 `dia-cookies list` shows profiles and ages. `dia-cookies list <profile>` shows cookie names, never values. `dia-cookies get <profile> -o FILE` writes a mode 0600 file, and `-o -` prints values to stdout. A profile with no open tab keeps its previous export and `refresh` exits 3, which the unit accepts; any other failure exits 1 and fails the unit.
 
+`dia-cookies import-fleet <profile> --domain SITE` merges that profile's cookies for the named sites into the fleet browser jar `~/.fleet-browser/cookies.json` and runs `fleet-browser sync`. It needs at least one `--domain`, never copies a whole profile, and leaves out Google hosts.
+
 To remove it, set `dia_cookies` to false, run `systemctl --user disable --now dia-cookies.timer`, and delete `~/.local/share/dia-cookies` and `~/.config/dia-cookies`.
 
 #### Optional: app control
