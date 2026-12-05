@@ -482,7 +482,11 @@ for (const item of routing.values()) {
 flushRoutes();
 scheduleDeadlines();
 // Held texts from before a restart: resume the leave-check now.
-if (LOCATION_ENABLED && loadHeld(STATE).length) { scheduleHeldCheck(); void checkHeld(); }
+if (loadHeld(STATE).length) {
+  // Off, the bridge cannot see that he left; releasing them is a delivery decision this switch does not make.
+  if (LOCATION_ENABLED) { scheduleHeldCheck(); void checkHeld(); }
+  else console.warn("fm-imessage: location features are off; held texts stay in held.json until location features are on");
+}
 if (pendingRoutes().length) {
   if (!DESK_V2) prefetchInboxStatus();
   desk.inboundText();

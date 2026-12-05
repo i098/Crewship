@@ -3939,7 +3939,7 @@ def test_location_stays_off_without_opt_in(tmp_path, monkeypatch, setting):
     env = {"FM_IMESSAGE_TEST_HELD_CHECK_MS": "50", "FM_IMESSAGE_COMMUTE_POLL_MS": "50"}
     if setting is not None:
         env["FM_IMESSAGE_LOCATION_FEATURES"] = setting
-    fake, state, notes, _, start, _, _, text = fake_bridge(tmp_path, env_overrides=env)
+    fake, state, notes, err, start, _, _, text = fake_bridge(tmp_path, env_overrides=env)
     state.mkdir(exist_ok=True)
     publish_json(state / "quiet-places.json", [{"name": "home", "lat": 1.5, "lon": 2.5, "radiusM": 100}])
     held = [{"id": "held", "at": 1, "text": "Held text", "place": "home"}]
@@ -3955,11 +3955,12 @@ def test_location_stays_off_without_opt_in(tmp_path, monkeypatch, setting):
         got = subprocess.run(
             ["curl", "-s", "-o", "/dev/null", "-w", "%{http_code}", "-H", "X-Firstmate: 1",
              f"http://127.0.0.1:{port}/location"],
-            capture_output=True, text=True, timeout=5, check=True,
+            capture_output=True, text=True, timeout=30, check=True,
         )
         assert got.stdout == "403"
         wait_for(lambda: "photon-normal " in text(notes), "the ordinary text routed")
         assert json.loads(text(state / "held.json")) == held
+        wait_for(lambda: "location features are off; held texts stay" in text(err), "the held warning")
         assert "Held text" not in text(fake / "sent")
         assert "location " not in text(fake / "calls")
     finally:

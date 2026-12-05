@@ -928,7 +928,7 @@ crewship:
 ```
 
 Location features are off by default. This includes `fm-location`, quiet places, and commute briefs.
-When location features are off, the bridge does not read location or process held texts. It does not delete saved data.
+When location features are off, the bridge does not read location or process held texts. It does not delete saved data. Texts held before stay in `held.json` until location features are on again, and the bridge logs one warning at startup.
 
 See [What it does](#what-it-does) for model-identity evidence and handoff rules.
 
