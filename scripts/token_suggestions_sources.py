@@ -15,7 +15,7 @@ from usage import normalize
 
 MIB = 1024 * 1024
 PACIFIC = ZoneInfo("America/Los_Angeles")
-OMP_MAX_ENTRIES = 65536
+OMP_MAX_ENTRIES = 1_048_576  # the host holds ~66k entries; the 15 s deadline bounds the walk
 OMP_MAX_FILES = 256
 OMP_MAX_BYTES = 128 * MIB
 OMP_MAX_FILE_BYTES = 16 * MIB
@@ -347,7 +347,7 @@ def omp_paths(root_fd, lower, deadline, counts):
                 omp_deadline(deadline)
                 counts["entries"] += 1
                 if counts["entries"] > OMP_MAX_ENTRIES:
-                    counts["limited"] = 1
+                    counts["limited"] = counts["entry_limit"] = 1
                     break
                 if entry.is_dir(follow_symlinks=False):
                     directories.append((*parent, entry.name))
@@ -587,7 +587,7 @@ def omp_apply(entry, state, session, start, counts, observations):
 def read_omp(root, bounds):
     deadline = time.monotonic() + OMP_SECONDS
     counts = dict.fromkeys(("entries", "files", "bytes", "records", "messages",
-                           "malformed", "limited"), 0)
+                           "malformed", "limited", "entry_limit"), 0)
     window = tuple(t.isoformat() for t in bounds[1:])
     contexts, tools, cache, seen, retries = {}, {}, {}, set(), {}
     observations = contexts, tools, cache, seen, retries, deadline

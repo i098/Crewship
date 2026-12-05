@@ -361,3 +361,23 @@ def test_omp_nested_parent_replacement_cannot_follow_symlinks(tmp_path, report, 
     monkeypatch.setattr(source, "omp_paths", replace_parent)
     with pytest.raises(OSError):
         source.read_omp(root, bounds)
+
+
+def test_omp_walk_reaches_past_the_old_entry_limit(tmp_path, report):
+    source = importlib.import_module("token_suggestions_sources")
+    assert source.OMP_MAX_ENTRIES > 66_491
+    bounds = report.windows(CUTOFF)
+    for index in range(40):
+        (tmp_path / f"a{index:02}").mkdir()
+    omp_fixture(tmp_path / "z-last", bounds)
+    _, _, counts = source.read_omp(tmp_path, bounds)
+    assert counts["limited"] == 0 and counts["files"] > 0
+
+
+def test_omp_note_names_the_entry_limit(tmp_path, report, monkeypatch):
+    source = importlib.import_module("token_suggestions_sources")
+    omp_fixture(tmp_path, report.windows(CUTOFF))
+    monkeypatch.setattr(source, "OMP_MAX_ENTRIES", 1)
+    assert "entry limit reached" in report.collect_omp(str(tmp_path), report.windows(CUTOFF))[1]
+    monkeypatch.setattr(source, "OMP_MAX_ENTRIES", 10_000)
+    assert "entry limit" not in report.collect_omp(str(tmp_path), report.windows(CUTOFF))[1]
