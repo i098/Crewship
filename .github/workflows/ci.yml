@@ -67,8 +67,8 @@ jobs:
                 blueprint/skills/*|blueprint/rules/*|blueprint/config/*) code=true scope=all; break ;;
                 README*|docs/*|changelog.d/*|*.md) ;;
                 site/*) scope=all ;;
-                # Only the iMessage bridge reads apps/imessage/; the Python tests that cover it are
-                # tests/test_imessage.py, tests/test_imessage_smoke.py and tests/test_bluebubbles_relay.py.
+                # Twenty-seven Python test files read or run apps/imessage/ (the desk, relay, instagram and
+                # firstmate-patch tests among them), so the Python tests run in full for this path.
                 apps/imessage/*) code=true ;;
                 *) code=true scope=all; break ;;
               esac
@@ -165,13 +165,11 @@ jobs:
 
       # pytest-xdist: -n auto is one worker per CPU of the runner, and worksteal lets an idle
       # worker take the tail of a busy one's queue, so the long node tests do not set the finish.
-      # A pull request that changes only apps/imessage/ runs the iMessage tests and the core
-      # (changelog, instructions, README, skills); every other change and every push runs all.
+      # Every change runs all Python tests; a change under apps/imessage/ only skips the smokes below.
       # The patch-layer tests that exercise real upstream Firstmate need the
       # revision the carried patches were verified against (blueprint/patches/
       # firstmate/verified-revision); without it they skip.
       - name: Clone the verified Firstmate revision for patch-layer tests
-        if: needs.changes.outputs.scope != 'imessage'
         run: |
           rev=$(cat blueprint/patches/firstmate/verified-revision)
           git clone --quiet https://github.com/kunchenguid/firstmate.git "$RUNNER_TEMP/firstmate-verified"
@@ -179,15 +177,8 @@ jobs:
           echo "FIRSTMATE_TEST_SOURCE=$RUNNER_TEMP/firstmate-verified" >> "$GITHUB_ENV"
       - name: Python tests
         env:
-          SCOPE: ${{ needs.changes.outputs.scope }}
           CREWSHIP_TEST_SHARD: ${{ matrix.shard }}/4
-        run: |
-          tests=(tests)
-          if [[ "$SCOPE" == imessage ]]; then
-            tests=(tests/test_imessage.py tests/test_imessage_smoke.py tests/test_bluebubbles_relay.py tests/test_changelog.py
-              tests/test_instructions.py tests/test_readme.py tests/test_skills.py)
-          fi
-          uv run pytest -n auto --dist worksteal "${tests[@]}"
+        run: uv run pytest -n auto --dist worksteal tests
 
   # The checks that are not pytest ran in shard 1 and made it 188 s longer than the others.
   config_smokes:
