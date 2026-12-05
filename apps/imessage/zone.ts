@@ -3,7 +3,7 @@
 // a stored trigger time stays the same instant. Coordinates stay in memory for one lookup; only the zone name is kept.
 
 type Fix = { latitude: number; longitude: number };
-export type ZoneLookup = (lat: number, lon: number) => string;
+export type ZoneLookup = (lat: number, lon: number) => string | Promise<string>;
 
 // tz-lookup is installed beside the bridge (blueprint/ansible/tasks/imessage.yml); without it the home zone stays.
 export const tzLookup: ZoneLookup = async (lat, lon) => (await import("tz-lookup")).default(lat, lon);
@@ -15,7 +15,7 @@ export class ZoneFollower {
   private shown: string;
   private other?: { zone: string; since: number };
 
-  constructor(private home: string, private read: () => Promise<Fix | undefined>, private lookup: (lat: number, lon: number) => string | Promise<string> = tzLookup) {
+  constructor(private home: string, private read: () => Promise<Fix | undefined>, private lookup: ZoneLookup = tzLookup) {
     this.shown = home;
   }
 
