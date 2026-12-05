@@ -202,22 +202,31 @@ export function createSessionTurn<R extends TurnRequest>(host: SessionHost<R>) {
     });
     const first = await session().ask((seed) => message(pending, original, safe, seed), controller.signal, actions.run);
     if (!current() || actions.acted()) return;
-    const remind = () => session().ask((seed) => seed ? `${message(pending, original, safe, true)}\n\n${RETRY_MESSAGE}` : RETRY_MESSAGE, controller.signal, actions.run);
+    const remind = (note = RETRY_MESSAGE) => session().ask((seed) => seed ? `${message(pending, original, safe, true)}\n\n${note}` : note, controller.signal, actions.run);
     await noAction(host, { pending, current, actions }, first, remind);
   };
 }
 
 // omp RPC cannot force a tool call, so a model that answered in words gets one reminder, then the words of the last prompt go out as the reply.
-async function noAction<R extends TurnRequest>(host: SessionHost<R>, t: TurnParts<R>, first: PromptResult, remind: () => Promise<PromptResult>) {
+export async function noAction<R extends TurnRequest>(host: SessionHost<R>, t: TurnParts<R>, first: PromptResult, remind: (note?: string) => Promise<PromptResult>) {
   const log = host.log("desk session");
   log(new Error(`turn ended with no action (${[first.status, first.error].filter(Boolean).join(": ")}); asking once more`));
   const result = first.status === "completed" ? await remind() : first;
   if (!t.current() || t.actions.acted()) return;
-  if (result.status === "completed" && result.text) {
+  let text = result.status === "completed" ? result.text : undefined;
+  for (let again = true; text; again = false) {
     try {
-      await t.actions.run("reply", { text: result.text }); // the same checks as the reply tool
+      await t.actions.run("reply", { text }); // the same checks as the reply tool
       return;
-    } catch (error) { log(error); }
+    } catch (error) {
+      log(error);
+      if (!again) break;
+      // The claim guard refused the words: tell the session why, once, so it rewords instead of the owner getting nothing.
+      const reason = error instanceof Error ? error.message : String(error);
+      const next = await remind(`Your reply was refused: ${reason}. Send a corrected answer with the reply tool now.`);
+      if (!t.current() || t.actions.acted()) return;
+      text = next.status === "completed" ? next.text : undefined;
+    }
   }
-  host.handoff(t.pending);
+  handoffWithAck(host, t.pending, "", { parts: ["The desk could not answer this one, so I passed your text to Firstmate."], target: t.pending.length });
 }

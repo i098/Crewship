@@ -1,7 +1,7 @@
 import { afterEach, expect, test } from "bun:test";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { createSessionTurn, type TurnRequest } from "./desk-session-turn.ts";
+import { createSessionTurn, noAction, type TurnRequest } from "./desk-session-turn.ts";
 
 const FAKE = join(import.meta.dir, "../../tests/fake_desk_omp.ts");
 const cleanup: (() => void)[] = [];
@@ -195,4 +195,27 @@ test("an owner instruction is acked with handoff_main: one handoff, one ack text
 test("an owner instruction is still handed to Firstmate when the ack cannot be queued", async () => {
   const { events } = await ownerInstruction(() => { throw new Error("queue write failed"); });
   expect(events).toEqual([["handoff"]]);
+});
+
+test("a final text the claim guard refuses is reworded once; a second refusal acks and hands off", async () => {
+  const request: TurnRequest = { requestId: "r1", text: "update?", mateEligible: true, firstmate: false, memoryId: 0, route: "pending" };
+  const run = async (refuse: number) => {
+    const events: unknown[] = [];
+    let tries = 0;
+    const host = { log: () => () => {}, handoff: () => events.push("handoff"), report: (parts: string[]) => events.push(["ack", parts[0]]) } as never;
+    const actions = { acted: () => false, run: async (_: string, a: { text: string }) => {
+      if (tries++ < refuse) throw new Error('refused: the text says "sent"');
+      events.push(["reply", a.text]);
+    } } as never;
+    const notes: (string | undefined)[] = [];
+    const remind = async (note?: string) => { notes.push(note); return { status: "completed", text: note ? "reworded" : "sent" } as never; };
+    await noAction(host, { pending: [request], current: () => true, actions }, { status: "completed", text: "x" } as never, remind);
+    return { events, notes };
+  };
+  const once = await run(1);
+  expect(once.events).toEqual([["reply", "reworded"]]);
+  expect(once.notes[1]).toContain("refused");
+  const twice = await run(2);
+  expect(twice.events[0]).toEqual(["ack", expect.stringContaining("Firstmate")]);
+  expect(twice.events[1]).toBe("handoff");
 });
