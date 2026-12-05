@@ -53,7 +53,6 @@ def test_missing_or_malformed_metadata_keeps_firstmate(metadata):
     {"mateEligible": None},
     {"mutationPath": "/disposable/file"},
     {"authored": "Approve the website release"},
-    {"authored": "The website password is private"},
     {"authored": "Delete the website data"},
 ])
 def test_model_metadata_cannot_replace_authenticated_restrictions(restriction):
@@ -63,6 +62,15 @@ const metadata = {{ ...work, firstmate: false, mateEligible: true, authored: req
 console.log(JSON.stringify(relayTarget([restricted], metadata, [mate]) ?? null));
 """)
     assert result is None
+
+
+def test_credential_word_in_a_mate_task_still_reaches_the_mate():
+    result = bun(SOURCE + """
+const mentioning = { ...request, authored: "The website password is private" };
+const metadata = { ...work, firstmate: false, mateEligible: true, authored: mentioning.authored };
+console.log(JSON.stringify(relayTarget([mentioning], metadata, [mate]) === mate));
+""")
+    assert result is True
 
 
 def test_one_protected_request_keeps_the_whole_burst_with_firstmate():
