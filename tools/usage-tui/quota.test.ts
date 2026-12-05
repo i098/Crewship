@@ -3,7 +3,7 @@ import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, s
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { theme } from "../tui-theme/theme.ts"
-import { ACCOUNT_W, AuthExpired, fitName, buildRows, cells, clockAt, leftColor, leftOf, mercuryRows, parseOmp, parseQuotaMe as parseWith, parseZai, PROVIDERS, readGithub, readQuotaMe, quotaText, relReset, resellerRows, rtkRows, saveSnapshot, type ProviderConfig, type QuotaInput, type ResellerUsage } from "./quota.ts"
+import { ACCOUNT_W, AuthExpired, fitName, buildRows, cells, clockAt, leftColor, leftOf, mercuryRows, mercuryTokens, parseOmp, parseQuotaMe as parseWith, parseZai, PROVIDERS, readGithub, readQuotaMe, quotaText, relReset, resellerRows, rtkRows, saveSnapshot, type ProviderConfig, type QuotaInput, type ResellerUsage } from "./quota.ts"
 import { RESELLERS, type ResellerConfig } from "./resellers.ts"
 
 const DS = RESELLERS[0]
@@ -351,6 +351,23 @@ test("snapshot drops email and account id and is owner-only", () => {
     expect(text).not.toContain("acc-1")
     expect(JSON.parse(text).omp.reports).toEqual([{ provider: "anthropic", limits: [] }])
     expect(statSync(path).mode & 0o777).toBe(0o600)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("mercuryTokens continues from stored state: new bytes only, no re-read of old lines", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "mt-"))
+  try {
+    const f = join(dir, "s.jsonl")
+    const line = (n: number) => JSON.stringify({ message: { provider: "inception", credentialId: 7, usage: { totalTokens: n } } }) + "\n"
+    writeFileSync(f, line(10))
+    const state = join(dir, "state.json")
+    expect(await mercuryTokens(dir, state)).toEqual({ "7": 10 })
+    writeFileSync(f, line(10) + line(5)) // old line 10 must not count twice
+    expect(await mercuryTokens(dir, state)).toEqual({ "7": 15 })
+    // stored state alone (session dir gone) keeps the count: no full re-read
+    expect(await mercuryTokens(join(dir, "none"), state)).toEqual({ "7": 15 })
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
