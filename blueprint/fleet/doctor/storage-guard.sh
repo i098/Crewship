@@ -27,6 +27,7 @@ HYST=${STORAGE_HYSTERESIS_PCT:-3}
 AGE_H=${STORAGE_IMAGE_AGE_HOURS:-168}
 HORIZON_H=${STORAGE_FILL_HORIZON_HOURS:-6}
 FILL_MIN=${STORAGE_FILL_MIN_PCT:-70}
+WRITER_WINDOW=${STORAGE_WRITER_WINDOW:-3}  # seconds to watch disk writers when a FILL fires; 0 turns it off
 REPEAT_MIN=${STORAGE_REPEAT_MIN:-30}
 CRIT_REMIND_MIN=${STORAGE_CRIT_REMIND_MIN:-1440}  # reminder while one CRIT episode stays open
 SCAN_TIMEOUT=${STORAGE_SCAN_TIMEOUT:-300}
@@ -43,7 +44,7 @@ case "${1:-}" in
   '') ;;
   *) echo "usage: $0 [--dry-run]" >&2; exit 2 ;;
 esac
-for v in WARN CRIT HYST AGE_H HORIZON_H FILL_MIN REPEAT_MIN CRIT_REMIND_MIN SCAN_TIMEOUT PRUNE_TIMEOUT NOTIFY_TIMEOUT; do
+for v in WARN CRIT HYST AGE_H HORIZON_H FILL_MIN REPEAT_MIN CRIT_REMIND_MIN SCAN_TIMEOUT PRUNE_TIMEOUT NOTIFY_TIMEOUT WRITER_WINDOW; do
   [[ ${!v} =~ ^[0-9]+$ ]] || { echo "storage-guard: $v=${!v} is not a whole number" >&2; exit 2; }
 done
 [ "$HYST" -lt "$WARN" ] && [ "$WARN" -lt "$CRIT" ] && [ "$CRIT" -le 100 ] \
@@ -111,6 +112,68 @@ dur() { printf '%dh%02dm' $(($1 / 3600)) $(($1 % 3600 / 60)); }
 # <path> -> "used avail pct mount" (bytes) of the filesystem holding <path>
 measure() { df -B1 --output=used,avail,pcent,target -- "$1" 2>/dev/null | awk 'NR == 2 { sub(/%/, "", $3); print }'; }
 mount_of() { local m; read -r _ _ _ m <<<"$(measure "$1")"; printf '%s' "$m"; }
+
+# Heaviest writers on <mount>'s disk over WRITER_WINDOW seconds, by cgroup:
+# "3.6G/min docker-1a2b3c4d5e6f.scope (rustc pid 123), ..." (up to 3), or nothing.
+# cgroup v2 io.stat is readable by every user and so sees container jobs;
+# /proc/<pid>/io is not readable for other users' processes. The process named
+# for a cgroup is its busiest one (most CPU time) over the same window.
+CGROOT=${STORAGE_CGROUP_ROOT:-/sys/fs/cgroup}
+PROCROOT=${STORAGE_PROC_ROOT:-/proc}
+io_sample() {  # <MAJ:MIN list> -> "cgroup<TAB>wbytes", the largest count over those devices
+  grep -rHs --include=io.stat -e . "$CGROOT" | awk -v root="${CGROOT%/}/" -v devs=" $1 " '
+    { p = substr($0, 1, index($0, ":") - 1); sub(/^[^:]*:/, "")
+      p = substr(p, length(root) + 1); sub(/\/?io\.stat$/, "", p)
+      n = split($0, f, " "); if (index(devs, " " f[1] " ") == 0) next
+      for (i = 2; i <= n; i++) if (f[i] ~ /^wbytes=/) {
+        w = substr(f[i], 8) + 0; if (!(p in m) || w > m[p]) m[p] = w } }
+    END { for (p in m) printf "%s\t%.0f\n", p, m[p] }'
+}
+# <old sample> <new sample> -> up to 3 "bytes/min<TAB>cgroup", heaviest first.
+# Leaf cgroups only: a parent's io.stat already counts its children.
+io_top() {
+  awk -F'\t' -v win="$WRITER_WINDOW" '
+    FILENAME == ARGV[1] { a[$1] = $2; next }
+    { b[$1] = $2 }
+    END { for (p in b) {
+        if (p == "") continue
+        leaf = 1; for (q in b) if (index(q, p "/") == 1) { leaf = 0; break }
+        d = b[p] - (p in a ? a[p] : 0)
+        if (leaf && d > 0) printf "%.0f\t%s\n", d * 60 / win, p } }' \
+    <(printf '%s\n' "$1") <(printf '%s\n' "$2") | sort -t$'\t' -k1,1nr | head -3
+}
+writers() {  # <mount>
+  [ "$WRITER_WINDOW" -gt 0 ] || return 0
+  local dev devs disk s0 s1 f l x pid rate path unit d bd bpid bcomm out=()
+  local -A t0=()
+  dev=$(findmnt -no MAJ:MIN -T "$1" 2>/dev/null | head -1); dev=${dev// /}
+  [ -n "$dev" ] || return 0
+  devs=$dev  # a partition's io is counted on its whole disk
+  disk=$(cat "/sys/dev/block/$dev/../dev" 2>/dev/null) && devs+=" $disk"
+  s0=$(io_sample "$devs")
+  for f in "$PROCROOT"/[0-9]*/stat; do
+    read -r l < "$f" || continue
+    read -ra x <<<"${l##*) }"; pid=${f%/stat}
+    t0[${pid##*/}]=$((${x[11]:-0} + ${x[12]:-0}))
+  done 2>/dev/null
+  sleep "$WRITER_WINDOW"
+  s1=$(io_sample "$devs")
+  while IFS=$'\t' read -r rate path; do
+    bd=0 bpid= bcomm=
+    while read -r pid; do
+      read -r l < "$PROCROOT/$pid/stat" 2>/dev/null || continue
+      read -ra x <<<"${l##*) }"
+      d=$((${x[11]:-0} + ${x[12]:-0} - ${t0[$pid]:-0}))
+      [ "$d" -gt "$bd" ] || continue
+      bd=$d bpid=$pid bcomm=${l#*(}; bcomm=${bcomm%)*}
+    done 2>/dev/null < "$CGROOT/$path/cgroup.procs"
+    unit=${path##*/}; [ -n "$unit" ] || unit=/
+    [[ $unit =~ ^(docker-[0-9a-f]{12})[0-9a-f]+(\.scope)$ ]] && unit=${BASH_REMATCH[1]}${BASH_REMATCH[2]}
+    out+=("$(human "$rate")/min $unit${bpid:+ ($bcomm pid $bpid)}")
+  done < <(io_top "$s0" "$s1")
+  [ ${#out[@]} -gt 0 ] && join ', ' "${out[@]}"
+  return 0
+}
 
 # One du walk under SCAN_TIMEOUT: entries (files too - a runaway log is a file)
 # one level under <mount> and one level under its biggest entry, and under the
@@ -313,11 +376,12 @@ for m in "${mounts[@]}"; do
     if [ "$pct" -lt "$FILL_MIN" ]; then
       show "  growing $fill - below FILL floor ${FILL_MIN}%"
     elif [ "$eta" -lt $((HORIZON_H * 3600)) ]; then
-      say "  FILL $m $fill - inside the ${HORIZON_H}h horizon"
+      wr=; if [ "$WRITER_WINDOW" -gt 0 ]; then w=$(writers "$m"); wr="; writers ${w:-none seen in ${WRITER_WINDOW}s}"; fi
+      say "  FILL $m $fill - inside the ${HORIZON_H}h horizon$wr"
       if [ "$pct" -ge "$CRIT" ] && [ "$crit_at" -gt 0 ]; then
         show "  CRIT episode already alerted; the reminder interval is the only repeat"
       elif [ $((now - fill_at)) -ge $((REPEAT_MIN * 60)) ]; then
-        notes+=("filling: $fill"); fill_at=$now
+        notes+=("filling: $fill$wr"); fill_at=$now
       fi
     else
       show "  growing $fill - outside the ${HORIZON_H}h horizon"
