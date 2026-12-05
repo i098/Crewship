@@ -124,7 +124,7 @@ const MAX_WAIT_MS = env.FM_IMESSAGE_TEST === "1" && env.FM_IMESSAGE_TEST_MAX_WAI
 const ACK_MS = 8000;
 const STALE_MS = env.FM_IMESSAGE_TEST === "1" && env.FM_IMESSAGE_TEST_STALE_MS ? Number(env.FM_IMESSAGE_TEST_STALE_MS) : 300_000; // an unanswered v2 text is re-noted to Firstmate after this
 const STALE_MAX_AGE_MS = 7_200_000; // a restart does not re-note a text older than this
-const TYPING_MAX_MS = 300_000; // the desk typing bubble never outlives a request that gets no answer
+const TYPING_MAX_MS = 45_000; // a typing bubble with no send behind it reads as a hang, so it never runs longer than this
 const RETRY_MS = Number(env.FM_IMESSAGE_RETRY_MS || 1000); // the first retry step of the outbox and the downloads
 const REACT_MAX_MS = Number(env.FM_IMESSAGE_REACT_MAX_MS || 120_000); // a tapback older than this is dropped, not retried
 const HELD_CHECK_MS = env.FM_IMESSAGE_TEST === "1" && env.FM_IMESSAGE_TEST_HELD_CHECK_MS ? Number(env.FM_IMESSAGE_TEST_HELD_CHECK_MS) : 60_000; // how often a held set re-checks the location
@@ -241,6 +241,9 @@ function quotedTarget(c: LineMessage["content"]): { id: string } | undefined {
 const mateOfSender = (sender: string | undefined) => sender ? secondmates(FM_HOME).find((m) => m.home === sender || m.id === sender)?.id : undefined;
 const ownerBubbles = new Set<string>();
 const isOwnerBubble = (id: string) => said.has(id) || ownerBubbles.has(id);
+// The newest photo we sent, name and caption: the desk cannot see a picture, so a thread reply to one is read against this text.
+// shortcut: one photo in memory, look the quoted photo up in the memory index when a reply to an older photo must resolve
+let lastPicture: string | undefined;
 const whoSent = (id: string) => {
   if (isOwnerBubble(id)) return "the owner";
   const sender = threadSenders?.find(id);
@@ -791,6 +794,7 @@ async function deliver(o: Out, save: (o: Out) => void, replayed: boolean) {
     recordResponse(o);
   }
   const text = deliveredText(o);
+  if (o.image && text) lastPicture = text;
   const at = text === undefined ? undefined : remember(kind, text, `outbox-text-${o.guid}`);
   if (o.react) return deliverReaction(o, save);
   if (o.image) settleSent(o.image, at);
@@ -1773,7 +1777,10 @@ async function noteText(message: LineMessage) {
     log("transcribe")(e);
     throw e;
   }), whoSent);
-  return { text, failed };
+  // The desk cannot see a picture, so a thread reply to one we sent carries the caption of the newest photo we sent.
+  const target = message.content.type === "reply" ? message.content.target : undefined;
+  const answersPicture = target?.content.type === "attachment" && whoSent(target.id) !== "the owner";
+  return { text: answersPicture && lastPicture && text ? `${text}\n(it answers a picture we sent; the newest picture we sent said: ${JSON.stringify(lastPicture.slice(0, 600))})` : text, failed };
 }
 
 function claimLine(ids: readonly string[]): string {

@@ -22,9 +22,14 @@ type Incident = { since: number; bumpedAt?: number; nudged?: boolean; texted?: b
 export type Action = { kind: "bump" | "owner"; id: string; key: string; text: string; done(ok: boolean): void };
 
 const span = (ms: number) => ms >= 3_600_000 ? `${Math.floor(ms / 3_600_000)} h ${Math.floor(ms % 3_600_000 / 60_000)} min` : `${Math.max(1, Math.floor(ms / 60_000))} min`;
-const clock = (t: number) => `${new Date(t).toISOString().slice(5, 16).replace("T", " ")} UTC`;
 const pt = (t: number) => `${new Date(t).toLocaleTimeString("en-US", { timeZone: "America/Los_Angeles", hour: "numeric", minute: "2-digit" })} PT`;
-const notes = (n: number) => `${n} note${n === 1 ? "" : "s"}`;
+const clock = (t: number) => `${new Date(t).toISOString().slice(5, 16).replace("T", " ")} UTC`; // for a mate, never the owner
+const messages = (n: number) => `${n} message${n === 1 ? "" : "s"}`;
+// The owner's name for a session: "crewship-mate-c1" reads "Crewship mate"; the main session is "Firstmate".
+const person = (id: string) => {
+  const name = id.replace(/-mate(-\w+)?$/, "");
+  return name === "main" ? "Firstmate" : `${name[0]!.toUpperCase()}${name.slice(1)} mate`;
+};
 
 export class StuckWatch {
   private blockedAt = new Map<string, number>();
@@ -82,11 +87,12 @@ export class StuckWatch {
     const key = ep.resetAt;
     if (limit.cleared) {
       if (!ep.texted || ep.cleared) return;
-      return { kind: "owner", id: "fleet", key: `limit-clear-${key}`, text: `The ${limit.model} rate limit cleared. I rang each stopped session again.`, done: this.persisted((ok) => { if (ok) ep.cleared = true; }) };
+      return { kind: "owner", id: "fleet", key: `limit-clear-${key}`, text: `The ${limit.model} rate limit cleared. I told each paused session to continue.`, done: this.persisted((ok) => { if (ok) ep.cleared = true; }) };
     }
     if (ep.texted || !limited.length || now - ep.since < SETTLE_MS) return;
-    const names = limited.map((s) => s.id.replace(/-mate-\w+$/, "")).join(", ");
-    return { kind: "owner", id: "fleet", key: `limit-${key}`, text: `Rate limit on ${limit.model}. Stopped: ${names}. It resets at ${pt(limit.resetAt)}. I ring each one again when it clears.`, done: this.persisted((ok) => { if (ok) ep.texted = true; }) };
+    const names = limited.map((s) => person(s.id)).join(", ");
+    const many = limited.length > 1;
+    return { kind: "owner", id: "fleet", key: `limit-${key}`, text: `${limit.model} hit its rate limit, so ${names} ${many ? "are" : "is"} paused until ${pt(limit.resetAt)}. I start ${many ? "them" : "it"} again then.`, done: this.persisted((ok) => { if (ok) ep.texted = true; }) };
   }
 
   private step(s: Session, now: number, limit?: Limit): Action | undefined {
@@ -114,7 +120,7 @@ export class StuckWatch {
   private recover(s: Session, inc: Incident, now: number): Action | undefined {
     if (++inc.calm < CALM_POLLS) return;
     if (!inc.texted) return void this.incidents.delete(s.id);
-    const text = `${s.label} is moving again after ${span(now - inc.since)}. ${s.notes ? `${notes(s.notes)} still wait.` : "No notes wait."}`;
+    const text = `${s.label} is working again after ${span(now - inc.since)}.${s.notes ? ` ${messages(s.notes)} still waiting.` : ""}`;
     return { kind: "owner", id: s.id, key: `${s.id}-${inc.since}`, text, done: this.persisted((ok) => ok && this.incidents.delete(s.id)) };
   }
 
@@ -123,15 +129,15 @@ export class StuckWatch {
     const key = `${s.id}-${inc.since}`;
     const waiting = inc.bumpedAt !== undefined && now - inc.bumpedAt < this.config.graceMs;
     if (!s.blocked && !inc.nudged && (inc.bumpedAt === undefined || waiting)) {
-      return { kind: "bump", id: s.id, key, text: `${BUMP_MARK} You look stuck: ${notes(s.notes)} wait since ${clock(s.oldest!)}. Read and act on your inbox notes now.`,
+      return { kind: "bump", id: s.id, key, text: `${BUMP_MARK} You look stuck: ${messages(s.notes)} wait since ${clock(s.oldest!)}. Read and act on your inbox notes now.`,
         done: this.persisted((ok) => { inc.bumpedAt ??= now; if (ok) inc.nudged = true; }) };
     }
     if (!s.blocked && waiting) return;
-    const body = [`${s.label} is stuck: ${s.blocked ? "it sits on a prompt" : "it has not read its inbox"} since ${clock(inc.since)} (${span(now - inc.since)}).`,
-      s.notes ? `${notes(s.notes)} wait.` : "No notes wait.",
-      inc.nudged ? "I nudged it, and it is still stuck."
-        : s.blocked ? "I did not nudge it: a prompt may take the nudge as its answer."
-        : "My nudge did not go through."].join(" ");
+    const body = [`${s.label} has been ${s.blocked ? "stuck on a prompt" : "ignoring its messages"} for ${span(now - inc.since)}.`,
+      s.notes ? `${messages(s.notes)} waiting.` : "",
+      inc.nudged ? "I nudged it and it is still stuck."
+        : s.blocked ? "I did not nudge it, because a prompt could take the nudge as its answer."
+        : "My nudge did not go through."].filter(Boolean).join(" ");
     return { kind: "owner", id: s.id, key, text: s.blocked && s.prompt ? `${body}\nPrompt: ${s.prompt}` : body, done: this.persisted((ok) => { if (ok) inc.texted = true; }) };
   }
 }
@@ -169,8 +175,8 @@ export async function collectSessions(o: { home: string; mates: readonly Secondm
   const list: unknown = JSON.parse(o.agentsJson)?.result?.agents;
   if (!Array.isArray(list)) throw new Error("herdr agent list: no agents array");
   const targets = [
-    { id: "main", label: "Firstmate (main)", home: o.home, inbox: pendingNotes(`${o.home}/state/inbox`, ".note") },
-    ...o.mates.map((m) => ({ id: m.id, label: `${m.id} (second mate)`, home: m.home, inbox: pendingNotes(`${o.home}/state/${m.id}.inbox`, ".msg") })),
+    { id: "main", label: "Firstmate", home: o.home, inbox: pendingNotes(`${o.home}/state/inbox`, ".note") },
+    ...o.mates.map((m) => ({ id: m.id, label: person(m.id), home: m.home, inbox: pendingNotes(`${o.home}/state/${m.id}.inbox`, ".msg") })),
   ];
   const sessions: Session[] = [];
   for (const t of targets) {

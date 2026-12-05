@@ -98,11 +98,11 @@ test("handoff_main with text sends the ack and hands off in one call, and ends t
   await expect(h.run("reply", { text: "Again." })).rejects.toThrow("already ended");
 });
 
-test("handoff_main with text refuses a protected request or unsafe text before it hands anything off", async () => {
-  const protectedAsk = host(["approve the deploy"]);
-  await expect(protectedAsk.run("handoff_main", { text: "Got it." })).rejects.toThrow("protected");
-  expect(protectedAsk.calls).toEqual([]);
-  expect(protectedAsk.acted()).toBe(false);
+test("handoff_main with text hands a protected request off without the ack, and refuses unsafe text before it hands anything off", async () => {
+  const protectedAsk = host(["merge the witch pr"]);
+  await protectedAsk.run("handoff_main", { text: "Firstmate has your merge order" });
+  expect(protectedAsk.calls).toEqual([["handoff", ""]]);
+  expect(protectedAsk.acted()).toBe(true);
   const leaky = host(["hello"]);
   await expect(leaky.run("handoff_main", { text: "The password is hunter2." })).rejects.toThrow("protected content");
   expect(leaky.calls).toEqual([]);

@@ -16,14 +16,14 @@ test("a prompt that stays open is texted once with its text, never bumped, and a
   expect(w.poll([s], T0 + 14 * MIN)).toEqual([]);
   const [text] = w.poll([s], T0 + 15 * MIN);
   expect(text!.kind).toBe("owner");
-  expect(text!.text).toContain("Firstmate (main) is stuck: it sits on a prompt since 11-17 06:00 UTC (15 min)");
+  expect(text!.text).toContain("Firstmate (main) has been stuck on a prompt for 15 min.");
   expect(text!.text).toContain("I did not nudge it");
   expect(text!.text).toContain("Prompt: Pick a model");
   text!.done(true);
   expect(w.poll([s], T0 + 30 * MIN)).toEqual([]);
   expect(w.poll([mainSession()], T0 + 31 * MIN)).toEqual([]);
   const [clear] = w.poll([mainSession()], T0 + 32 * MIN);
-  expect(clear!.text).toContain("is moving again after 32 min");
+  expect(clear!.text).toContain("is working again after 32 min.");
   clear!.done(true);
   expect(w.poll([mainSession()], T0 + 40 * MIN)).toEqual([]);
 });
@@ -55,7 +55,7 @@ test("a failed bump comes again each poll until the grace ends, then one text; a
   const w3 = watch();
   w3.poll([stuckNotes], T0 + 15 * MIN)[0]!.done(true);
   expect(w3.poll([stuckNotes], T0 + 17 * MIN)).toEqual([]);
-  expect(w3.poll([stuckNotes], T0 + 20 * MIN)[0]!.text).toContain("I nudged it, and it is still stuck.");
+  expect(w3.poll([stuckNotes], T0 + 20 * MIN)[0]!.text).toContain("I nudged it and it is still stuck.");
 
   const w2 = watch();
   w2.poll([stuckNotes], T0 + 15 * MIN)[0]!.done(true);
@@ -80,10 +80,10 @@ test("unread notes count from the oldest one, and the bump is not counted as a n
   const w = watch();
   const s = mainSession({ notes: 59, oldest: T0 - 40 * MIN });
   const [bump] = w.poll([s], T0);
-  expect(bump!.text).toContain("59 notes wait since 11-17 05:20 UTC");
+  expect(bump!.text).toContain("59 messages wait since 11-17 05:20 UTC");
   bump!.done(true);
   const [text] = w.poll([s], T0 + 5 * MIN);
-  expect(text!.text).toContain("it has not read its inbox since 11-17 05:20 UTC (45 min). 59 notes wait.");
+  expect(text!.text).toContain("ignoring its messages for 45 min. 59 messages waiting.");
 });
 
 test("an incident already texted is not texted again after a restart", () => {
@@ -95,7 +95,7 @@ test("an incident already texted is not texted again after a restart", () => {
   const again = watch(file);
   expect(again.poll([s], T0 + 6 * MIN)).toEqual([]);
   expect(again.poll([mainSession()], T0 + 7 * MIN)).toEqual([]);
-  expect(again.poll([mainSession()], T0 + 8 * MIN)[0]!.text).toContain("is moving again");
+  expect(again.poll([mainSession()], T0 + 8 * MIN)[0]!.text).toContain("is working again");
 });
 
 const agents = (...list: object[]) => JSON.stringify({ result: { agents: list } });
@@ -116,7 +116,7 @@ test("sessions join the inboxes with the panes of their homes; a spare pane that
   expect(reads).toEqual(["p1", "p2"]);
   expect(sessions).toMatchObject([
     { id: "main", notes: 1, blocked: true, prompt: "Trust this folder? ❯ 1. Yes" },
-    { id: "web-mate", label: "web-mate (second mate)", notes: 1, blocked: false, prompt: undefined },
+    { id: "web-mate", label: "Web mate", notes: 1, blocked: false, prompt: undefined },
   ]);
   await expect(collectSessions({ home, mates: [], agentsJson: "{}", readPane: async () => "" })).rejects.toThrow("no agents array");
 });
@@ -159,7 +159,7 @@ test("a rate limit gives one fleet text with the reset in PT, no text for each s
   expect(w.poll(stopped, T0, limit)).toEqual([]);
   const [text, ...rest] = w.poll(stopped, T0 + 2 * MIN, { ...limit, at: T0 + MIN, resetAt: limit.resetAt - 9 * MIN }); // a later 429 gives a reset some minutes away
   expect(rest).toEqual([]);
-  expect(text!.text).toBe("Rate limit on claude-fable-5-2. Stopped: main, oss, codex. It resets at 4:51 PM PT. I ring each one again when it clears.");
+  expect(text!.text).toBe("claude-fable-5-2 hit its rate limit, so Firstmate, Oss mate, Codex mate are paused until 4:51 PM PT. I start them again then.");
   text!.done(true);
   expect(w.poll(stopped, T0 + 20 * MIN, limit)).toEqual([]); // past stuckMs: still no text for each session and no bump
   const rings = w.poll(stopped, T0 + 21 * MIN, { ...limit, cleared: true });
@@ -168,7 +168,7 @@ test("a rate limit gives one fleet text with the reset in PT, no text for each s
   rings.forEach((a) => a.done(true));
   expect(w.poll(stopped, T0 + 22 * MIN, { ...limit, cleared: true })).toEqual([]); // rung once
   expect(w.poll(stopped, T0 + 23 * MIN, { ...limit, at: T0 + 22 * MIN, cleared: true })).toEqual([]); // a new 429 right after the ring: no ring loop
-  expect(w.poll(stopped, T0 + 36 * MIN, { ...limit, cleared: true }).map((a) => a.text.slice(0, 26))).toEqual(Array(3).fill("Firstmate (main) is stuck:")); // the ring did not help
+  expect(w.poll(stopped, T0 + 36 * MIN, { ...limit, cleared: true }).map((a) => a.text.slice(0, 31))).toEqual(Array(3).fill("Firstmate (main) has been stuck")); // the ring did not help
 });
 
 test("a blocked session on a real prompt with a stale 429 above is not rung; one whose pane ends in the 429 is", async () => {

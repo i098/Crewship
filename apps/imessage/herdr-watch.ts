@@ -83,7 +83,7 @@ export function wakeNotice(lines: string[]): string | undefined {
   const notes = lines.map((l) => /\twoken\tnotes=(\d+)/.exec(l)).filter((m) => m).map((m) => Number(m![1]));
   if (!notes.length) return undefined;
   const n = Math.max(...notes);
-  return `Main was idle and ${n > 0 ? `${n} of your note${n > 1 ? "s were" : " was"}` : "a queued wake was"} waiting, so I woke it. It should answer in a minute.`;
+  return `Firstmate was idle with ${n > 0 ? `${n} message${n > 1 ? "s" : ""}` : "a queued wake"} waiting, so I woke it. It should answer within a minute.`;
 }
 
 export const WAKE_NOTICE_WINDOW_MS = 30 * 60_000;
