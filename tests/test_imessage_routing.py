@@ -59,6 +59,7 @@ def routing_rig(tmp_path):
     ("web-mate", "Fix the website menu alignment.\nKeep the label 'Main'."),
     ("data-mate", "Fix the database report export query"),
     ("build-mate", "Fix the compiler build in CI"),
+    ("web-mate", "The website password is a test value"),
 ])
 def test_mate_handoff_preserves_text_without_notifying_firstmate(tmp_path, desk_clock, mate, message):
     fake, state, notes, err, start, receive, cli, text, records = routing_rig(tmp_path)
@@ -93,7 +94,6 @@ def test_mate_handoff_preserves_text_without_notifying_firstmate(tmp_path, desk_
     ("Approved, go ahead with the website", {}),
     ("Merge the website change", {}),
     ("Choose which website design we should use", {}),
-    ("The website password is a test value", {}),
     ("Delete the website data", {}),
     ("Restart the website service", {}),
     ("Deploy the website", {}),
