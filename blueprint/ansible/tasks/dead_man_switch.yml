@@ -1,0 +1,52 @@
+---
+# Dead-man switch for main Firstmate (docs/fleet-guards.md#main-dead-man-switch): a user timer runs
+# blueprint/maintenance/fm-main-dead-man-switch every minute. Each run is a fresh process.
+
+- name: Ensure the dead-man switch directories
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    mode: "0755"
+  loop:
+    - "{{ crewship_local_bin }}"
+    - "{{ crewship_user_units }}/timers.target.wants"
+
+- name: Install the dead-man switch script
+  ansible.builtin.copy:
+    src: "{{ crewship_blueprint }}/maintenance/fm-main-dead-man-switch"
+    dest: "{{ crewship_dead_man_script }}"
+    mode: "0755"
+    remote_src: true
+
+- name: Render the dead-man switch unit and timer
+  ansible.builtin.template:
+    src: "{{ item }}.j2"
+    dest: "{{ crewship_user_units }}/{{ item }}"
+    mode: "0644"
+  loop: [fm-main-dead-man-switch.service, fm-main-dead-man-switch.timer]
+  notify: reload user systemd
+
+- name: Statically enable the dead-man switch timer
+  ansible.builtin.file:
+    src: "{{ crewship_user_units }}/fm-main-dead-man-switch.timer"
+    dest: "{{ crewship_user_units }}/timers.target.wants/fm-main-dead-man-switch.timer"
+    state: link
+    force: true
+    follow: false
+
+- name: Check for the installed dead-man switch timer
+  ansible.builtin.stat:
+    path: "{{ crewship_user_units }}/fm-main-dead-man-switch.timer"
+  register: crewship_dead_man_timer
+  when: ansible_check_mode
+
+- name: Enable and start the dead-man switch timer
+  ansible.builtin.systemd_service:
+    scope: user
+    name: fm-main-dead-man-switch.timer
+    enabled: true
+    state: started
+  environment: "{{ crewship_user_systemd_env }}"
+  when:
+    - crewship_manage_services | bool
+    - not ansible_check_mode or crewship_dead_man_timer.stat.exists

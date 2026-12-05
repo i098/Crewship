@@ -374,6 +374,39 @@ bridge's idle time and verdict and changes nothing.
 `tests/test_devtools_bridge_reaper.py` drives it against a fixture process
 tree.
 
+## Main dead-man switch
+
+`fm-main-dead-man-switch.timer` (profile `firstmate`) runs `~/.local/bin/fm-main-dead-man-switch` every minute.
+It texts the owner when the main Firstmate session stalls. The in-session rescue and the pane nudge are the first two guards; this is the last.
+
+It reads three records of the main home and writes none: `state/.wake-queue`, `state/.lock` and `state/.last-watcher-beat`.
+It runs no script of that home. Its own files are in `crewship_dead_man_state_dir`.
+
+| Cause | Trigger |
+| --- | --- |
+| `wake-wait` | The oldest wake in the queue has not moved for `alert_min` minutes. A line is logged at `warn_min`. |
+| `watcher-silent` | The session lock process is alive and the beat file is older than `beat_min` minutes. |
+
+Each incident sends one text, for example `Firstmate alert: the main session is stuck. Cause: a wake waited 34 minutes. 7 wakes wait.`
+A wake incident ends when the oldest wake changes or the queue is empty. A watcher incident ends when the beat is fresh again.
+A failed send is tried again on the next run, at most 3 times for an incident.
+
+The text goes to the bridge direct send path (`POST /send` with `X-Firstmate: 1`), never through `fm-imessage`.
+No front desk model reads it, so a model outage cannot hold it back.
+The bridge must expose that path for the sender `main-dead-man`; a bridge that sends every text to the desk for review does not.
+
+| Setting | Default | Meaning |
+| --- | --- | --- |
+| `crewship_dead_man_mode` | `dry` | `dry` logs each decision and sends nothing. `live` sends. |
+| `crewship_dead_man_dry_hours` | `24` | `live` is honored only this long after the first run. Before that the log says `live-held-until`. |
+| `crewship_dead_man_warn_min` | `15` | Wake wait that logs a warning. |
+| `crewship_dead_man_alert_min` | `30` | Wake wait that raises the alarm. |
+| `crewship_dead_man_beat_min` | `10` | Age of the watcher beat that counts as silent. |
+
+Read `dead-man.log` in the state directory after the dry run: each `would-alert` line must match a real stall.
+Then set `crewship_dead_man_mode: live`.
+`fm-main-dead-man-switch test-text` sends one fixed test text, once, in either mode.
+
 ## Operating
 
 ```

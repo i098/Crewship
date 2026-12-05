@@ -1,0 +1,13 @@
+{{ ansible_managed | comment }}
+
+[Unit]
+Description=Check main Firstmate for a stall every minute (Crewship managed)
+
+[Timer]
+Unit=fm-main-dead-man-switch.service
+OnBootSec=3min
+OnUnitActiveSec=1min
+AccuracySec=10s
+
+[Install]
+WantedBy=timers.target

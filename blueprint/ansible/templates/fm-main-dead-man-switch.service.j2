@@ -1,0 +1,20 @@
+{{ ansible_managed | comment }}
+# Triggered by fm-main-dead-man-switch.timer; not enabled on its own. Texts the owner once per incident
+# when main Firstmate's oldest wake does not move or its watcher is silent (docs/fleet-guards.md#main-dead-man-switch).
+
+[Unit]
+Description=Alert when the main Firstmate session stalls (Crewship managed)
+ConditionPathExists={{ crewship_dead_man_script }}
+
+[Service]
+Type=oneshot
+Nice=5
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+Environment=FM_HOME={{ crewship_firstmate_dir }}
+Environment=STATE_DIR={{ crewship_dead_man_state_dir }}
+Environment=MODE={{ crewship_dead_man_mode }}
+Environment=WARN_MIN={{ crewship_dead_man_warn_min }}
+Environment=ALERT_MIN={{ crewship_dead_man_alert_min }}
+Environment=BEAT_MIN={{ crewship_dead_man_beat_min }}
+Environment=DRY_HOURS={{ crewship_dead_man_dry_hours }}
+ExecStart={{ crewship_dead_man_script }}

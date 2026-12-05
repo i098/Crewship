@@ -1,0 +1,128 @@
+#!/usr/bin/env bash
+# Dead-man switch for main Firstmate. Run once a minute by fm-main-dead-man-switch.timer.
+# Reads three records of the main home: state/.wake-queue, state/.lock and state/.last-watcher-beat.
+# Writes nothing there and runs no script of that home. Its own files live in STATE_DIR.
+# One alarm per incident, for two causes:
+#   wake-wait      the oldest wake in the queue has not moved for ALERT_MIN minutes
+#   watcher-silent the session lock process is alive and the beat file is older than BEAT_MIN minutes
+# The alarm goes straight to the bridge (POST /send with X-Firstmate: 1), never through
+# fm-imessage, so no desk model reads it: a model outage can be the cause of the stall.
+# MODE=dry (default) only logs each decision. MODE=live sends, but only DRY_HOURS after the first run.
+# `fm-main-dead-man-switch test-text` sends the one approved test text once, in either mode.
+#
+# Environment (set by the unit): FM_HOME is required. WARN_MIN, ALERT_MIN, BEAT_MIN, DRY_HOURS, MODE,
+# STATE_DIR, PORT and SENDER have defaults. DEAD_MAN_NOW is a test clock (epoch seconds).
+set -u
+: "${FM_HOME:?FM_HOME is not set}"
+FM_HOME=${FM_HOME%/}
+WARN_MIN=${WARN_MIN:-15}
+ALERT_MIN=${ALERT_MIN:-30}
+BEAT_MIN=${BEAT_MIN:-10}
+DRY_HOURS=${DRY_HOURS:-24}
+MODE=${MODE:-dry}
+PORT=${PORT:-8765}
+SENDER=${SENDER:-main-dead-man}
+STATE_DIR=${STATE_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/fm-main-dead-man-switch}
+TEST_TEXT='Test of the new alert for a silent main session. The alert path works. No reply is needed.'
+now=${DEAD_MAN_NOW:-$(date +%s)}
+LOG=$STATE_DIR/dead-man.log
+mkdir -p "$STATE_DIR" || exit 1
+
+iso() { date -u -d "@$1" +%FT%TZ; }
+log() { echo "$(iso "$now") $*" >> "$LOG"; }
+# The bridge's direct path: no desk review, no model. Body on stdin, topic key as $1.
+send() {
+  curl -sS --fail-with-body --max-time 20 -H 'X-Firstmate: 1' -H "X-Fm-Sender: $SENDER" -H "X-Fm-Key: $1" \
+    --data-binary @- "http://127.0.0.1:$PORT/send" > /dev/null
+}
+
+if [ "${1:-}" = test-text ]; then
+  [ -e "$STATE_DIR/test-text-sent" ] && { echo "the test text was sent already" >&2; exit 1; }
+  if printf '%s' "$TEST_TEXT" | send main-dead-man-test; then
+    echo "$now" > "$STATE_DIR/test-text-sent"
+    log "test-text sent"
+  else
+    log "test-text refused"
+    exit 1
+  fi
+  exit 0
+fi
+
+[ -e "$STATE_DIR/dry-run-start" ] || { echo "$now" > "$STATE_DIR/dry-run-start"; log "started mode=$MODE"; }
+start=$(cat "$STATE_DIR/dry-run-start")
+live_at=$((start + DRY_HOURS * 3600))
+live=
+[ "$MODE" = live ] && [ "$now" -ge "$live_at" ] && live=1
+if [ "$now" -ge "$live_at" ] && [ ! -e "$STATE_DIR/dry-run-complete" ]; then
+  echo "$now" > "$STATE_DIR/dry-run-complete"
+  log "dry-run-complete would-warn=$(grep -c ' would-warn ' "$LOG") would-alert=$(grep -c ' would-alert ' "$LOG")"
+fi
+
+# Queue rows are epoch, sequence, kind, key, text. A torn or short row is skipped. A non-empty file
+# with no valid row is read once more, so a torn read never ends an incident.
+read_queue() { awk -F'\t' 'NF >= 5 && $1 ~ /^[0-9]+$/ && $2 ~ /^[0-9]+$/' "$FM_HOME/state/.wake-queue" 2>/dev/null; }
+rows=$(read_queue)
+if [ -z "$rows" ] && [ -s "$FM_HOME/state/.wake-queue" ]; then sleep 1; rows=$(read_queue); fi
+wakes=0 head= head_epoch=0
+if [ -n "$rows" ]; then
+  wakes=$(echo "$rows" | wc -l)
+  read -r head_epoch head < <(echo "$rows" | sort -t$'\t' -k2,2n | head -1 | cut -f1,2)
+fi
+
+# incident <cause> <minutes> <state file>: the one alarm of an incident, retried up to 3 times on a failed send.
+incident() {
+  local cause=$1 minutes=$2 file=$STATE_DIR/$1 warn=${3:-}
+  local tries=0 alerted=0 warned=0
+  [ -e "$file" ] && . "$file"
+  if [ -n "$warn" ] && [ "$warned" = 0 ]; then
+    warned=1; log "$([ -n "$live" ] && echo warn || echo would-warn) cause=$cause minutes=$minutes wakes=$wakes"
+  fi
+  if [ "$alerted" = 0 ] && [ "$tries" -lt 3 ] && { [ -z "$warn" ] || [ "$minutes" -ge "$ALERT_MIN" ]; }; then
+    local what="a wake waited $minutes minutes"
+    [ "$cause" = watcher-silent ] && what="the watcher was silent for $minutes minutes"
+    local text="Firstmate alert: the main session is stuck. Cause: $what. $wakes wake$([ "$wakes" = 1 ] && echo " waits" || echo "s wait")."
+    if [ -z "$live" ]; then
+      alerted=1
+      log "would-alert cause=$cause minutes=$minutes wakes=$wakes$([ "$MODE" = live ] && echo " live-held-until=$(iso "$live_at")")"
+    elif printf '%s' "$text" | send "main-dead-man-$cause-$now"; then
+      alerted=1; log "alert cause=$cause minutes=$minutes wakes=$wakes"
+    else
+      tries=$((tries + 1)); log "send-failed cause=$cause try=$tries"
+    fi
+  fi
+  printf 'tries=%s\nalerted=%s\nwarned=%s\n' "$tries" "$alerted" "$warned" > "$file"
+}
+# end <cause>: close an open incident.
+end() {
+  [ -e "$STATE_DIR/$1" ] || return 0
+  log "recovered cause=$1 wakes=$wakes"
+  rm -f "$STATE_DIR/$1"
+}
+
+# Trigger 1: the oldest wake does not move. The age counts from the later of its own epoch and the time
+# this script first saw it as head. A first run has no such time, so it counts from the epoch. After a gap
+# of 10 minutes in this script's own runs the count restarts, so a gap never causes an alarm.
+have= seen_head= first_seen=0 last_run=$now
+[ -e "$STATE_DIR/queue" ] && have=1 && . "$STATE_DIR/queue"
+[ "$((now - last_run))" -gt 600 ] && first_seen=$now
+if [ -z "$head" ]; then
+  end wake-wait
+elif [ -n "$have" ] && [ "$head" != "$seen_head" ]; then
+  end wake-wait
+  first_seen=$now
+else
+  base=$((head_epoch > first_seen ? head_epoch : first_seen))
+  age=$(((now - base) / 60))
+  if [ "$age" -ge "$WARN_MIN" ]; then incident wake-wait "$age" warn; else end wake-wait; fi
+fi
+printf 'seen_head=%s\nfirst_seen=%s\nlast_run=%s\n' "$head" "$first_seen" "$now" > "$STATE_DIR/queue"
+
+# Trigger 2: the session lock process lives and the watcher beat is old. A missing record is no signal.
+pid=$(cat "$FM_HOME/state/.lock" 2>/dev/null)
+beat=$(stat -c %Y "$FM_HOME/state/.last-watcher-beat" 2>/dev/null)
+if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null && [ -n "$beat" ] && [ "$((now - beat))" -gt $((BEAT_MIN * 60)) ]; then
+  incident watcher-silent "$(((now - beat) / 60))"
+else
+  end watcher-silent
+fi
+exit 0
