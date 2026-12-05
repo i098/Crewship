@@ -1,7 +1,7 @@
 ---
 # --- Tool installer ---------------------------------------------------------
 crewship_core_tools: [herdr, node, bun, uv, btop, tuios, sentrux, fallow, pyrefly, nvim]
-# Use the first stable release that has a Linux x86-64 archive when available.
+# Pinned by issue #1495; the tag ships the Linux x86-64 archive and its `.sha256` file.
 crewship_blaze_version: v0.20261105.4
 # The terminal chat clients of the chat profile (docs/chat.md).
 crewship_chat_tools: [concord, slk]

@@ -201,7 +201,8 @@ GITHUB_LATEST = {
 }
 # Resolved when they can be, skipped with a warning when they cannot: they never stop a run.
 OPTIONAL = {"koncreet"}
-# Verified against the `<asset>.sha256` file of the release when it has one, else the GitHub digest.
+# Verified against the `<asset>.sha256` file when the release has one, else the GitHub digest;
+# blaze refuses the archive when that file is missing.
 SHA256_FILE = {"gws", "pyrefly", "sccache", "blaze"}
 # Verified against the line for the asset in the release's checksums.txt.
 CHECKSUMS_TXT = {"rtk", "tuios"}

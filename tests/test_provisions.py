@@ -1239,6 +1239,19 @@ def run_cli(monkeypatch, capsys, tmp_path, *argv):
     return json.loads(capsys.readouterr().out)
 
 
+def test_blaze_tools_require_the_pinned_version(monkeypatch, capsys, tmp_path):
+    upstream(monkeypatch)
+    monkeypatch.setattr(installer, "platform_key", lambda: "linux-x86_64")
+    monkeypatch.setattr(
+        installer.sys, "argv",
+        ["provisions.py", "--home", str(tmp_path), "--tools", "blaze", "--resolve"],
+    )
+    with pytest.raises(SystemExit) as exit_info:
+        installer.main()
+    assert exit_info.value.code == 2
+    assert "select a Blaze release with --blaze-version" in capsys.readouterr().err
+
+
 def test_resolve_covers_only_the_requested_tools(monkeypatch, capsys, tmp_path):
     seen = []
     upstream(monkeypatch, unverified="psutil", seen=seen)
@@ -1261,6 +1274,8 @@ def test_resolve_covers_only_the_requested_tools(monkeypatch, capsys, tmp_path):
         (["--tools", "sentrux"], {"sentrux", "sentrux-grammars"}),
         (["--tools", "pyrefly"], {"pyrefly"}),
         (["--tools", "jj"], {"jj"}),
+        (["--tools", "uv", "--blaze-version", "v1.2.3-rc.1"], {"uv", "blaze"}),
+        (["--tools", "blaze", "--blaze-version", "v1.2.3-rc.1"], {"blaze"}),
     ],
 )
 def test_resolve_selection_matches_what_the_flags_install(
