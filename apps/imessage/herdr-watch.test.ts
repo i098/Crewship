@@ -60,9 +60,9 @@ test("a pane that closes while its done status is still held sends that alert on
 
 
 test("a woken line becomes one honest sentence with the note count", () => {
-  expect(wakeNotice(["1794008507\twoken\tnotes=1\tqueue=false"])).toContain("1 of your note was waiting");
-  expect(wakeNotice(["1\twoken\tnotes=3\tqueue=true"])).toContain("3 of your notes were waiting");
-  expect(wakeNotice(["1\twoken\tnotes=0\tqueue=true"])).toContain("a queued wake was waiting");
+  expect(wakeNotice(["1794008507\twoken\tnotes=1\tqueue=false"])).toContain("1 message waiting");
+  expect(wakeNotice(["1\twoken\tnotes=3\tqueue=true"])).toContain("3 messages waiting");
+  expect(wakeNotice(["1\twoken\tnotes=0\tqueue=true"])).toContain("a queued wake waiting");
   expect(wakeNotice(["noise"])).toBeUndefined();
 });
 
@@ -80,7 +80,7 @@ test("a new log line sends once; a second line inside the cooldown sends nothing
   await Bun.sleep(300);
   w.close();
   expect(sent).toHaveLength(1);
-  expect(sent[0]).toContain("2 of your notes");
+  expect(sent[0]).toContain("2 messages waiting");
 });
 
 test("a line from 10 minutes ago is sent once across desk restarts; one from 2 hours ago is not", () => {
