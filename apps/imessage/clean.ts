@@ -71,3 +71,4 @@ export function statusLine(text: string): string | undefined {
 }
 
 if (import.meta.main) process.stdout.write(cleanText(await Bun.stdin.text()));
+// Proof run for the CI test selection (#1543): comment only.
