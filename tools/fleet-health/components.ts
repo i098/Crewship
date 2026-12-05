@@ -188,6 +188,7 @@ export const components: Component[] = [
   github("gws", "googleworkspace/cli"),
   github("rtk", "rtk-ai/rtk"),
   github("sccache", "mozilla/sccache"),
+  github("blaze", "indexable-inc/blaze", "v", { command: "blaze-bin" }),
   { name: "node", group: "runtime", source: { kind: "node" }, installed: cmd("node"), bin: "node" },
   { name: "rustup-init", group: "runtime", source: { kind: "rustup" }, installed: cmd("rustup"), bin: "rustup" },
   npm("omp", "@oh-my-pi/pi-coding-agent"),
