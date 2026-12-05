@@ -118,7 +118,9 @@ function mateTools(host: ActionHost, live: () => void, may: () => void): Record<
       live(); may();
       const mate = listed(args);
       if (typeof args.text !== "string" || !args.text.trim()) throw new Error("text must be a non-empty string");
-      if (!await host.message(mate, args.text.trim())) throw new Error(`delivery to ${mate.id} did not complete`);
+      const text = args.text.trim();
+      if (host.safe(text) !== text) throw new Error("refused: the text holds protected content; call handoff_main");
+      if (!await host.message(mate, text)) throw new Error(`delivery to ${mate.id} did not complete`);
       return `sent to ${mate.id}; read its answer with mate_replies`;
     },
     mate_replies: (args) => {

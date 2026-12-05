@@ -122,8 +122,14 @@ export function mateStatusLines(home: string, mates: readonly Secondmate[]): str
   return lines.join("\n");
 }
 
+// A task that only names a stored credential is work, not an approval, so it stays dispatchable to a mate;
+// supervisorOnly still masks credential words.
+export function approvalContext(text: string): boolean {
+  return /\b(?:approv(?:e|ed|al|als)|confirm|permission|decid(?:e|ed)|decisions?|choose|merg(?:e|ed|ing)|delete|remove|wipe|drop|truncate|restart|stop|deploy|ssn|prescription|diagnosis)\b|\b(?:go ahead|ship it|do it|which (?:one|option)|should (?:i|we))\b|^\s*(?:yes|ok|okay|proceed)\b|[👍✅]/im.test(text);
+}
+
 export function supervisorOnly(text: string): boolean {
-  return /\b(?:approv(?:e|ed|al|als)|confirm|permission|decid(?:e|ed)|decisions?|choose|merg(?:e|ed|ing)|delete|remove|wipe|drop|truncate|restart|stop|deploy|passwords?|secrets?|credentials?|private keys?|api keys?|access tokens?|ssn|prescription|diagnosis)\b|\b(?:go ahead|ship it|do it|which (?:one|option)|should (?:i|we))\b|^\s*(?:yes|ok|okay|proceed)\b|[👍✅]/im.test(text);
+  return approvalContext(text) || /\b(?:passwords?|secrets?|credentials?|private keys?|api keys?|access tokens?)\b/i.test(text);
 }
 
 export function handoffPrompt(mates: Secondmate[]): string {
