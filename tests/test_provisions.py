@@ -1617,6 +1617,7 @@ def test_every_installed_tool_has_a_built_with_line():
 
 def rate_limited_github(monkeypatch):
     """GitHub whose API refuses every call (HTTP 403, the 60 an hour budget spent) but whose public pages answer."""
+    upstream(monkeypatch)
     api = installer.urllib.request.urlopen
 
     def urlopen(request, **kwargs):
