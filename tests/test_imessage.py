@@ -2195,6 +2195,10 @@ const line = {
   } },
   locations: { async get(who) {
     call("location");
+    if (existsSync(`${dir}/location-hold`)) {
+      writeFileSync(`${dir}/location-waiting`, "");
+      while (existsSync(`${dir}/location-hold`)) await Bun.sleep(5);
+    }
     const f = `${dir}/location.json`;
     return existsSync(f) ? { ...JSON.parse(readFileSync(f, "utf8")), who } : { latitude: 1.5, longitude: 2.5, accuracy: 5.6, locationTimestamp: "2020-01-01T00:00:00.000Z", who };
   } },
@@ -4162,6 +4166,78 @@ def test_mac_opt_out_cancels_the_reminder_and_clears_visit_state(tmp_path):
         wait_for(lambda: json.loads(text(state / "mac-tasks.json")) == {"tasks": tasks}, "the visit state to clear")
         wait_for(lambda: not (state / "outbox/1.json").exists(), "the queued reminder to leave the outbox")
         assert "Sign the form" not in text(fake / "sent")
+    finally:
+        bridge.terminate()
+        bridge.wait(10)
+
+
+@pytest.mark.skipif(not (shutil.which("bun") and shutil.which("curl")), reason="needs bun and curl")
+def test_errand_poll_preserves_edits_made_while_the_fix_is_pending(tmp_path):
+    fake, state, _, _, start, _, _, text = fake_bridge(
+        tmp_path, env_overrides={"FM_IMESSAGE_LOCATION_FEATURES": "true", "FM_IMESSAGE_COMMUTE_POLL_MS": "100"})
+    sent = fake / "sent"
+    hold = fake / "location-hold"
+    unavailable = fake / "send-unavailable"
+
+    def command(mid, message, reply):
+        publish_json(fake / "inbound" / f"{mid}.json", {
+            "id": mid, "space": "iMessage;-;+10000000000", "sender": "+10000000000", "text": message,
+        })
+        wait_for(lambda: reply in text(sent), reply)
+
+    publish_json(fake / "location.json", fresh_location(1.5, 2.5))
+    bridge = start(1)
+    try:
+        add_quiet_place(fake, text)
+        publish_json(fake / "location.json", fresh_location(1.51, 2.5))
+        command("close-later", "errand add Pick up books at class", "Errand 1 added")
+        command("keep", "errand add Drop off forms at class", "Errand 2 added")
+        publish_json(fake / "inbound" / "group-errands.json", {
+            "id": "group-errands", "space": "iMessage;+;group", "sender": "+10000000000", "text": "errands",
+        })
+        wait_for(lambda: "group-errands\n" in text(fake / "read"), "group errand command read", timeout=2)
+        assert "2. Drop off forms" not in text(sent)
+
+        def both_outside():
+            rows = json.loads(text(state / "errands.json") or "[]")
+            return len(rows) == 2 and all(row.get("inside") is False for row in rows)
+
+        wait_for(both_outside, "the poll to record both errands outside")
+        hold.touch()
+        wait_for(lambda: (fake / "location-waiting").exists(), "the poll to wait for location")
+        command("close-now", "errand done 1", "Errand 1 done")
+        muted = state / "muted"
+        muted.touch()
+        publish_json(fake / "inbound" / "muted-list.json", {
+            "id": "muted-list", "space": "iMessage;-;+10000000000",
+            "sender": "+10000000000", "text": "errands",
+        })
+        wait_for(lambda: "muted-list\n" in text(fake / "read"), "the muted errand command", timeout=2)
+        publish_json(fake / "location.json", fresh_location(1.5, 2.5))
+        hold.unlink()
+        calls = text(fake / "calls").count("location ")
+        wait_for(lambda: text(fake / "calls").count("location ") >= calls + 2,
+                 "the muted arrival checks", timeout=2)
+        assert json.loads(text(state / "errands.json"))[1]["inside"] is False
+        assert "Drop off forms" not in text(sent)
+        unavailable.touch()
+        muted.unlink()
+        wait_for(lambda: json.loads(text(state / "errands.json"))[1].get("inside") is True,
+                 "the bridge records the arrival", timeout=2)
+        assert "Drop off forms" not in text(sent)
+    finally:
+        hold.unlink(missing_ok=True)
+        bridge.terminate()
+        bridge.wait(10)
+
+    bridge = start(2)
+    unavailable.unlink()
+    try:
+        wait_for(lambda: "Drop off forms" in text(sent), "the remaining errand reminder", timeout=2)
+        command("new-errand", "errand add Collect mail at class", "Errand 3 added")
+        command("list-errands", "errands", "3. Collect mail")
+        assert text(sent).count("You are near class.") == 1
+        assert "Pick up books" not in text(sent)
     finally:
         bridge.terminate()
         bridge.wait(10)
