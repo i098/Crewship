@@ -95,7 +95,7 @@ crewship_sccache_env:
   SCCACHE_DIR: "{{ crewship_data_dir }}/cache/sccache"
   SCCACHE_CACHE_SIZE: 20G
   CARGO_INCREMENTAL: "0"
-# Size caps for blaze's two stores, on every host (issue 1497). No release checked reads
+# Size caps for blaze's two stores, on every host (issue 1497). blaze 0.20261027.0 reads
 # BLAZE_CACHE_MAX. BLAZE_STORE_MAX_GB caps the shared store of `blaze gc` from v0.20261127.0
 # (docs/gc.md in indexable-inc/blaze). The pinned v0.20261105.4 reads neither key.
 # BLAZE_STORE_MAX_GB stays at the 12 GiB default: a larger value raises the budget.
