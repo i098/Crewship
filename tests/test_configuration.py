@@ -1905,3 +1905,49 @@ def test_auto_data_dir_resolution(tmp_path, mounts, legacy, record, expected):
         return
     assert result.returncode == 0, result.stdout + result.stderr
     assert (tmp_path / "out").read_text() == expected
+
+
+BLAZE_CAPS = {"BLAZE_CACHE_MAX": "20G", "BLAZE_STORE_MAX_GB": "12"}
+
+
+@pytest.mark.parametrize("inherited", [False, True])
+@pytest.mark.parametrize("data_dir", ["", "/data"])
+def test_both_blaze_stores_are_capped_with_or_without_a_data_disk(tmp_path, data_dir, inherited):
+    home = tmp_path / "home"
+    (home / ".config/environment.d").mkdir(parents=True)
+    _account_play(
+        tmp_path,
+        {
+            "Cap the blaze stores in shell profiles",
+            "Cap the blaze stores for future user-manager processes",
+        },
+        {
+            "crewship_cfg": {"user": getpass.getuser(), "home": str(home), "data_dir": data_dir},
+            "crewship_group": grp.getgrgid(os.getgid()).gr_name,
+            "crewship_account_ready": True,
+            "crewship_become_target": False,
+        },
+        handlers=[{"name": "reload user systemd", "ansible.builtin.debug": {"msg": "deferred"}}],
+    )
+    expected = {key: "/operator/setting" for key in BLAZE_CAPS} if inherited else BLAZE_CAPS
+    reader = [
+        sys.executable,
+        "-c",
+        "import json, os, sys; print(json.dumps({key: os.environ.get(key) for key in sys.argv[1:]}))",
+        *BLAZE_CAPS,
+    ]
+    environment = {key: value for key, value in os.environ.items() if key not in BLAZE_CAPS}
+    # A login shell, an interactive Bash and the user manager each read one of these.
+    for path in (
+        home / ".profile",
+        home / ".bashrc",
+        home / ".config/environment.d/60-crewship-blaze.conf",
+    ):
+        shell = subprocess.run(
+            ["/bin/sh", "-c", 'set -a; . "$1"; shift; exec "$@"', "sh", str(path), *reader],
+            env=environment | (expected if inherited else {}),
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        assert json.loads(shell.stdout) == expected, path
