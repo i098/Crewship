@@ -459,7 +459,7 @@ if (existsSync(ROUTING_LOG)) {
   if (torn) truncateSync(ROUTING_LOG, Buffer.byteLength(saved.slice(0, saved.lastIndexOf("\n") + 1)));
   else if (saved && !saved.endsWith("\n")) appendFileSync(ROUTING_LOG, "\n");
 }
-const outbox = new Queue<Out>(OUTBOX_DIR, "outbox item", (o, save, replayed) => (o.probe ? probe.confirm(o) : deliver(o, save, replayed)), RETRY_MS, lostDeskAnswer, (o) => o.requestId, outLane);
+const outbox = new Queue<Out>(OUTBOX_DIR, "outbox item", (o, save, replayed) => (o.probe ? probe.confirm(o) : cancelledByOptOut(o) ? Promise.resolve() : deliver(o, save, replayed)), RETRY_MS, lostDeskAnswer, (o) => o.requestId, outLane);
 const downloads = new Queue<Ref>(DOWNLOADS_DIR, "attachment download", fetchAgain, RETRY_MS, (ref) => {
   if (!fileNote(`${ref.line ?? "photon"}-${ref.id}-lost`, `(an earlier attachment of message ${ref.id} could not be saved; the bridge gave up, so no path will follow)`)) {
     console.error(`fm-imessage: the inbox note for the lost attachment of message ${ref.id} failed`);
@@ -774,9 +774,13 @@ function checkDeskDelivery(o: Out) {
   if (o.kind === "desk" && (o.deskGeneration !== deskGeneration || hasRestoredUnsentText(o))) throw deskCancelled;
 }
 
+// Opted out: a queued location reminder is dropped, never sent.
+function cancelledByOptOut(o: Out) {
+  return !LOCATION_ENABLED && !!o.requestId?.startsWith("mac-arrival-");
+}
+
 async function deliver(o: Out, save: (o: Out) => void, replayed: boolean) {
   if (stopping) throw new Error("bridge stopping");
-  if (!LOCATION_ENABLED && o.requestId?.startsWith("mac-arrival-")) return; // opted out: a queued location reminder is cancelled
   const kind = o.kind ?? "supervisor";
   if (o.card) return deliverCard(o, kind);
   if (o.done) recordResponse(o);
