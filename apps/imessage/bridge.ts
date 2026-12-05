@@ -1984,26 +1984,28 @@ async function pollMacHome() {
   if (macPolling || stopping) return;
   macPolling = true;
   try {
-    const home = loadPlaces(STATE).find((p) => p.name.toLowerCase() === "home");
-    if (!home) return;
-    const loc = await locationNow(true);
-    if (!loc) return;
-    const st = loadMac(STATE);
-    const distance = metersBetween(loc, { latitude: home.lat, longitude: home.lon });
-    const accuracy = loc.accuracy ?? 0;
-    if (distance - accuracy <= home.radiusM && distance + accuracy > home.radiusM) return;
-    const step = stepHome(st, distance <= home.radiusM);
-    if (step.send) {
-      const dest = proactiveRef;
-      if (!dest || !queueLocationNotice(dest, step.send, `mac-arrival-${st.visit ?? 0}`)) return;
-      trace(dest.id, "mac-tasks");
-    }
-    if (step.state !== st) saveMac(STATE, step.state);
+    await macHomeStep();
   } catch (e) {
     log("mac tasks")(e);
   } finally {
     macPolling = false;
   }
+}
+async function macHomeStep() {
+  const home = loadPlaces(STATE).find((p) => p.name.toLowerCase() === "home");
+  const loc = home && await locationNow(true);
+  if (!home || !loc) return;
+  const st = loadMac(STATE);
+  const distance = metersBetween(loc, { latitude: home.lat, longitude: home.lon });
+  const accuracy = loc.accuracy ?? 0;
+  if (distance - accuracy <= home.radiusM && distance + accuracy > home.radiusM) return;
+  const step = stepHome(st, distance <= home.radiusM);
+  if (step.send) {
+    const dest = proactiveRef;
+    if (!dest || !queueLocationNotice(dest, step.send, `mac-arrival-${st.visit ?? 0}`)) return;
+    trace(dest.id, "mac-tasks");
+  }
+  if (step.state !== st) saveMac(STATE, step.state);
 }
 if (COMMUTE_POLL_MS > 0) setInterval(() => {
   void pollCommute();
