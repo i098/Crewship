@@ -6,7 +6,7 @@ import { theme } from "../tui-theme/theme.ts"
 import { ACCOUNT_W, BAR_W, fitName, QUOTA_MIN_MS, buildRows, cells, loadQuota, quotaText, saveSnapshot, type QuotaInput, type QuotaRow } from "./quota.ts"
 
 const TZ = "America/Los_Angeles"
-const DB_PATH = `${process.env.HOME}/.omp/stats.db`
+const DB_PATH = process.env.OMP_STATS_DB ?? `${process.env.HOME}/.omp/stats.db`
 const REFRESH_MS = 10_000
 const SYNC_MS = 120_000
 
@@ -94,6 +94,8 @@ type Data = { now: number; rows: Row[]; periods: { name: string; start: number }
 function load(): Data {
   const db = new Database(DB_PATH, { readonly: true })
   try {
+    // The group-by below sorts every message; with the default temp store that sort spills ~100 MB of temp files per refresh.
+    db.run("pragma temp_store = memory")
     const now = Date.now()
     const rows = (
       db
