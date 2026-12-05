@@ -17,12 +17,13 @@ SCRIPT = """
 import ext from {ext};
 const handlers = {{}};
 const sent = [];
-ext({{ on: (e, h) => (handlers[e] = h), sendUserMessage: (t) => sent.push(t) }});
+const opts = [];
+ext({{ on: (e, h) => (handlers[e] = h), sendUserMessage: (t, o) => (sent.push(t), opts.push(o)) }});
 await handlers.session_start({{}}, {{ cwd: {home}, agent: {{ kind: {kind} }}, isIdle: () => {idle} }});
 await new Promise((r) => setTimeout(r, 2500));
 if ({again}) {{ await handlers.agent_end({{}}, {{}}); await new Promise((r) => setTimeout(r, 1500)); }}
 handlers.session_shutdown({{}});
-console.log(JSON.stringify({{ sent }}));
+console.log(JSON.stringify({{ sent, opts }}));
 """
 
 
@@ -64,6 +65,8 @@ def test_old_note_while_idle_starts_a_turn(home):
     result = run(home)
     assert len(result["sent"]) == 1
     assert "STRANDED WAKE" in result["sent"][0]
+    # steer starts a turn on an idle session even when the context tail is a custom message
+    assert result["opts"] == [{"deliverAs": "steer"}]
     assert (home / "state" / ".stranded-wake.log").read_text().count("woken") == 1
 
 
@@ -103,7 +106,7 @@ def test_a_stuck_item_wakes_once_and_a_new_item_wakes_again(home):
 
 def test_marker_is_written_at_start_and_removed_at_shutdown(home):
     code = SCRIPT.replace("handlers.session_shutdown({{}});", "").replace(
-        "console.log(JSON.stringify({{ sent }}));",
+        "console.log(JSON.stringify({{ sent, opts }}));",
         "import {{ existsSync, readFileSync }} from 'node:fs';"
         "const m = {home} + '/state/.stranded-wake.loaded/' + process.pid;"
         "const during = existsSync(m) ? JSON.parse(readFileSync(m, 'utf8')) : null;"
