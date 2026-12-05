@@ -153,6 +153,29 @@ const shellWord = (s: string) => `'${s.replaceAll("'", "'\\''")}'`;
 // approval always covers exactly the pending call, so the stored approval is the same with or without them.
 const APPROVE_RE = /^ratchet approve(?:[ \t]+[^\n|;&<>`$()\\]*)?(?<merge>[ \t]+2>&1)?(?:[ \t]*\|[ \t]*(?<pipe>(?:tail|head|cat)(?:[ \t]+-?[\w=]+)*))?[ \t]*$/;
 
+/** One scoped `ratchet approve` CLI line per unwaived ask of the pending calls, or a deny Result. Throws if ratchet fails. */
+function approveCommands(calls: RatchetCall[]): string[] | Result {
+	const commands: string[] = [];
+	for (const { tool_name, tool_input } of calls) {
+		const write = tool_name !== "Bash";
+		const subject = String(write ? tool_input.file_path : tool_input.command);
+		const out = spawnSync(BIN, ["try", "--json", write ? "--write" : "--", subject], {
+			cwd: RULES, encoding: "utf8", timeout: 5000,
+		});
+		if (out.error || out.status !== 0) throw out.error ?? new Error(`ratchet try exited with status ${out.status}`);
+		const { decision, findings } = JSON.parse(out.stdout) as {
+			decision: string;
+			findings: { level: string; rule_id: string; observed: string; waived: boolean }[];
+		};
+		if (decision === "deny") return { block: true, reason: "Ratchet now denies this call. A one-shot approval cannot remove the deny." };
+		for (const f of findings) {
+			if (f.level !== "ask" || f.waived) continue;
+			commands.push([BIN, "approve", "--rule", f.rule_id, write ? "--write" : "--", write ? subject : f.observed].map(shellWord).join(" "));
+		}
+	}
+	return commands;
+}
+
 function approve(e: ToolCall, ctx: Ctx): Result | undefined {
 	const command = e.input?.command;
 	const m = typeof command === "string" ? APPROVE_RE.exec(command.trim()) : null;
@@ -160,29 +183,14 @@ function approve(e: ToolCall, ctx: Ctx): Result | undefined {
 	const session = sid(ctx);
 	const calls = pendingAsk.get(session);
 	if (!calls) return { block: true, reason: "Ratchet has no pending ask in this session." };
-	const commands: string[] = [];
+	let commands: string[] | Result;
 	try {
-		for (const { tool_name, tool_input } of calls) {
-			const write = tool_name !== "Bash";
-			const subject = String(write ? tool_input.file_path : tool_input.command);
-			const out = spawnSync(BIN, ["try", "--json", write ? "--write" : "--", subject], {
-				cwd: RULES, encoding: "utf8", timeout: 5000,
-			});
-			if (out.error || out.status !== 0) throw out.error ?? new Error(`ratchet try exited with status ${out.status}`);
-			const { decision, findings } = JSON.parse(out.stdout) as {
-				decision: string;
-				findings: { level: string; rule_id: string; observed: string; waived: boolean }[];
-			};
-			if (decision === "deny") return { block: true, reason: "Ratchet now denies this call. A one-shot approval cannot remove the deny." };
-			for (const f of findings) {
-				if (f.level !== "ask" || f.waived) continue;
-				commands.push([BIN, "approve", "--rule", f.rule_id, write ? "--write" : "--", write ? subject : f.observed].map(shellWord).join(" "));
-			}
-		}
+		commands = approveCommands(calls);
 	} catch (error) {
 		log({ session, event: "ratchet_error", error: String(error).slice(0, 500) });
 		return { block: true, reason: "Ratchet could not check the pending ask. No approval was added." };
 	}
+	if (!Array.isArray(commands)) return commands;
 	pendingAsk.delete(session);
 	if (!commands.length) return { block: true, reason: "Ratchet no longer asks for this call. Retry it." };
 	// The pinned hook rejects self-approval. Pass only scoped one-shot CLI arguments to bash.
@@ -216,6 +224,26 @@ function gate(ctx: Ctx): Gate {
 /** A read skill path ("name/file.md") covers a declared name or its sub-path. */
 const covers = (path: string, name: string) => path === name || path.startsWith(`${name}/`);
 
+// Declare in tool_call, not in execute: tool_call runs in call order, so a gated call in the same batch already sees it.
+function declareSkills(e: ToolCall, g: Gate, ctx: Ctx): Result | undefined {
+	const raw = e.input?.matched;
+	let list: unknown = raw;
+	if (typeof raw === "string") {
+		try {
+			list = JSON.parse(raw);
+		} catch {
+			list = [raw];
+		}
+	}
+	const names = [...new Set((Array.isArray(list) ? list : []).map(n => String(n).trim().replace(/^skill:\/\//, "")).filter(Boolean))];
+	const none = String(e.input?.none_reason ?? "").trim();
+	if (names.length === 0 && !none) return { block: true, reason: "skill_check: name the matched skills, or pass matched: [] with a none_reason." };
+	g.declared = true;
+	g.pending = new Set(names.filter(n => ![...g.read].some(r => covers(r, n))));
+	log({ session: sid(ctx), event: "skill_check", matched: names, none_reason: none || undefined });
+	return undefined;
+}
+
 function checkGate(e: ToolCall, ctx: Ctx, enforce: boolean, tools: () => string[]): Result | undefined {
 	const g = gate(ctx);
 	const path = e.input?.path;
@@ -225,25 +253,7 @@ function checkGate(e: ToolCall, ctx: Ctx, enforce: boolean, tools: () => string[
 		for (const n of g.pending) if (covers(p, n)) g.pending.delete(n);
 		return undefined;
 	}
-	if (e.toolName === "skill_check") {
-		// Declare here, not in execute: tool_call runs in call order, so a gated call in the same batch already sees it.
-		const raw = e.input?.matched;
-		let list: unknown = raw;
-		if (typeof raw === "string") {
-			try {
-				list = JSON.parse(raw);
-			} catch {
-				list = [raw];
-			}
-		}
-		const names = [...new Set((Array.isArray(list) ? list : []).map(n => String(n).trim().replace(/^skill:\/\//, "")).filter(Boolean))];
-		const none = String(e.input?.none_reason ?? "").trim();
-		if (names.length === 0 && !none) return { block: true, reason: "skill_check: name the matched skills, or pass matched: [] with a none_reason." };
-		g.declared = true;
-		g.pending = new Set(names.filter(n => ![...g.read].some(r => covers(r, n))));
-		log({ session: sid(ctx), event: "skill_check", matched: names, none_reason: none || undefined });
-		return undefined;
-	}
+	if (e.toolName === "skill_check") return declareSkills(e, g, ctx);
 	if (!GATED[e.toolName ?? ""] || (g.declared && g.pending.size === 0)) return undefined;
 	if (e.toolName === "bash" && /^\s*skill_check\b[^;&|]*$/.test(String(e.input?.command ?? ""))) return undefined; // tool-command form
 	if (!tools().includes("skill_check")) return undefined; // restricted child without extension tools
