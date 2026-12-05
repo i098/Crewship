@@ -15,7 +15,7 @@ from usage import normalize
 
 MIB = 1024 * 1024
 PACIFIC = ZoneInfo("America/Los_Angeles")
-OMP_MAX_ENTRIES = 8192
+OMP_MAX_ENTRIES = 65536
 OMP_MAX_FILES = 256
 OMP_MAX_BYTES = 128 * MIB
 OMP_MAX_FILE_BYTES = 16 * MIB
