@@ -53,6 +53,7 @@ import { claim, claimHolder, claimsDir, deskActions } from "./desk-claim.ts";
 import { brief, deskLog, heartbeat, keyOf, ownership, permanent, probeKit, Queue, sendReply, standbyChecks, transient, Turns } from "./outbox.ts";
 import { openThreadSenders } from "./sender-log.ts";
 import { listenFrom, transcribe } from "./transcribe.ts";
+import { loadErrands, parseErrandCommand, reminder, runErrand, saveErrands, stepErrands } from "./errands.ts";
 import { describePlaces, digest, insideAny, isUrgent, loadHeld, loadPlaces, metersBetween, parseQuietCommand, PLACE_RADIUS_M, saveHeld, savePlaces, type HeldText, type LocationPoint, type QuietCommand } from "./quiet-places.ts";
 import { clearMacVisit, loadMac, parseMacCommand, runMac, saveMac, stepHome, type MacCommand, type MacState } from "./mac-tasks.ts";
 import { commuteBrief, destinationPlaces, detectTrip, loadCommute, renderBrief, saveCommute } from "./commute.ts";
@@ -776,7 +777,7 @@ function checkDeskDelivery(o: Out) {
 
 // Opted out: a queued location reminder is dropped, never sent.
 function cancelledByOptOut(o: Out) {
-  return !LOCATION_ENABLED && !!o.requestId?.startsWith("mac-arrival-");
+  return !LOCATION_ENABLED && /^(mac|errand)-arrival-/.test(o.requestId ?? "");
 }
 
 async function deliver(o: Out, save: (o: Out) => void, replayed: boolean) {
@@ -2011,9 +2012,37 @@ async function macHomeStep() {
   }
   if (step.state !== st) saveMac(STATE, step.state);
 }
+
+// Errand nudge: one reminder per visit when the fix enters an open errand's radius (errands.ts).
+let errandPolling = false;
+async function pollErrands() {
+  if (errandPolling || stopping) return;
+  errandPolling = true;
+  try {
+    if (!loadErrands(STATE).some((e) => !e.done)) return;
+    const loc = await locationNow(true);
+    if (!loc) return;
+    const errands = loadErrands(STATE);
+    const step = stepErrands(errands, loadPlaces(STATE), loc);
+    if (step.send.length) {
+      const dest = proactiveRef;
+      if (!dest) return;
+      for (const errand of step.send) {
+        if (!queueLocationNotice(dest, reminder(errand), `errand-arrival-${errand.id}-${errand.visit ?? 0}`)) return;
+      }
+      trace(dest.id, "errand-nudge");
+    }
+    if (step.errands.some((e, i) => e !== errands[i])) saveErrands(STATE, step.errands);
+  } catch (e) {
+    log("errands")(e);
+  } finally {
+    errandPolling = false;
+  }
+}
 if (COMMUTE_POLL_MS > 0) setInterval(() => {
   void pollCommute();
   void pollMacHome();
+  void pollErrands();
 }, COMMUTE_POLL_MS);
 function appendHeld(text: string, ref: Ref, placeName: string) {
   const held = loadHeld(STATE);
@@ -2045,6 +2074,17 @@ async function quietGate(ref: Ref, text: string): Promise<boolean> {
   const mac = parseMacCommand(text);
   if (mac) {
     macCommand(ref, mac);
+    return true;
+  }
+  const errand = parseErrandCommand(text);
+  if (errand) {
+    if (!directChat.test(ref.space)) return true;
+    const loc = errand.kind === "add" ? await locationNow(true) : undefined;
+    const errands = loadErrands(STATE);
+    const out = runErrand(errands, loadPlaces(STATE), errand, loc);
+    if (out.errands !== errands) saveErrands(STATE, out.errands);
+    queueLocationNotice(ref, out.reply, `errand-command-${ref.line ?? "photon"}:${ref.space}:${ref.id}`);
+    trace(ref.id, "errand-command");
     return true;
   }
   const cmd = parseQuietCommand(text);

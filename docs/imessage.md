@@ -1194,3 +1194,18 @@ The first reading without saved state records your location without sending a li
 If the last saved state was away, the bridge can send a list on restart after you get home.
 The bridge keeps the task list and visit state in its private state directory.
 When location features go off, the bridge cancels a queued reminder and clears the visit state. It keeps your task list.
+
+## Errand nudge
+
+Link a task to a tagged place and the bridge reminds you once when you come near it.
+
+- `errand add <text> at <place>` links the errand to a place tagged with the quiet-place commands above. Add `within <N> m` to set a radius; the default is the place's radius.
+- `errands` lists the open errands.
+- `errand done <n>` closes one; a closed errand sends no reminders.
+
+Every 60 seconds the bridge compares the shared location with the radius of each open errand.
+When you enter the radius, the bridge sends one reminder for that errand.
+There is no second reminder until you leave the radius and enter it again.
+If you add an errand while you are already inside, the bridge waits for the next visit.
+The bridge discards the location fix after the check.
+It keeps the errands and whether you are inside each radius in the private `state/errands.json` file.
