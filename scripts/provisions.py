@@ -4,11 +4,10 @@
 Stdlib-only: also bootstraps uv before repository dependencies exist. stdout is
 one JSON result; installer progress goes to stderr. Existing unmanaged commands
 are never replaced. Archives cannot write outside their staging directory.
-Nothing is pinned: every tool tracks its latest release (no-mistakes its newest
-non-draft one, prereleases included). Native assets are
-verified against the SHA-256 their publisher lists for that exact release (the
-GitHub release-asset digest, or the release's own .sha256 file when gws and Pyrefly publish one, Node's
-SHASUMS256.txt, rustup's .sha256, Forgejo's .sha256 on Codeberg), npm-registry tools (installed by bun)
+Blaze uses the recipe's pinned release. Other tools track their latest releases
+(no-mistakes includes prereleases). Native assets use their publisher's SHA-256:
+the GitHub asset digest or a published checksum file. Blaze requires its own
+.sha256 file. The installer checks npm-registry tools (installed by bun)
 against the integrity the registry records for the resolved version, psutil against the
 digests PyPI publishes. The Rust toolchain follows the stable channel. The omp
 marketplace plugins and sgrep (built by cargo from its default branch, crates locked by
@@ -134,6 +133,13 @@ GITHUB_LATEST = {
         "pyrefly-linux-{goreleaser}-musl.tar.gz",
         {"pyrefly": "pyrefly"},
     ),
+    # The build gate owns the blaze command on runner-up hosts.
+    "blaze": (
+        "indexable-inc/blaze",
+        "v",
+        "blaze-v{v}-{gnu}-unknown-linux-gnu.tar.gz",
+        {"blaze-bin": "blaze-v*/blaze"},
+    ),
     # Terminal chat clients for the chat profile (docs/chat.md).
     "concord": (
         "chojs23/concord",
@@ -195,8 +201,9 @@ GITHUB_LATEST = {
 }
 # Resolved when they can be, skipped with a warning when they cannot: they never stop a run.
 OPTIONAL = {"koncreet"}
-# Verified against the `<asset>.sha256` file of the release when it has one, else the GitHub digest.
-SHA256_FILE = {"gws", "pyrefly", "sccache"}
+# Verified against the `<asset>.sha256` file when the release has one, else the GitHub digest;
+# blaze refuses the archive when that file is missing.
+SHA256_FILE = {"gws", "pyrefly", "sccache", "blaze"}
 # Verified against the line for the asset in the release's checksums.txt.
 CHECKSUMS_TXT = {"rtk", "tuios"}
 # npm-registry tools on the registry's latest version, each installed by bun into its own prefix.
@@ -304,7 +311,7 @@ def npm_latest(package):
             ) from error
 
 
-def release_from_pages(repo, tool, prerelease):
+def release_from_pages(repo, tool, prerelease, tag=None):
     """The release as the API shows it, read from github.com's public pages.
 
     The pages have no request budget: the latest tag is where /releases/latest
@@ -312,16 +319,19 @@ def release_from_pages(repo, tool, prerelease):
     the release's asset list shows each asset's SHA-256.
     """
     site = f"https://github.com/{repo}"
-    if prerelease:
-        feed = fetch(f"{site}/releases.atom", f"{tool} release").decode()
-        found = re.search(rf'href="{re.escape(site)}/releases/tag/([^"]+)"', feed)
-    else:
-        url = fetch_page(f"{site}/releases/latest", f"{tool} release")[0]
-        found = re.search(r"/releases/tag/([^/?#]+)$", url)
-    if not found:
-        raise ValueError(f"cannot read the latest {tool} release from {site}/releases")
-    tag = urllib.parse.unquote(found[1])
-    page = fetch(f"{site}/releases/expanded_assets/{found[1]}", f"{tool} assets").decode()
+    if tag is None:
+        if prerelease:
+            feed = fetch(f"{site}/releases.atom", f"{tool} release").decode()
+            found = re.search(rf'href="{re.escape(site)}/releases/tag/([^"]+)"', feed)
+        else:
+            url = fetch_page(f"{site}/releases/latest", f"{tool} release")[0]
+            found = re.search(r"/releases/tag/([^/?#]+)$", url)
+        if not found:
+            raise ValueError(f"cannot read the latest {tool} release from {site}/releases")
+        tag = urllib.parse.unquote(found[1])
+    page = fetch(
+        f"{site}/releases/expanded_assets/{urllib.parse.quote(tag, safe='')}", f"{tool} assets"
+    ).decode()
     assets = []
     for chunk in page.split(f'href="/{repo}/releases/download/')[1:]:
         link = chunk.split('"', 1)[0]
@@ -336,10 +346,14 @@ def release_from_pages(repo, tool, prerelease):
     return {"tag_name": tag, "assets": assets}
 
 
-def latest_release(repo, tool, prerelease):
-    """The newest release from the API, or public pages when the API cannot supply it."""
+def latest_release(repo, tool, prerelease, tag=None):
+    """Resolve a release from the API, or the public pages when rate limited."""
     api = GITHUB_API.format(repo)
     try:
+        if tag:
+            return json.loads(
+                fetch(f"{api}/tags/{urllib.parse.quote(tag, safe='')}", f"{tool} release")
+            )
         if prerelease:
             releases = json.loads(fetch(api + "?per_page=10", f"{tool} release"))
             release = next((r for r in releases if not r["draft"]), None)
@@ -347,7 +361,7 @@ def latest_release(repo, tool, prerelease):
         return json.loads(fetch(api + "/latest", f"{tool} release"))
     except RateLimited as error:
         print(f"provisions: {error}; reading github.com's release pages instead", file=sys.stderr)
-        return release_from_pages(repo, tool, prerelease)
+        return release_from_pages(repo, tool, prerelease, tag)
 
 
 def require_secure_node(version):
@@ -405,20 +419,22 @@ def verified(tool, version, key, name, url, checksum, binaries):
     return {"version": version, "assets": {key: asset}}
 
 
-def resolve_latest(key, names):
-    """Specs for the newest releases of exactly these tools, and nothing else."""
+def resolve_latest(key, names, blaze_version=None):
+    """Resolve the selected tools, using the pinned release for Blaze."""
     groups = {}
     for name in sorted(set(names)):
         source = GITHUB_LATEST[name][0] if name in GITHUB_LATEST else name
         groups.setdefault(source, set()).add(name)
     latest = {}
     with ThreadPoolExecutor(max_workers=4) as pool:
-        for resolved in pool.map(lambda group: resolve_release_group(key, group), groups.values()):
+        for resolved in pool.map(
+            lambda group: resolve_release_group(key, group, blaze_version), groups.values()
+        ):
             latest.update(resolved)
     return latest
 
 
-def resolve_release_group(key, names):
+def resolve_release_group(key, names, blaze_version):
     latest = {}
     stable = {}  # repository -> its latest release, so tools from one release share it
     skipped = set()
@@ -426,7 +442,9 @@ def resolve_release_group(key, names):
         if tool not in names:
             continue
         try:
-            if tool in PRERELEASE_CHANNEL:
+            if tool == "blaze" and blaze_version:
+                release = latest_release(repo, tool, False, blaze_version)
+            elif tool in PRERELEASE_CHANNEL:
                 release = latest_release(repo, tool, True)
             else:
                 if repo not in stable:
@@ -435,10 +453,16 @@ def resolve_release_group(key, names):
             version = release["tag_name"].removeprefix(prefix)
             name = pattern.format(v=version, key=key, **ARCH[key])
             asset = next((a for a in release["assets"] if a["name"] == name), {})
+            if tool == "blaze" and not asset:
+                skipped.add(tool)
+                print(f"provisions: skipping blaze: no archive {name}", file=sys.stderr)
+                continue
             checksum = (asset.get("digest") or "").removeprefix("sha256:")
             url = asset.get("browser_download_url", "")
             if tool in SHA256_FILE:
                 sums = next((a for a in release["assets"] if a["name"] == name + ".sha256"), {})
+                if not sums and tool == "blaze":
+                    raise ValueError(f"{tool} {version} publishes no {name}.sha256")
                 if sums:
                     text = fetch(sums["browser_download_url"], f"{tool} checksum")
                     checksum = text.decode().split(" ")[0]
@@ -1119,6 +1143,7 @@ def main():
         "--tools", default="herdr,node,bun,uv,btop,tuios,sentrux,fallow,pyrefly,nvim"
     )
     parser.add_argument("--npm", action="store_true")
+    parser.add_argument("--blaze-version", help="install Blaze from this release tag")
     parser.add_argument(
         "--check-ca", action="store_true", help="reject compromised system CA roots"
     )
@@ -1161,6 +1186,10 @@ def main():
         return
     key = platform_key()
     names = args.tools.split(",") + (AGENT_TOOLS if args.npm else [])
+    if args.blaze_version:
+        names.append("blaze")
+    elif "blaze" in names:
+        parser.error("select a Blaze release with --blaze-version")
     if "sentrux" in names:
         names.append("sentrux-grammars")
     rust = args.development or args.sgrep or args.rust
@@ -1169,12 +1198,18 @@ def main():
     names = list(dict.fromkeys(names))
     sources = {*names, *(NPM_LATEST if args.npm else ()), *filter(None, args.also.split(","))}
     if args.resolve:
-        print(json.dumps(resolve_latest(key, sources)))
+        print(json.dumps(resolve_latest(key, sources, args.blaze_version)))
         return
     home = args.home.resolve(strict=True)
     if home.stat().st_uid != os.geteuid():
         parser.error("run as the user who owns --home")
-    latest = args.resolved or resolve_latest(key, sources)
+    latest = (
+        args.resolved
+        if args.resolved is not None
+        else resolve_latest(key, sources, args.blaze_version)
+    )
+    if "blaze" in names and "blaze" not in latest:
+        names.remove("blaze")
     environment = {
         **os.environ,
         "HOME": str(home),

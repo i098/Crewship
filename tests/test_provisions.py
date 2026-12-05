@@ -669,6 +669,11 @@ RELEASES = {
         "sccache-v9.9.9-x86_64-unknown-linux-musl.tar.gz",
         "sccache-v9.9.9-x86_64-unknown-linux-musl.tar.gz.sha256",
     ),
+    "indexable-inc/blaze": (
+        "v9.9.9",
+        "blaze-v9.9.9-x86_64-unknown-linux-gnu.tar.gz",
+        "blaze-v9.9.9-x86_64-unknown-linux-gnu.tar.gz.sha256",
+    ),
     "chojs23/concord": ("v9.9.9", "concord-x86_64-unknown-linux-gnu.tar.xz"),
     "gammons/slk": ("v9.9.9", "slk_9.9.9_linux_x86_64.tar.gz"),
     "h4ckf0r0day/obscura": ("v9.9.9", "obscura-x86_64-linux.tar.gz"),
@@ -707,7 +712,11 @@ def codeberg(url, unverified):
     return Download(json.dumps([release("9.0.10"), release("9.9.9")]).encode())
 
 
-SHA256_FILE_ASSETS = {"https://github.com/pyrefly-": "facebook/pyrefly", "https://github.com/sccache-": "mozilla/sccache"}
+SHA256_FILE_ASSETS = {
+    "https://github.com/pyrefly-": "facebook/pyrefly",
+    "https://github.com/sccache-": "mozilla/sccache",
+    "https://github.com/blaze-": "indexable-inc/blaze",
+}
 
 
 def upstream(monkeypatch, unverified=None, seen=None):
@@ -746,6 +755,11 @@ def upstream(monkeypatch, unverified=None, seen=None):
                     release(tag, name),
                     release("v9.9.9", "no-mistakes-v9.9.9-linux-amd64.tar.gz"),
                 ]
+            elif listing.startswith("/tags/"):
+                # A pinned tag has its own assets, whatever the repository's latest is.
+                tag = listing.removeprefix("/tags/")
+                name = f"blaze-{tag}-x86_64-unknown-linux-gnu.tar.gz"
+                body = release(tag, name, name + ".sha256")
             else:
                 assert listing == "/latest", url
                 assert repo != "kunchenguid/no-mistakes", "no-mistakes is on the prerelease channel"
@@ -1072,6 +1086,33 @@ def test_pyrefly_release_without_sha256_file_uses_the_github_digest(monkeypatch)
         installer.resolve_latest("linux-x86_64", {"pyrefly"})
 
 
+def test_a_pinned_tool_resolves_its_pinned_release_not_the_latest(monkeypatch):
+    upstream(monkeypatch)
+    spec = installer.resolve_latest("linux-x86_64", {"blaze"}, "v1.2.3-rc.1")["blaze"]
+    assert spec["version"] == "1.2.3-rc.1"
+    assert spec["assets"]["linux-x86_64"]["url"].endswith(
+        "blaze-v1.2.3-rc.1-x86_64-unknown-linux-gnu.tar.gz"
+    )
+    assert spec["assets"]["linux-x86_64"]["sha256"] == "f" * 64
+
+
+def test_a_pinned_release_without_an_archive_for_the_machine_is_skipped_with_a_warning(
+    monkeypatch, capsys
+):
+    upstream(monkeypatch)
+    latest = installer.resolve_latest("linux-aarch64", {"blaze"}, "v1.2.3-rc.1")
+    assert latest == {}
+    assert "skipping blaze: no archive" in capsys.readouterr().err
+
+
+def test_blaze_refuses_an_archive_without_the_published_checksum(monkeypatch):
+    repo = "indexable-inc/blaze"
+    monkeypatch.setitem(RELEASES, repo, RELEASES[repo][:2])
+    upstream(monkeypatch)
+    with pytest.raises(ValueError, match=r"publishes no .+\.sha256"):
+        installer.resolve_latest("linux-x86_64", {"blaze"})
+
+
 def test_no_mistakes_follows_the_prerelease_channel_and_skips_drafts(monkeypatch):
     seen = []
     upstream(monkeypatch, seen=seen)
@@ -1198,6 +1239,19 @@ def run_cli(monkeypatch, capsys, tmp_path, *argv):
     return json.loads(capsys.readouterr().out)
 
 
+def test_blaze_tools_require_the_pinned_version(monkeypatch, capsys, tmp_path):
+    upstream(monkeypatch)
+    monkeypatch.setattr(installer, "platform_key", lambda: "linux-x86_64")
+    monkeypatch.setattr(
+        installer.sys, "argv",
+        ["provisions.py", "--home", str(tmp_path), "--tools", "blaze", "--resolve"],
+    )
+    with pytest.raises(SystemExit) as exit_info:
+        installer.main()
+    assert exit_info.value.code == 2
+    assert "select a Blaze release with --blaze-version" in capsys.readouterr().err
+
+
 def test_resolve_covers_only_the_requested_tools(monkeypatch, capsys, tmp_path):
     seen = []
     upstream(monkeypatch, unverified="psutil", seen=seen)
@@ -1220,6 +1274,8 @@ def test_resolve_covers_only_the_requested_tools(monkeypatch, capsys, tmp_path):
         (["--tools", "sentrux"], {"sentrux", "sentrux-grammars"}),
         (["--tools", "pyrefly"], {"pyrefly"}),
         (["--tools", "jj"], {"jj"}),
+        (["--tools", "uv", "--blaze-version", "v1.2.3-rc.1"], {"uv", "blaze"}),
+        (["--tools", "blaze", "--blaze-version", "v1.2.3-rc.1"], {"blaze"}),
     ],
 )
 def test_resolve_selection_matches_what_the_flags_install(

@@ -5,6 +5,7 @@
 # Contract: python3 <repo>/scripts/provisions.py
 #           --home <crewship.home> --tools herdr,node,bun,uv,btop,tuios,sentrux,fallow,pyrefly,nvim[,concord,slk][,jj][,runner-up][,cloudflared]
 #           [--sgrep] [--rust] [--npm] [--development]
+#           --blaze-version <tag>
 #           --resolved <crewship_latest as JSON>
 # The installer is idempotent and prints a final JSON object
 # {"changed": bool, "installed": [...]}, which is the only changed signal this
@@ -61,6 +62,20 @@
       {{ (crewship_installer_run.stdout_lines
           | select('match', '^\s*\{.*\}\s*$') | list | last) | from_json }}
   when: not ansible_check_mode
+
+# The runner-up build gate puts its shim at ~/.local/bin/blaze (tasks/runner_up.yml) when it is on;
+# every other host gets a plain link to blaze-bin.
+- name: Link blaze on a host without the build gate
+  ansible.builtin.file:
+    src: "{{ crewship_local_bin }}/blaze-bin"
+    dest: "{{ crewship_local_bin }}/blaze"
+    state: link
+    force: true
+  become: "{{ crewship_become_target | bool }}"
+  become_user: "{{ crewship_cfg.user }}"
+  when: >-
+    not ansible_check_mode and 'blaze' in crewship_latest
+    and (crewship_cfg.runner_up is not defined or not (crewship_runner_up_build_gate | bool))
 
 - name: Show the tools the installer reports
   ansible.builtin.debug:
