@@ -7,6 +7,36 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.11] - 2026-12-05
+
+### Added
+
+- Added a commute brief: when the shared location starts moving toward a tagged `home` or `office`, the bridge sends one card with the open decisions and the finished work since the last card, once per trip ([#1478](https://github.com/i098/Crewship/issues/1478)).
+- `build-gate` gains a worker pool (`BUILD_GATE_WORKER_SLOTS`, default 4) for host worker builds and tests, with a `blaze` shim beside the `cargo` one, and the install puts the shims before rustup's binaries on the worker shell path ([#1499](https://github.com/i098/Crewship/issues/1499)).
+- A fresh ship or scout spawn now reads provider quota headroom before launch and defers with exit 75 when neither the chosen model nor any model of its fallback chain has quota left. Worker fallback chains in `blueprint/config/omp.yml` now list worker models only ([#1501](https://github.com/i098/Crewship/issues/1501)).
+- Added `blueprint/skills/README.md`, the rules for adding a skill to the skills folder ([#1515](https://github.com/i098/Crewship/issues/1515)).
+
+### Changed
+
+- The Rex recipe for a Mac without SSH in `docs/security.md` now names the macOS Rex app route, where the app runs the server and its settings switch on Tailscale ([#1403](https://github.com/i098/Crewship/issues/1403)).
+
+### Fixed
+
+- Remove denied models (GPT Sol 6.1, GPT Astra 6, Fable 5.1) from the seeded omp model list and switch roles and fallback chains to Fable 5.2 ([#1502](https://github.com/i098/Crewship/issues/1502)).
+- Drop a keyless repeat text when the same content went out in the last 30 minutes, while a keyed text keeps the same-day rule and a desk answer always goes out ([#1503](https://github.com/i098/Crewship/issues/1503)).
+- Make the fifth build-gate worker slot wait test deterministic so it does not depend on host scheduling ([#1510](https://github.com/i098/Crewship/issues/1510)).
+- Closing a decision on the decision board (answering or dismissing it) now also resolves the decision in the first mate's open-decisions ledger for the same key, so the first mate stops asking about a decision the captain already closed ([#1511](https://github.com/i098/Crewship/issues/1511)).
+- fm-imessage now turns a literal backslash-n into a real line break, so a URL followed by `\n\n` stays a working link ([#1514](https://github.com/i098/Crewship/issues/1514)).
+- A runner-up job that the build gate holds on a busy disk or io no longer waits for a runner that runner-up removes at its idle timeout: the docker shim asks the gate for a free slot only (`BUILD_GATE_SLOTS_ONLY`), a new place with no flag still waits on disk and io, and the disk guard still pauses new places ([#1519](https://github.com/i098/Crewship/issues/1519)).
+- Firstmate now requires a guarded merge in the turn that receives captain approval. Its heartbeat lists approved GitHub pull requests that are still ready and unmerged at the reviewed commit. Worker briefs ask for the verified merge outcome ([#1522](https://github.com/i098/Crewship/issues/1522)).
+- Refresh the Firstmate patch layer so it applies again to live upstream Firstmate `main` and a fresh install no longer stops at the layer check ([#1525](https://github.com/i098/Crewship/issues/1525)).
+- The iMessage desk monitor texts now read in plain words, a thread reply to a picture carries the newest picture caption, a protected owner order is handed to Firstmate instead of bounced, and the typing indicator stops after 45 seconds ([#1531](https://github.com/i098/Crewship/issues/1531)).
+- The iMessage desk rewords a final text the claim guard refused, and acks plus hands off if that also fails ([#1533](https://github.com/i098/Crewship/issues/1533)).
+
+### Security
+
+- Keep iMessage location features off until the owner enables them. Texts held by quiet places before stay held until then ([#1479](https://github.com/i098/Crewship/issues/1479)).
+
 ## [0.4.11-rc.1] - 2026-11-29
 
 ### Added
