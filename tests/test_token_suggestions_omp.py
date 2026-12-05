@@ -372,3 +372,12 @@ def test_omp_walk_reaches_past_the_old_entry_limit(tmp_path, report):
     omp_fixture(tmp_path / "z-last", bounds)
     _, _, counts = source.read_omp(tmp_path, bounds)
     assert counts["limited"] == 0 and counts["files"] > 0
+
+
+def test_omp_note_names_the_entry_limit(tmp_path, report, monkeypatch):
+    source = importlib.import_module("token_suggestions_sources")
+    omp_fixture(tmp_path, report.windows(CUTOFF))
+    monkeypatch.setattr(source, "OMP_MAX_ENTRIES", 1)
+    assert "entry limit reached" in report.collect_omp(str(tmp_path), report.windows(CUTOFF))[1]
+    monkeypatch.setattr(source, "OMP_MAX_ENTRIES", 10_000)
+    assert "entry limit" not in report.collect_omp(str(tmp_path), report.windows(CUTOFF))[1]

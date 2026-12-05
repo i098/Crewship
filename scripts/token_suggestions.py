@@ -129,7 +129,8 @@ def collect_omp(path, bounds):
         detectors.append(3)
     note = (
         f"OMP bounded local scan: {counts['files']} files; {counts['messages']} day messages; "
-        f"{counts['malformed']} malformed records; limit reached: {bool(counts['limited'])}. "
+        f"{counts['malformed']} malformed records; limit reached: {bool(counts['limited'])}"
+        f"{'; entry limit reached' if counts['entry_limit'] else ''}. "
         "Coverage is partial; session history has no request completeness guarantee.")
     return [*rows, *cache_rows], note, detectors
 
