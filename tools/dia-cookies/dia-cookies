@@ -27,6 +27,7 @@ from cryptography.fernet import Fernet
 HOST = os.environ.get("DIA_COOKIES_HOST", "mac")
 STORE = Path(os.environ.get("DIA_COOKIES_DIR", Path.home() / ".local/share/dia-cookies"))
 KEYFILE = Path.home() / ".config/dia-cookies/fernet.key"
+FLEET_JAR = Path.home() / ".fleet-browser/cookies.json"
 EXIT_STALE = 3  # some profile had no open tab; every other failure exits 1
 
 # Runs on the Mac under python3 (3.9, stdlib + the `websocket` module the Mac already has). Prints one JSON object.
@@ -239,6 +240,24 @@ def cmd_get(a):
     return 0
 
 
+def cmd_import_fleet(a):
+    if not a.domain:
+        sys.exit("import-fleet needs at least one --domain; it never copies a whole profile")
+    # fleet policy: Google stays per browser tier
+    picked = [c for c in select(a.profile, a.domain) if not host_match(c["domain"], "google.com")]
+    jar = json.loads(FLEET_JAR.read_text()) if FLEET_JAR.exists() else {}
+    for c in picked:
+        key = f"{c['domain'].lstrip('.').lower()}|{c['path']}|{c['name']}"
+        jar[key] = {k: v for k, v in c.items() if v is not None}
+    write_private(FLEET_JAR, json.dumps(jar, indent=1).encode())
+    print(f"merged {len(picked)} cookies into {FLEET_JAR}")
+    try:
+        subprocess.run(["fleet-browser", "sync"], check=False, stdout=subprocess.DEVNULL)
+    except OSError:
+        pass
+    return 0
+
+
 def main():
     p = argparse.ArgumentParser(prog="dia-cookies", description=__doc__.split("\n")[0])
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -261,6 +280,13 @@ def main():
     s.add_argument("--format", choices=["json", "netscape", "header"], default="json")
     s.add_argument("-o", "--output", required=True)
     s.set_defaults(fn=cmd_get)
+    s = sub.add_parser(
+        "import-fleet",
+        help="merge a profile's cookies for the --domain names into the fleet browser jar, then sync",
+    )
+    s.add_argument("profile")
+    s.add_argument("--domain", action="append", default=[])
+    s.set_defaults(fn=cmd_import_fleet)
     a = p.parse_args()
     sys.exit(a.fn(a))
 
