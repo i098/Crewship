@@ -64,7 +64,11 @@ def approved(home: Path, approve: str) -> tuple[str, str]:
     assert results[0]["block"] is True
     command = results[1]["input"]["command"]
     shown = subprocess.run(
-        ["sh", "-c", command], capture_output=True, text=True, check=True, env={"HOME": str(home), "PATH": "/usr/bin:/bin"}
+        ["sh", "-c", command],
+        capture_output=True,
+        text=True,
+        check=True,
+        env={"HOME": str(home), "PATH": "/usr/bin:/bin"},
     ).stdout
     stored = (home / "approvals").read_text()
     (home / "approvals").unlink()
