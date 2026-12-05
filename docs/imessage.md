@@ -1177,3 +1177,20 @@ Before the owner sends the first text, the commands fail with HTTP 503.
 Every home on this host calls `fm-location` from `~/.local/bin`; no key or setup is needed.
 
 `fm-location` works only while the owner shares his location with the line in Find My. The location is personal data. Use it only when the work needs it. Keep it on the host: do not put it in a commit, an issue, a PR, a log, or a chat.
+
+## Mac-only tasks
+
+Mark a task as Mac-only and the bridge sends you the open list once when you arrive home.
+The place must be tagged `home` with the quiet-place commands above.
+
+- `mac task add <text>` adds a task and answers with its number.
+- `mac tasks` lists the open tasks.
+- `mac task done <n>` closes one.
+
+The bridge checks the shared location against `home` every 60 seconds.
+It keeps the previous state if the location accuracy does not show which side of the boundary you are on.
+One arrival sends one list to your direct chat. An empty list sends nothing.
+The first reading without saved state records your location without sending a list.
+If the last saved state was away, the bridge can send a list on restart after you get home.
+The bridge keeps the task list and visit state in its private state directory.
+When location features go off, the bridge cancels a queued reminder and clears the visit state. It keeps your task list.
