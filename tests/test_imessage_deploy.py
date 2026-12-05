@@ -476,6 +476,49 @@ def test_front_leaves_an_exhausted_active_slot_failed(rig):
     wait_for(rig.health, "explicit recovery to start the active slot", timeout=15)
 
 
+def test_front_does_not_stay_down_when_the_active_slot_was_stopped(rig):
+    rig.stage()
+    assert rig.deploy().returncode == 0 and rig.active() == "blue"
+    subprocess.run(["systemctl", "--user", "stop", "fm-imessage@blue.service"], env=rig.env, check=True)
+    command = ["bun", str(ROOT / "apps/imessage/deploy.ts"), "follow"]
+    env = {**rig.env, "FM_DEPLOY_FOLLOW_MS": "10"}
+    with subprocess.Popen(command, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True) as front:
+        try:
+            wait_for(rig.health, "boot to start the stopped slot", timeout=20)
+            subprocess.run(["systemctl", "--user", "stop", "fm-imessage@blue.service"], env=rig.env, check=True)  # a deploy attempt stops it
+            out, _ = front.communicate(timeout=10)
+        finally:
+            if front.poll() is None:
+                front.kill()
+    assert front.returncode not in (0, 78), f"78 keeps systemd from restarting the front: {out}"
+    assert "no slot serves the line (active: blue)" in out
+    restarted = subprocess.Popen(command, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)  # systemd's restart of the front
+    try:
+        wait_for(rig.health, "the restarted front to start the slot", timeout=20)
+    finally:
+        restarted.kill()
+
+
+def test_every_start_of_a_slot_starts_the_front_unit(tmp_path):
+    """ExecStartPost of the unit file (it has no template variable): systemd runs it on each start of a slot, including its own Restart=."""
+    import shlex
+
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    (bin_dir / "systemctl").write_text('#!/bin/bash\necho "$*" >> "$OUT"\n')
+    (bin_dir / "systemctl").chmod(0o755)
+    unit = (ROOT / "blueprint/ansible/templates/fm-imessage@.service.j2").read_text()
+    post = next(line.removeprefix("ExecStartPost=-") for line in unit.splitlines() if line.startswith("ExecStartPost=-"))
+    out = tmp_path / "out"
+    subprocess.run(shlex.split(post), env={**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}", "OUT": str(out)}, check=True)
+    assert out.read_text().split() == ["--user", "start", "--no-block", "fm-imessage.service"]
+
+
+def test_the_usage_line_names_the_file_that_a_host_has(rig):
+    result = subprocess.run(["bun", str(ROOT / "apps/imessage/deploy.ts"), "bogus"], capture_output=True, text=True, env=rig.env, timeout=30)
+    assert result.returncode != 0 and "imessage-deploy.ts [needed|follow|stop-all|recover]" in result.stderr
+
+
 def test_a_slot_that_is_still_starting_is_waited_for_and_the_deploy_stays_gated(rig):
     rig.stage()
     assert rig.deploy().returncode == 0 and rig.active() == "blue"

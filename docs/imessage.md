@@ -529,6 +529,8 @@ The code is `apps/imessage/selfheal.ts`.
   The front reports `no slot serves the line` once and stays failed.
   After correcting the fault, run `bun ~/.local/bin/imessage-deploy.ts recover` with `FM_IMESSAGE_DIR` set.
   An automatic front start does not reset a failed slot.
+  A stopped active slot is different: the front exits with 1, systemd restarts it after 15 s, and its boot starts the slot.
+  Every start of a slot, including systemd's own restart, also starts `fm-imessage.service`, so the front is never left down behind a running slot.
 
 To test a fault on a copy, set `STATE_DIRECTORY`, `HOME`, `FM_IMESSAGE_SEND=false` and `FM_IMESSAGE_ALERT_STATUS`, then run `bun selfheal.ts start`.
 

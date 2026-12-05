@@ -2,11 +2,11 @@
 // The only install path for the iMessage bridge (docs/imessage.md#rolling-deploys). Starts the staged build as a
 // standby slot beside the running one, gates the cutover on its health check, hands the line over, confirms one
 // outbox pass, and rolls back to the old slot on any failure.
-//   imessage-deploy            roll the build in <dir>/stage out
-//   imessage-deploy needed     exit 3 when the staged build and units differ from the last deployed ones, or no slot is recorded
-//   imessage-deploy follow     the front unit's process: boot, then follow the slot until it stops or exhausts its retries
-//   imessage-deploy stop-all   stop every slot unless a deploy is running (the front unit's ExecStop)
-//   imessage-deploy recover    reset the active slot's start limit, start it, then start the front
+//   imessage-deploy.ts            roll the build in <dir>/stage out (run it as `bun ~/.local/bin/imessage-deploy.ts`)
+//   imessage-deploy.ts needed     exit 3 when the staged build and units differ from the last deployed ones, or no slot is recorded
+//   imessage-deploy.ts follow     the front unit's process: boot, then follow the slot until it stops or exhausts its retries
+//   imessage-deploy.ts stop-all   stop every slot unless a deploy is running (the front unit's ExecStop)
+//   imessage-deploy.ts recover    reset the active slot's start limit, start it, then start the front
 // Env: FM_IMESSAGE_DIR (required), STATE_DIRECTORY, FM_IMESSAGE_PORT (8765), FM_IMESSAGE_NEXT_PORT (8766),
 // FM_DEPLOY_SYSTEMCTL (systemctl).
 import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
@@ -209,7 +209,9 @@ async function follow() {
       const state = slot ? await slotState(slot) : "";
       if (!state || state === "failed" || state === "inactive") {
         say(`no slot serves the line (active: ${slot ?? "none"})`);
-        return 78; // the front unit does not restart after a terminal slot failure
+        // 78 keeps the front down: a failed slot spent its start limit and no slot was ever installed, so only `recover` or a deploy helps.
+        // A stopped slot needs only a front restart: boot starts it.
+        return state === "inactive" ? 1 : 78;
       }
     } finally { lock.release(); }
   }
@@ -261,4 +263,4 @@ else if (mode === "recover") {
   process.exit(0);
 }
 else if (mode === undefined) await deploy().then(() => process.exit(0), (e) => { say(`FAILED: ${e instanceof Error ? e.message : e}`); process.exit(1); });
-else throw new Error("usage: imessage-deploy [needed|follow|stop-all|recover]");
+else throw new Error("usage: bun ~/.local/bin/imessage-deploy.ts [needed|follow|stop-all|recover]");
