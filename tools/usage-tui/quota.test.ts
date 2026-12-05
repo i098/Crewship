@@ -247,6 +247,31 @@ test("quota load runs omp outside the TUI's process group and session", async ()
   }
 }, 60_000)
 
+test("quota load starts rtk gain once per ten minutes", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "usage-tui-"))
+  const bin = join(dir, "bin")
+  mkdirSync(bin)
+  writeFileSync(join(bin, "rtk"), `#!/bin/sh\necho x >> ${JSON.stringify(join(dir, "calls"))}\necho '{"summary":{}}'\n`)
+  chmodSync(join(bin, "rtk"), 0o755)
+  mkdirSync(join(dir, ".config/crewship"), { recursive: true })
+  writeFileSync(join(dir, ".config/crewship/usage-providers.json"), JSON.stringify({ version: 1, providers: [{ id: "rtk", label: "rtk", accounts: 0, source: "rtk-gain", found: ["rtk"] }] }))
+  const runner = join(dir, "runner.ts")
+  writeFileSync(runner, `const { loadQuota } = await import(${JSON.stringify(join(import.meta.dir, "quota.ts"))})
+const now = Date.now
+await loadQuota()
+await loadQuota()
+Date.now = () => now() + 11 * 60_000
+await loadQuota()
+`)
+  try {
+    const p = Bun.spawn(["bun", runner], { env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, HOME: dir }, stdout: "ignore", stderr: "ignore", stdin: "ignore" })
+    expect(await p.exited).toBe(0)
+    expect(readFileSync(join(dir, "calls"), "utf8").trim().split("\n")).toHaveLength(2)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+}, 60_000)
+
 test("buildRows shows only the detected sources, plus a row for providers without a quota source", () => {
   const providers = [
     { id: "anthropic", label: "claude", accounts: 2, source: "omp-usage" as const, found: ["omp"] },

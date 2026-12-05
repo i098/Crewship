@@ -405,6 +405,13 @@ export async function readGithub(call = () => run(["gh", "api", "rate_limit"]), 
 }
 
 const RESELLER_MIN_MS = 10 * 60_000
+// `rtk gain -f json` writes ~109 MB to rtk's history file per call (26,793 writes, issue #1553), so hold it.
+const RTK_MIN_MS = 10 * 60_000
+let rtkCache: { at: number; read: Promise<RtkGain> } | undefined
+const rtkGain = () => {
+  if (!rtkCache || Date.now() - rtkCache.at >= RTK_MIN_MS) rtkCache = { at: Date.now(), read: run(["rtk", "gain", "-f", "json"]).then(t => JSON.parse(t) as RtkGain) }
+  return rtkCache.read
+}
 const resellerCache = new Map<string, { at: number; read: ResellerRead }>()
 
 const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v)
@@ -529,7 +536,7 @@ export async function loadQuota(): Promise<QuotaInput> {
   const [loaded, resellers, rtk, gh, active] = await Promise.allSettled([
     Promise.all(PROVIDERS.filter(p => on(p.id)).map(load)).then(Object.fromEntries),
     Promise.all(RESELLERS.filter(r => on(r.id)).map(async r => [r.id, await reseller(r)] as const)).then(Object.fromEntries),
-    on("rtk-gain") ? run(["rtk", "gain", "-f", "json"]).then(t => JSON.parse(t) as RtkGain) : off,
+    on("rtk-gain") ? rtkGain() : off,
     Bun.which("gh") ? readGithub() : off, // no gh on the host means no row
     Promise.resolve().then(activeProviders),
   ])
