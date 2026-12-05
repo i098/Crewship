@@ -1,0 +1,12 @@
+{{ ansible_managed | comment }}
+[Unit]
+Description=Blaze XFS image clean-up every day (Crewship managed)
+
+[Timer]
+OnCalendar=daily
+RandomizedDelaySec=1h
+Persistent=true
+Unit=crewship-blaze-xfs-clean.service
+
+[Install]
+WantedBy=timers.target
