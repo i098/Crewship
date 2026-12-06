@@ -1,7 +1,8 @@
 // Stuck supervisors (docs/imessage.md#stuck-supervisors). A supervisor session (the main one or a second mate) is stuck
 // when its herdr pane sits on an interactive prompt (status "blocked") or its oldest inbox note stays unread, for
 // `stuckMs` of idle time (a live turn does not count), unless it has shown life recently: a status file newer than `stuckMs`.
-// A session in one live turn (pane "working") is stuck only when the oldest unread note has waited `busyMs` in that turn.
+// A session in one live turn (pane "working") is stuck only when the oldest unread note has waited `busyMs` in that turn
+// and its status file is older than `stuckMs`.
 // Unread notes get a bump (tried again each poll until it goes through or the grace ends) through the inbox path the desk already uses, and the owner is texted once per
 // incident if the session is still stuck `graceMs` later, then once more when it moves again. A session in a live turn
 // is never bumped; the owner is texted at `busyMs`. A prompt is never
@@ -163,6 +164,8 @@ export class StuckWatch {
         done: this.persisted((ok) => { inc.bumpedAt ??= now; if (ok) inc.nudged = true; }) };
     }
     if (!s.blocked && !s.working && waiting) return;
+    // No alarm to the owner while the worker is active: its status file changed within stuckMs.
+    if (this.alive(s, now)) return;
     const body = [s.blocked ? `${s.label} has been stuck on a prompt for ${span(now - inc.since)}.`
         : s.working ? `${s.label} has been in one turn for ${span(now - inc.since)} with unread notes.`
         : `${s.label} has unread notes since ${clock(s.oldest!)}.`,
