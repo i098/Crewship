@@ -144,7 +144,8 @@ jobs:
       - name: Sync locked dependencies
         run: uv sync --locked --group dev
 
-      # Bun tracks its latest release, the same as every ./ship.sh launch.
+      # Bun tracks its latest release, the same as every ./ship.sh launch; the
+      # zip is checked against the SHASUMS256.txt that same release publishes.
       - name: Install latest Bun
         env:
           GH_TOKEN: ${{ github.token }}
@@ -158,7 +159,9 @@ jobs:
           esac
           tag=$(gh api repos/oven-sh/bun/releases/latest --jq .tag_name)
           echo "Downloading Bun $tag ($asset)"
-          gh release download "$tag" -R oven-sh/bun -p "$asset" -D "$RUNNER_TEMP/bun-zip"
+          gh release download "$tag" -R oven-sh/bun -p "$asset" -p SHASUMS256.txt -D "$RUNNER_TEMP/bun-zip"
+          cd "$RUNNER_TEMP/bun-zip"
+          sha256sum --check --ignore-missing SHASUMS256.txt
           unzip -qj "$RUNNER_TEMP/bun-zip/$asset" -d "$RUNNER_TEMP/bun"
           echo "$RUNNER_TEMP/bun" >> "$GITHUB_PATH"
           "$RUNNER_TEMP/bun/bun" --version
@@ -241,7 +244,9 @@ jobs:
           esac
           tag=$(gh api repos/oven-sh/bun/releases/latest --jq .tag_name)
           echo "Downloading Bun $tag ($asset)"
-          gh release download "$tag" -R oven-sh/bun -p "$asset" -D "$RUNNER_TEMP/bun-zip"
+          gh release download "$tag" -R oven-sh/bun -p "$asset" -p SHASUMS256.txt -D "$RUNNER_TEMP/bun-zip"
+          cd "$RUNNER_TEMP/bun-zip"
+          sha256sum --check --ignore-missing SHASUMS256.txt
           unzip -qj "$RUNNER_TEMP/bun-zip/$asset" -d "$RUNNER_TEMP/bun"
           echo "$RUNNER_TEMP/bun" >> "$GITHUB_PATH"
           "$RUNNER_TEMP/bun/bun" --version
@@ -411,7 +416,9 @@ jobs:
           esac
           tag=$(gh api repos/oven-sh/bun/releases/latest --jq .tag_name)
           echo "Downloading Bun $tag ($asset)"
-          gh release download "$tag" -R oven-sh/bun -p "$asset" -D "$RUNNER_TEMP/bun-zip"
+          gh release download "$tag" -R oven-sh/bun -p "$asset" -p SHASUMS256.txt -D "$RUNNER_TEMP/bun-zip"
+          cd "$RUNNER_TEMP/bun-zip"
+          sha256sum --check --ignore-missing SHASUMS256.txt
           unzip -qj "$RUNNER_TEMP/bun-zip/$asset" -d "$RUNNER_TEMP/bun"
           echo "$RUNNER_TEMP/bun" >> "$GITHUB_PATH"
           "$RUNNER_TEMP/bun/bun" --version
