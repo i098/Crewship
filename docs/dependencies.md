@@ -293,7 +293,9 @@ See the [`koncreet` profile](configuration.md#profiles) for selection and existi
 | `0010-approval-merge-follow-through.patch` | Records a captain-approved GitHub pull request at its reviewed head. The Firstmate heartbeat lists approved pull requests that GitHub still reports as ready and unmerged. The check does not grant merge authority. |
 | `0011-watch-wake-as-steer.patch` | The primary watch wakes Firstmate with a steering message instead of a follow-up, so an idle session starts a turn for a wake whatever its last context message is. |
 | `0012-watch-signal-new-lines.patch` | A signal wake fires only for status bytes that the wake drain did not present before. Without it, a line the drain already presented wakes the watcher again on its next cycle, and each such wake costs one supervisor turn. |
+| `0013-secondmate-restart-allowlist.patch` | `fm-secondmate-restart.sh --after-allowlist-change` is a check for a supervision pass. When `enabledModels` of the omp config differs from the value recorded at the last completed pass, it restarts each live second mate once, one at a time, with the existing persist-then-restart pass, and prints one result line per mate. A mate with no live session is reported and not restarted. A failed restart keeps the old value, so the next run retries. |
 | `0014-mate-model-check.patch` | Flags a second mate whose live model is outside the omp allowlist or off the model pin of `config/secondmate-harness`. It prints one line per violated rule and exits 1 when it printed any. It only reads; it restarts nothing. |
+| `0016-inbox-doorbell-composer.patch` | The ring reads the composer again after a delivery attempt and submits a stuck copy of its constant doorbell line once; the watcher runs the same check when no message is pending. A text a person typed is never submitted and never cleared. |
 | `0018-failed-relaunch-relaunchable.patch` | A second mate whose last relaunch attempt failed stays relaunchable: a missing Herdr pane is read as closed on purpose only when no failed attempt is behind it, and a successful relaunch removes a stale `.secondmate-closed-<id>` marker. |
 
 Carried patches never change a test file Firstmate owns unless the change itself
@@ -313,7 +315,9 @@ requires it; new tests ship as new files:
 | `0010` | `tests/fm-pr-approval.test.sh` | — |
 | `0011` | `tests/test_firstmate_wake_steer_patch.py` | — |
 | `0012` | `tests/fm-watch-signal-new-lines.test.sh` | — |
+| `0013` | `tests/test_firstmate_restart_allowlist_patch.py` | — |
 | `0014` | `tests/test_firstmate_mate_model_check_patch.py` | — |
+| `0016` | `tests/test_firstmate_doorbell_composer_patch.py` | — |
 | `0018` | `tests/test_firstmate_failed_relaunch_patch.py` | — |
 
 Patch 0008 changes only `bin/fm-spawn.sh`, so its coverage lives in this
