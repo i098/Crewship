@@ -26,12 +26,12 @@ test("a failed run gives no answer and frees the helper", async () => {
 });
 
 test("only an install, lookup or read-link ask may go to a helper", () => {
-  const ask = (text: string) => [{ requestId: "r", text, mateEligible: true, firstmate: false }];
+  const ask = (text: string) => [{ requestId: "r", text, firstmate: false }];
   expect(helperMayAct(ask("install the ripgrep skill"), "install")).toBe(true);
   expect(helperMayAct(ask("what is the latest bun version?"), "lookup")).toBe(true);
   expect(helperMayAct(ask("read https://example.com/a"), "read-link")).toBe(true);
   expect(helperMayAct(ask("install the ripgrep skill"), undefined)).toBe(false);
-  for (const text of ["deploy it", "which option should we take", "buy a domain", "pay the invoice", "tweet the launch", "delete the old skill",
+  for (const text of ["buy a domain", "pay the invoice", "tweet the launch",
     "posting the update", "share the launch on LinkedIn", "email the vendor", "reply on the GitHub issue", "send her the file"]) expect(helperMayAct(ask(text), "install")).toBe(false);
 });
 

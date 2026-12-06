@@ -3,7 +3,9 @@ import { createActions, STATUS_MAX, turnMessage, type ActionHost } from "./desk-
 import type { Secondmate } from "./desk.ts";
 import type { RelayRequest } from "./relay.ts";
 
-const ask = (text: string): RelayRequest => ({ requestId: `r-${text}`, text, mateEligible: true, firstmate: false });
+const ask = (text: string): RelayRequest => ({ requestId: `r-${text}`, text, firstmate: false });
+// Not his own direct text (a group chat, a file): the only kind of request the desk may not act on.
+const outside = (text: string): RelayRequest => ({ ...ask(text), firstmate: true });
 const mate1: Secondmate = { id: "mate1", home: "/fleet/mate1", scope: "repo checks" };
 
 function host(texts: string[], over: Partial<ActionHost> = {}) {
@@ -31,8 +33,8 @@ function host(texts: string[], over: Partial<ActionHost> = {}) {
   return { calls, logged, ...createActions(stub) };
 }
 
-test("reply refuses a protected request", async () => {
-  const h = host(["approve the deploy"]);
+test("reply refuses a request that is not his own direct text, and takes any wording of his own", async () => {
+  const h = host([], { requests: [outside("hello")] });
   await expect(h.run("reply", { text: "Done." })).rejects.toThrow("protected");
   expect(h.calls).toEqual([]);
   expect(h.acted()).toBe(false);
@@ -52,7 +54,7 @@ test("reply refuses a raw status line", async () => {
 });
 
 test("reply cleans the text, splits bubbles and ends the turn", async () => {
-  const h = host(["how are you", "and the weather?"]);
+  const h = host(["how are you", "and the build?"]);
   expect(await h.run("reply", { text: "done: it works\n\nAll good." })).toContain("turn is over");
   expect(h.calls).toEqual([["reply", ["it works", "All good."], 2]]);
   expect(h.acted()).toBe(true);
@@ -76,7 +78,7 @@ test("tapback takes only a listed emoji and never answers a question", async () 
 
 test("relay_mate gives the text only to a listed mate of a desk-safe request", async () => {
   await expect(host(["check the repo"]).run("relay_mate", { mate: "mate9" })).rejects.toThrow("not a listed mate");
-  await expect(host(["approve the deploy"]).run("relay_mate", { mate: "mate1" })).rejects.toThrow("protected");
+  await expect(host([], { requests: [outside("check the repo")] }).run("relay_mate", { mate: "mate1" })).rejects.toThrow("protected");
   const h = host(["check the repo"]);
   expect(await h.run("relay_mate", { mate: "mate1" })).toContain("routed to mate1");
   expect(h.calls).toEqual([["relay", "mate1"]]);
@@ -85,7 +87,7 @@ test("relay_mate gives the text only to a listed mate of a desk-safe request", a
 });
 
 test("handoff_main works for a protected request", async () => {
-  const h = host(["approve the deploy"]);
+  const h = host([], { requests: [outside("approve the deploy")] });
   await h.run("handoff_main", { reason: "approval" });
   expect(h.calls).toEqual([["handoff", "approval"]]);
   expect(h.acted()).toBe(true);
@@ -99,7 +101,7 @@ test("handoff_main with text sends the ack and hands off in one call, and ends t
 });
 
 test("handoff_main with text hands a protected request off without the ack, and refuses unsafe text before it hands anything off", async () => {
-  const protectedAsk = host(["merge the witch pr"]);
+  const protectedAsk = host([], { requests: [outside("merge the witch pr")] });
   await protectedAsk.run("handoff_main", { text: "Firstmate has your merge order" });
   expect(protectedAsk.calls).toEqual([["handoff", ""]]);
   expect(protectedAsk.acted()).toBe(true);
@@ -110,7 +112,7 @@ test("handoff_main with text hands a protected request off without the ack, and 
 });
 
 test("fleet_status refuses a protected request and clips the text", async () => {
-  await expect(host(["approve the deploy"]).run("fleet_status", {})).rejects.toThrow("protected");
+  await expect(host([], { requests: [outside("what is running")] }).run("fleet_status", {})).rejects.toThrow("protected");
   const h = host(["what is running"], { status: async () => "x".repeat(STATUS_MAX + 50) });
   expect((await h.run("fleet_status", {})).length).toBe(STATUS_MAX);
   expect(h.acted()).toBe(false);
@@ -147,7 +149,7 @@ test("delegate_task refuses a target that is neither firstmate nor a listed mate
 });
 
 test("delegate_task keeps a protected request with handoff_main, for Firstmate too, so Firstmate gets it once", async () => {
-  const h = host(["approve the deploy"]);
+  const h = host([], { requests: [outside("approve the deploy")] });
   for (const target of ["mate1", "firstmate"]) await expect(h.run("delegate_task", { target })).rejects.toThrow("protected");
   expect(h.calls).toEqual([]);
   await h.run("handoff_main", { reason: "protected" });
@@ -215,8 +217,8 @@ test("delegate_task sends a simple install or lookup to the helper", async () =>
   }
 });
 
-test("delegate_task refuses the helper for a decision, money, a deploy or a public post: those go to Firstmate", async () => {
-  for (const text of ["deploy the site", "should we use the new plan", "buy the pro licence for $20", "post this on x", "approve it",
+test("delegate_task refuses the helper for money, a deploy or a public post: those go to Firstmate", async () => {
+  for (const text of ["deploy the site", "buy the pro licence for $20", "post this on x",
     "posting the launch note", "share the launch on LinkedIn", "email the vendor the quote", "reply on the GitHub issue"]) {
     const h = host([text]);
     await expect(h.run("delegate_task", { target: "helper:lookup" })).rejects.toThrow("call handoff_main");
@@ -299,7 +301,7 @@ test("pane_choose refuses a stale prompt id, a bad option, an unlisted pane and 
   await expect(h.run("pane_choose", { pane: "main", prompt: "stale", option: 1 })).rejects.toThrow("prompt changed");
   await expect(h.run("pane_choose", { pane: "main", prompt: await promptId(h), option: 3 })).rejects.toThrow("option must be 1 to 2");
   await expect(h.run("pane_prompt", { pane: "robinhood" })).rejects.toThrow("not main or a listed mate");
-  await expect(host(["approve it"], fakePane("Continue?", ["Yes", "No"])).run("pane_prompt", { pane: "main" })).rejects.toThrow("protected");
+  await expect(host([], { requests: [outside("unblock main")], ...fakePane("Continue?", ["Yes", "No"]) }).run("pane_prompt", { pane: "main" })).rejects.toThrow("protected");
   expect(h.calls).toEqual([]);
 });
 
@@ -331,7 +333,7 @@ test("run_script lists scripts, runs one with its status and output, and logs th
 test("run_script reports a timeout and refuses a protected request", async () => {
   const h = host(["run the slow job"], { script: async () => ({ code: null, timedOut: true, output: "" }) });
   expect(await h.run("run_script", { name: "slow" })).toBe("timed out after 60 s\nno output");
-  await expect(host(["deploy now"]).run("run_script", { name: "x" })).rejects.toThrow("protected");
+  await expect(host([], { requests: [outside("run it")] }).run("run_script", { name: "x" })).rejects.toThrow("protected");
 });
 
 test("reply refuses a completed-action claim when no action tool ran in the turn", async () => {

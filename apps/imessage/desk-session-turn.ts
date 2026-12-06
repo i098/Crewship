@@ -1,13 +1,13 @@
 // One turn of the desk's long chat: the bridge's checks, the child's start, and the prompt it gets.
 // The bridge passes its effects in (SessionHost); a turn that ends with no action gets one reminder, then its words go out as the reply or the text goes to Firstmate.
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { ACK_GUID_PREFIX, createActions, HOST_TOOLS, sessionPrompt, TASK_GUID_PREFIX, turnMessage, type ActionHost } from "./desk-actions.ts";
-import { notesThrough } from "./desk-fresh.ts";
+import { ACK_GUID_PREFIX, createActions, HOST_TOOLS, sessionPrompt, TASK_GUID_PREFIX, turnMessage, type ActionHost, type Reading } from "./desk-actions.ts";
+import { oldNotes } from "./desk-fresh.ts";
 import { createDelegator, WAIT_MS } from "./desk-delegate.ts";
 import { createHelper, spawnHelper, type HelperKind } from "./desk-helper.ts";
 import { DeskSession, sessionConfig, type PromptResult, type ToolRunner } from "./desk-session.ts";
 import { sandboxed } from "./desk-sandbox.ts";
-import { guardedText, mateStatusLines, modelArg, secondmates, writeDeskSecrets, type Secondmate } from "./desk.ts";
+import { mateStatusLines, modelArg, secondmates, writeDeskSecrets, type Secondmate } from "./desk.ts";
 import type { Memory } from "./memory.ts";
 import { deskMayAct, relayNotice, type RelayRequest } from "./relay.ts";
 
@@ -59,6 +59,7 @@ export type SessionHost<R extends TurnRequest> = {
   sent(key: string | undefined, text: string): boolean; // sender log of texts to the owner (sender-log.ts)
   record(key: string | undefined, text: string): void;
   report(parts: string[], guid: string, origin: R): void; // a text queued on the chat of the request: a background task's answer, or the ack of a handoff
+  decided(origin: R, reading: Reading): void; // one desk-log line per reading of the owner's text
   notice(origin: R | undefined, mate: Secondmate, texts: readonly string[]): void; // the fixed "Sent to" line: direct chat only, never rewritten
   sendImage(bytes: Uint8Array, name: string, origin: R): Promise<void>; // queues an image on the chat of the request, owned by no request
 } & Pick<ActionHost, "pane" | "press" | "scripts" | "script" | "remember" | "roots" | "claim" | "canSend">;
@@ -76,8 +77,6 @@ const RETRY_MESSAGE = "You ended your turn without an action tool. Send your ans
 // What the session already has: its own desk replies and this burst's texts. A background task's answer is news to it.
 const seenInTurn = (m: { kind: string; requestId?: string }, ids: Set<string>) =>
   (m.kind === "desk" && !m.requestId?.startsWith(`outbox-text-${TASK_GUID_PREFIX}`)) || (!!m.requestId && ids.has(m.requestId));
-
-const mask = (text: string, safe: (text: string) => string) => guardedText(text, safe, "Protected context requires Firstmate.");
 
 function childEnv(env: SessionEnv, inception: boolean): SessionEnv {
   const keys = inception ? ["INCEPTION_API_KEY"] : ["ANTHROPIC_API_KEY", "ANTHROPIC_OAUTH_TOKEN", "ANTHROPIC_BASE_URL"];
@@ -149,7 +148,7 @@ export function createSessionTurn<R extends TurnRequest>(host: SessionHost<R>) {
   function missedLines(ids: Set<string>, last: number, safe: (text: string) => string) {
     return host.memory.msgs.slice(Math.min(seen(), last + 1), last + 1)
       .filter((m) => !seenInTurn(m, ids))
-      .map(({ kind, text }) => ({ kind, text: mask(text, safe) }));
+      .map(({ kind, text }) => ({ kind, text: kind === "supervisor" ? text : safe(text) })); // Firstmate's own reports are never masked
   }
 
   // The prompt of one turn: the memory view for a new or compacted session, else what the session missed, then the burst.
@@ -158,8 +157,8 @@ export function createSessionTurn<R extends TurnRequest>(host: SessionHost<R>) {
     const last = Math.max(...indexes);
     const missed = seed ? [] : missedLines(new Set(pending.map((r) => r.requestId)), last, safe);
     writeFileSync(seenPath, String(last + 1));
-    const through = notesThrough(pending.map((r) => r.authored ?? r.text), host.memory.msgs, Math.min(...indexes));
-    return turnMessage({ view: seed ? host.memory.render(Math.min(...indexes)) : undefined, missed, burst: original, through });
+    const from = Math.min(...indexes);
+    return turnMessage({ view: seed ? host.memory.render(from) : undefined, notes: seed ? oldNotes(host.memory.msgs, from) : undefined, missed, burst: original });
   }
 
   // The session reads, then ends in one bridge-checked action. No action hands the burst to Firstmate.
@@ -172,6 +171,7 @@ export function createSessionTurn<R extends TurnRequest>(host: SessionHost<R>) {
     const actions = createActions({
       requests: pending, current, muted: host.muted, mates: () => mates, safe, sent: host.sent, log: host.record,
       pane: host.pane, press: host.press, scripts: host.scripts, script: host.script, remember: host.remember,
+      decided: (reading) => host.decided(pending.at(-1)!, reading),
       roots: host.roots, claim: host.claim, canSend: host.canSend, sendImage: (bytes, name, target) => host.sendImage(bytes, name, pending[target - 1]!),
       message: async (mate, text) => {
         const sent = await host.message(mate, text);

@@ -51,12 +51,11 @@ test("an empty, oversize or failed status answer hands off", async () => {
   expect(await answerStatus({ ...input, apiKey: "" })).toBeUndefined();
 });
 
-const request = (text: string, over: object = {}) => ({ requestId: "r", text, firstmate: false, mateEligible: true, ...over });
+const request = (text: string, over: object = {}) => ({ requestId: "r", text, firstmate: false, ...over });
 
-test("the desk acts only on requests that need no decision", () => {
-  expect(deskMayAct([request("how is web-mate doing?")])).toBe(true);
-  for (const text of ["should we deploy now?", "approve the merge", "delete the old branch"]) {
-    expect(deskMayAct([request(text)])).toBe(false);
+test("the desk may act on any wording of his own direct text, and on nothing else", () => {
+  for (const text of ["how is web-mate doing?", "should we deploy now?", "approve the merge", "delete the old branch", "use the api key"]) {
+    expect(deskMayAct([request(text)])).toBe(true);
   }
   expect(deskMayAct([request("status?", { firstmate: true })])).toBe(false);
   expect(deskMayAct([request("status?", { mutationPath: "/x" })])).toBe(false);

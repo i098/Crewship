@@ -37,10 +37,11 @@ import { DEFAULT_HOME_ZONE, ZoneFollower } from "./zone.ts";
 import { BlueBubbles } from "./bluebubbles.ts";
 import { cardLayout, cardRoutes, Cards, letter, type Layout, parseCard, type Stored } from "./cards.ts";
 import { MIN_SECRET, WEB_MARK, webchatRoutes } from "./webchat.ts";
-import { authorizedWritePath, createBurst, FRONT_TIMEOUT_REPLY, steChecked, TURN_MAX_MS, timeOutTurn, typingOutlivesTurn, withDeadline, type BasicAnswer, basicAnswer, bubbles, compactChat, describe, type DeskProc, DeskTiming, deskInput, deskPrompt, failover, handoffPrompt, handoffTarget, inbound, type LineMessage, localCommand, notSent, type Route, readDesk, type Saveable, type Secondmate, mateStatusLines, secondmates, socialOnly, spawnDesk, guardedText, approvalContext, typingPause, voiceAnswer, voicePrompt, type VoiceSource } from "./desk.ts";
+import { authorizedWritePath, createBurst, FRONT_TIMEOUT_REPLY, steChecked, TURN_MAX_MS, timeOutTurn, typingOutlivesTurn, withDeadline, type BasicAnswer, basicAnswer, bubbles, compactChat, describe, type DeskProc, DeskTiming, deskInput, deskPrompt, failover, handoffPrompt, handoffTarget, inbound, type LineMessage, localCommand, notSent, type Route, readDesk, type Saveable, type Secondmate, mateStatusLines, secondmates, socialOnly, spawnDesk, typingPause, voiceAnswer, voicePrompt, type VoiceSource } from "./desk.ts";
 import { sizeView } from "./desk.ts";
 import { type DispatchModel, dispatchSelection, loadDispatchModels } from "./dispatch-policy.ts";
 import { answerStatus, type FrontInput, type FrontIntent, type FrontResult, loadFrontRedactor, runFront } from "./front.ts";
+import { readingEvent } from "./desk-actions.ts";
 import { deskMayAct, deskRequestMarker, directChat, mateInboxHas, mayNotice, relayNotice, relayTarget, relayTargetCurrent } from "./relay.ts";
 import { ACK_GUID_PREFIX, createSessionTurn, sessionMayAct, TASK_GUID_PREFIX } from "./desk-session-turn.ts";
 import { runSubagent } from "./subagent.ts";
@@ -227,7 +228,7 @@ type Ref = { line?: string; space: string; id: string };
 // `card` is the token of a card to send, or to edit in place once it is out.
 // `front` marks the front desk's reply to a work turn: it never answers the request it accompanies.
 type Out = Ref & { react?: string; reacted?: boolean; bubbles?: string[]; image?: Picture; done?: number; reply?: string; kind?: Kind; silent?: boolean; guid?: string; at?: number; maybe?: Record<string, string>; since?: number; card?: string; requestId?: string; requests?: string[]; deskGeneration?: number; deskSession?: string; loop?: "v2"; front?: boolean; delegated?: true; sender?: string; ste?: true; probe?: true; lane?: string };
-type Received = { requestId: string; text: string; authored?: string; ref: Ref; memoryId: number; firstmate: boolean; mateEligible?: boolean; threadTarget?: string; threadMate?: string; at?: number; loop?: "v2" };
+type Received = { requestId: string; text: string; authored?: string; ref: Ref; memoryId: number; firstmate: boolean; replyToUs?: boolean; threadTarget?: string; threadMate?: string; at?: number; loop?: "v2" };
 type V2Plan = { front: Pick<Out, "requestId" | "requests">; intents: FrontIntent[]; mate?: Secondmate };
 type Routing = Received & { route: "pending" | "handoff" | "desk" | "done"; out?: Out; handoffNote?: string; mutationPath?: string; v2?: V2Plan; responded?: true | string; social?: true; noted?: true; stale?: true };
 type DeskResult = { answer: { bubbles: string[] } | { react: string; text?: string } | { handled: true }; target: Routing };
@@ -1286,7 +1287,7 @@ async function draftV2Front(pending: Routing[], signal: AbortSignal, mates: Seco
   });
   if (original.some((text) => frontContextText(v2Redact, text) !== text)) return handoff;
   const recent = history.map(({ kind, text }) => {
-    return { kind, text: guardedText(text, (t) => frontContextText(v2Redact, t), "Protected approval context requires Firstmate.") };
+    return { kind, text: kind === "supervisor" ? text : frontContextText(v2Redact, text) }; // Firstmate's own reports are never masked
   });
   return runFront({
     original, recent, mates: mates.map(({ id, scope }) => ({ id, scope })),
@@ -1331,6 +1332,7 @@ const runSessionTurn = createSessionTurn<Routing>({
   pane: deskPanes.read, press: deskPanes.press,
   scripts: () => listScripts(SCRIPTS_DIR), script: (name) => runScript(SCRIPTS_DIR, name, { ...env, FM_HOME }),
   remember: (text) => void remember("desk", text),
+  decided: (origin, reading) => trace(origin.requestId, readingEvent(reading)),
   roots: FILE_ROOTS, claim: (kind, key, actor) => claim(CLAIMS, kind, key, actor),
   canSend: () => lines.some((line) => line.sendImage),
   sendImage: async (bytes, name, origin) => {
@@ -1496,9 +1498,8 @@ async function runDesk(current: () => boolean) {
   const pending = pendingRoutes();
   if (!pending.length) return;
   if (pending.some((item) => item.mutationPath)) return handoffPending();
-  const registered = secondmates(FM_HOME);
-  const mates = pending.every((r) => r.mateEligible) ? registered : [];
-  if (!DESK_VETTED || (pending.some((r) => r.firstmate) && !mates.length)) return handoffPending();
+  if (!DESK_VETTED || pending.some((r) => r.firstmate)) return handoffPending();
+  const mates = secondmates(FM_HOME);
   const finishTyping = startDeskTyping(pending, deskTypingCurrent(pending, current));
   const queued = await draftAndCommit(pending, mates, current).catch((error) => {
     log("desk failed")(error);
@@ -2160,16 +2161,13 @@ async function handle(line: Line, message: LineMessage) {
   reads.add(ref); // the text is durable in routing: it is taken in, whichever way it is answered
   trace(message.id, "inbound-held");
   const pending = pendingRoutes();
-  if (!DESK_V2 && pending.some((r) => r.firstmate) && (!pending.every((r) => r.mateEligible) || !secondmates(FM_HOME).length)) handoffPending();
+  if (!DESK_V2 && pending.some((r) => r.firstmate)) handoffPending();
 }
 
 // Persist the full input before marking it read or seen. A duplicate never opens another routing decision.
 function receive(requestId: string, text: string, ref: Ref, firstmate: boolean, authored = text, threadTarget?: string) {
   if (routing.has(requestId)) return;
-  const mateEligible = !firstmate && !approvalContext(authored);
-  // Destructive requests, unclear approvals, and sensitive content keep the existing supervisor boundary.
-  firstmate ||= /^\s*(?:please\s+)?(?:approve\b|(?:deploy|restart|stop|delete)\s+(?:the|a|an|this|that|these|those|it|them|my|our|your)\b)|^\s*(?:(?:approved|yes|ok|go ahead|proceed|ship it|do it)\b[ \t,;.!]*)+(?:$|(?:please|and|deploy|implement|fix|build|change|send|run|restart|stop|delete|approve|merge)\b)|\b(?:can|could|will|would)\s+you\s+(?:deploy|restart|stop|delete|approve)\b|\b(?:password|secret|credential|private key|api key|access token|ssn|prescription|diagnosis)\b/im.test(authored);
-  const received: Received = { requestId, text, ...(authored === text ? {} : { authored }), ref, memoryId: memory.msgs.length, firstmate, mateEligible, ...(threadTarget === undefined ? {} : { threadTarget }), at: Date.now(), ...(DESK_V2 ? { loop: "v2" } : {}) };
+  const received: Received = { requestId, text, ...(authored === text ? {} : { authored }), ref, memoryId: memory.msgs.length, firstmate, ...(threadTarget === undefined ? {} : { threadTarget, replyToUs: threadTarget !== "" && !isOwnerBubble(threadTarget) }), at: Date.now(), ...(DESK_V2 ? { loop: "v2" } : {}) };
   if (!DESK_V2) prefetchInboxStatus();
   recordRoute({ received });
   ensureRemembered(received);
