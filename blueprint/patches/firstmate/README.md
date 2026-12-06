@@ -46,18 +46,45 @@ The patch must be ported onto the fork first.
 
 ### Main home (branch `main`, 94 local commits)
 
-The home has an older decision queue of its own, so `0006` and `0009` do not apply as shipped.
-The ported copies of both are in `blueprint/patches/firstmate-main-home/`.
-Apply them on the home's own HEAD:
+The complete layer for this home is `blueprint/patches/firstmate-main-home/`.
+Apply it on the home's own HEAD:
 
 ```bash
+bash scripts/firstmate-patch-layer.sh --local check "$FM_MAIN_HOME" HEAD blueprint/patches/firstmate-main-home
 bash scripts/firstmate-patch-layer.sh --local apply "$FM_MAIN_HOME" HEAD blueprint/patches/firstmate-main-home
+bash scripts/firstmate-patch-layer.sh --local verify "$FM_MAIN_HOME" HEAD blueprint/patches/firstmate-main-home
 ```
 
-`0010` is not ported.
-It needs two upstream changes the home lacks: `fm-pr-merge.sh --expected-head` and `FM_CHECK_CUT` in `fm-watch.sh`.
-Update the home from upstream first, then use the shipped `0010`.
-One test, `test_ask_await_close_round_trip` in `tests/fm-decision-queue.test.sh`, fails after `0009` here and on the unported layer.
+Order rule: a `--local` re-run rebuilds the layer in the glob order of ONE directory, on what lies under the layer commits at the tip.
+So the five patches already on the home come first, under the same names and byte for byte, and every later patch of the directory has a name that sorts after `0014-`.
+Their commits keep their shas on a re-run, and the new commits stack on top.
+`tests/test_firstmate_patches.py` checks the names.
+A run with another directory drops the commits of the first, so always pass this one.
+
+| File here | Shipped patch | State |
+| --- | --- | --- |
+| `0006-decision-queue.patch` | `0006` | ported to the home's older queue; on the home |
+| `0008-spawn-quota-check.patch` | `0008` | shipped file; on the home |
+| `0009-decision-queue-board-close.patch` | `0009` | ported; on the home |
+| `0011-watch-wake-as-steer.patch` | `0011` | shipped file; on the home |
+| `0014-mate-model-check.patch` | `0014` | shipped file; on the home |
+| `0015-watch-webhook-events.patch` | `0007` | ported (`fm-pr-poll.sh` differs); renumbered |
+| `0016-approval-merge-follow-through.patch` | `0010` | ported; renumbered; also adds `fm-pr-merge.sh --expected-head`, which the home lacks |
+| `0017-watch-signal-new-lines.patch` | `0012` | ported (`fm-wake-lib.sh`, and the test uses the home's own `tests/wake-helpers.sh`); renumbered |
+| `0018-failed-relaunch-relaunchable.patch` | `0018` | shipped file; same number |
+| `0019-watch-crewboard-event-source.patch` | `0004` | ported (the home's `surface_queued_checks` and `.seen-board-*` markers); renumbered |
+
+Not carried, because the home already has the feature under its own history; each stops the run as shipped:
+
+| Shipped patch | Evidence on the home |
+| --- | --- |
+| `0001`, `0002` | `fm-watch.sh` already has `surface_queued_checks`, `queued_inbox_pending` and `queue_wait_sleep`: the queued inbox note wakes the watcher and ends its idle wait. |
+| `0003` | `fm-brief.sh` already has the opt-in crew board section. `0019` adjusts its `fm` topic line. |
+| `0005` | `fm-control.sh`, `fm-spawn.sh`, `fm-teardown.sh` and `fm-secondmate-liveness-lib.sh` already write and read `state/<id>.keep-pane` and `state/.secondmate-closed-<id>`: a pane closed on purpose is not relaunched. |
+
+No helper patch for the decision queue tests: `tests/lib.sh` of the home already defines `assert_equals`, `assert_contains` and `assert_absent`.
+Run `tests/fm-decision-queue.test.sh` and `tests/fm-decision-queue-parent.test.sh` with the `FM_*` variables of a running home unset (`env -u FM_HOME -u FM_STATE_OVERRIDE ...`).
+With them set, the first test fails at its tenth case (9 ok, 1 not ok); with them unset, 15 of 15 and 3 of 3 pass.
 
 ### Second mate home (detached HEAD)
 
