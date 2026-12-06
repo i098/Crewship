@@ -1,0 +1,215 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Crewship <crewship@example.invalid>
+Date: Sun, 6 Dec 2026 02:46:41 +0000
+Subject: [PATCH] fix(control): relaunch keeps its output and checks first
+
+fm-control relaunch sent the spawn output to /dev/null and stopped the
+old agent before it knew the launch could start.
+A failed launch kept no reason.
+A spawn lock held for the same task, for example by the watcher respawn
+of a mate it had just stopped, made the launch fail with "another spawn
+is already creating task" after the old agent was gone.
+
+Write the launch output to state/<id>.relaunch.log and print its last
+lines on a failure.
+Before the old agent stops, wait up to FM_CONTROL_SPAWN_WAIT seconds
+for a held spawn lock and refuse when it stays held, check that the
+devin, commandcode and cortex executables exist, and hold a
+secondmate's liveness lock for the whole relaunch so the watcher
+cannot respawn the mate this relaunch stopped.
+A launch that fails after the stop appends a blocked line to the status
+file and writes launch_error and launch_log to the journal.
+Teardown removes the log.
+---
+ bin/fm-control.sh  | 75 +++++++++++++++++++++++++++++++++++++++++++---
+ bin/fm-teardown.sh |  1 +
+ 2 files changed, 72 insertions(+), 4 deletions(-)
+
+diff --git a/bin/fm-control.sh b/bin/fm-control.sh
+index 16f01775..f1476a46 100755
+--- a/bin/fm-control.sh
++++ b/bin/fm-control.sh
+@@ -109,6 +109,15 @@
+ #              the prior durable record in place and reports the concrete
+ #              state; it never leaves a half-transitioned task claiming to be
+ #              running.
++#              Every refusal the launch owner would raise that can be known
++#              first is raised BEFORE the old agent stops: a spawn lock held for
++#              this task (a watcher respawn, another spawn) is waited for up to
++#              FM_CONTROL_SPAWN_WAIT seconds, then refused, and a secondmate's
++#              liveness lock is held for the whole relaunch so the watcher
++#              cannot respawn the mate this relaunch just stopped. The launch
++#              output goes to state/<id>.relaunch.log. A launch that fails
++#              after the stop prints that log's last lines and leaves its
++#              reason in state/<id>.status and in the journal (launch_error=).
+ #
+ # Teardown and discard are NOT verbs here and never will be. `exit` stops an
+ # agent and preserves everything else; removing a worktree, killing an
+@@ -154,6 +163,8 @@
+ #   FM_CONTROL_EXIT_WAIT         alive->dead wait after the exit command (30)
+ #   FM_CONTROL_LAUNCH_WAIT       dead->alive wait after a relaunch (90)
+ #   FM_CONTROL_EXIT_RETRIES      Enter retries for the exit command (3)
++#   FM_CONTROL_SPAWN_WAIT        whole seconds a relaunch waits for a held spawn
++#                                or liveness lock before it refuses (30)
+ set -eu
+ 
+ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+@@ -207,6 +218,8 @@ DATA="${FM_DATA_OVERRIDE:-$FM_HOME/data}"
+ . "$SCRIPT_DIR/fm-omp-profile-lib.sh"
+ # shellcheck source=bin/fm-exclude-tools-lib.sh
+ . "$SCRIPT_DIR/fm-exclude-tools-lib.sh"
++# shellcheck source=bin/fm-secondmate-liveness-lib.sh
++. "$SCRIPT_DIR/fm-secondmate-liveness-lib.sh"
+ 
+ POLL=${FM_CONTROL_POLL:-0.5}
+ SETTLE_WAIT=${FM_CONTROL_SETTLE_WAIT:-5}
+@@ -214,6 +227,7 @@ ARM_WAIT=${FM_CONTROL_ARM_WAIT:-1.5}
+ EXIT_WAIT=${FM_CONTROL_EXIT_WAIT:-30}
+ LAUNCH_WAIT=${FM_CONTROL_LAUNCH_WAIT:-90}
+ EXIT_RETRIES=${FM_CONTROL_EXIT_RETRIES:-3}
++SPAWN_WAIT=${FM_CONTROL_SPAWN_WAIT:-30}
+ 
+ die() {  # <message>
+   echo "error: $1" >&2
+@@ -224,6 +238,7 @@ CONTROL_LOCK=
+ CONTROL_LOCK_HELD=0
+ RELAUNCH_ACTIVE=0
+ RELAUNCH_PHASE=start
++RELAUNCH_LIVENESS_HELD=0
+ 
+ control_cleanup() {
+   local status=$?
+@@ -231,6 +246,10 @@ control_cleanup() {
+      && declare -F relaunch_rollback >/dev/null 2>&1; then
+     relaunch_rollback || true
+   fi
++  if [ "$RELAUNCH_LIVENESS_HELD" = 1 ]; then
++    RELAUNCH_LIVENESS_HELD=0
++    fm_secondmate_liveness_unlock "$ID" || true
++  fi
+   # Remove the dialog file while the lock is still held: once it is released,
+   # the next lifecycle command for this task writes the same path.
+   if [ -n "${FM_COMPOSER_DIALOG_SINK:-}" ]; then
+@@ -893,6 +912,8 @@ TARGET_HARNESS=$HARNESS
+ TARGET_MODEL=
+ TARGET_EFFORT=
+ TARGET_ACCOUNT=
++RELAUNCH_LOG="$STATE/$ID.relaunch.log"
++RELAUNCH_LAUNCH_ERROR=
+ 
+ journal_write() {  # <phase> [extra-line]...
+   local phase=$1
+@@ -916,6 +937,10 @@ journal_write() {  # <phase> [extra-line]...
+     for line in "$@"; do
+       echo "$line"
+     done
++    [ -z "$RELAUNCH_LAUNCH_ERROR" ] || {
++      echo "launch_error=$RELAUNCH_LAUNCH_ERROR"
++      echo "launch_log=$RELAUNCH_LOG"
++    }
+   } > "$JOURNAL.tmp" && mv -f "$JOURNAL.tmp" "$JOURNAL"; then
+     RELAUNCH_PHASE=$phase
+     return 0
+@@ -923,6 +948,43 @@ journal_write() {  # <phase> [extra-line]...
+   return 1
+ }
+ 
++# Refusals the launch owner would raise only after the old agent stopped, taken
++# while nothing has changed. The liveness lock is kept to the end; the spawn
++# lock is only proven free, because fm-spawn takes it itself.
++relaunch_preflight() {
++  local deadline spawn_lock="$STATE/.spawn-$ID.lock"
++  case "$TARGET_HARNESS" in
++    devin|commandcode|cortex)
++      command -v "$TARGET_HARNESS" >/dev/null 2>&1 \
++        || die "$TARGET_HARNESS executable not found on PATH; refusing before the old agent stops" ;;
++  esac
++  deadline=$((SECONDS + SPAWN_WAIT))
++  if [ "$KIND" = secondmate ]; then
++    until fm_secondmate_liveness_lock "$ID"; do
++      [ "$SECONDS" -lt "$deadline" ] \
++        || die "a watcher or session-start respawn of $ID holds its liveness lock after ${SPAWN_WAIT}s; the old agent was not stopped, retry once that respawn ends"
++      sleep "$POLL"
++    done
++    RELAUNCH_LIVENESS_HELD=1
++  fi
++  until fm_lock_try_acquire "$spawn_lock"; do
++    [ "$SECONDS" -lt "$deadline" ] \
++      || die "another spawn holds task $ID's spawn lock${FM_LOCK_HELD_PID:+ (pid $FM_LOCK_HELD_PID)} after ${SPAWN_WAIT}s; the old agent was not stopped, retry once it ends"
++    sleep "$POLL"
++  done
++  fm_lock_release "$spawn_lock" || true
++}
++
++# A launch that failed after the old agent stopped: keep the reason where the
++# supervisor reads it (status file) and where recovery reads it (journal, via
++# relaunch_rollback's own journal_write), then refuse.
++relaunch_fail_launch() {  # <reason>
++  RELAUNCH_LAUNCH_ERROR=$(printf '%s' "$1" | tr '\n\r' '  ')
++  printf 'blocked [at=%s]: relaunch of %s failed after the old agent stopped: %s (log %s)\n' \
++    "$(date +%s)" "$ID" "$RELAUNCH_LAUNCH_ERROR" "$RELAUNCH_LOG" >> "$STATE/$ID.status" || true
++  die "$1"
++}
++
+ relaunch_rollback() {
+   local state
+   [ "$RELAUNCH_ACTIVE" = 1 ] || return 0
+@@ -1226,7 +1288,7 @@ record_note() {
+ }
+ 
+ do_relaunch() {
+-  local exit_result state note_line
++  local exit_result state note_line reason
+   local -a spawn_args
+ 
+   require_state_verified_backend relaunch
+@@ -1252,6 +1314,8 @@ do_relaunch() {
+       ;;
+   esac
+ 
++  relaunch_preflight
++
+   if [ -n "$NOTE" ]; then
+     note_line="note_file=$NOTE_FILE"
+   else
+@@ -1278,7 +1342,7 @@ do_relaunch() {
+   [ "$TARGET_EFFORT" = default ] || spawn_args+=(--effort "$TARGET_EFFORT")
+   [ -z "$TARGET_ACCOUNT" ] || spawn_args+=(--account "$TARGET_ACCOUNT")
+   if FM_CONTROL_RELAUNCH_TX="$RELAUNCH_TX" \
+-      "$SCRIPT_DIR/fm-spawn.sh" "${spawn_args[@]}" >/dev/null; then
++      "$SCRIPT_DIR/fm-spawn.sh" "${spawn_args[@]}" >"$RELAUNCH_LOG" 2>&1; then
+     RELAUNCH_META_PUBLISHED=1
+     # $T was resolved from the record before the launch. When the recorded
+     # endpoint was gone, the launch owner created a fresh one and republished
+@@ -1300,11 +1364,14 @@ do_relaunch() {
+   else
+     [ "$(fm_meta_get "$META" control_relaunch_tx)" != "$RELAUNCH_TX" ] \
+       || RELAUNCH_META_PUBLISHED=1
+-    die "the replacement agent for $ID could not be launched on $TARGET_HARNESS"
++    reason=$(grep -v '^[[:space:]]*$' "$RELAUNCH_LOG" 2>/dev/null | tail -n 1 | cut -c1-300 || true)
++    echo "--- last lines of $RELAUNCH_LOG ---" >&2
++    tail -n 20 "$RELAUNCH_LOG" >&2 2>/dev/null || true
++    relaunch_fail_launch "the replacement agent for $ID could not be launched on $TARGET_HARNESS: ${reason:-no output}"
+   fi
+ 
+   state=$(wait_agent_state "$LAUNCH_WAIT" alive) || {
+-    die "the replacement agent for $ID did not come up within ${LAUNCH_WAIT}s (endpoint reads '$state')"
++    relaunch_fail_launch "the replacement agent for $ID did not come up within ${LAUNCH_WAIT}s (endpoint reads '$state')"
+   }
+   RELAUNCH_AGENT_CONFIRMED=1
+ 
+diff --git a/bin/fm-teardown.sh b/bin/fm-teardown.sh
+index fecdafab..e6332553 100755
+--- a/bin/fm-teardown.sh
++++ b/bin/fm-teardown.sh
+@@ -4279,6 +4279,7 @@ rm -f "$STATE/$ID.turn-ended" "$STATE/$ID.progress" \
+ # agent config, the trust setting, and this task's sessions), so it needs a
+ # recursive removal rather than the file rm above.
+ rm -rf "$STATE/$ID.kiro-home"
++rm -f "$STATE/$ID.relaunch.log"
+ # The steering inbox (bin/fm-task-inbox-lib.sh) is runtime state for the
+ # retired endpoint; teardown only runs after landing is confirmed, so any
+ # leftover unhandled steer here is moot rather than unlanded work.
+-- 
+2.53.0
+
