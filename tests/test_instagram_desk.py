@@ -191,6 +191,21 @@ def test_react_skip_and_failed_desk_answers(tmp_path):
     assert failed["sends"] == [] and failed["log"] == ["skip (desk failed)"]
 
 
+def test_a_direct_question_never_gets_a_tapback(tmp_path):
+    out = run(tmp_path, "feed('messages', { id: 'a', text: 'What?' }); await wait(1200); out.sends = sends(); out.log = log();", answer="REACT:\U0001F937")
+    assert out["sends"] == [] and out["log"] == ["skip"]
+
+
+def test_narration_before_a_react_or_skip_verdict_is_never_sent_as_text(tmp_path):
+    body = "feed('messages', { id: 'a', text: 'ship it' }); await wait(1200); out.sends = sends(); out.log = log();"
+    own = run(tmp_path / "o", body, answer="He shares a reel, so a reaction fits.\nREACT:\U0001F440")
+    assert own["sends"] == ["desk|--react \U0001F440 --thread T"]
+    same = run(tmp_path / "s", body, answer="A reel with no ask, so a tapback fits. REACT:\U0001F440")
+    assert same["sends"] == ["desk|--react \U0001F440 --thread T"]
+    skip = run(tmp_path / "k", body, answer="Nothing to add here, so silence fits.\nSKIP")
+    assert skip["sends"] == [] and skip["log"] == ["skip"]
+
+
 def test_a_failed_send_logs_what_fm_insta_reply_said(tmp_path):
     out = run(tmp_path, "feed('messages', { id: 'a', text: 'hi' }); await wait(1200); out.log = log();", reply="echo 'poll halted (AccountSuspended at /api/v1/direct_v2/inbox/: challenge_required)' >&2\nexit 1\n")
     assert out["log"][0].endswith("(send failed, exit 1: poll halted (AccountSuspended at /api/v1/direct_v2/inbox/: challenge_required))")
