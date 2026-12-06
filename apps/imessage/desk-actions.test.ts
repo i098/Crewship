@@ -101,7 +101,7 @@ test("handoff_main with text sends the ack and hands off in one call, and ends t
 });
 
 test("handoff_main with text hands a protected request off without the ack, and refuses unsafe text before it hands anything off", async () => {
-  const protectedAsk = host([], { requests: [outside("merge the witch pr")] });
+  const protectedAsk = host([], { requests: [outside("merge the project pr")] });
   await protectedAsk.run("handoff_main", { text: "Firstmate has your merge order" });
   expect(protectedAsk.calls).toEqual([["handoff", ""]]);
   expect(protectedAsk.acted()).toBe(true);
