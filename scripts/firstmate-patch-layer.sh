@@ -75,10 +75,18 @@ patches=("$patch_dir"/*.patch)
 
 # Build <target> + layer. A patch whose change upstream already has is skipped:
 # applying it changes nothing, or it applies only in reverse. A patch that
-# applies neither way stops the run.
+# applies neither way stops the run. A patch for a file the checkout lacks is skipped.
 layer=$target
 for patch in "${patches[@]}"; do
   name=${patch##*/}
+  # A patch for a file this checkout lacks (a second mate home) is skipped.
+  made=$(git apply --summary "$patch" | sed -n 's/^ create mode [0-7]* //p')
+  gone=$(git apply --numstat "$patch" | cut -f3- | grep -vxF -e "$made" |
+    while IFS= read -r f; do g cat-file -e "$layer:$f" 2>/dev/null || { echo "$f"; break; }; done)
+  if [ -n "$gone" ]; then
+    echo "skip $name: $gone is not in this checkout"
+    continue
+  fi
   if tree=$(apply_on "$layer" "$patch") && [ "$tree" != "$(g rev-parse "$layer^{tree}")" ]; then
     info=$(g mailinfo "$tmp/msg" /dev/null <"$patch")
     field() { sed -n "s/^$1: //p" <<<"$info"; }
