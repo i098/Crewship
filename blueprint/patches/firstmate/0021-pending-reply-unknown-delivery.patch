@@ -1,0 +1,222 @@
+From 85200348d6f64f3ca4cebd9ce9baa58f857b5137 Mon Sep 17 00:00:00 2001
+From: Crewship <noreply@example.invalid>
+Date: Sun, 6 Dec 2026 12:10:00 +0000
+Subject: [PATCH] fix(pending-reply): end an escalation whose delivery was
+ never proven
+
+A record in phase escalated with an empty delivered_epoch never resolved: the
+recovery send needs request_turn_completed_epoch, and these records never get
+one. Measured from the request, the recovery send now also runs once for such a
+record after 30 minutes while the endpoint of the mate answers a backend probe;
+a confirmed repost proves delivery. After 6 hours with no delivery marker the
+record closes, and the parent status file gets one resolved line for the
+escalation key whose via= field names the cause, delivery-unknown-expired.
+---
+ bin/fm-pending-reply-lib.sh | 136 +++++++++++++++++++++++++++++++-----
+ 1 file changed, 118 insertions(+), 18 deletions(-)
+
+diff --git a/bin/fm-pending-reply-lib.sh b/bin/fm-pending-reply-lib.sh
+index 5eb1bccd..55828e72 100755
+--- a/bin/fm-pending-reply-lib.sh
++++ b/bin/fm-pending-reply-lib.sh
+@@ -163,6 +163,10 @@ _FM_PENDING_REPLY_LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd 2>/dev/n
+ FM_PENDING_REPLY_SCHEMA='fm-pending-reply.v1'
+ FM_PENDING_REPLY_CORR_RE='corr=[A-Fa-f0-9]{16}'
+ FM_PENDING_REPLY_GRACE_DEFAULT=120
++# A record escalated with no delivery proof: the recovery send may run once the
++# request is this old, and the record closes at the second age (seconds).
++FM_PENDING_REPLY_UNKNOWN_RECOVERY_SECS=1800
++FM_PENDING_REPLY_UNKNOWN_EXPIRE_SECS=21600
+ 
+ fm_pending_reply_now() {
+   if [ -n "${FM_PENDING_REPLY_NOW:-}" ]; then
+@@ -1081,33 +1085,42 @@ fm_pending_reply_recovery_message() {  # <record-path>
+ # Deliver the recovery message once. Caller must hold phase awaiting_report with
+ # turn completed and grace elapsed. Uses FM_PENDING_REPLY_SEND_HOOK when set
+ # (tests), otherwise invokes fm-send with FM_PENDING_REPLY_EXISTING_CORR so a
+-# second expectation is not created.
+-fm_pending_reply_send_recovery() {  # <state-dir> <corr_id>
+-  local state=$1 corr=$2
++# second expectation is not created. With <unproven> the caller holds phase
++# escalated, no delivery proof and no completed turn: it has checked the age of
++# the request and the endpoint (fm_pending_reply_unknown_delivery_tick).
++fm_pending_reply_send_recovery() {  # <state-dir> <corr_id> [unproven]
++  local state=$1 corr=$2 unproven=${3-} want=awaiting_report
+   local rec phase completed delivered attempted grace now age task_id msg parent_home send_status=0
+   local sender_pid sender_identity status_file lock
+   local STATE FM_WAKE_QUEUE FM_WAKE_QUEUE_LOCK
+   rec=$(fm_pending_reply_path "$state" "$corr")
+   [ -f "$rec" ] || return 1
+   phase=$(fm_pending_reply_get "$rec" phase)
+-  [ "$phase" = awaiting_report ] || return 1
++  [ -z "$unproven" ] || want=escalated
++  [ "$phase" = "$want" ] || return 1
+   attempted=$(fm_pending_reply_get "$rec" recovery_attempted_epoch)
+   if [ -n "$attempted" ]; then
+     fm_pending_reply_reconcile_recovery "$state" "$corr" || true
+     return 1
+   fi
+-  completed=$(fm_pending_reply_get "$rec" request_turn_completed_epoch)
+-  [ -n "$completed" ] || return 1
+   delivered=$(fm_pending_reply_get "$rec" delivered_epoch)
+-  [ -n "$delivered" ] || return 1
+-  grace=$(fm_pending_reply_get "$rec" grace_secs)
+-  case "$grace" in ''|*[!0-9]*) grace=$(fm_pending_reply_grace_secs) ;; esac
+   now=$(fm_pending_reply_now)
+-  # Grace runs from the request turn's completion, not from delivery: delivery
+-  # only proves the request arrived, while the turn's completion is the
+-  # earliest moment a correlated report could exist to race against.
+-  age=$((now - completed))
+-  [ "$age" -ge "$grace" ] || return 1
++  if [ -n "$unproven" ]; then
++    [ -z "$delivered" ] || return 1
++    completed=$(fm_pending_reply_get "$rec" created_epoch)
++    [ -n "$completed" ] || return 1
++  else
++    completed=$(fm_pending_reply_get "$rec" request_turn_completed_epoch)
++    [ -n "$completed" ] || return 1
++    [ -n "$delivered" ] || return 1
++    grace=$(fm_pending_reply_get "$rec" grace_secs)
++    case "$grace" in ''|*[!0-9]*) grace=$(fm_pending_reply_grace_secs) ;; esac
++    # Grace runs from the request turn's completion, not from delivery: delivery
++    # only proves the request arrived, while the turn's completion is the
++    # earliest moment a correlated report could exist to race against.
++    age=$((now - completed))
++    [ "$age" -ge "$grace" ] || return 1
++  fi
+   task_id=$(fm_pending_reply_get "$rec" task_id)
+   # A remote mate's report may exist and simply not have been mirrored yet.
+   fm_pending_reply_missing_report_is_evidence "$state" "$task_id" "$completed" || return 1
+@@ -1135,7 +1148,7 @@ fm_pending_reply_send_recovery() {  # <state-dir> <corr_id>
+   # resolve that failed on a later field write has still committed resolved.
+   fm_lock_acquire_wait "$lock" || return 1
+   if _fm_pending_reply_try_resolve_locked "$state" "$corr" "$status_file" \
+-    || [ "$(fm_pending_reply_get "$rec" phase)" != awaiting_report ] \
++    || [ "$(fm_pending_reply_get "$rec" phase)" != "$want" ] \
+     || ! fm_pending_reply_set "$rec" recovery_sender_pid "$sender_pid" \
+     || ! fm_pending_reply_set "$rec" recovery_sender_identity "$sender_identity" \
+     || ! fm_pending_reply_set "$rec" recovery_attempted_epoch "$now" \
+@@ -1198,6 +1211,9 @@ fm_pending_reply_finish_recovery() {  # <state-dir> <corr_id> <confirmed|failed>
+     fi
+     fm_pending_reply_set "$rec" recovery_turn_seen_busy 0 || return 1
+     fm_pending_reply_set "$rec" recovery_turn_completed_epoch "" || return 1
++    # A confirmed repost proves delivery for a record that never had a proof.
++    [ -n "$(fm_pending_reply_get "$rec" delivered_epoch)" ] \
++      || fm_pending_reply_set "$rec" delivered_epoch "$(fm_pending_reply_get "$rec" recovery_sent_epoch)" || return 1
+     fm_pending_reply_set "$rec" phase recovery_sent || return 1
+   else
+     [ "$outcome" = failed ] || return 1
+@@ -1228,6 +1244,86 @@ fm_pending_reply_reconcile_recovery() {  # <state-dir> <corr_id>
+   fm_pending_reply_set "$rec" phase recovery_unknown || return 1
+ }
+ 
++# True when the mate's endpoint answers a backend probe (busy, idle, or a
++# readable pane); never reads the conversation.
++fm_pending_reply_endpoint_alive() {  # <state-dir> <task_id>
++  local meta="$1/$2.meta" remote_host backend target observation
++  [ -f "$meta" ] || return 1
++  remote_host=$(fm_meta_get "$meta" remote_host)
++  if [ -n "$remote_host" ]; then
++    observation=$("$_FM_PENDING_REPLY_LIB_DIR/fm-on.sh" "$2" \
++      fm-remote-secondmate-control.sh observe "$2" < /dev/null 2>/dev/null || printf 'unknown')
++  else
++    backend=$(fm_backend_of_meta "$meta")
++    target=$(fm_backend_target_of_meta "$meta")
++    [ -n "$target" ] || return 1
++    observation=$(fm_pending_reply_backend_observation "$backend" "$target" "fm-$2" \
++      "$(fm_meta_get "$meta" harness)")
++  fi
++  case "$observation" in busy|idle|fallback-idle) return 0 ;; esac
++  return 1
++}
++
++# A record escalated with no delivery proof never reaches the recovery send,
++# which needs a completed request turn. By the age of the request:
++#   >= UNKNOWN_EXPIRE_SECS and no delivery marker: close the record and its
++#     escalation (fm_pending_reply_expire_unknown_delivery);
++#   >= UNKNOWN_RECOVERY_SECS and the endpoint alive: the recovery send, once.
++fm_pending_reply_unknown_delivery_tick() {  # <state-dir> <corr_id>
++  local state=$1 corr=$2 rec created now age
++  rec=$(fm_pending_reply_path "$state" "$corr")
++  [ -f "$rec" ] || return 1
++  created=$(fm_pending_reply_get "$rec" created_epoch)
++  case "$created" in ''|*[!0-9]*) return 1 ;; esac
++  now=$(fm_pending_reply_now)
++  age=$((now - created))
++  if [ "$age" -ge "$FM_PENDING_REPLY_UNKNOWN_EXPIRE_SECS" ] \
++    && [ ! -e "$(fm_pending_reply_delivery_confirmation_path "$state" "$corr")" ]; then
++    fm_pending_reply_expire_unknown_delivery "$state" "$corr"
++    return $?
++  fi
++  [ "$age" -ge "$FM_PENDING_REPLY_UNKNOWN_RECOVERY_SECS" ] || return 1
++  # One attempt only: skip the endpoint probe once it was made.
++  [ -z "$(fm_pending_reply_get "$rec" recovery_attempted_epoch)" ] || return 1
++  fm_pending_reply_endpoint_alive "$state" "$(fm_pending_reply_get "$rec" task_id)" || return 1
++  fm_pending_reply_send_recovery "$state" "$corr" unproven
++}
++
++# Close an escalated record that never got a delivery proof. The close line in
++# the parent status file names the cause in its via= field.
++fm_pending_reply_expire_unknown_delivery() {  # <state-dir> <corr_id>
++  # Same lock discipline as fm_pending_reply_maybe_escalate.
++  local state=$1 corr=$2 lock rc=0
++  local STATE FM_WAKE_QUEUE FM_WAKE_QUEUE_LOCK
++  STATE=$state
++  lock="$state/.pending-reply-$corr.lock"
++  . "$_FM_PENDING_REPLY_LIB_DIR/fm-wake-lib.sh"
++  fm_lock_acquire_wait "$lock" || return 1
++  _fm_pending_reply_expire_unknown_delivery_locked "$state" "$corr" || rc=$?
++  fm_lock_release "$lock"
++  return "$rc"
++}
++
++_fm_pending_reply_expire_unknown_delivery_locked() {  # <state-dir> <corr_id>
++  local state=$1 corr=$2 rec now
++  rec=$(fm_pending_reply_path "$state" "$corr")
++  [ -f "$rec" ] || return 1
++  [ "$(fm_pending_reply_get "$rec" phase)" = escalated ] || return 1
++  [ -z "$(fm_pending_reply_get "$rec" delivered_epoch)" ] || return 1
++  # A correlated report that landed in the meantime still wins.
++  if _fm_pending_reply_try_resolve_locked "$state" "$corr" "$(fm_pending_reply_get "$rec" parent_status)"; then
++    return 0
++  fi
++  [ "$(fm_pending_reply_get "$rec" phase)" = escalated ] || return 1
++  now=$(fm_pending_reply_now)
++  # The phase is written last: it is the guard a retry reads.
++  fm_pending_reply_set "$rec" resolved_epoch "$now" || return 1
++  fm_pending_reply_set "$rec" resolved_via delivery-unknown-expired || return 1
++  fm_pending_reply_set "$rec" phase resolved || return 1
++  _fm_pending_reply_close_escalation_locked "$state" "$corr" || true
++  return 0
++}
++
+ # The decision key an escalation for <corr_id> opens in the parent status log.
+ # Per-request rather than the bare default key, so one request's escalation
+ # neither masks nor is masked by an unrelated decision on the same task.
+@@ -1596,8 +1692,12 @@ fm_pending_reply_tick_one() {  # <state-dir> <corr_id> <busy_state> [secondmate-
+   delivered=$(fm_pending_reply_get "$rec" delivered_epoch)
+   if [ -z "$delivered" ]; then
+     case "$phase" in
+-      delivery_unknown) fm_pending_reply_maybe_escalate "$state" "$corr" 2>/dev/null || true ;;
+-      escalated) fm_pending_reply_try_resolve "$state" "$corr" >/dev/null 2>&1 || true ;;
++      delivery_unknown|recovery_failed|recovery_unknown)
++        fm_pending_reply_maybe_escalate "$state" "$corr" 2>/dev/null || true ;;
++      escalated)
++        fm_pending_reply_try_resolve "$state" "$corr" >/dev/null 2>&1 \
++          || fm_pending_reply_unknown_delivery_tick "$state" "$corr" 2>/dev/null || true ;;
++      recovery_sending) fm_pending_reply_reconcile_recovery "$state" "$corr" || true ;;
+     esac
+     return 0
+   fi
+@@ -1729,7 +1829,7 @@ fm_pending_reply_tick() {  # <state-dir> [checkpoint-command]
+     delivered=$(fm_pending_reply_get "$rec" delivered_epoch)
+     if [ -z "$delivered" ]; then
+       case "$phase" in
+-        delivery_unknown|escalated)
++        delivery_unknown|escalated|recovery_sending|recovery_failed|recovery_unknown)
+           fm_pending_reply_tick_one "$state" "$corr" unknown "" || true
+           ;;
+       esac
+-- 
+2.53.0
+

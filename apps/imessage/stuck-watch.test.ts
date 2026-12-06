@@ -83,7 +83,93 @@ test("unread notes count from the oldest one, and the bump is not counted as a n
   expect(bump!.text).toContain("59 messages wait since 11-17 05:20 UTC");
   bump!.done(true);
   const [text] = w.poll([s], T0 + 5 * MIN);
-  expect(text!.text).toContain("ignoring its messages for 45 min. 59 messages waiting.");
+  expect(text!.text).toContain("has unread notes since 11-17 05:20 UTC");
+  expect(text!.text).toContain("59 messages waiting");
+});
+
+test("a fresh status file or a working pane means old notes do not make a mate stuck", () => {
+  const stale = mainSession({ notes: 2, oldest: T0 - 20 * MIN });
+  const freshFile = mainSession({ notes: 2, oldest: T0 - 20 * MIN, statusAt: T0 - MIN });
+  const working = mainSession({ notes: 2, oldest: T0 - 20 * MIN, working: true });
+  expect(watch().poll([freshFile], T0)).toEqual([]);
+  expect(watch().poll([working], T0)).toEqual([]);
+  expect(watch().poll([stale], T0).map((a) => a.kind)).toEqual(["bump"]);
+});
+
+test("a live turn pauses the unread-notes clock: old notes in a turn give no bump and no text, and the idle time before and after adds up", () => {
+  const w = watch();
+  const idle = mainSession({ notes: 2, oldest: T0 });
+  const working = { ...idle, working: true };
+  expect(w.poll([idle], T0 + 10 * MIN)).toEqual([]);
+  for (const m of [11, 25, 40, 55]) expect(w.poll([working], T0 + m * MIN)).toEqual([]);
+  expect(w.poll([idle], T0 + 56 * MIN)).toEqual([]); // 10 + 1 idle minutes
+  const [bump] = w.poll([idle], T0 + 60 * MIN);
+  expect(bump!.kind).toBe("bump");
+  bump!.done(true);
+  const [text] = w.poll([idle], T0 + 65 * MIN);
+  expect(text!.kind).toBe("owner");
+  expect(text!.text).toContain("I nudged it and it is still stuck");
+});
+
+test("a session in one turn with notes waiting gets one owner text at the busy limit, and no bump", () => {
+  const w = watch();
+  const s = mainSession({ notes: 2, oldest: T0 - 40 * MIN, working: true });
+  expect(w.poll([s], T0)).toEqual([]);
+  expect(w.poll([s], T0 + 59 * MIN)).toEqual([]);
+  const actions = w.poll([s], T0 + 60 * MIN);
+  expect(actions.map((a) => a.kind)).toEqual(["owner"]);
+  expect(actions[0]!.text).toContain("has been in one turn for 1 h 0 min with unread notes");
+  expect(actions[0]!.text).toContain("I did not nudge it");
+  actions[0]!.done(true);
+  expect(w.poll([s], T0 + 61 * MIN)).toEqual([]);
+  w.poll([{ ...s, notes: 0, oldest: undefined }], T0 + 62 * MIN);
+  const [back] = w.poll([{ ...s, notes: 0, oldest: undefined }], T0 + 63 * MIN);
+  expect(back!.text).toContain("is working again after");
+});
+
+test("a live turn with a status file 5 minutes old sends the owner no text at the busy limit", () => {
+  const w = watch();
+  const s = mainSession({ notes: 1, oldest: T0 - 20 * MIN, working: true });
+  expect(w.poll([s], T0)).toEqual([]);
+  expect(w.poll([{ ...s, statusAt: T0 + 55 * MIN }], T0 + 60 * MIN)).toEqual([]);
+});
+
+test("a live turn with a status file 20 minutes old sends the owner text at the busy limit", () => {
+  const w = watch();
+  const s = mainSession({ notes: 1, oldest: T0 - 20 * MIN, working: true });
+  expect(w.poll([s], T0)).toEqual([]);
+  const [text] = w.poll([{ ...s, statusAt: T0 + 40 * MIN }], T0 + 60 * MIN);
+  expect(text!.kind).toBe("owner");
+  expect(text!.text).toContain("has been in one turn for 1 h 0 min with unread notes");
+});
+
+test("the owner text says notes are unread since a time, not that the mate ignored them", () => {
+  const w = watch();
+  const s = mainSession({ notes: 2, oldest: T0 - 20 * MIN });
+  const [bump] = w.poll([s], T0);
+  bump!.done(true);
+  const [text] = w.poll([s], T0 + 5 * MIN);
+  expect(text!.kind).toBe("owner");
+  expect(text!.text).toContain("has unread notes since");
+  expect(text!.text).not.toContain("ignoring");
+});
+
+test("collectSessions carries the status file mtime and a working pane as signs of life", async () => {
+  const home = tmp();
+  mkdirSync(`${home}/state/inbox`, { recursive: true });
+  const status = `${home}/state/web-mate.status`;
+  writeFileSync(status, "working [at=100]: x\n");
+  utimesSync(status, (T0 - MIN) / 1000, (T0 - MIN) / 1000);
+  const sessions = await collectSessions({
+    home,
+    mates: [{ id: "web-mate", home: "/work/web", scope: "web" }],
+    agentsJson: agents(pane("p2", "/work/web", "working")),
+    readPane: async () => "",
+  });
+  expect(sessions[0]).toMatchObject({ id: "main", blocked: false, working: false, statusAt: undefined });
+  expect(sessions[1]).toMatchObject({ id: "web-mate", blocked: false, working: true });
+  expect(sessions[1].statusAt!).toBeGreaterThan(T0 - 2 * MIN);
+  expect(sessions[1].statusAt!).toBeLessThan(T0);
 });
 
 test("an incident already texted is not texted again after a restart", () => {

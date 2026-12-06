@@ -1,0 +1,331 @@
+From 3bbba5feacf45c628332a0f58921792692971c8a Mon Sep 17 00:00:00 2001
+From: Crewship <crewship@example.invalid>
+Date: Sun, 6 Dec 2026 01:28:05 +0000
+Subject: [PATCH] fix(watch): fire a signal wake only for a new status line
+
+A status file has two byte offsets: the watcher's classified position
+and the position the drain already presented to main. The signal scan
+read only the first.
+A line that main read in a drain, after the cycle that surfaced it
+closed, was classified again by the next cycle, and woke main with no
+new line.
+Start every signal classification at the first byte that is neither
+classified nor presented, and treat growth that is fully presented as
+no new signal.
+---
+ bin/fm-classify-lib.sh                  |   8 +-
+ bin/fm-wake-lib.sh                      |  42 ++++-
+ bin/fm-watch.sh                         |   2 +-
+ tests/fm-watch-signal-new-lines.test.sh | 202 ++++++++++++++++++++++++
+ 4 files changed, 244 insertions(+), 10 deletions(-)
+ create mode 100755 tests/fm-watch-signal-new-lines.test.sh
+
+diff --git a/bin/fm-classify-lib.sh b/bin/fm-classify-lib.sh
+index d5237744..d9ff5594 100755
+--- a/bin/fm-classify-lib.sh
++++ b/bin/fm-classify-lib.sh
+@@ -2991,15 +2991,15 @@ crew_worktree_written_since() {  # <id> <state> <anchor-file>
+ # unmarked routine `working:` and `paused:` progress falls through
+ # to the same provably-working absorb an ordinary crewmate gets, so a healthy
+ # mate's progress no longer wakes the primary on every append while an unproven
+-# mate still surfaces. The span starts at the classified position its owner
+-# reports (fm_wake_signal_seen_size, bin/fm-wake-lib.sh, loaded by every watcher
++# mate still surfaces. The span starts at the first byte neither classified nor
++# presented to main (fm_wake_signal_unpresented_start, bin/fm-wake-lib.sh, loaded by every watcher
+ # caller); a caller without that library reads the whole log, which can only
+ # surface more. An unreadable span surfaces. Scoped to .status files - a mate's
+ # bare turn-ended ping always used the ordinary provably-working absorb.
+ _fm_secondmate_status_new_lines_routine() {  # <status-file> <state>
+   local f=$1 state=$2 start=0 size chunk line verb
+-  if command -v fm_wake_signal_seen_size >/dev/null 2>&1; then
+-    start=$(fm_wake_signal_seen_size "$state" "$f")
++  if command -v fm_wake_signal_unpresented_start >/dev/null 2>&1; then
++    start=$(fm_wake_signal_unpresented_start "$state" "$f")
+   fi
+   case "$start" in ''|*[!0-9]*) start=0 ;; esac
+   size=$(_fm_status_file_size "$f") || return 1
+diff --git a/bin/fm-wake-lib.sh b/bin/fm-wake-lib.sh
+index 7ad26dce..a5fc0c50 100755
+--- a/bin/fm-wake-lib.sh
++++ b/bin/fm-wake-lib.sh
+@@ -2776,12 +2776,42 @@ fm_wake_signal_reported_current() {  # <state> <file>
+   esac
+ }
+ 
++# The byte offset of <status-file> that the drain already presented to main, or
++# 0 when the drain has recorded nothing for it: no presentation manifest, no row
++# for the task, a replaced file, or an unreadable record. Only the manifest is
++# read. Without one, status_presentation_cursor_offset falls back to the
++# open-decisions fold cursor, and the fold reads bytes it never presents.
++fm_wake_status_presented_offset() {  # <status-file>
++  local offset
++  [ -f "${1%/*}/.status-presentation-cursor" ] || { printf '0'; return 0; }
++  offset=$(fm_wake_status_cursor_offset "$1") || offset=0
++  printf '%s' "$offset"
++}
++
++# The first byte of <status-file> that is neither classified by the watcher nor
++# presented by the drain: the start of every span a signal wake classifies. A
++# line main already read is never classified again beside a newer line. An
++# optional <classified> is the watcher's offset the caller already read. An
++# offset that is not a number reads as 0, which classifies more, never less.
++fm_wake_signal_unpresented_start() {  # <state> <file> [<classified>]
++  local classified=${3-} presented=0
++  [ -n "$classified" ] || classified=$(fm_wake_signal_seen_size "$1" "$2")
++  case "$2" in *.status) presented=$(fm_wake_status_presented_offset "$2") ;; esac
++  case "$classified" in ''|*[!0-9]*) classified=0 ;; esac
++  case "$presented" in ''|*[!0-9]*) presented=0 ;; esac
++  [ "$presented" -le "$classified" ] || classified=$presented
++  printf '%s' "$classified"
++}
++
+ # 0 when the state was already reported, or when the file is a readable regular
+-# file that grew past the watcher's classified offset and every grown byte is in
+-# this home's owned-append ledger. Owned-only growth past the classified offset
+-# is this home's own bookkeeping and is not a new signal, so separate
+-# --resolve-key answers do not each force a wake. Any other signature change
+-# without owned growth is not a match, so uncertainty still reads as unreported.
++# file whose bytes past the watcher's classified offset were all presented by the
++# drain or all appended by this home (the owned-append ledger). A signal wake
++# fires only for bytes that were not presented before: a line main already read
++# in a drain does not wake it again, whichever watcher cycle scans the file.
++# Owned-only growth is this home's own bookkeeping and is not a new signal, so
++# separate --resolve-key answers do not each force a wake. Any other signature
++# change without such growth is not a match, so uncertainty still reads as
++# unreported.
+ # This is the wake-scan predicate and answers only "should this wake the home?".
+ # Presentation asks the different question and uses
+ # fm_wake_signal_reported_current.
+@@ -2795,6 +2825,8 @@ fm_wake_signal_seen_current() {  # <state> <file>
+   size=${size//[[:space:]]/}
+   case "$classified:$size" in *[!0-9:]*) return 1 ;; esac
+   [ "$classified" -lt "$size" ] && [ -f "$2" ] && [ -r "$2" ] && [ ! -L "$2" ] || return 1
++  classified=$(fm_wake_signal_unpresented_start "$1" "$2" "$classified")
++  [ "$classified" -lt "$size" ] || return 0
+   status_home_appends_covers "$2" "$classified" "$size"
+ }
+ 
+diff --git a/bin/fm-watch.sh b/bin/fm-watch.sh
+index ee4bc9b6..3c8675e8 100755
+--- a/bin/fm-watch.sh
++++ b/bin/fm-watch.sh
+@@ -3068,7 +3068,7 @@ signal_files_actionable() {  # <status-file> ...
+     task=$(basename "$f"); task="${task%.status}"
+     record=''; needs_decision=0
+     status_span_first_actionable_record "$f" \
+-      "$(fm_wake_signal_seen_size "$STATE" "$f")" record needs_decision
++      "$(fm_wake_signal_unpresented_start "$STATE" "$f")" record needs_decision
+     rc=$?
+     [ "$rc" -eq 1 ] && [ -z "$record" ] && continue
+     if [ "$rc" -eq 2 ]; then
+diff --git a/tests/fm-watch-signal-new-lines.test.sh b/tests/fm-watch-signal-new-lines.test.sh
+new file mode 100755
+index 00000000..73871d43
+--- /dev/null
++++ b/tests/fm-watch-signal-new-lines.test.sh
+@@ -0,0 +1,202 @@
++#!/usr/bin/env bash
++# tests/fm-watch-signal-new-lines.test.sh - a signal wake fires only for status
++# bytes that were not presented before. The watcher's .seen-* marker and the
++# drain's presentation cursor are two separate per-file byte offsets; a line the
++# drain already presented must not wake firstmate again when a later watcher
++# cycle (a restore after an actionable close) scans the file.
++set -u
++
++# shellcheck source=tests/wake-helpers.sh
++. "$(dirname "${BASH_SOURCE[0]}")/wake-helpers.sh"
++
++WATCH="$ROOT/bin/fm-watch.sh"
++DRAIN="$ROOT/bin/fm-wake-drain.sh"
++
++TMP_ROOT=$(fm_test_tmproot fm-watch-signal-new-lines)
++
++ack_stopped_cycle() {  # <state>
++  local state=$1 err sequence generation
++  err="$state/.test-cycle-drain.err"
++  FM_STATE_OVERRIDE="$state" "$DRAIN" >/dev/null 2> "$err" || return 1
++  sequence=$(sed -n 's/^WAKE_ACK_REQUIRED:.*--ack-through \([0-9][0-9]*\) --recovery-generation [A-Za-z0-9._-][A-Za-z0-9._-]*$/\1/p' "$err")
++  generation=$(sed -n 's/^WAKE_ACK_REQUIRED:.*--ack-through [0-9][0-9]* --recovery-generation \([A-Za-z0-9._-][A-Za-z0-9._-]*\)$/\1/p' "$err")
++  rm -f "$err"
++  [ -n "$sequence" ] && [ -n "$generation" ] || return 1
++  FM_STATE_OVERRIDE="$state" "$DRAIN" --ack-through "$sequence" \
++    --recovery-generation "$generation"
++}
++
++# Common watcher knobs: tight poll/grace, no check or heartbeat cadence unless a
++# test overrides them, so a test only exercises the path it targets. FM_CREW_STATE_BIN
++# points at the case's hermetic fake fm-crew-state.sh (installed by make_case) so the
++# absorb-only-when-provably-working triage reads a canned verdict; a test fixes that
++# verdict via FM_FAKE_CREW_STATE in its environment before calling watch_bg.
++watch_bg() {  # <state> <fakebin> <out> [extra env assignments...]
++  local state=$1 fakebin=$2 out=$3
++  shift 3
++  PATH="$fakebin:$PATH" FM_STATE_OVERRIDE="$state" FM_CREW_STATE_BIN="$fakebin/fm-crew-state.sh" \
++    FM_POLL=1 FM_SIGNAL_GRACE=1 FM_CHECK_INTERVAL=999999 FM_HEARTBEAT=999999 \
++    FM_SECONDMATE_LIVENESS_SECS=99999999 "$@" "$WATCH" > "$out" &
++}
++
++# Wait until <pid>'s watcher has completed a whole poll cycle, or exited first.
++# A fixed wait_live budget only proves the process is still ALIVE: fm-watch.sh
++# does bounded startup work (the recovery-marker snapshot, lock acquisition)
++# before its first stale scan, so on a loaded
++# machine a short fixed budget can reap a round before the cycle it asserts on
++# ever ran - and then every "no wake, no marker" assertion passes vacuously
++# while every "marker written" assertion fails spuriously.
++# The liveness beacon is touched at the TOP of every poll, so this drops any
++# beacon left by an earlier round, waits for THIS watcher to write a fresh one
++# (some poll's top), then waits for that one to advance (the next poll's top) -
++# and the whole cycle in between is what the caller's assertions describe.
++# 0 if the watcher is still alive after a completed cycle, 1 if it exited.
++wait_poll_cycle() {  # <state> <pid> [limit-ticks]
++  local state=$1 pid=$2 limit=${3:-300} beat first now i=0
++  beat="$state/.last-watcher-beat"
++  rm -f "$beat"
++  first=""
++  while [ "$i" -lt "$limit" ]; do
++    kill -0 "$pid" 2>/dev/null || return 1
++    first=$(file_mtime "$beat")
++    [ -n "$first" ] && break
++    sleep 0.1
++    i=$((i + 1))
++  done
++  while [ "$i" -lt "$limit" ]; do
++    kill -0 "$pid" 2>/dev/null || return 1
++    now=$(file_mtime "$beat")
++    if [ -n "$now" ] && [ "$now" != "$first" ]; then
++      return 0
++    fi
++    sleep 0.1
++    i=$((i + 1))
++  done
++  return 1
++}
++
++# Portable mtime in epoch seconds. Platform-detected, never the `stat -f || stat -c`
++# fallback (which writes a partial filesystem dump on Linux; see fm-watch.sh).
++file_mtime() {
++  if [ "$(uname)" = Darwin ]; then stat -f %m "$1" 2>/dev/null; else stat -c %Y "$1" 2>/dev/null; fi
++}
++
++# Stop an owned watcher. TERM must end it through its EXIT cleanup, so one still
++# alive after the file's standard 100-tick budget fails the case here, with the
++# process evidence wait_for_exit prints, instead of an unbounded wait hanging
++# the whole suite until the CI job timeout.
++reap() {
++  local rc
++  kill "$1" 2>/dev/null || true
++  wait_for_exit "$1" 100
++  rc=$?
++  [ "$rc" -ne 124 ] || fail "watcher pid $1 did not exit within 10s of TERM"
++}
++
++# signal_rows <state> <status-basename>: queued signal rows for that file.
++signal_rows() {
++  awk -F '\t' -v key="$2" '$3 == "signal" && $4 == key { n++ } END { print n + 0 }' \
++    "$1/.wake-queue" 2>/dev/null || printf '0\n'
++}
++
++# fresh_cycle <state> <fakebin> <out>: start one watcher cycle in the background
++# and wait for its startup, which slows with host load, before a caller times it.
++fresh_cycle() {
++  touch "$1/.last-check" "$1/.last-heartbeat"
++  : > "$3"
++  watch_bg "$1" "$2" "$3"
++  wait_for_watcher_lock "$!" "$1" || fail "the watcher never started"
++}
++
++# assert_quiet_cycle <state> <fakebin> <out> <what>: one whole poll cycle passes
++# with no wake printed and nothing queued.
++assert_quiet_cycle() {
++  local state=$1 pid
++  fresh_cycle "$1" "$2" "$3"
++  pid=$!
++  if ! wait_poll_cycle "$state" "$pid"; then
++    reap "$pid"; fail "$4: watcher exited with: $(cat "$3")"
++  fi
++  [ ! -s "$3" ] || { reap "$pid"; fail "$4: watcher printed: $(cat "$3")"; }
++  reap "$pid"
++  [ ! -s "$state/.wake-queue" ] || fail "$4: a wake row was queued: $(cat "$state/.wake-queue")"
++}
++
++# surface_first_line <state> <fakebin> <out> <status-file> <line>: write one
++# captain-relevant line and let a cycle surface it.
++surface_first_line() {
++  local pid
++  printf '%s\n' "$5" > "$4"
++  fresh_cycle "$1" "$2" "$3"
++  pid=$!
++  wait_for_exit "$pid" 600 || { reap "$pid"; fail "first cycle did not surface '$5'"; }
++  grep -F "signal: $4" "$3" >/dev/null || fail "first cycle printed no signal for '$5': $(cat "$3")"
++}
++
++test_unchanged_status_second_cycle_is_quiet() {
++  local dir state fakebin out file
++  dir=$(make_case signal-unchanged); state="$dir/state"; fakebin="$dir/fakebin"; out="$dir/watch.out"
++  file="$state/task.status"
++  surface_first_line "$state" "$fakebin" "$out" "$file" 'done: first'
++  ack_stopped_cycle "$state" || fail "drain of the first wake failed"
++  assert_quiet_cycle "$state" "$fakebin" "$out" "a second cycle over an unchanged status file"
++  pass "a second watcher cycle over an unchanged status file yields no signal"
++}
++
++test_presented_line_does_not_wake_after_restore() {
++  local dir state fakebin out file
++  dir=$(make_case signal-restore); state="$dir/state"; fakebin="$dir/fakebin"; out="$dir/watch.out"
++  file="$state/task.status"
++  surface_first_line "$state" "$fakebin" "$out" "$file" 'done: first'
++  # The worker writes again after the cycle closed and before main drains: the
++  # drain presents both lines from its one snapshot of the file.
++  printf 'done: second\n' >> "$file"
++  FM_STATE_OVERRIDE="$state" "$DRAIN" > "$dir/drain.out" 2>/dev/null || fail "drain failed"
++  grep -F 'done: second' "$dir/drain.out" >/dev/null || fail "the drain did not present the second line: $(cat "$dir/drain.out")"
++  ack_stopped_cycle "$state" || fail "acknowledging the drain failed"
++  assert_quiet_cycle "$state" "$fakebin" "$out" "a restored cycle over a line the drain already presented"
++  pass "a restored watcher cycle yields no signal for a line the drain already presented"
++}
++
++test_new_line_wakes_exactly_once() {
++  local dir state fakebin out file pid
++  dir=$(make_case signal-new-line); state="$dir/state"; fakebin="$dir/fakebin"; out="$dir/watch.out"
++  file="$state/task.status"
++  surface_first_line "$state" "$fakebin" "$out" "$file" 'done: first'
++  printf 'done: second\n' >> "$file"
++  ack_stopped_cycle "$state" || fail "drain failed"
++  printf 'done: third\n' >> "$file"
++  fresh_cycle "$state" "$fakebin" "$out"
++  pid=$!
++  wait_for_exit "$pid" 600 || { reap "$pid"; fail "a new line did not wake the watcher"; }
++  [ "$(grep -c '^signal:' "$out")" -eq 1 ] || fail "expected one signal line, got: $(cat "$out")"
++  [ "$(signal_rows "$state" task.status)" -ge 1 ] || fail "the new line queued no signal row: $(cat "$state/.wake-queue")"
++  FM_STATE_OVERRIDE="$state" "$DRAIN" > "$dir/drain.out" 2>/dev/null || fail "drain of the new line failed"
++  grep -F 'done: third' "$dir/drain.out" >/dev/null || fail "the new line was not presented: $(cat "$dir/drain.out")"
++  ! grep -F 'done: second' "$dir/drain.out" >/dev/null || fail "the drain presented the already presented second line again: $(cat "$dir/drain.out")"
++  ack_stopped_cycle "$state" || fail "acknowledging the new line failed"
++  assert_quiet_cycle "$state" "$fakebin" "$out" "the cycle after the new line was presented"
++  pass "a new status line wakes exactly once and is quiet after its presentation"
++}
++
++test_presented_event_is_not_reclassified_with_a_new_routine_line() {
++  local dir state fakebin out file
++  dir=$(make_case signal-reclassify); state="$dir/state"; fakebin="$dir/fakebin"; out="$dir/watch.out"
++  file="$state/task.status"
++  surface_first_line "$state" "$fakebin" "$out" "$file" 'done: first'
++  printf 'done: second\n' >> "$file"
++  ack_stopped_cycle "$state" || fail "drain failed"
++  # A routine line from a crew that is provably working is absorbed; the
++  # presented done: line before it must not turn that new line into a wake.
++  printf 'working: next step\n' >> "$file"
++  export FM_FAKE_CREW_STATE='state: working · source: run-step · validating (running)'
++  assert_quiet_cycle "$state" "$fakebin" "$out" "a routine line after a presented done: line"
++  unset FM_FAKE_CREW_STATE
++  pass "an event the drain already presented is not classified again beside a new routine line"
++}
++
++fm_test_run \
++  test_unchanged_status_second_cycle_is_quiet \
++  test_presented_line_does_not_wake_after_restore \
++  test_new_line_wakes_exactly_once \
++  test_presented_event_is_not_reclassified_with_a_new_routine_line
+-- 
+2.53.0
+

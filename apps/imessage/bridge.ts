@@ -37,7 +37,7 @@ import { DEFAULT_HOME_ZONE, ZoneFollower } from "./zone.ts";
 import { BlueBubbles } from "./bluebubbles.ts";
 import { cardLayout, cardRoutes, Cards, letter, type Layout, parseCard, type Stored } from "./cards.ts";
 import { MIN_SECRET, WEB_MARK, webchatRoutes } from "./webchat.ts";
-import { authorizedWritePath, createBurst, FRONT_TIMEOUT_REPLY, steChecked, TURN_MAX_MS, timeOutTurn, typingOutlivesTurn, withDeadline, type BasicAnswer, basicAnswer, bubbles, compactChat, describe, type DeskProc, DeskTiming, deskInput, deskPrompt, failover, handoffPrompt, handoffTarget, inbound, type LineMessage, localCommand, notSent, type Route, readDesk, type Saveable, type Secondmate, mateStatusLines, secondmates, socialOnly, spawnDesk, typingPause, voiceAnswer, voicePrompt, type VoiceSource } from "./desk.ts";
+import { authorizedWritePath, createBurst, FRONT_TIMEOUT_REPLY, steChecked, TURN_MAX_MS, timeOutTurn, typingOutlivesTurn, withDeadline, type BasicAnswer, basicAnswer, bubbles, compactChat, describe, type DeskProc, DeskTiming, deskInput, directApi, deskPrompt, failover, handoffPrompt, handoffTarget, inbound, type LineMessage, localCommand, notSent, type Route, readDesk, type Saveable, type Secondmate, mateStatusLines, secondmates, socialOnly, spawnDesk, guardedText, approvalContext, typingPause, voiceAnswer, voicePrompt, type VoiceSource } from "./desk.ts";
 import { sizeView } from "./desk.ts";
 import { type DispatchModel, dispatchSelection, loadDispatchModels } from "./dispatch-policy.ts";
 import { answerStatus, type FrontInput, type FrontIntent, type FrontResult, loadFrontRedactor, runFront } from "./front.ts";
@@ -56,7 +56,8 @@ import { listScripts, runScript } from "./desk-scripts.ts";
 import { claim, claimHolder, claimsDir, deskActions } from "./desk-claim.ts";
 import { brief, deskLog, heartbeat, keyOf, ownership, permanent, probeKit, Queue, sendReply, standbyChecks, transient, Turns } from "./outbox.ts";
 import { openThreadSenders } from "./sender-log.ts";
-import { listenFrom, transcribe } from "./transcribe.ts";
+import { decodeHeic } from "./heic.ts";
+import { listenFrom, run, transcribe } from "./transcribe.ts";
 import { loadErrands, parseErrandCommand, reminder, runErrand, saveErrands, stepErrands } from "./errands.ts";
 import { describePlaces, digest, insideAny, isUrgent, loadHeld, loadPlaces, metersBetween, parseQuietCommand, PLACE_RADIUS_M, saveHeld, savePlaces, type HeldText, type LocationPoint, type QuietCommand } from "./quiet-places.ts";
 import { clearMacVisit, loadMac, parseMacCommand, runMac, saveMac, stepHome, type MacCommand, type MacState } from "./mac-tasks.ts";
@@ -121,9 +122,9 @@ const DESK_V2 = env.FM_IMESSAGE_DESK_V2 === "true";
 // One long-lived omp session keeps the whole chat; false keeps the one-shot V2 loop.
 const DESK_SESSION = DESK_V2 && env.FM_IMESSAGE_DESK_SESSION === "true";
 // The desks vetted for direct answers; any other provider and model hands every request to Firstmate.
-const DIRECT_API = { apiKey: env.INCEPTION_API_KEY ?? "", endpoint: env.FM_DESK_INCEPTION_URL, model: "mercury-3" }; // the one-line classifier call for an answer to an offer
 const DESK_VETTED = ["omp claude-haiku-5-5", "inception mercury-3"].includes(`${DESK_PROVIDER} ${DESK_MODEL}`);
 const SUPERVISOR_MODEL = env.FM_IMESSAGE_SUPERVISOR_MODEL || "";
+const DIRECT_API = directApi(env, DESK_PROVIDER, DESK_MODEL);
 const DESK_PROMPT = deskPrompt(env.FM_IMESSAGE_OWNER_NAME || "the owner", DESK_MODEL, SUPERVISOR_MODEL);
 // Only the test suite may override the short quiet period and the burst cap.
 const QUIET_MS = env.FM_IMESSAGE_TEST === "1" && env.FM_IMESSAGE_TEST_QUIET_MS ? Number(env.FM_IMESSAGE_TEST_QUIET_MS) : 350;
@@ -517,9 +518,8 @@ const reads = new Queue<Ref>(READS_DIR, "read receipt", async (ref) => {
 }, RETRY_MS, undefined, (ref) => `${ref.line ?? "photon"}-${ref.id}`);
 for (const item of routing.values()) {
   ensureRemembered(item);
-  if (item.route === "pending" && (item.loop === "v2") !== DESK_V2) {
-    recordRoute({ ids: [item.requestId], route: "handoff" });
-  }
+  // A text from before the start goes to Firstmate: a resumed desk session carries old context and must not act on it.
+  if (item.route === "pending") recordRoute({ ids: [item.requestId], route: "handoff" });
   if (item.route === "done") watchStale(item.requestId);
 }
 flushRoutes();
@@ -532,10 +532,6 @@ if (loadHeld(STATE).length) {
 }
 if (!LOCATION_ENABLED) {
   try { clearMacVisit(STATE); } catch (e) { log("mac tasks")(e); }
-}
-if (pendingRoutes().length) {
-  if (!DESK_V2) prefetchInboxStatus();
-  desk.inboundText();
 }
 
 // Stop a pending or running desk turn: he sent more, or Firstmate is active on the line.
@@ -846,7 +842,7 @@ async function deliver(o: Out, save: (o: Out) => void, replayed: boolean) {
   if (o.card) return deliverCard(o, kind);
   if (o.done) recordResponse(o);
   const update = (next: Out) => { save(next); o = next; };
-  update(await steChecked(o, { apiKey: env.INCEPTION_API_KEY ?? "", endpoint: env.FM_DESK_INCEPTION_URL, redact: v2Redact, split: bubbles }));
+  update(await steChecked(o, { ...DIRECT_API, redact: v2Redact, split: bubbles }));
   const parts: Bubble[] = [...(o.image ? [o.image] : []), ...(o.bubbles ?? [])];
   if (parts.length && !o.guid) save((o = { ...o, guid: crypto.randomUUID() }));
   for (let i = o.done ?? 0; i < parts.length; i++) {
@@ -1315,7 +1311,7 @@ async function draftV2Front(pending: Routing[], signal: AbortSignal, mates: Seco
     .filter((message) => !message.requestId || !routing.get(message.requestId)?.social);
   if (!v2Redact) return runFront({
     original, recent: history.map(({ kind, text }) => ({ kind, text })),
-    mates: [], models: [], apiKey: "", signal, redact: () => { throw new Error("Front masking unavailable"); },
+    mates: [], models: [], apiKey: "", model: DESK_MODEL, signal, redact: () => { throw new Error("Front masking unavailable"); },
   });
   if (original.some((text) => frontContextText(v2Redact, text) !== text)) return handoff;
   const recent = history.map(({ kind, text }) => {
@@ -1324,7 +1320,7 @@ async function draftV2Front(pending: Routing[], signal: AbortSignal, mates: Seco
   return runFront({
     original, recent, mates: mates.map(({ id, scope }) => ({ id, scope })),
     models: v2Models.map(({ id, reasoning }) => ({ id, reasoning })),
-    apiKey: env.INCEPTION_API_KEY ?? "", signal, endpoint: env.FM_DESK_INCEPTION_URL, redact: v2Redact,
+    ...DIRECT_API, signal, redact: v2Redact,
   });
 }
 
@@ -1449,7 +1445,7 @@ async function statusV2(pending: Routing[], mates: Secondmate[], signal: AbortSi
   if (muted() || !inbox.statusOk) return handoffV2(pending);
   const reply = await answerStatus({
     original: pending.map((r) => r.text), status: `${inbox.status}\n${mateStatusLines(FM_HOME, mates)}`.slice(0, 30_000),
-    apiKey: env.INCEPTION_API_KEY ?? "", signal, endpoint: env.FM_DESK_INCEPTION_URL, redact: v2Redact,
+    ...DIRECT_API, signal, redact: v2Redact,
   });
   if (!current()) return;
   const text = reply && cleanText(reply);
@@ -1870,7 +1866,10 @@ async function noteText(message: LineMessage) {
   }), (path) => transcribe(path, listen).catch((e) => {
     log("transcribe")(e);
     throw e;
-  }), whoSent);
+  }), whoSent, (path) => decodeHeic(path, (cmd) => run(listen, cmd)).catch((e) => {
+    log("heic")(e);
+    throw e;
+  }));
   // The desk cannot see a picture, so a thread reply to one we sent carries the caption of the newest photo we sent.
   const target = message.content.type === "reply" ? message.content.target : undefined;
   const answersPicture = target?.content.type === "attachment" && whoSent(target.id) !== "the owner";

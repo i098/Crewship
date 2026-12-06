@@ -610,6 +610,24 @@ def stubs(tmp_path):
             'case "$*" in *"${DOCKER_FAILS:-@none@}"*)\n'
             '  [ -z "${DOCKER_STDERR-}" ] || echo "$DOCKER_STDERR" >&2\n'
             '  exit "${DOCKER_FAIL_CODE:-1}";; esac\n'
+            # Docker 29 accepts only until and label on `container prune`.
+            'if [ "$1 $2" = "container prune" ]; then\n'
+            "  prev=\n"
+            '  for a do\n'
+            '    if [ "$prev" = --filter ]; then\n'
+            '      case "$a" in label=*|until=*) ;;\n'
+            "        *) echo \"Error response from daemon: invalid filter '${a%%=*}'\" >&2; exit 1;; esac\n"
+            "    fi\n"
+            '    prev=$a\n'
+            "  done\n"
+            "fi\n"
+            # The dead containers are the files dead-<id> in $IMAGES.
+            'if [ "$*" = "ps -aq --filter status=dead" ]; then\n'
+            '  for f in "$IMAGES"/dead-*; do [ -e "$f" ] && echo "${f##*/dead-}"; done\n'
+            "fi\n"
+            'if [ "$1 $2" = "rm --force" ]; then\n'
+            '  for id in "$@"; do rm -f "$IMAGES/dead-$id"; done\n'
+            "fi\n"
             'if [ "$1" = info ]; then\n'
             '  case "$3" in *CgroupDriver*) printf "%s\\n" "${DOCKER_CGROUP_DRIVER:-}";;\n'
             f'    *) printf "%s\\n" "{runtime}";; esac\n'
@@ -641,7 +659,10 @@ def run_script(script, stubs, *args, env=None, code=0, **kwargs):
         "IMAGES": str(log.parent / "images"),
         **(env or {}),
     }
-    program = bin_dir / script if script == "runner-up-docker" else MAINTENANCE / script
+    if Path(script).is_absolute():
+        program = Path(script)
+    else:
+        program = bin_dir / script if script == "runner-up-docker" else MAINTENANCE / script
     done = subprocess.run(
         [str(program), *args],
         env=environment,
@@ -1277,6 +1298,79 @@ def test_the_image_is_built_with_the_build_output_removed_and_old_layers_pruned(
         assert flag in build
     assert calls[-1] == "docker image prune --force"
     assert "--label runner-up.keep=1" in build
+
+
+def test_the_image_case_removes_dead_containers_an_interrupted_build_left(stubs, tmp_path):
+    dockerfile = tmp_path / "Dockerfile"
+    dockerfile.write_text("FROM scratch\n")
+    env = {"RUNNER_UP_DOCKERFILE": str(dockerfile)}
+    images = tmp_path / "images"
+    (images / "dead-aaa111").touch()
+    (images / "dead-bbb222").touch()
+    calls = run_script("runner-up-maintain", stubs, "image", env=env)
+    (build,) = [c for c in calls if c.startswith("docker build")]
+    remove = "docker rm --force aaa111 bbb222"
+    assert calls.index(remove) > calls.index(build)
+    assert calls[-1] == "docker image prune --force"
+    assert not list(images.glob("dead-*"))
+    # No dead container: nothing is removed and the case succeeds.
+    stubs[1].write_text("")
+    calls = run_script("runner-up-maintain", stubs, "image", env=env)
+    assert "docker ps -aq --filter status=dead" in calls
+    assert not [c for c in calls if c.startswith("docker rm")]
+    # A failed list fails the case, removes nothing, and still prunes the old layers.
+    stubs[1].write_text("")
+    calls = run_script(
+        "runner-up-maintain",
+        stubs,
+        "image",
+        env={**env, "DOCKER_FAILS": "ps -aq"},
+        code=1,
+    )
+    assert not [c for c in calls if c.startswith("docker rm")]
+    assert calls[-1] == "docker image prune --force"
+    # A failed build still removes the dead containers and still fails the case.
+    (images / "dead-ccc333").touch()
+    stubs[1].write_text("")
+    calls = run_script(
+        "runner-up-maintain",
+        stubs,
+        "image",
+        env={**env, "DOCKER_FAILS": "--tag crewship-ci-runner:latest"},
+        code=1,
+    )
+    assert "docker rm --force ccc333" in calls
+    assert calls[-1] == "docker image prune --force"
+
+
+def test_the_image_case_fails_when_the_dead_containers_cannot_be_removed(stubs, tmp_path):
+    dockerfile = tmp_path / "Dockerfile"
+    dockerfile.write_text("FROM scratch\n")
+    (tmp_path / "images/dead-aaa111").touch()
+    env = {"RUNNER_UP_DOCKERFILE": str(dockerfile), "DOCKER_FAILS": "rm --force"}
+    calls = run_script("runner-up-maintain", stubs, "image", env=env, code=1)
+    assert calls[-1] == "docker image prune --force"
+
+
+def test_the_docker_stand_in_refuses_the_status_filter_that_container_prune_rejects(
+    stubs, tmp_path
+):
+    """The first fix pruned with `--filter status=dead`; Docker 29 answers invalid filter 'status'."""
+    old = tmp_path / "runner-up-maintain-old"
+    script = (MAINTENANCE / "runner-up-maintain").read_text()
+    assert "\n  remove_dead\n" in script
+    old.write_text(
+        script.replace(
+            "\n  remove_dead\n", "\n  prune container prune --force --filter status=dead\n"
+        )
+    )
+    old.chmod(0o755)
+    dockerfile = tmp_path / "Dockerfile"
+    dockerfile.write_text("FROM scratch\n")
+    calls = run_script(
+        str(old), stubs, "image", env={"RUNNER_UP_DOCKERFILE": str(dockerfile)}, code=1
+    )
+    assert calls[-1] == "docker image prune --force"
 
 
 def test_the_boot_unit_builds_a_missing_image_before_the_coordinators(home):

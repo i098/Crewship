@@ -8,7 +8,7 @@
 //   imessage-deploy.ts stop-all   stop every slot unless a deploy is running (the front unit's ExecStop)
 //   imessage-deploy.ts recover    reset the active slot's start limit, start it, then start the front
 // Env: FM_IMESSAGE_DIR (required), STATE_DIRECTORY, FM_IMESSAGE_PORT (8765), FM_IMESSAGE_NEXT_PORT (8766),
-// FM_DEPLOY_SYSTEMCTL (systemctl), FM_DEPLOY_CGROUP_FILE (/proc/self/cgroup),
+// FM_DEPLOY_SYSTEMCTL (systemctl; a program with optional leading arguments, split on whitespace, then --user is added), FM_DEPLOY_CGROUP_FILE (/proc/self/cgroup),
 // FM_DEPLOY_SOURCE_DIR (git worktree of the staged build; default: the dir of this file).
 import { appendFileSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { holdLock, readActive, setActive } from "./ownership.ts";
@@ -18,7 +18,7 @@ const DIR = env.FM_IMESSAGE_DIR || (() => { throw new Error("imessage-deploy: FM
 const STATE = env.STATE_DIRECTORY || `${env.HOME}/.local/state/fm-imessage`;
 const PORT = Number(env.FM_IMESSAGE_PORT || 8765);
 const NEXT = Number(env.FM_IMESSAGE_NEXT_PORT || 8766);
-const SYSTEMCTL = env.FM_DEPLOY_SYSTEMCTL || "systemctl";
+const SYSTEMCTL = (env.FM_DEPLOY_SYSTEMCTL || "systemctl").trim().split(/\s+/);
 const FRONT = "fm-imessage.service";
 const GATE_MS = Number(env.FM_DEPLOY_GATE_MS || 420_000);
 const OWN_MS = Number(env.FM_DEPLOY_OWN_MS || 120_000);
@@ -28,7 +28,7 @@ const SETTLE_MS = Number(env.FM_DEPLOY_SETTLE_MS || 120_000);
 const say = (line: string) => console.log(`imessage-deploy: ${line}`);
 const unit = (slot: string) => `fm-imessage@${slot}.service`;
 async function sc(...args: string[]) {
-  const proc = Bun.spawn([SYSTEMCTL, "--user", ...args], { stdout: "pipe", stderr: "pipe" });
+  const proc = Bun.spawn([...SYSTEMCTL, "--user", ...args], { stdout: "pipe", stderr: "pipe" });
   const [out, code] = await Promise.all([new Response(proc.stdout).text(), proc.exited]);
   return { out: out.trim(), code };
 }
@@ -299,4 +299,4 @@ else if (mode === undefined) {
   refuseInsideBridgeUnit();
   await deploy().then(() => process.exit(0), (e) => { say(`FAILED: ${e instanceof Error ? e.message : e}`); process.exit(1); });
 }
-else throw new Error("usage: bun ~/.local/bin/imessage-deploy.ts [needed|follow|stop-all|recover]");
+else throw new Error("usage: bun ~/.local/bin/imessage-deploy.ts [needed|follow|stop-all|recover] (FM_DEPLOY_SYSTEMCTL: systemctl program with optional leading arguments)");

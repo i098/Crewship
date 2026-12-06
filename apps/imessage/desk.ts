@@ -10,6 +10,7 @@ import { killsUnit, sandboxed } from "./desk-sandbox.ts";
 export { steChecked } from "./ste.ts";
 export { createBurst, FRONT_TIMEOUT_REPLY, TIMEOUT_REPLY, TURN_MAX_MS, timeOutTurn, typingOutlivesTurn, withDeadline } from "./desk-deadline.ts";
 import { type Heard, isAudio } from "./transcribe.ts";
+import { isHeic } from "./heic.ts";
 
 // The front desk's system prompt. The owner's name and the model names come from config, never from this text.
 // `channel` names the line the desk answers on.
@@ -518,6 +519,14 @@ type DeskOptions = { model: string; system: string; prompt: string; spent: numbe
 
 export const modelArg = (provider: string | undefined, model: string) => (provider === "inception" ? `inception/${model}` : model);
 
+// The OpenAI-compatible endpoint of the bridge's own JSON calls (front, status answer, STE rewrite): the desk model itself.
+// A desk provider with no such endpoint gets an empty key, and each caller takes its own no-model path. No other model is called.
+export function directApi(env: Record<string, string | undefined>, provider: string, model: string) {
+  return provider === "inception"
+    ? { apiKey: env.INCEPTION_API_KEY ?? "", endpoint: env.FM_DESK_INCEPTION_URL, model }
+    : { apiKey: "", endpoint: undefined, model };
+}
+
 export function deskCommand(o: DeskOptions, reasoning: string): string[] {
   const inception = o.provider === "inception";
   const system = o.serverTools ? `${o.system}\nHost context: FM_HOME=${o.env.FM_HOME ?? ""}.` : o.system;
@@ -601,7 +610,7 @@ export function spawnDesk(o: DeskOptions): DeskProc {
 export type DeskReadResult = { ok: boolean; drafted: string; tools: DeskEvidence; question: string };
 
 // What a desk call answered, and whether it exited cleanly with an answer.
-export async function readDesk(proc: DeskProc, serverTools = false): Promise<DeskReadResult> {
+export async function readDesk(proc: DeskProc, serverTools = false, kind = "desk"): Promise<DeskReadResult> {
   const output = await new Response(proc.stdout).text();
   let drafted = serverTools ? "" : output;
   let tools: DeskEvidence = {};
@@ -632,7 +641,7 @@ export async function readDesk(proc: DeskProc, serverTools = false): Promise<Des
       count(event.message.usage, event.message.model);
     }
   }
-  if (spent.seen) logTokens({ kind: "desk", model, input: spent.input, output: spent.output });
+  if (spent.seen) logTokens({ kind, model, input: spent.input, output: spent.output });
   return { ok: (await proc.exited) === 0 && drafted !== "", drafted, tools, question };
 }
 
@@ -861,7 +870,8 @@ export function replyNote(target: { id: string; content: { type: string; text?: 
 // nothing he writes is dropped, and an unknown kind still becomes a note. `save` writes an attachment and
 // returns its path; when it throws, the note says so, and the caller logs the error and retries the download.
 // `hear` turns a saved audio file into its transcript; when it throws, the note still has the path.
-export async function describe(c: Content, id: string, save: (c: Saveable, id: string) => Promise<string>, hear: (path: string) => Promise<Heard>, whose: Whose = () => undefined): Promise<string | undefined> {
+// `decode` turns a saved HEIC photo into a full-size JPEG and returns its path; when it throws, the note keeps the HEIC path and says so.
+export async function describe(c: Content, id: string, save: (c: Saveable, id: string) => Promise<string>, hear: (path: string) => Promise<Heard>, whose: Whose = () => undefined, decode: (path: string) => Promise<string>): Promise<string | undefined> {
   const kind: string = c.type; // kept for the default case, where TypeScript narrows c to never
   switch (c.type) {
     case "text": return c.text;
@@ -872,22 +882,29 @@ export async function describe(c: Content, id: string, save: (c: Saveable, id: s
     case "poll": return `(sent a poll: ${c.title})`;
     case "attachment":
       if (isAudio(c)) return audio(c, id, save, hear);
+      let path: string;
       try {
-        return `(sent an attachment, saved for Firstmate at ${await save(c, id)})`;
+        path = await save(c, id);
       } catch {
         return "(sent an attachment that could not be saved yet; the bridge retries the download and files this note again with the path)";
       }
+      if (!isHeic(path)) return `(sent an attachment, saved for Firstmate at ${path})`;
+      try {
+        return `(sent a HEIC photo, decoded in full; the JPEG is saved for Firstmate at ${await decode(path)})`;
+      } catch {
+        return `(sent a HEIC photo, saved for Firstmate at ${path}; the decode to a JPEG failed, so a reader that opens it may see only a small tile)`;
+      }
     case "reply": {
-      const inner = await describe(c.content, id, save, hear, whose);
+      const inner = await describe(c.content, id, save, hear, whose, decode);
       return inner === undefined ? undefined : `${inner}\n${replyNote(c.target, whose)}`;
     }
     case "edit": {
-      const inner = await describe(c.content, id, save, hear, whose);
+      const inner = await describe(c.content, id, save, hear, whose, decode);
       return inner === undefined ? undefined : `(edited a message to) ${inner}`;
     }
-    case "effect": return describe(c.content, id, save, hear, whose);
+    case "effect": return describe(c.content, id, save, hear, whose, decode);
     case "group": {
-      const parts = await Promise.all(c.items.map((m, i) => describe(m.content, `${id}-${i}`, save, hear, whose)));
+      const parts = await Promise.all(c.items.map((m, i) => describe(m.content, `${id}-${i}`, save, hear, whose, decode)));
       const kept = parts.filter((p) => p !== undefined);
       return kept.length ? kept.join("\n") : undefined;
     }

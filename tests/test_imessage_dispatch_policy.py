@@ -13,7 +13,7 @@ const catalog = [
   {{ provider: "anthropic", id: "claude-haiku-5-5", reasoning: ["low", "medium", "high", "xhigh", "max"], apiKeyEnv: "ANTHROPIC_API_KEY" }},
   {{ provider: "anthropic", id: "claude-opus-5-5", reasoning: ["low", "medium", "high", "xhigh", "max"], apiKeyEnv: "ANTHROPIC_API_KEY" }},
   {{ provider: "anthropic", id: "claude-fable-5-1", reasoning: ["low", "medium", "high"], apiKeyEnv: "ANTHROPIC_API_KEY" }},
-  {{ provider: "inception", id: "mercury-3", reasoning: ["low", "medium", "high"], apiKeyEnv: "INCEPTION_API_KEY" }},
+  {{ provider: "deepseek", id: "deepseek-flash", reasoning: ["low", "medium", "high"], apiKeyEnv: null }},
   {{ provider: "openai-codex", id: "gpt-6-luna", reasoning: ["low", "medium", "high", "xhigh"], apiKeyEnv: null }},
 ];
 const policy = {{ rules: [{{ use: catalog.map((model) => ({{ harness: "omp", model: `${{model.provider}}/${{model.id}}` }})) }}] }};
@@ -52,7 +52,7 @@ def test_opus_has_a_high_ceiling_without_a_fixed_profile_effort():
     assert result == ["low", "medium", "high"]
 
 
-@pytest.mark.parametrize("model", ["inception/mercury-3", "anthropic/claude-opus-5-5"])
+@pytest.mark.parametrize("model", ["deepseek/deepseek-flash", "anthropic/claude-opus-5-5"])
 def test_explicit_profile_effort_is_fixed_not_a_ceiling(model):
     result = bun(SOURCE + f"""
 policy.rules[0].use = [{{ harness: "omp", model: {json.dumps(model)}, effort: "high" }}];
@@ -71,9 +71,9 @@ console.log(JSON.stringify(dispatchModels(catalog, policy).find((choice) => choi
 
 def test_default_profile_and_duplicate_profiles_keep_one_choice():
     result = bun(SOURCE + """
-policy.rules[0].use = { harness: "omp", model: "inception/mercury-3", effort: "high" };
-policy.default = { harness: "omp", model: "inception/mercury-3", effort: "high" };
-console.log(JSON.stringify(dispatchModels(catalog, policy, "simple-coding").filter((choice) => choice.id === "inception/mercury-3")));
+policy.rules[0].use = { harness: "omp", model: "deepseek/deepseek-flash", effort: "high" };
+policy.default = { harness: "omp", model: "deepseek/deepseek-flash", effort: "high" };
+console.log(JSON.stringify(dispatchModels(catalog, policy, "simple-coding").filter((choice) => choice.id === "deepseek/deepseek-flash")));
 """)
     assert len(result) == 1
     assert result[0]["reasoning"] == ["high"]
@@ -91,10 +91,10 @@ console.log(JSON.stringify(dispatchModels(catalog, policy).find((choice) => choi
 def test_selection_uses_only_trusted_execution_and_credential_fields():
     result = bun(SOURCE + """
 const models = dispatchModels(catalog, policy, "simple-coding");
-console.log(JSON.stringify(dispatchSelection({ model: "inception/mercury-3", reasoning: "high",
+console.log(JSON.stringify(dispatchSelection({ model: "deepseek/deepseek-flash", reasoning: "high",
   provider: "forged", apiKeyEnv: "FORGED_SECRET", home: "/forged" }, models, "simple-coding")));
 """)
-    assert result == {"provider": "inception", "model": "mercury-3", "reasoning": "high", "apiKeyEnv": "INCEPTION_API_KEY"}
+    assert result == {"provider": "omp", "model": "deepseek/deepseek-flash", "reasoning": "high", "apiKeyEnv": None}
 
 
 def test_oauth_selection_keeps_full_model_id_and_no_environment_key():
@@ -104,27 +104,27 @@ console.log(JSON.stringify(dispatchSelection({ model: "openai-codex/gpt-6-luna",
     assert result == {"provider": "omp", "model": "openai-codex/gpt-6-luna", "reasoning": "low", "apiKeyEnv": None}
 
 
-def test_general_dispatch_keeps_claude_and_openai_but_excludes_mercury():
+def test_general_dispatch_keeps_claude_and_openai_but_excludes_deepseek_flash():
     result = bun(SOURCE + "console.log(JSON.stringify(dispatchModels(catalog, policy).map((model) => model.id)));")
     assert result == ["anthropic/claude-haiku-5-5", "anthropic/claude-opus-5-5", "openai-codex/gpt-6-luna"]
 
 
 @pytest.mark.parametrize("forged", [{}, {"purpose": "simple-coding"}, {"category": "simple-coding"}])
-def test_general_selection_rejects_mercury_even_with_a_coding_catalog(forged):
+def test_general_selection_rejects_deepseek_flash_even_with_a_coding_catalog(forged):
     result = bun(SOURCE + f"""
 const models = dispatchModels(catalog, policy, "simple-coding");
-const value = {{ model: "inception/mercury-3", reasoning: "high", ...{json.dumps(forged)} }};
+const value = {{ model: "deepseek/deepseek-flash", reasoning: "high", ...{json.dumps(forged)} }};
 console.log(JSON.stringify(dispatchSelection(value, models) ?? null));
 """)
     assert result is None
 
 
 @pytest.mark.parametrize("supported", [["low", "medium", "high"], ["low", "medium"]])
-def test_trusted_simple_coding_allows_only_supported_mercury_high(supported):
+def test_trusted_simple_coding_allows_only_supported_flash_high(supported):
     result = bun(SOURCE + f"""
-catalog.find((model) => model.id === "mercury-3").reasoning = {json.dumps(supported)};
+catalog.find((model) => model.id === "deepseek-flash").reasoning = {json.dumps(supported)};
 const models = dispatchModels(catalog, policy, "simple-coding");
-console.log(JSON.stringify(models.find((model) => model.id === "inception/mercury-3")?.reasoning ?? []));
+console.log(JSON.stringify(models.find((model) => model.id === "deepseek/deepseek-flash")?.reasoning ?? []));
 """)
     assert result == (["high"] if "high" in supported else [])
 
@@ -133,8 +133,8 @@ console.log(JSON.stringify(models.find((model) => model.id === "inception/mercur
     None, {}, {"model": "unknown/model", "reasoning": "high"},
     {"model": "anthropic/claude-opus-5-5", "reasoning": "xhigh"},
     {"model": "anthropic/claude-fable-5-1", "reasoning": "high"},
-    {"model": "inception/mercury-3", "reasoning": "auto"},
-    {"model": "inception/mercury-3", "reasoning": "unsupported"},
+    {"model": "deepseek/deepseek-flash", "reasoning": "auto"},
+    {"model": "deepseek/deepseek-flash", "reasoning": "unsupported"},
 ])
 def test_unsupported_selection_is_rejected_without_fallback(selection):
     result = bun(SOURCE + f"console.log(JSON.stringify(dispatchSelection({json.dumps(selection)}, dispatchModels(catalog, policy)) ?? null));")
@@ -195,19 +195,21 @@ def test_loader_uses_static_catalog_and_read_only_host_configuration(tmp_path, p
     agent.mkdir()
     (home / "config/crew-dispatch.json").write_bytes((ROOT / "blueprint/config/crew-dispatch.json").read_bytes())
     (agent / "config.yml").write_text(json.dumps({
-        "enabledModels": ["anthropic/claude-haiku-5-5", "anthropic/claude-opus-5-5", "inception/mercury-3"],
+        "enabledModels": ["anthropic/claude-haiku-5-5", "anthropic/claude-opus-5-5", "deepseek/deepseek-flash"],
         "disabledProviders": ["anthropic"],
     }))
-    (agent / "models.yml").write_bytes((ROOT / "blueprint/config/omp-models.yml").read_bytes())
+    (agent / "models.yml").write_text(
+        "providers:\n  deepseek:\n    baseUrl: https://example.invalid/v1\n    api: openai-completions\n    auth: none\n"
+        "    models:\n      - id: deepseek-flash\n        reasoning: true\n        input: [text]\n        contextWindow: 1000000\n"
+    )
     before = {path.relative_to(tmp_path): path.read_bytes() for path in tmp_path.rglob("*") if path.is_file()}
     result = bun(SOURCE + f"""
 process.env.PI_CODING_AGENT_DIR = {json.dumps(str(agent))};
-process.env.INCEPTION_API_KEY = "test-inception-key";
 globalThis.fetch = () => {{ throw new Error("network forbidden"); }};
 const models = await loadCatalog({json.dumps(str(home))}, {json.dumps(str(agent))}, {json.dumps(str(home))}, {json.dumps(purpose)});
 console.log(JSON.stringify(models.map(({{ id, reasoning, apiKeyEnv }}) => ({{ id, reasoning, apiKeyEnv }}))));
 """)
-    assert result == ([{"id": "inception/mercury-3", "reasoning": ["high"], "apiKeyEnv": "INCEPTION_API_KEY"}]
+    assert result == ([{"id": "deepseek/deepseek-flash", "reasoning": ["high"], "apiKeyEnv": "DEEPSEEK_API_KEY"}]
                       if purpose == "simple-coding" else [])
     assert {path.relative_to(tmp_path): path.read_bytes() for path in tmp_path.rglob("*") if path.is_file()} == before
 
