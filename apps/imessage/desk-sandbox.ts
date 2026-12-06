@@ -37,7 +37,20 @@ export function sandboxed(bridge: Env, argv: string[], env: Env, o: { cwd?: stri
   return {
     argv: ["systemd-run", "--user", "--quiet", "--pipe", "--wait", "--collect",
       ...names.flatMap((name) => ["-E", name]), ...(o.cwd ? [`--working-directory=${o.cwd}`] : []),
-      ...sandboxProperties(bridge, o.maxSec).flatMap((property) => ["-p", property]), "--", ...argv],
+      ...sandboxProperties(bridge, o.maxSec).flatMap((property) => ["-p", property]), `--unit=fm-desk-${crypto.randomUUID()}`, "--", ...argv],
     env: { ...env, XDG_RUNTIME_DIR: bridge.XDG_RUNTIME_DIR, DBUS_SESSION_BUS_ADDRESS: bridge.DBUS_SESSION_BUS_ADDRESS ?? env.DBUS_SESSION_BUS_ADDRESS }, // systemd-run needs them to reach the manager
   };
+}
+
+// Killing the systemd-run client does not stop a service that no longer reads its stdin (an omp -p that has its prompt), so a kill
+// of the child also signals its unit, with the same signal. `argv` is what `sandboxed` returned; an unsandboxed argv is left alone.
+export function killsUnit<T extends Bun.Subprocess>(proc: T, argv: string[]): T {
+  const unit = argv.slice(0, argv.indexOf("--")).find((arg) => arg.startsWith("--unit="))?.slice("--unit=".length);
+  if (!unit) return proc;
+  const killClient = proc.kill.bind(proc);
+  (proc as { kill: unknown }).kill = (signal?: NodeJS.Signals | number) => {
+    Bun.spawn(["systemctl", "--user", "kill", `--signal=${signal ?? "SIGTERM"}`, unit], { stdout: "ignore", stderr: "ignore" });
+    killClient(signal);
+  };
+  return proc;
 }

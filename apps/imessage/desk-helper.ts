@@ -3,7 +3,7 @@
 // One helper at a time, one time limit. A failure goes to Firstmate (desk-delegate.ts), so the helper never decides alone.
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { readDesk, writeDeskSecrets, type DeskProc } from "./desk.ts";
-import { sandboxed } from "./desk-sandbox.ts";
+import { killsUnit, sandboxed } from "./desk-sandbox.ts";
 import { STE_STYLE } from "./ste.ts";
 import { sessionConfig } from "./desk-session.ts";
 import { deskMayAct, type RelayRequest } from "./relay.ts";
@@ -83,7 +83,7 @@ export function spawnHelper(o: HelperLaunch, task: string): DeskProc {
     const run = sandboxed(o.bridgeEnv, ["omp", "-p", "--mode=json", "--no-extensions", "--no-skills", "--no-rules", "--no-context-files", "--no-session", "--no-title",
       `--tools=${HELPER_TOOLS[o.kind]}`, "--approval-mode=yolo", "--config", config, `--thinking=${o.reasoning}`, "--model", o.model,
       "--system-prompt", helperPrompt(o.owner)], env, { cwd, maxSec: HELPER_MS / 1000 });
-    const proc = o.track(Bun.spawn(run.argv, { cwd, env: run.env, stdin: new Blob([task]), stdout: "pipe", stderr: "ignore", timeout: HELPER_MS }));
+    const proc = o.track(killsUnit(Bun.spawn(run.argv, { cwd, env: run.env, stdin: new Blob([task]), stdout: "pipe", stderr: "ignore", timeout: HELPER_MS }), run.argv));
     void proc.exited.finally(() => rmSync(cwd, { recursive: true, force: true }));
     return proc;
   } catch (error) {

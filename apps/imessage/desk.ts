@@ -6,7 +6,7 @@ import type { Message } from "spectrum-ts";
 import { CALL_OVERHEAD, Cancelled, CEILING, type Chat, clip, type Memory, OVERHEAD, STATUS_MAX, UNBUILT, VIEW_MAX, ZOOM_RESERVE } from "./memory.ts";
 import { logTokens, usageTokens } from "./tokenlog.ts";
 import { STE_STYLE } from "./ste.ts";
-import { sandboxed } from "./desk-sandbox.ts";
+import { killsUnit, sandboxed } from "./desk-sandbox.ts";
 export { steChecked } from "./ste.ts";
 export { createBurst, FRONT_TIMEOUT_REPLY, TIMEOUT_REPLY, TURN_MAX_MS, timeOutTurn, typingOutlivesTurn, withDeadline } from "./desk-deadline.ts";
 import { type Heard, isAudio } from "./transcribe.ts";
@@ -599,7 +599,7 @@ export function spawnDesk(o: DeskOptions): DeskProc {
       argv.push("--config", config);
     }
     const run = sandboxed(o.env, argv, env, { cwd, maxSec: timeout / 1000 });
-    const proc = Bun.spawn(run.argv, { cwd, env: run.env, stdin: new Blob([o.prompt]), stdout: "pipe", stderr: inception && o.voice ? "inherit" : "ignore", timeout });
+    const proc = killsUnit(Bun.spawn(run.argv, { cwd, env: run.env, stdin: new Blob([o.prompt]), stdout: "pipe", stderr: inception && o.voice ? "inherit" : "ignore", timeout }), run.argv);
     if (o.serverTools) void proc.exited.finally(() => rmSync(cwd, { recursive: true, force: true }));
     return proc;
   } catch (error) {
