@@ -33,3 +33,9 @@ export function withTarget<T extends { id: string; line?: string }>(recent: T[],
 export function routeRow(target: { id: string; space: string }, params: URLSearchParams) {
   return { replyTarget: target.id, space: target.space, by: params.has("reply-id") ? "id" as const : "position" as const };
 }
+
+// The last `keep` owner texts of a replayed routing log, oldest first: what `recent` holds again after a restart.
+// A web-chat item is no text of his iMessage thread, so it has no id to thread a reply to.
+export function keptTexts<R>(routing: Iterable<{ requestId: string; ref: R }>, keep = 10): R[] {
+  return [...routing].filter((r) => !r.requestId.startsWith("web-")).slice(-keep).map((r) => r.ref);
+}
