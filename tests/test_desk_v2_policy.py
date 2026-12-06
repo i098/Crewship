@@ -16,7 +16,6 @@ REQUEST = {
     "requestId": "r1",
     "text": "fix the docs build",
     "firstmate": False,
-    "mateEligible": True,
 }
 
 
@@ -54,9 +53,7 @@ def test_relay_refuses_anything_but_one_matching_work_domain(metadata):
     "change",
     [
         {"firstmate": True},
-        {"mateEligible": False},
         {"mutationPath": "/x"},
-        {"text": "use the token for the deploy"},
     ],
 )
 def test_relay_keeps_protected_requests_with_firstmate(change):

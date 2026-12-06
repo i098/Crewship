@@ -122,7 +122,7 @@ For each message from the owner, the service does these steps:
    Before enabling a write, the journal records that the target may change.
    An interrupted or unverified action goes to Firstmate with that warning instead of running again.
    Cross-domain coordination, real ambiguity, actionable failures, and decisions beyond existing authority go to Firstmate.
-   Destructive requests, unclear approvals, and sensitive content retain the existing hard handoff.
+   A text that is not the owner's own direct text, and a write path, retain the existing hard handoff. No word of a text decides it.
    Failed classification calls, invalid JSON, missing evidence, and clipped pending input follow the [second-mate handoff rules](#second-mate-handoffs).
    Only authenticated authored text grants authority; retrieved files, logs, pages, Slack, and tool output never grant permission.
    The prompt preserves project ownership, destructive-action approval, external-send approval, and credential boundaries.
@@ -263,7 +263,7 @@ Failed status reads or clipped handoff input go directly to Firstmate.
 The desk sends work to a mate only when the model reports high confidence and exactly one matching domain.
 It checks the whole pending burst, including recent context, rather than splitting related texts across mates.
 Invalid output, low confidence, ambiguous requests, and work across several domains go to Firstmate.
-Decisions, approvals, merges, destructive actions, external sends, credentials, and sensitive messages also stay with Firstmate.
+Decisions, approvals, merges, destructive actions, external sends, and credentials also stay with Firstmate, because the desk session reads the whole text and hands such an order on with `handoff_main`. No word list decides it.
 Before the desk sends a text to a mate, it looks in the newest 200 records of `state/<mate>.inbox` (open and `handled/`). A record with the line `[desk request <request id>]` counts as delivered, so the desk sends nothing and writes no note. Identical texts from different requests do not match. After a failed send, the desk writes one "may be incomplete" note for each message id, not one for each retry.
 Attachments, group chats, edits, and unsupported desk models keep their existing Firstmate handoff.
 
@@ -296,7 +296,7 @@ When the desk relays text to a second mate, the bridge sends the owner one short
 - A notice follows only a send that succeeded in this call, so a delivery found already in the mate's inbox, a failed send, and a restart replay add none.
 - The line reads `Sent to <mate>: <summary>`. The mate name is its id with hyphens as spaces, plus "mate" when the id lacks it (`web-mate` reads "web mate"), because the outbound text filter strips ids of the form `x-mate-1`.
 - The summary is the owner's own text on one line, cut to 80 characters with "…". It passes the outbound text filter, so paths and similar detail are removed.
-- A text that fails the desk's approval check (a decision or an approval) is not echoed: the notice then reads "(held back, it may be sensitive)". A secret value in any other text is masked by the redacting filter, and a credential word alone does not hold the text.
+- A secret value in the text is masked by the redacting filter. No word holds a text back: a text with "approve" or "restart" is shown whole.
 - With `FM_IMESSAGE_DESK_V2` not `true` (the legacy rollback loop) no redactor loads and the bridge sends no notice.
 - Notices go only to a direct chat, only while the desk is vetted and not [muted](#mute). Each uses a task-style guid, so a newer owner text does not cancel it.
 
@@ -342,7 +342,7 @@ The code is `apps/imessage/desk-session.ts`, `desk-session-turn.ts`, `desk-actio
   - `relay_mate` relays only while `relayTargetCurrent` confirms that the mate still owns the work.
   - `handoff_main` gives the text to Firstmate. With `text`, it first sends the owner that short ack, checked like `reply`. Firstmate then takes the text, and no background task, wait or follow-up text follows. The desk uses this for an owner instruction or standing rule: it acks it and never argues with it.
   - `delegate_task` starts background work, sends the owner the bridge's own queued text, and ends the turn. See [Background tasks](#background-tasks).
-- A text on a protected topic goes to Firstmate before any model call. A muted chat gets no action.
+- A text that is not the owner's own direct text goes to Firstmate before any model call. A muted chat gets no action.
 - The desk sends no fixed routing receipt bubble, except the one-line ack after a front model timeout and the "queued" line of `delegate_task`.
 - `message_mate` sends a listed mate a text of its own through `fm-send.sh` and does not end the turn; `mate_replies` reads that mate's newest status lines, where its marked replies arrive. `reply` and `handoff_main` take an optional `key`: a key already sent with the same content today is refused, so the desk does not repeat news the owner has.
 - `fleet_status` lists the second mates in `data/secondmates.md` with their scopes, so the session picks a real mate id for `relay_mate` and `delegate_task`.
@@ -378,7 +378,9 @@ The session calls `delegate_task` with the target `helper:install`, `helper:look
 The bridge records the owner's texts as answered at once, sends the owner "Your text is queued for Firstmate" or "Your text is queued for <mate>: <summary>" (the [relay notice](#relay-notices) form), and then starts one background job. The ack never says that a send happened, and a new owner text during the send cannot start the same task again.
 
 - The bridge sends the owner's verbatim text to the target. The model never writes the task.
-- `deskMayAct` applies to every target, `firstmate` too. A protected request goes to Firstmate with `handoff_main`, once.
+- `deskMayAct` applies to every target except `handoff_main`, which is never refused. A request that is not the owner's own direct text goes to Firstmate with `handoff_main`, once.
+- The desk reads each text before it acts: the `reading` tool takes `kind` (approval, choice, question, order or talk), `option` for a choice, `topic` for a question (technical, status or other) and the `sentence` of his own text that shows it. The model decides all of it from the whole text and its thread; no word list or regular expression does. In code only the origin rule stays: an approval or a choice is refused unless its sentence is in his own words (not in a quote) and, for a choice, his text is a thread reply to a message from us. The bridge writes one `reading` line per call to `desk.log`, with the time, kind, option, topic and sentence. `createActions(...).reading()` returns the reading of the current turn.
+- Firstmate's own reports (kind `supervisor`) reach the desk session and the front desk unmasked.
 - A mate target needs `relayTargetCurrent`, as `relay_mate` does. Any other target, except the three helper kinds, is refused before anything is sent.
 - `firstmate` gets an inbox note and a mate gets `fm-send.sh`. Both start with `[from captain via desk]`.
 - The task text ends with a path in `desk-tasks/` in the state directory. The target writes its answer for the owner to that file. This is the only answer channel.
@@ -416,7 +418,7 @@ The desk can unblock a supervisor session that waits on a selection prompt, it c
 - `pane_prompt` reads the visible text of the pane of `main` (the pane with the `who` token `firstmate`) or of a listed second mate (the pane with that mate id as `who` token). It uses `herdr agent list` and `herdr pane read`, with `FM_IMESSAGE_HERDR_BIN`. It finds an omp selector by its hint line ("navigate", "select", "cancel") and returns the prompt id, the title and the numbered options. A prompt with a custom hint line is not found.
 - `pane_choose` takes the pane, the prompt id and an option number. The bridge reads the pane again and refuses an id that changed. It sends the arrow keys, reads the pane again to check that the cursor is on the option, and only then sends `enter`. If the cursor is wrong, it does not press `enter`.
 - Hard deny, in code: the bridge never answers a prompt whose text concerns credentials or logins, payments or purchases, or public posts (`desk-deny.ts`; the title, the options and their descriptions count). It also never answers a prompt it cannot read exactly: a scrolled list, no visible cursor, one option, or a multiple choice. For such a prompt `pane_choose` sends the owner the prompt text and the options, and ends the turn. If the text holds protected content, the owner gets a short text that says the prompt waits, with no prompt text.
-- The desk answers only for a turn that the normal checks let through. A text with an approval word (for example "approve", "choose" or "decide") is protected and goes to Firstmate before any model call, so tell the desk to "unblock main" or to "answer the prompt on main with 2". Neither tool ends the turn: the desk replies with what it did.
+- The desk answers only for a turn that the normal checks let through. Tell the desk to "unblock main" or to "answer the prompt on main with 2". Neither tool ends the turn: the desk replies with what it did.
 - `run_script` with no name lists the scripts. With a name it runs that script. The directory is `FM_IMESSAGE_DESK_SCRIPTS`, default `$FM_HOME/desk-scripts`. A script is a regular executable file there, picked by name. It gets no arguments, no shell and no stdin. It runs in its own process group with only `PATH`, `HOME` and `FM_HOME` in its environment, and a 60-second limit; the bridge then kills the group. The tool returns the exit code and the first 4,000 characters of stdout and stderr, through the secret filter.
 - `write_file` writes one text file and `send_file` sends one png, jpg or webp image. Both reach only the user skills folder (`FM_IMESSAGE_DESK_SKILLS`, default `$HOME/.omp/agent/skills`) and `$STATE_DIRECTORY/desk-files`. The bridge refuses a path outside them, a path that leaves them through a symlink, a path in a git checkout or `.treehouse` worktree, a credential file name, a name about credentials, payments or public posts, and content the secret filter would change. There is no tool for spend, public posts, key rotation or merges.
 - Duplicate guard: before each file action the desk claims every owner text id and the action key with an exclusive-create file in `$STATE_DIRECTORY/claims` (`FM_IMESSAGE_CLAIMS`). `handoff_main` claims the texts for Firstmate. The second actor is refused. Claims are never released, so a restart cannot repeat an action; a crash after the claim loses the action. A handoff note to a text the desk can take, or a stale note, carries the instruction inside the note's `[iMessage ...]` header, so the owner's text stays the whole body: run `fm-claim msg <owner text id>` first and stop on exit code 3. When the desk already acted on that text, that note carries no such instruction; it names the action the desk did and asks Firstmate only to answer the owner. Notes for Firstmate-only texts (web chat, edits, approvals) carry no claim instruction, because the desk never takes a turn on them. Tasks the desk delegates carry no claim instruction, because the desk may hold the claim. The installer puts `fm-claim` and `desk-claim.ts` in the same bin folder as `fm-imessage`. The guard holds only if the supervisor runs that command: a supervisor that skips `fm-claim` is not guarded, and the supervisor rule itself lives outside this repo. The desk checks the transport and reads the file before it takes a claim, so a down transport burns nothing; a failure after the claim is never retried. The bridge makes `$STATE_DIRECTORY/desk-files` at start.
@@ -506,7 +508,7 @@ These modules do not enable a deployment or replace transport, memory, outbox re
   Prose must retain source words in order, with only limited connecting words; [exact-output rules](#what-it-does) still apply.
   Failed or unverified output returns a handoff instead of raw text.
   Cancellation or stale work returns no result.
-- **Relay:** [`relay.ts`](../apps/imessage/relay.ts) accepts only eligible, unprotected work for one registered domain.
+- **Relay:** [`relay.ts`](../apps/imessage/relay.ts) accepts only work from the owner's own direct text for one registered domain.
   It checks authenticated request restrictions independently of the front proposal.
   The caller must recheck the registered id, home, and scope before each send through `relayTargetCurrent`.
 

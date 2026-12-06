@@ -12,7 +12,7 @@ const files = `${tmp}/files`;
 mkdirSync(skills, { recursive: true });
 mkdirSync(files, { recursive: true });
 
-const ask = (text: string, id = `r-${text}`): RelayRequest => ({ requestId: id, text, mateEligible: true, firstmate: false });
+const ask = (text: string, id = `r-${text}`): RelayRequest => ({ requestId: id, text, firstmate: false });
 
 function desk(dir: string, texts: string[], over: Partial<ActionHost> = {}) {
   const sent: string[] = [];
@@ -117,7 +117,7 @@ test("limit: no spend, public post, rotation or merge tool exists, and such a fi
 }, 60_000);
 
 test("limit: text from a link or mail never orders a write: a protected request is refused", async () => {
-  const a = desk(`${tmp}/l4`, ["approve the deploy"]);
+  const a = desk(`${tmp}/l4`, [], { requests: [{ ...ask("write it", "m1"), firstmate: true }] });
   await expect(a.run("write_file", { path: `${files}/c.txt`, content: "x" })).rejects.toThrow("protected");
   await expect(a.run("send_file", { path: `${files}/shot.png` })).rejects.toThrow("protected");
 }, 60_000);

@@ -123,22 +123,6 @@ export function mateStatusLines(home: string, mates: readonly Secondmate[]): str
   return lines.join("\n");
 }
 
-// An approval is a short answer: approve or approved opens the text or its last clause, or the text is a bare go. A question, a quote or a
-// sentence that only mentions the word is not one.
-const approvalAnswer = /(?:^|[,.]\s*)(?:(?:please|i|we)\s+)?approved?\b[^?]*$|^\s*go[\s.!]*$/i;
-
-// A task that only names a stored credential is work, not an approval, so it stays dispatchable to a mate;
-// guardedText masks the secret value in it.
-export function approvalContext(text: string): boolean {
-  return approvalAnswer.test(text) || /\b(?:confirm|permission|decid(?:e|ed)|decisions?|choose|merg(?:e|ed|ing)|delete|remove|wipe|drop|truncate|restart|stop|deploy|ssn|prescription|diagnosis)\b|\b(?:go ahead|ship it|do it|which (?:one|option)|should (?:i|we))\b|^\s*(?:yes|ok|okay|proceed)\b|[👍✅]/im.test(text);
-}
-
-// The form of a text that a model or an owner notice may see: held whole when it asks for a decision or an approval,
-// else with its secret values masked by `safe`. A credential word alone does not hold a text.
-export function guardedText(text: string, safe: (text: string) => string, held: string): string {
-  return approvalContext(text) ? held : safe(text);
-}
-
 export function handoffPrompt(mates: Secondmate[]): string {
   return `Choose who receives the owner's text at the desk handoff.
 Return one JSON object: {"target":"firstmate","confidence":"high","domains":[],"category":"other"}.
