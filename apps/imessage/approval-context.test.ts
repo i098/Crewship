@@ -37,3 +37,33 @@ describe("guardedText", () => {
     expect(guardedText("fix the footer on the pricing page", mask, held)).toBe("fix the footer on the pricing page");
   });
 });
+
+describe("a text that only mentions approve", () => {
+  const owner = "??? What the fuck is rachet approve";
+
+  test("the owner question about ratchet approve is not an approval", () => {
+    expect(approvalContext(owner)).toBe(false);
+    expect(deskMayAct([request(owner)])).toBe(true);
+  });
+
+  test("a question, a quote or a sentence that names the word is not an approval", () => {
+    for (const text of ["what does approve mean?", "approve? what is that", '"approve"', "> approve", "the ratchet needs approval", "he approved it yesterday", "no idea what ratchet approve is"]) {
+      expect(approvalContext(text)).toBe(false);
+    }
+  });
+
+  test("a status ask that quotes the word reaches a mate", () => {
+    expect(deskMayAct([request("what's the status of the ratchet approve ask?")])).toBe(true);
+  });
+
+  test("a short answer still counts as an approval", () => {
+    for (const text of ["approve", "Approved", "approved!", "please approve", "I approve", "approve the ratchet ask", "sounds good, approved", "go", "Go!", "yes", "ok"]) {
+      expect(approvalContext(text)).toBe(true);
+      expect(deskMayAct([request(text)])).toBe(false);
+    }
+  });
+
+  test("go inside a sentence is not an approval", () => {
+    expect(approvalContext("go check the status of node a")).toBe(false);
+  });
+});
