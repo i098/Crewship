@@ -51,3 +51,14 @@ test("accepts a grounded paraphrase and rejects an ungrounded rewrite", async ()
 test("a malformed review still delivers the checked original report", async () => {
   expect(await reviewOutcome(outcome, safe, async () => "not json")).toEqual({ text: `${outcome.text} (via Firstmate)` });
 });
+
+test("a rewrite that drops a link inside a sentence still delivers the link on its own line", async () => {
+  const link = "https://agents.example-tailnet.ts.net/boards/pricing-review";
+  const report = { source: "Second mate x", text: `The pricing review is ready. Open the board at ${link} and tell me which plan you want?` };
+  const decision = await reviewOutcome(report, safe, async (_input, system) => system.startsWith("Check whether")
+    ? "SAME"
+    : JSON.stringify({ evidence: "The pricing review is ready.", text: "the pricing board is ready, which plan do you want?" }));
+  expect(decision?.text.split("\n\n").at(-1)).toBe(link);
+  const kept = await reviewOutcome(report, safe, async () => JSON.stringify({ evidence: report.text, text: report.text }));
+  expect(kept?.text.match(new RegExp(link, "g"))).toHaveLength(1);
+});

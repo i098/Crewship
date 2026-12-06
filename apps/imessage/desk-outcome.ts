@@ -60,5 +60,9 @@ export async function reviewOutcome(outcome: Outcome, safe: (text: string) => st
       || (await ask(JSON.stringify({ evidence, text }), FACT_CHECK)).trim() !== "SAME") return original();
   }
   const checked = chatPunctuation(cleanText(proposed));
-  return safe(checked) !== checked ? original() : attributed(checked, outcome.source);
+  if (safe(checked) !== checked) return original();
+  const reply = attributed(checked, outcome.source);
+  // A rewrite that drops a link must not lose it: each missing link goes out on its own line, as one more bubble (#1676).
+  const missing = [...new Set((outcome.text.match(/https?:\/\/[^\s<>"')\]]+/g) ?? []).map((url) => url.replace(/[.,;:!?]+$/, "")))].filter((url) => !reply.text.includes(url));
+  return missing.length ? { text: `${reply.text}\n\n${missing.join("\n\n")}` } : reply;
 }
