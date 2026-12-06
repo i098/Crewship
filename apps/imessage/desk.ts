@@ -10,6 +10,7 @@ import { killsUnit, sandboxed } from "./desk-sandbox.ts";
 export { steChecked } from "./ste.ts";
 export { createBurst, FRONT_TIMEOUT_REPLY, TIMEOUT_REPLY, TURN_MAX_MS, timeOutTurn, typingOutlivesTurn, withDeadline } from "./desk-deadline.ts";
 import { type Heard, isAudio } from "./transcribe.ts";
+import { isHeic } from "./heic.ts";
 
 // The front desk's system prompt. The owner's name and the model names come from config, never from this text.
 // `channel` names the line the desk answers on.
@@ -864,7 +865,8 @@ export function replyNote(target: { id: string; content: { type: string; text?: 
 // nothing he writes is dropped, and an unknown kind still becomes a note. `save` writes an attachment and
 // returns its path; when it throws, the note says so, and the caller logs the error and retries the download.
 // `hear` turns a saved audio file into its transcript; when it throws, the note still has the path.
-export async function describe(c: Content, id: string, save: (c: Saveable, id: string) => Promise<string>, hear: (path: string) => Promise<Heard>, whose: Whose = () => undefined): Promise<string | undefined> {
+// `decode` turns a saved HEIC photo into a full-size JPEG and returns its path; when it throws, the note keeps the HEIC path and says so.
+export async function describe(c: Content, id: string, save: (c: Saveable, id: string) => Promise<string>, hear: (path: string) => Promise<Heard>, whose: Whose = () => undefined, decode: (path: string) => Promise<string>): Promise<string | undefined> {
   const kind: string = c.type; // kept for the default case, where TypeScript narrows c to never
   switch (c.type) {
     case "text": return c.text;
@@ -875,22 +877,29 @@ export async function describe(c: Content, id: string, save: (c: Saveable, id: s
     case "poll": return `(sent a poll: ${c.title})`;
     case "attachment":
       if (isAudio(c)) return audio(c, id, save, hear);
+      let path: string;
       try {
-        return `(sent an attachment, saved for Firstmate at ${await save(c, id)})`;
+        path = await save(c, id);
       } catch {
         return "(sent an attachment that could not be saved yet; the bridge retries the download and files this note again with the path)";
       }
+      if (!isHeic(path)) return `(sent an attachment, saved for Firstmate at ${path})`;
+      try {
+        return `(sent a HEIC photo, decoded in full; the JPEG is saved for Firstmate at ${await decode(path)})`;
+      } catch {
+        return `(sent a HEIC photo, saved for Firstmate at ${path}; the decode to a JPEG failed, so a reader that opens it may see only a small tile)`;
+      }
     case "reply": {
-      const inner = await describe(c.content, id, save, hear, whose);
+      const inner = await describe(c.content, id, save, hear, whose, decode);
       return inner === undefined ? undefined : `${inner}\n${replyNote(c.target, whose)}`;
     }
     case "edit": {
-      const inner = await describe(c.content, id, save, hear, whose);
+      const inner = await describe(c.content, id, save, hear, whose, decode);
       return inner === undefined ? undefined : `(edited a message to) ${inner}`;
     }
-    case "effect": return describe(c.content, id, save, hear, whose);
+    case "effect": return describe(c.content, id, save, hear, whose, decode);
     case "group": {
-      const parts = await Promise.all(c.items.map((m, i) => describe(m.content, `${id}-${i}`, save, hear, whose)));
+      const parts = await Promise.all(c.items.map((m, i) => describe(m.content, `${id}-${i}`, save, hear, whose, decode)));
       const kept = parts.filter((p) => p !== undefined);
       return kept.length ? kept.join("\n") : undefined;
     }

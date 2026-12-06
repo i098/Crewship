@@ -247,7 +247,7 @@ test("quota load runs omp outside the TUI's process group and session", async ()
   }
 }, 60_000)
 
-test("quota load starts rtk gain once per ten minutes", async () => {
+test("quota load starts rtk gain once per fifteen minutes", async () => {
   const dir = mkdtempSync(join(tmpdir(), "usage-tui-"))
   const bin = join(dir, "bin")
   mkdirSync(bin)
@@ -260,13 +260,41 @@ test("quota load starts rtk gain once per ten minutes", async () => {
 const now = Date.now
 await loadQuota()
 await loadQuota()
-Date.now = () => now() + 11 * 60_000
+Date.now = () => now() + 16 * 60_000
 await loadQuota()
 `)
   try {
     const p = Bun.spawn(["bun", runner], { env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, HOME: dir }, stdout: "ignore", stderr: "ignore", stdin: "ignore" })
     expect(await p.exited).toBe(0)
     expect(readFileSync(join(dir, "calls"), "utf8").trim().split("\n")).toHaveLength(2)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+}, 60_000)
+
+test("quota load reuses the rtk reading saved in a young snapshot, and reads live once it is old", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "usage-tui-"))
+  const bin = join(dir, "bin")
+  mkdirSync(bin)
+  writeFileSync(join(bin, "rtk"), `#!/bin/sh\necho x >> ${JSON.stringify(join(dir, "calls"))}\necho '{"summary":{}}'\n`)
+  chmodSync(join(bin, "rtk"), 0o755)
+  mkdirSync(join(dir, ".config/crewship"), { recursive: true })
+  writeFileSync(join(dir, ".config/crewship/usage-providers.json"), JSON.stringify({ version: 1, providers: [{ id: "rtk", label: "rtk", accounts: 0, source: "rtk-gain", found: ["rtk"] }] }))
+  const snap = join(dir, "snapshot.json")
+  writeFileSync(snap, JSON.stringify({ rtk: { summary: { total_saved: 5 } }, rtkAt: Date.now() - 14 * 60_000 }))
+  const runner = join(dir, "runner.ts")
+  writeFileSync(runner, `const { loadQuota } = await import(${JSON.stringify(join(import.meta.dir, "quota.ts"))})
+const now = Date.now
+const first = await loadQuota()
+console.log(JSON.stringify(first.rtk))
+Date.now = () => now() + 2 * 60_000
+await loadQuota()
+`)
+  try {
+    const p = Bun.spawn(["bun", runner], { env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, HOME: dir, USAGE_SNAPSHOT: snap }, stdout: "pipe", stderr: "ignore", stdin: "ignore" })
+    expect(await p.exited).toBe(0)
+    expect(JSON.parse((await new Response(p.stdout).text()).trim())).toEqual({ summary: { total_saved: 5 } })
+    expect(readFileSync(join(dir, "calls"), "utf8").trim().split("\n")).toHaveLength(1)
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
