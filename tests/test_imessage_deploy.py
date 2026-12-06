@@ -630,3 +630,23 @@ def test_a_failed_deploy_on_a_downed_line_preserves_the_previous_slot(rig, exhau
         assert start_limit.exists() and not rig.alive("blue")
     else:
         wait_for(rig.health, "the previous slot serving again")
+
+
+def test_a_host_chosen_desk_model_is_rendered_as_vetted():
+    """Issue 1655: an install renders the config's desk model into the unit and vets it, so the bridge keeps it."""
+    from jinja2 import Environment
+
+    jinja = Environment()
+    jinja.filters.update(comment=lambda t: "# " + t, dirname=os.path.dirname, ternary=lambda v, y, n: y if v else n)
+    template = jinja.from_string((ROOT / "blueprint/ansible/templates/fm-imessage@.service.j2").read_text())
+
+    def render(imessage):
+        return template.render(
+            ansible_managed="x", crewship_cfg={"imessage": {"owner": "", **imessage}}, crewship_local_bin="/b",
+            crewship_imessage_dir="/d", crewship_firstmate_dir="/f", crewship_imessage_desk_provider=imessage.get("desk_provider", "omp"),
+            crewship_imessage_desk_model=imessage.get("desk_model", "claude-haiku-5-5"), crewship_imessage_desk_reasoning="off",
+            crewship_imessage_supervisor_model="", crewship_imessage_owner_name="o", crewship_instagram_dm_backend="",
+        )
+
+    assert 'Environment="FM_IMESSAGE_DESK_VETTED=wafer Some-Model"' in render({"desk_provider": "wafer", "desk_model": "Some-Model"})
+    assert "DESK_VETTED" not in render({})
