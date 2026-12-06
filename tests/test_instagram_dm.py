@@ -183,12 +183,20 @@ def host(monkeypatch, tmp_path):
     monkeypatch.setenv("INSTAGRAM_DM_DIR", str(tmp_path))
     monkeypatch.setenv("INSTAGRAM_DM_OPERATOR", OP)
     monkeypatch.setenv("INSTAGRAM_DM_NOTIFY", f"{sys.executable} {notifier}")
-    # fm-imessage: a stub that records its arguments, so no test texts the owner.
+    # fm-imessage: a stub that records its arguments, so no test texts the owner. It closes its pipes and exits 50 ms
+    # later, as a loaded host does: `subprocess.run(timeout=)` then polls with time.sleep while the child winds down.
     stub = tmp_path / "bin" / "fm-imessage"
     stub.parent.mkdir()
-    stub.write_text(f"#!{sys.executable}\nimport json, sys\nopen({str(tmp_path / 'imessage.calls')!r}, 'a').write(json.dumps(sys.argv[1:]) + '\\n')\n")
+    stub.write_text(
+        f"#!{sys.executable}\nimport json, os, sys, time\n"
+        f"open({str(tmp_path / 'imessage.calls')!r}, 'a').write(json.dumps(sys.argv[1:]) + '\\n')\n"
+        "os.close(1)\nos.close(2)\ntime.sleep(0.05)\n"
+    )
     stub.chmod(0o755)
     monkeypatch.setenv("PATH", f"{stub.parent}:{os.environ['PATH']}")
+    # The script gets its own copy of `time`: a fake clock set on the real module would also move under the stdlib,
+    # whose subprocess.run(timeout=) polls with time.sleep and would push the fake clock on by minutes.
+    monkeypatch.setattr(ig, "time", NS(**{k: getattr(time, k) for k in dir(time) if not k.startswith("_")}))
     monkeypatch.setattr(ig.time, "sleep", lambda s: None)
     return tmp_path
 
@@ -720,10 +728,11 @@ def test_the_refused_answer_goes_out_by_imessage_once_and_firstmate_gets_one_not
     assert "text cap" in notified(host)[0][-1] and "first free slot" in notified(host)[0][-1]
 
 
-def test_a_held_answer_posts_first_on_the_next_call_with_a_free_slot_and_not_before(monkeypatch, host):
-    clock = Clock(monkeypatch)
+@pytest.mark.parametrize("start", [100000, 100799, 100800])  # 100800 is a whole hour: the calls fall either side of a minute and an hour boundary
+def test_a_held_answer_posts_first_on_the_next_call_with_a_free_slot_and_not_before(monkeypatch, host, start):
+    clock = Clock(monkeypatch, start)
     fake = Fake([msg("m1", text="hi")])
-    full_hour(host)
+    full_hour(host, start)
     monkeypatch.setattr(ig, "client", lambda: fake)
     assert reply_ok("first answer", None, None, False) == "75"
     clock.now += 500  # the oldest text is 3500 s old: no slot yet
