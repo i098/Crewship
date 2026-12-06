@@ -618,17 +618,17 @@ Bun.serve({
   },
 });
 
+// The request that an exact reply target (reply-id) quotes.
+function quotedRoute(target: Ref | undefined, exact: boolean) {
+  return target && exact ? [...routing.values()].find((item) => sameChat(item.ref, target) && item.ref.id === target.id) : undefined;
+}
+
 // Stages the photo and queues one /send or /image item to its destination.
 function queueSend(o: { destination: Ref; target?: Ref; photo?: PreparedImage; parts: string[]; sender?: string; plain: boolean }) {
   const { destination, target, photo, parts } = o;
   const image = photo && stage(photo);
   const what = [image && `image ${image.name}${photo?.resized ? " (downscaled)" : ""}`, parts.length && `${parts.length} bubble(s)`].filter(Boolean).join(" and ");
-  // The request that an exact reply target (reply-id) quotes.
-function quotedRoute(target: Ref | undefined, exact: boolean) {
-  return target && exact ? [...routing.values()].find((item) => sameChat(item.ref, target) && item.ref.id === target.id) : undefined;
-}
-
-// A mate's text answers none of his texts. A reply answers only its target; any other main text answers the texts that arrived before it was queued.
+  // A mate's text answers none of his texts. A reply answers only its target; any other main text answers the texts that arrived before it was queued.
   return queue({ ...destination, image, bubbles: parts,
     ...answeredBy(destination, target, o.sender),
     reply: o.plain ? undefined : target?.id, sender: o.sender }, what);
