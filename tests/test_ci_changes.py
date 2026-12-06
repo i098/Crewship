@@ -209,11 +209,8 @@ def test_bun_install_checks_the_published_checksum():
         script = step["run"]
         # Both assets come from the same latest release via literal-name patterns.
         assert (
-            "gh release download --repo oven-sh/bun --pattern bun-linux-x64.zip --clobber"
-            in script
-        )
-        assert (
-            "gh release download --repo oven-sh/bun --pattern SHASUMS256.txt --clobber"
+            "gh release download --repo oven-sh/bun --pattern bun-linux-x64.zip "
+            "--pattern SHASUMS256.txt --clobber"
             in script
         )
         check = "sha256sum --check --ignore-missing SHASUMS256.txt"

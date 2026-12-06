@@ -147,11 +147,12 @@ jobs:
       # Bun tracks its latest release, the same as every ./ship.sh launch; the
       # zip is checked against the SHASUMS256.txt that same release publishes.
       - name: Install latest Bun
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           mkdir -p "$RUNNER_TEMP/bun"
           cd "$RUNNER_TEMP/bun"
-          gh release download --repo oven-sh/bun --pattern bun-linux-x64.zip --clobber
-          gh release download --repo oven-sh/bun --pattern SHASUMS256.txt --clobber
+          gh release download --repo oven-sh/bun --pattern bun-linux-x64.zip --pattern SHASUMS256.txt --clobber
           sha256sum --check --ignore-missing SHASUMS256.txt
           unzip -q bun-linux-x64.zip
           echo "$RUNNER_TEMP/bun/bun-linux-x64" >> "$GITHUB_PATH"
@@ -222,11 +223,12 @@ jobs:
         run: uv sync --locked --group dev
 
       - name: Install latest Bun
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           mkdir -p "$RUNNER_TEMP/bun"
           cd "$RUNNER_TEMP/bun"
-          gh release download --repo oven-sh/bun --pattern bun-linux-x64.zip --clobber
-          gh release download --repo oven-sh/bun --pattern SHASUMS256.txt --clobber
+          gh release download --repo oven-sh/bun --pattern bun-linux-x64.zip --pattern SHASUMS256.txt --clobber
           sha256sum --check --ignore-missing SHASUMS256.txt
           unzip -q bun-linux-x64.zip
           echo "$RUNNER_TEMP/bun/bun-linux-x64" >> "$GITHUB_PATH"
@@ -384,11 +386,12 @@ jobs:
           fetch-depth: 0
 
       - name: Install latest Bun
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           mkdir -p "$RUNNER_TEMP/bun"
           cd "$RUNNER_TEMP/bun"
-          gh release download --repo oven-sh/bun --pattern bun-linux-x64.zip --clobber
-          gh release download --repo oven-sh/bun --pattern SHASUMS256.txt --clobber
+          gh release download --repo oven-sh/bun --pattern bun-linux-x64.zip --pattern SHASUMS256.txt --clobber
           sha256sum --check --ignore-missing SHASUMS256.txt
           unzip -q bun-linux-x64.zip
           echo "$RUNNER_TEMP/bun/bun-linux-x64" >> "$GITHUB_PATH"
