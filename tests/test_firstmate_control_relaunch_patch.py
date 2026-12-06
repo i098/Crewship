@@ -140,6 +140,14 @@ def case(tree, tmp_path):
     return Case()
 
 
+def make_secondmate(case):
+    """Turn the ship task into a second mate of a home that pins a verified harness, as a real one does."""
+    meta = case.state / "t1.meta"
+    meta.write_text(meta.read_text().replace("kind=ship", "kind=secondmate"))
+    (case.state.parent / "config").mkdir()
+    (case.state.parent / "config/secondmate-harness").write_text("claude\n")
+
+
 def test_a_failed_launch_leaves_its_output_and_its_reason(case):
     result = case.control(FM_FAKE_SPAWN="fail")
     assert result.returncode != 0
@@ -179,8 +187,7 @@ def test_a_held_spawn_keeps_the_old_agent(case):
 
 
 def test_a_held_liveness_lock_keeps_a_secondmate_agent(case):
-    meta = case.state / "t1.meta"
-    meta.write_text(meta.read_text().replace("kind=ship", "kind=secondmate"))
+    make_secondmate(case)
     holder = case.hold(".secondmate-liveness-t1.lock", 30)
     try:
         result = case.control()
@@ -193,10 +200,15 @@ def test_a_held_liveness_lock_keeps_a_secondmate_agent(case):
 
 
 def test_a_secondmate_refused_before_the_stop_lets_go_of_its_liveness_lock(case):
-    meta = case.state / "t1.meta"
-    meta.write_text(meta.read_text().replace("kind=ship", "kind=secondmate"))
-    result = case.control()
+    make_secondmate(case)
+    # The spawn lock refuses after the liveness lock is taken, so the refusal must let the liveness lock go.
+    holder = case.hold(".spawn-t1.lock", 30)
+    try:
+        result = case.control()
+    finally:
+        holder.kill()
     assert result.returncode != 0
+    assert "another spawn holds task t1's spawn lock" in result.stderr
     assert case.agent.read_text() == "claude"
     assert case.exits() == 0 and case.spawns() == 0
     case.hold(".secondmate-liveness-t1.lock", 1).wait()  # asserts that the lock is free
