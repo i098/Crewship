@@ -3,8 +3,8 @@ import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 
-export type DispatchModel = { id: string; provider: "omp" | "inception"; model: string; reasoning: string[]; apiKeyEnv: string | null };
-export type DispatchSelection = { provider: "omp" | "inception"; model: string; reasoning: string; apiKeyEnv: string | null };
+export type DispatchModel = { id: string; provider: "omp"; model: string; reasoning: string[]; apiKeyEnv: string | null };
+export type DispatchSelection = { provider: "omp"; model: string; reasoning: string; apiKeyEnv: string | null };
 export type DispatchCatalogEntry = { provider: string; id: string; reasoning: readonly string[]; apiKeyEnv: string | null };
 export type DispatchPurpose = "general" | "simple-coding";
 
@@ -14,7 +14,7 @@ function record(value: unknown): value is Record<string, unknown> {
 
 function permitsPurpose(id: string, purpose: DispatchPurpose): boolean {
   if (/(?:^|\/)claude-fable(?:-|$)/.test(id)) return false;
-  if (id === "inception/mercury-3") return purpose === "simple-coding";
+  if (id === "deepseek/deepseek-flash") return purpose === "simple-coding";
   return /^(?:anthropic|openai|openai-codex)\//.test(id);
 }
 
@@ -65,14 +65,13 @@ export function dispatchModels(catalog: readonly DispatchCatalogEntry[], policy:
     const fixed = fixedEfforts.get(id);
     const reasoning = entry.reasoning.filter((level) => (!fixed || fixed.has(level))
       && (!entry.id.startsWith("claude-opus-") || ["minimal", "low", "medium", "high"].includes(level))
-      && (id !== "inception/mercury-3" || level === "high"));
+      && (id !== "deepseek/deepseek-flash" || level === "high"));
     if (!reasoning.length) continue;
     const prior = choices.get(id);
     if (prior) {
       for (const level of reasoning) if (!prior.reasoning.includes(level)) prior.reasoning.push(level);
     } else choices.set(id, {
-      id, provider: entry.provider === "inception" ? "inception" : "omp",
-      model: entry.provider === "inception" ? entry.id : id, reasoning: [...new Set(reasoning)], apiKeyEnv: entry.apiKeyEnv,
+      id, provider: "omp", model: id, reasoning: [...new Set(reasoning)], apiKeyEnv: entry.apiKeyEnv,
     });
   }
   return [...choices.values()];
@@ -115,7 +114,6 @@ function credentialName(provider: string, config: Record<string, unknown> | unde
     } else if (sources.envExact(config.apiKey)) return config.apiKey;
     return null;
   }
-  if (provider === "inception") return "INCEPTION_API_KEY";
   if (provider === "anthropic") return anthropicApiKeyEnv(sources.environment, sources.isFoundryEnabled());
   return sources.getEnvApiKeyName(provider) ?? null;
 }

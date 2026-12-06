@@ -1,4 +1,4 @@
-"""The V2 desk subagent against a fake omp and a fake Inception voice endpoint."""
+"""The V2 desk subagent against a fake omp: one run drafts with tools, a tool-free run voices the answer."""
 
 import json
 import shutil
@@ -27,7 +27,7 @@ def subagent(
 ):
     """Run runSubagent with a fake omp that drafts `drafted` over fake tool `tools`.
 
-    The fake Inception endpoint echoes the draft unless `voice_reply` or a failing
+    The fake omp voices the checked source line unless `voice_reply` or a failing
     `voice_status` is given, and the script reports the result plus the voice call count.
     """
     if write_path is UNSET:
@@ -41,20 +41,19 @@ import {{ join }} from "node:path";
 
 const drafted = {json.dumps(drafted)};
 const tools = {json.dumps(tools or {})};
-const voiceCalls = [];
-const voice = Bun.serve({{ port: 0, async fetch(req) {{
-  const body = JSON.parse(await req.text());
-  voiceCalls.push(body);
-  if ({voice_status} !== 200) return new Response("down", {{ status: {voice_status} }});
-  const reply = {json.dumps(voice_reply)};
-  return Response.json({{ choices: [{{ message: {{ content: reply ?? JSON.parse(body.messages[1].content).draft }} }}] }});
-}} }});
 const cwd = mkdtempSync(join(tmpdir(), "fm-desk-cwd-"));
 const bin = mkdtempSync(join(tmpdir(), "fm-desk-bin-"));
 await Bun.write(join(bin, "omp"), `#!/usr/bin/env python3
-import json, os, sys
-open("${{join(cwd, "capture.json")}}", "w").write(json.dumps({{"argv": sys.argv, "stdin": sys.stdin.read()}}))
-print(json.dumps({{"type": "desk_result", "drafted": ${{JSON.stringify(drafted)}}, "tools": ${{JSON.stringify(tools)}}}}))
+import json, sys
+call = {{"argv": sys.argv, "stdin": sys.stdin.read()}}
+if "--no-tools" in sys.argv:
+    open("${{join(cwd, "voice.jsonl")}}", "a").write(json.dumps(call) + "\\\\n")
+    if ${{ {voice_status} }} != 200:
+        sys.exit(1)
+    print(${{JSON.stringify({json.dumps(voice_reply or "Disk usage is 12 percent.")})}})
+else:
+    open("${{join(cwd, "capture.json")}}", "w").write(json.dumps(call))
+    print(json.dumps({{"type": "desk_result", "drafted": ${{JSON.stringify(drafted)}}, "tools": ${{JSON.stringify(tools)}}}}))
 `);
 Bun.spawnSync(["chmod", "+x", join(bin, "omp")]);
 const requests = {json.dumps(requests)};
@@ -63,7 +62,6 @@ const result = await runSubagent({{
   model: "anthropic/claude-haiku-5.5", provider: "omp", reasoning: "off",
   memoryDir: cwd, cwd, apiKeyEnv: undefined,
   env: {{ ...process.env, PATH: `${{bin}}:${{process.env.PATH}}`,
-    INCEPTION_API_KEY: "k", FM_DESK_INCEPTION_URL: `http://127.0.0.1:${{voice.port}}/v1`,
     FM_IMESSAGE_TEST: "1", FM_IMESSAGE_TEST_VOICE_MS: "4000" }},
   owner: "the captain", supervisorModel: "claude-opus-5.5",
   requests,
@@ -74,9 +72,9 @@ const result = await runSubagent({{
   signal: {"AbortSignal.abort()" if aborted else "undefined"},
   onProcess: () => {{ stale = {"true" if stale else "false"}; }},
 }});
-voice.stop(true);
 const capture = JSON.parse(await Bun.file(join(cwd, "capture.json")).text().catch(() => "null"));
-console.log(JSON.stringify({{ result, voiceCalls: voiceCalls.length, voiceBodies: voiceCalls, capture }}));
+const voiceRuns = (await Bun.file(join(cwd, "voice.jsonl")).text().catch(() => "")).split("\\n").filter(Boolean).map((line) => JSON.parse(line));
+console.log(JSON.stringify({{ result, voiceCalls: voiceRuns.length, voiceRuns, capture }}));
 """)
 
 
@@ -182,4 +180,5 @@ def test_omp_gets_server_tools_and_requests_and_voice_is_tool_free():
     assert "--thinking=off" in argv
     assert "how much disk is free?" in out["capture"]["stdin"]
     assert out["voiceCalls"] == 1
-    assert "tools" not in out["voiceBodies"][0]
+    assert "--tools=read,grep,glob,bash,write,zoom" not in out["voiceRuns"][0]["argv"]
+    assert out["voiceRuns"][0]["argv"][out["voiceRuns"][0]["argv"].index("--model") + 1] == "anthropic/claude-haiku-5.5"

@@ -1,0 +1,406 @@
+From 145ba53330050fbc08f7e423b2cd9034159cb8d7 Mon Sep 17 00:00:00 2001
+From: Crewship <crewship@example.invalid>
+Date: Thu, 3 Dec 2026 12:00:00 +0000
+Subject: [PATCH] fix(supervision): follow through on PR merge approval
+
+Record captain approval against the exact reviewed GitHub head.
+Use the existing heartbeat and guarded merge path.
+Keep the heartbeat advisory so a check cannot approve or merge a PR.
+---
+ AGENTS.md                    |  9 ++++
+ bin/fm-pr-approval.sh        | 80 +++++++++++++++++++++++++++++
+ bin/fm-pr-merge.sh           | 25 ++++++++-
+ bin/fm-teardown.sh           |  9 ++--
+ bin/fm-watch.sh              | 15 ++++++
+ tests/fm-pr-approval.test.sh | 98 ++++++++++++++++++++++++++++++++++++
+ tests/fm-pr-merge.test.sh    | 29 +++++++++++
+ 7 files changed, 261 insertions(+), 4 deletions(-)
+ create mode 100755 bin/fm-pr-approval.sh
+ create mode 100755 tests/fm-pr-approval.test.sh
+
+diff --git a/AGENTS.md b/AGENTS.md
+index 95456700..55419ef6 100644
+--- a/AGENTS.md
++++ b/AGENTS.md
+@@ -244,6 +244,15 @@ Destructive, irreversible, and security-sensitive merges still escalate.
+ Without a current explicit captain instruction that states the concrete merge, the green default stands, and standing `yolo` cannot authorize a red merge; section 1 owns when such an instruction overrides a Firstmate-written standing rule within its exact scope.
+ Load `ask-user-authority` and `validation-supervision` before deciding or answering any ask-user finding; the implementation worker never answers its own finding.
+ Use `bin/fm-pr-merge.sh` for every task PR merge so merge metadata is recorded and an unproved merge is refused instead of reported as landed, and use `bin/fm-merge-local.sh` for approved local-only landing; never call a lower-level merge command around their guards.
++Before you ask the captain for merge approval, save the full commit ID with the review evidence.
++Name the full pull request URL and that commit in the approval request.
++When the captain explicitly approves a task PR, run the guarded merge before you end that turn.
++Record the exact answer through `captain-hold-lifecycle` if the task is held.
++For GitHub, run `bin/fm-pr-approval.sh record <task-id> <pr-url> <reviewed-head>` before the merge.
++Call `bin/fm-pr-merge.sh <task-id> <pr-url> --expected-head <reviewed-head>` with the approved commit.
++If you cannot identify the reviewed commit, report the refusal; do not substitute the current head.
++Report the confirmed result with the full URL in that turn, including a refusal, queue entry, or failure to record.
++Treat an approved-but-unmerged check as a reminder to verify authority and the current PR, not as a new approval.
+ After an autonomous merge, give the captain a one-line full-URL or local-main outcome.
+ 
+ ### Validate
+diff --git a/bin/fm-pr-approval.sh b/bin/fm-pr-approval.sh
+new file mode 100755
+index 00000000..ab7d9984
+--- /dev/null
++++ b/bin/fm-pr-approval.sh
+@@ -0,0 +1,80 @@
++#!/usr/bin/env bash
++# Track explicit captain approval of a GitHub pull request at its reviewed head.
++# record <task-id> <pr-url> <head> saves an advisory record after the captain answers.
++# list prints open, non-draft, clean, unqueued pull requests at the approved head.
++# Neither command supplies merge authority or runs a merge.
++set -eu
++SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
++FM_HOME=${FM_HOME:-${FM_ROOT_OVERRIDE:-$(dirname "$SCRIPT_DIR")}}
++STATE=${FM_STATE_OVERRIDE:-$FM_HOME/state}
++# shellcheck source=bin/fm-pr-lib.sh
++. "$SCRIPT_DIR/fm-pr-lib.sh"
++# shellcheck source=bin/fm-timeout-lib.sh
++. "$SCRIPT_DIR/fm-timeout-lib.sh"
++
++record() (
++  local id=$1 url=$2 head=$3 tmp path lock
++  fm_pr_task_id_valid "$id" && fm_pr_head_valid "$head" || return 1
++  # shellcheck source=bin/fm-wake-lib.sh
++  . "$SCRIPT_DIR/fm-wake-lib.sh"
++  lock="$STATE/.control-$id.lock"
++  fm_lock_acquire_wait "$lock" || return 1
++  trap 'fm_lock_release "$lock"' EXIT
++  fm_pr_metadata_identity_parse "$STATE/$id.meta" && [ "$FM_PR_META_PROVIDER" = github ] \
++    && [ "$FM_PR_META_URL" = "$url" ] || return 1
++  path="$STATE/$id.pr-approval"
++  fm_pr_regular_destination_on_device_or_absent "$path" "$device" || return 1
++  tmp=$(mktemp "$STATE/.pr-approval.XXXXXX") || return 1
++  if ! printf '%s\n%s\n' "$url" "$head" > "$tmp" || ! mv -f -- "$tmp" "$path"; then
++    rm -f -- "$tmp"
++    return 1
++  fi
++)
++candidates() {
++  local file id url head
++  for file in "$STATE"/*.pr-approval; do
++    fm_pr_private_file_valid "$file" 600 "$device" || continue
++    id=${file##*/}; id=${id%.pr-approval}
++    fm_pr_task_id_valid "$id" || continue
++    { IFS= read -r url && IFS= read -r head; } < "$file" || continue
++    fm_pr_head_valid "$head" || continue
++    fm_pr_metadata_identity_parse "$STATE/$id.meta" && [ "$FM_PR_META_PROVIDER" = github ] \
++      && [ "$FM_PR_META_URL" = "$url" ] || continue
++    printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$FM_PR_META_HOST" "$id" "$url" "$head" \
++      "${FM_PR_META_PATH%/*}" "${FM_PR_META_PATH#*/}" "$FM_PR_META_NUMBER"
++  done
++}
++
++list() {
++  local batch host query snapshot
++  while IFS= read -r batch; do
++    host=$(jq -r '.[0][0]' <<< "$batch")
++    query=$(jq -r 'to_entries | map(
++      "p\(.key):repository(owner:\(.value[4]|@json),name:\(.value[5]|@json)){pullRequest(number:\(.value[6]|tonumber)){state isDraft headRefOid mergeStateStatus isInMergeQueue}}"
++      ) | "query{" + join(" ") + "}"' <<< "$batch") || continue
++    snapshot=$(GH_HOST="$host" fm_run_timed 5 gh api graphql -f "query=$query" 2>/dev/null) || continue
++    jq -r --argjson batch "$batch" '
++      .data as $data | $batch | to_entries[] | .value as $pr
++      | $data["p\(.key)"].pullRequest
++      | select(.state == "OPEN" and .isDraft == false and .headRefOid == $pr[3]
++        and .mergeStateStatus == "CLEAN" and .isInMergeQueue == false)
++      | "\($pr[1]) \($pr[2]) (approved but unmerged at \($pr[3]))"
++    ' <<< "$snapshot" 2>/dev/null || continue
++  done < <(candidates | jq -Rsc 'split("\n") | map(select(length > 0) | split("\t")) | group_by(.[0])[]')
++}
++
++case "${1:-}:$#" in
++  record:4)
++    if [ -d "$STATE" ] && [ ! -L "$STATE" ] && device=$(fm_pr_file_device "$STATE") \
++      && record "$2" "$3" "$4"; then
++      exit 0
++    fi
++    printf 'fm-pr-approval: could not record approval for the supplied task, pull request, and head\n' >&2
++    exit 1
++    ;;
++  list:1)
++    [ -d "$STATE" ] && [ ! -L "$STATE" ] && device=$(fm_pr_file_device "$STATE") || exit 0
++    list
++    ;;
++  *) printf 'usage: fm-pr-approval.sh record <task-id> <pr-url> <head> | list\n' >&2; exit 2 ;;
++esac
+diff --git a/bin/fm-pr-merge.sh b/bin/fm-pr-merge.sh
+index d5ce89bb..d173b8b9 100755
+--- a/bin/fm-pr-merge.sh
++++ b/bin/fm-pr-merge.sh
+@@ -179,7 +179,10 @@
+ # explicit captain instruction and never skips the live green check, the
+ # away-record read, or a captain hold.
+ #
+-# Usage: fm-pr-merge.sh <task-id> <pr-url> [--attended-override] [--allow-red <check-name>] [--allow-missing <check-name>] [--allow-no-pipeline] [-- <extra forge merge args>]
++# Usage: fm-pr-merge.sh <task-id> <pr-url> [--attended-override] [--allow-red <check-name>] [--allow-missing <check-name>] [--allow-no-pipeline] [--expected-head <full-commit-id>] [-- <extra forge merge args>]
++#
++# --expected-head pins a GitHub merge to the head the captain approved: the merge is refused when
++# the live head differs, and no merge command runs.
+ #
+ # On GitLab, this script confirms the MR is actually merged before reporting it;
+ # an auto-merge-queued or unconfirmed request leaves the poll armed and records
+@@ -249,8 +252,19 @@ ATTENDED_OVERRIDE=false
+ ALLOW_NO_PIPELINE=false
+ ALLOW_RED=()
+ ALLOW_MISSING=()
++EXPECTED_HEAD=
+ while [ "$#" -gt 0 ]; do
+   case "$1" in
++    --expected-head)
++      [ -z "$EXPECTED_HEAD" ] || { echo "error: --expected-head may be specified only once" >&2; exit 2; }
++      fm_pr_head_valid "${2:-}" || { echo "error: --expected-head requires a full lowercase commit ID" >&2; exit 2; }
++      EXPECTED_HEAD=$2
++      shift 2
++      ;;
++    --expected-head=*)
++      echo "error: --expected-head requires a separate commit ID argument" >&2
++      exit 2
++      ;;
+     --attended-override)
+       ATTENDED_OVERRIDE=true
+       shift
+@@ -291,6 +305,10 @@ while [ "$#" -gt 0 ]; do
+     *) break ;;
+   esac
+ done
++[ -z "$EXPECTED_HEAD" ] || [ "$PROVIDER" = github ] || {
++  echo "error: --expected-head applies only to a GitHub pull request" >&2
++  exit 2
++}
+ # --allow-red names one check run to waive, which only GitHub's per-check
+ # reading can match. GitLab and Forgejo each collapse their checks into a
+ # single head verdict - a head pipeline status and a combined commit status -
+@@ -1159,6 +1177,11 @@ $missing
+ EOF
+   fi
+ 
++  if [ -n "$EXPECTED_HEAD" ] && [ "$live_head" != "$EXPECTED_HEAD" ]; then
++    refusals="$refusals  - the head is $live_head, not the approved $EXPECTED_HEAD
++"
++  fi
++
+   if [ -n "$mergeable_refusal" ]; then
+     if [ -z "$refusals" ] && [ "$mergeable" = UNKNOWN ]; then
+       return 3
+diff --git a/bin/fm-teardown.sh b/bin/fm-teardown.sh
+index 5e11d710..d46fc03f 100755
+--- a/bin/fm-teardown.sh
++++ b/bin/fm-teardown.sh
+@@ -1588,7 +1588,8 @@ validate_pr_poll_cleanup() {
+   fm_task_id_path_safe "$id" || return 0
+   for artifact in "$state_dir/$id.check.sh" "$state_dir/$id.pr-poll" \
+     "$state_dir/$id.pr-poll-registration" "$state_dir/$id.pr-poll-retirement" \
+-    "$state_dir/$id.merge-authority" "$state_dir/$id.check-trust"; do
++    "$state_dir/$id.merge-authority" "$state_dir/$id.check-trust" \
++    "$state_dir/$id.pr-approval"; do
+     [ -e "$artifact" ] || [ -L "$artifact" ] || continue
+     has_artifact=1
+   done
+@@ -1597,7 +1598,8 @@ validate_pr_poll_cleanup() {
+   state_device=$(fm_pr_file_device "$state_dir") || return 1
+   for artifact in "$state_dir/$id.check.sh" "$state_dir/$id.pr-poll" \
+     "$state_dir/$id.pr-poll-registration" "$state_dir/$id.pr-poll-retirement" \
+-    "$state_dir/$id.merge-authority" "$state_dir/$id.check-trust"; do
++    "$state_dir/$id.merge-authority" "$state_dir/$id.check-trust" \
++    "$state_dir/$id.pr-approval"; do
+     [ -e "$artifact" ] || [ -L "$artifact" ] || continue
+     if [ ! -f "$artifact" ] || [ -L "$artifact" ] \
+       || [ "$(fm_pr_file_device "$artifact")" != "$state_device" ] \
+@@ -1624,7 +1626,8 @@ remove_pr_poll_artifacts() {
+   fm_pr_poll_merge_notified_remove "$state_dir" "$id" || return 1
+   rm -f "$state_dir/$id.check.sh" "$state_dir/$id.pr-poll" \
+     "$state_dir/$id.pr-poll-registration" "$state_dir/$id.pr-poll-retirement" \
+-    "$state_dir/$id.merge-authority" "$state_dir/$id.check-trust" || return 1
++    "$state_dir/$id.merge-authority" "$state_dir/$id.check-trust" \
++    "$state_dir/$id.pr-approval" || return 1
+ }
+ 
+ pr_number_from_target() {
+diff --git a/bin/fm-watch.sh b/bin/fm-watch.sh
+index 58fe667c..ee4bc9b6 100755
+--- a/bin/fm-watch.sh
++++ b/bin/fm-watch.sh
+@@ -4312,6 +4312,20 @@ EOF
+   hb=$(( HEARTBEAT * (1 << streak) ))
+   [ "$hb" -gt "$HEARTBEAT_MAX" ] && hb=$HEARTBEAT_MAX
+   if [ "$(age_of "$STATE/.last-heartbeat")" -ge "$hb" ]; then
++    approval_reason=
++    approval_seen="$STATE/.approved-prs-last"
++    FM_CHECK_RESULT=
++    if compgen -G "$STATE/*.pr-approval" >/dev/null; then
++      FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" FM_CONFIG_OVERRIDE="$CONFIG" \
++        run_check_capture "$SCRIPT_DIR/fm-pr-approval.sh" list || exit 1
++    fi
++    if [ -z "$FM_CHECK_RESULT" ]; then
++      rm -f -- "$approval_seen"
++    elif ! cmp -s <(printf '%s\n' "$FM_CHECK_RESULT") "$approval_seen"; then
++      approval_reason="check: approved PRs: $(printf '%s\n' "$FM_CHECK_RESULT" | paste -sd ';' -)"
++      fm_wake_append check approved-prs "$approval_reason" || exit 1
++      printf '%s\n' "$FM_CHECK_RESULT" > "$approval_seen"
++    fi
+     # Triage: in always-on mode a heartbeat is benign unless the cheap fleet-scan
+     # turns up a captain-relevant status the per-wake path missed. Absorb the
+     # no-change case (advance the schedule and back off exactly as wake() would,
+@@ -4337,6 +4351,7 @@ EOF
+         wake "heartbeat"
+       fi
+       touch "$STATE/.last-heartbeat"
++      [ -z "$approval_reason" ] || wake "$approval_reason"
+       echo $(( $(cat "$STATE/.heartbeat-streak" 2>/dev/null || echo 0) + 1 )) > "$STATE/.heartbeat-streak"
+       triage_log "absorbed heartbeat (no captain-relevant change)"
+     fi
+diff --git a/tests/fm-pr-approval.test.sh b/tests/fm-pr-approval.test.sh
+new file mode 100755
+index 00000000..682de778
+--- /dev/null
++++ b/tests/fm-pr-approval.test.sh
+@@ -0,0 +1,98 @@
++#!/usr/bin/env bash
++set -eu
++ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
++CHECK="$ROOT/bin/fm-pr-approval.sh"
++TMP_ROOT=$(mktemp -d)
++trap 'rm -rf "$TMP_ROOT"' EXIT
++export FM_HOME="$TMP_ROOT/home" FM_STATE_OVERRIDE="$TMP_ROOT/home/state"
++export RESPONSE="$TMP_ROOT/response" CALLS="$TMP_ROOT/calls"
++mkdir -p "$FM_STATE_OVERRIDE" "$FM_HOME/data" "$FM_HOME/config" "$TMP_ROOT/bin" "$TMP_ROOT/root/bin"
++printf '# Backlog\n\n## Queued\n' > "$FM_HOME/data/backlog.md"
++printf '#!/bin/sh\nexit 0\n' > "$TMP_ROOT/root/bin/fm-guard.sh"
++printf '#!/bin/sh\nexit 1\n' > "$TMP_ROOT/bin/tmux"
++chmod +x "$TMP_ROOT/root/bin/fm-guard.sh" "$TMP_ROOT/bin/tmux"
++export PATH="$TMP_ROOT/bin:$PATH"
++
++cat > "$TMP_ROOT/bin/gh" <<'SH'
++#!/usr/bin/env bash
++[ "$1 $2" = 'api graphql' ] || exit 99
++printf '%s\n' "$*" >> "$CALLS"
++cat "$RESPONSE"
++SH
++chmod +x "$TMP_ROOT/bin/gh"
++
++pr=https://github.com/example/project/pull/42
++head=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
++other_head=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
++printf 'kind=ship\npr=%s\n' "$pr" > "$FM_STATE_OVERRIDE/task.meta"
++forge() {
++  printf '{"data":{"p0":{"pullRequest":{"state":"%s","isDraft":%s,"mergeStateStatus":"%s","headRefOid":"%s","isInMergeQueue":%s}}}}\n' "$@" > "$RESPONSE"
++}
++
++forge OPEN false CLEAN "$head" false
++[ -z "$("$CHECK" list)" ]
++[ ! -e "$CALLS" ]
++if "$CHECK" record task https://github.com/example/project/pull/43 "$head"; then exit 1; fi
++if "$CHECK" record task "$pr" abbreviated; then exit 1; fi
++"$CHECK" record task "$pr" "$head"
++result=$("$CHECK" list)
++[ "$result" = "task $pr (approved but unmerged at $head)" ]
++printf '%s\n' "$result"
++
++second_pr=https://github.com/example/project/pull/43
++printf 'kind=ship\npr=%s\n' "$second_pr" > "$FM_STATE_OVERRIDE/other.meta"
++"$CHECK" record other "$second_pr" "$other_head"
++forge OPEN false CLEAN "$head" false
++jq '.data.p1 = .data.p0 | .data.p0.pullRequest.mergeStateStatus = "BLOCKED"' "$RESPONSE" > "$RESPONSE.tmp"
++mv "$RESPONSE.tmp" "$RESPONSE"
++: > "$CALLS"
++[ "$("$CHECK" list)" = "task $pr (approved but unmerged at $head)" ]
++[ "$(wc -l < "$CALLS" | tr -d ' ')" = 1 ]
++grep -q 'pullRequest(number:43).*pullRequest(number:42)' "$CALLS"
++rm "$FM_STATE_OVERRIDE/other.pr-approval" "$FM_STATE_OVERRIDE/other.meta"
++printf '%s\n' 'Checked both pull requests on one host in one request.'
++
++for scenario in 'OPEN true CLEAN a false' 'OPEN false BLOCKED a false' \
++    'OPEN false CLEAN b false' 'MERGED false CLEAN a false' 'CLOSED false CLEAN a false' \
++    'OPEN false CLEAN a true'; do
++  read -r state draft merge_state revision queued <<< "$scenario"
++  live_head=$head
++  [ "$revision" != b ] || live_head=$other_head
++  forge "$state" "$draft" "$merge_state" "$live_head" "$queued"
++  [ -z "$("$CHECK" list)" ]
++done
++printf '%s\n' 'Excluded drafts, blocked checks, changed heads, merged and closed pull requests, and queued merges.'
++
++printf '{"state":"OPEN"}\n' > "$RESPONSE"
++[ -z "$("$CHECK" list)" ]
++rm "$RESPONSE"
++[ -z "$("$CHECK" list)" ]
++forge OPEN false CLEAN "$head" false
++printf 'kind=ship\npr=https://github.com/example/project/pull/43\n' > "$FM_STATE_OVERRIDE/task.meta"
++[ -z "$("$CHECK" list)" ]
++printf '%s\n' 'Ignored incomplete or failed reads and records for replaced pull requests.'
++
++printf 'kind=ship\npr=%s\n' "$pr" > "$FM_STATE_OVERRIDE/task.meta"
++watch_once() {
++  FM_ROOT_OVERRIDE="$TMP_ROOT/root" FM_POLL=0.1 FM_HEARTBEAT=0 FM_SIGNAL_GRACE=0 \
++    FM_WATCH_HANDLING_SUCCESSOR=1 "$ROOT/bin/fm-watch-checkpoint.sh" --seconds "$1"
++}
++wake_count() {
++  awk -F '\t' '$3 == "check" && $4 == "approved-prs" { count++ } END { print count + 0 }' \
++    "$FM_STATE_OVERRIDE/.wake-queue"
++}
++forge OPEN false CLEAN "$head" false
++watch_once 12
++[ "$(wake_count)" = 1 ]
++: > "$CALLS"
++if watch_once 5; then exit 1; else [ "$?" = 124 ]; fi
++[ -s "$CALLS" ]
++[ "$(wake_count)" = 1 ]
++forge OPEN false BLOCKED "$head" false
++if watch_once 5; then exit 1; else [ "$?" = 124 ]; fi
++[ ! -e "$FM_STATE_OVERRIDE/.approved-prs-last" ]
++[ "$(wake_count)" = 1 ]
++forge OPEN false CLEAN "$head" false
++watch_once 12
++[ "$(wake_count)" = 2 ]
++printf '%s\n' 'The watcher queued one wake per transition to ready.'
+diff --git a/tests/fm-pr-merge.test.sh b/tests/fm-pr-merge.test.sh
+index 3a006610..33fbd411 100755
+--- a/tests/fm-pr-merge.test.sh
++++ b/tests/fm-pr-merge.test.sh
+@@ -740,6 +740,34 @@ test_verified_merge_records_pr_and_head() {
+   pass "fm-pr-merge records pr= and pr_head= for a verified GitHub merge"
+ }
+ 
++# --expected-head pins the merge to the head the captain approved: the live head
++# must equal it, and a different one refuses before any merge command runs.
++test_github_expected_head_pins_the_merge() {
++  local case_dir rc head name arg want
++  head=deadbeefcafefeed0000000000000000deadbeef
++  for name in match moved; do
++    case_dir=$(make_case "expected-head-$name")
++    mkdir -p "$case_dir/wt"
++    add_gh_mocks "$case_dir" "$head"
++    : > "$case_dir/gh-axi.log"
++    case "$name" in
++      match) arg=$head; want=0 ;;
++      moved) arg=1111111111111111111111111111111111111111; want=1 ;;
++    esac
++    set +e
++    run_pr_merge "$case_dir" task-x1 https://github.com/example/repo/pull/9 --expected-head "$arg" \
++      > "$case_dir/stdout" 2> "$case_dir/stderr"
++    rc=$?
++    set -e
++    expect_code "$want" "$rc" "expected-head-$name: wrong exit code"
++    if [ "$want" -eq 1 ]; then
++      assert_grep "not the approved $arg" "$case_dir/stderr" "expected-head-$name: the refusal does not name the approved head"
++      assert_no_grep 'pr merge' "$case_dir/gh-axi.log" "expected-head-$name: a merge ran"
++    fi
++  done
++  pass "fm-pr-merge --expected-head merges the approved head and refuses a moved one"
++}
++
+ # The forge call is the point of no return: once gh-axi has merged, nothing this
+ # script does afterwards can un-merge it. Proving pr= is already in the task's
+ # meta at that moment is what makes a later failure unable to lose the merge.
+@@ -4614,6 +4642,7 @@ test_backend_override_bypasses_unreadable_user_config
+ test_github_red_checks_refuse_and_allow_red_waives_named
+ test_github_draft_or_unreadable_draft_state_refuses
+ test_github_merge_state_and_ui_screenshot_gate
++test_github_expected_head_pins_the_merge
+ test_superseded_failed_check_run_no_longer_refuses
+ test_check_runs_never_supersede_status_contexts
+ test_current_failed_check_run_still_refuses
+-- 
+2.53.0
+

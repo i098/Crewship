@@ -37,7 +37,7 @@ import { DEFAULT_HOME_ZONE, ZoneFollower } from "./zone.ts";
 import { BlueBubbles } from "./bluebubbles.ts";
 import { cardLayout, cardRoutes, Cards, letter, type Layout, parseCard, type Stored } from "./cards.ts";
 import { MIN_SECRET, WEB_MARK, webchatRoutes } from "./webchat.ts";
-import { authorizedWritePath, createBurst, FRONT_TIMEOUT_REPLY, steChecked, TURN_MAX_MS, timeOutTurn, typingOutlivesTurn, withDeadline, type BasicAnswer, basicAnswer, bubbles, compactChat, describe, type DeskProc, DeskTiming, deskInput, deskPrompt, failover, handoffPrompt, handoffTarget, inbound, type LineMessage, localCommand, notSent, type Route, readDesk, type Saveable, type Secondmate, mateStatusLines, secondmates, socialOnly, spawnDesk, typingPause, voiceAnswer, voicePrompt, type VoiceSource } from "./desk.ts";
+import { authorizedWritePath, createBurst, FRONT_TIMEOUT_REPLY, steChecked, TURN_MAX_MS, timeOutTurn, typingOutlivesTurn, withDeadline, type BasicAnswer, basicAnswer, bubbles, compactChat, describe, type DeskProc, DeskTiming, deskInput, directApi, deskPrompt, failover, handoffPrompt, handoffTarget, inbound, type LineMessage, localCommand, notSent, type Route, readDesk, type Saveable, type Secondmate, mateStatusLines, secondmates, socialOnly, spawnDesk, guardedText, approvalContext, typingPause, voiceAnswer, voicePrompt, type VoiceSource } from "./desk.ts";
 import { sizeView } from "./desk.ts";
 import { type DispatchModel, dispatchSelection, loadDispatchModels } from "./dispatch-policy.ts";
 import { answerStatus, type FrontInput, type FrontIntent, type FrontResult, loadFrontRedactor, runFront } from "./front.ts";
@@ -121,8 +121,9 @@ const DESK_V2 = env.FM_IMESSAGE_DESK_V2 === "true";
 // One long-lived omp session keeps the whole chat; false keeps the one-shot V2 loop.
 const DESK_SESSION = DESK_V2 && env.FM_IMESSAGE_DESK_SESSION === "true";
 // The desks vetted for direct answers; any other provider and model hands every request to Firstmate.
-const DESK_VETTED = ["omp claude-haiku-5-5", "inception mercury-3"].includes(`${DESK_PROVIDER} ${DESK_MODEL}`);
+const DESK_VETTED = ["omp claude-haiku-5-5"].includes(`${DESK_PROVIDER} ${DESK_MODEL}`);
 const SUPERVISOR_MODEL = env.FM_IMESSAGE_SUPERVISOR_MODEL || "";
+const DIRECT_API = directApi(env, DESK_PROVIDER, DESK_MODEL);
 const DESK_PROMPT = deskPrompt(env.FM_IMESSAGE_OWNER_NAME || "the owner", DESK_MODEL, SUPERVISOR_MODEL);
 // Only the test suite may override the short quiet period and the burst cap.
 const QUIET_MS = env.FM_IMESSAGE_TEST === "1" && env.FM_IMESSAGE_TEST_QUIET_MS ? Number(env.FM_IMESSAGE_TEST_QUIET_MS) : 350;
@@ -811,7 +812,7 @@ async function deliver(o: Out, save: (o: Out) => void, replayed: boolean) {
   if (o.card) return deliverCard(o, kind);
   if (o.done) recordResponse(o);
   const update = (next: Out) => { save(next); o = next; };
-  update(await steChecked(o, { apiKey: env.INCEPTION_API_KEY ?? "", endpoint: env.FM_DESK_INCEPTION_URL, redact: v2Redact, split: bubbles }));
+  update(await steChecked(o, { ...DIRECT_API, redact: v2Redact, split: bubbles }));
   const parts: Bubble[] = [...(o.image ? [o.image] : []), ...(o.bubbles ?? [])];
   if (parts.length && !o.guid) save((o = { ...o, guid: crypto.randomUUID() }));
   for (let i = o.done ?? 0; i < parts.length; i++) {
@@ -1279,7 +1280,7 @@ async function draftV2Front(pending: Routing[], signal: AbortSignal, mates: Seco
     .filter((message) => !message.requestId || !routing.get(message.requestId)?.social);
   if (!v2Redact) return runFront({
     original, recent: history.map(({ kind, text }) => ({ kind, text })),
-    mates: [], models: [], apiKey: "", signal, redact: () => { throw new Error("Front masking unavailable"); },
+    mates: [], models: [], apiKey: "", model: DESK_MODEL, signal, redact: () => { throw new Error("Front masking unavailable"); },
   });
   if (original.some((text) => frontContextText(v2Redact, text) !== text)) return handoff;
   const recent = history.map(({ kind, text }) => {
@@ -1288,7 +1289,7 @@ async function draftV2Front(pending: Routing[], signal: AbortSignal, mates: Seco
   return runFront({
     original, recent, mates: mates.map(({ id, scope }) => ({ id, scope })),
     models: v2Models.map(({ id, reasoning }) => ({ id, reasoning })),
-    apiKey: env.INCEPTION_API_KEY ?? "", signal, endpoint: env.FM_DESK_INCEPTION_URL, redact: v2Redact,
+    ...DIRECT_API, signal, redact: v2Redact,
   });
 }
 
@@ -1391,7 +1392,7 @@ async function statusV2(pending: Routing[], mates: Secondmate[], signal: AbortSi
   if (muted() || !inbox.statusOk) return handoffV2(pending);
   const reply = await answerStatus({
     original: pending.map((r) => r.text), status: `${inbox.status}\n${mateStatusLines(FM_HOME, mates)}`.slice(0, 30_000),
-    apiKey: env.INCEPTION_API_KEY ?? "", signal, endpoint: env.FM_DESK_INCEPTION_URL, redact: v2Redact,
+    ...DIRECT_API, signal, redact: v2Redact,
   });
   if (!current()) return;
   const text = reply && cleanText(reply);
