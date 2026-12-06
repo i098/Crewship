@@ -526,6 +526,16 @@ def test_the_usage_line_names_the_file_that_a_host_has(rig):
     assert result.returncode != 0 and "imessage-deploy.ts [needed|follow|stop-all|recover]" in result.stderr
 
 
+def test_a_command_line_in_the_systemctl_variable_runs_its_program_with_the_leading_arguments(rig):
+    log = rig.root / "argv"
+    stub = rig.root / "bin/systemctl"
+    stub.write_text(f'#!/bin/bash\necho "$*" >> {log}\n')
+    rig.env["FM_DEPLOY_SYSTEMCTL"] = "systemctl --user"
+    assert rig.deploy().returncode != 0  # the stub starts nothing, so the gate fails after its first calls
+    first = log.read_text().splitlines()[0].split()
+    assert first[:2] == ["--user", "--user"] and first[2] != "--user"
+
+
 @pytest.mark.parametrize("cgroup, unit", [("app.slice/fm-imessage@blue.service", "fm-imessage@blue.service"),
                                           ("app.slice/fm-imessage@green.service/sub.scope", "fm-imessage@green.service"),
                                           ("app.slice/fm-imessage.service", "fm-imessage.service")])
