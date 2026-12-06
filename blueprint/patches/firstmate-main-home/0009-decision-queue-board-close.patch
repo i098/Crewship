@@ -1,0 +1,217 @@
+From 4b96b5e0b9c3db4d54750e8db4498ef5b5fba8f7 Mon Sep 17 00:00:00 2001
+From: Crewship <crewship@example.invalid>
+Date: Mon, 30 Nov 2026 08:47:38 +0000
+Subject: [PATCH] fix(decision-queue): resolve a closed record in the first
+ mate's ledger
+
+A record close (the board close) only marked the queue record closed. The
+first mate's open-decisions ledger for the same key stayed open, so the
+first mate kept listing stale decisions and asked the captain again.
+
+Resolve the key in the origin's ledger at close time, with the same effect
+as fm-send.sh --resolve-key: notify the opening helper, and let the fold
+drop the key. Skipped for stale records; an answered close after the relay
+is a no-op because the key is already resolved.
+
+Crewship-Patch: 0009-decision-queue-board-close.patch
+---
+ bin/fm-decision-queue.sh               |  20 ++++-
+ tests/fm-decision-queue-parent.test.sh | 114 +++++++++++++++++++++++++
+ tests/fm-decision-queue.test.sh        |   8 +-
+ 3 files changed, 139 insertions(+), 3 deletions(-)
+ create mode 100755 tests/fm-decision-queue-parent.test.sh
+
+diff --git a/bin/fm-decision-queue.sh b/bin/fm-decision-queue.sh
+index 0117a413..24cee025 100755
+--- a/bin/fm-decision-queue.sh
++++ b/bin/fm-decision-queue.sh
+@@ -20,12 +20,13 @@
+ #                                               print the matching reply; exit 3 on timeout
+ #   fm-decision-queue.sh resolve <id> <instruction...>
+ #                                               send an authorized instruction and close its exact decision
+-#   fm-decision-queue.sh close <id> [reason]    mark only the queue record closed
++#   fm-decision-queue.sh close <id> [reason]    resolve the first mate's decision and mark the record closed
+ #   fm-decision-queue.sh progress <mate> <note...>   one rate-limited progress text
+ #
+ # A record id is <origin>+<key>. Environment: FM_DQ_MAX (3), FM_DQ_DIGEST_INTERVAL
+ # (3600 s), FM_DQ_PROGRESS_INTERVAL (600 s), FM_DQ_ATTEMPTS (3 spawns per record),
+-# FM_DQ_IMESSAGE (the text sender, default fm-imessage), FM_DQ_REPLY_LOG (the
++# FM_DQ_IMESSAGE (the text sender, default fm-imessage), FM_DQ_SEND (the resolve
++# sender, default fm-send), FM_DQ_REPLY_LOG (the
+ # bridge's routing.jsonl, default under $STATE_DIRECTORY or ~/.local/state/fm-imessage).
+ # The reply log needs jq.
+ set -u
+@@ -265,9 +266,24 @@ cmd_resolve() {
+ 
+ cmd_close() {
+   need_id "${1:-}"
++  dq_close_resolve_ledger "$1" "${2:-closed}" || return 1
+   dq_set "$1" state closed; dq_set "$1" closed_at "$(dq_now)"; dq_set "$1" close_reason "${2:-closed}"
+ }
+ 
++# A board close (answer or dismiss) must also resolve the first mate's open
++# decision for the key, exactly as a relayed answer does (fm-send.sh
++# --resolve-key), so the parent's open-decisions list can never keep a closed
++# record stale. Stale records are already gone from the ledger.
++dq_close_resolve_ledger() {  # <id> <reason>
++  local id=$1 reason=$2
++  case "$reason" in
++    stale) return 0 ;;
++  esac
++  dq_live_decision "$id" >/dev/null || return 0
++  FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" "${FM_DQ_SEND:-$SCRIPT_DIR/fm-send.sh}" \
++    "${id%%+*}" --resolve-key "${id#*+}" "Dismissed: $reason" || return 1
++}
++
+ cmd_progress() {
+   local mate=${1:-} dir now at line; shift
+   dq_slug_ok "$mate" && [ $# -gt 0 ] || die "progress needs <mate> <note>"
+diff --git a/tests/fm-decision-queue-parent.test.sh b/tests/fm-decision-queue-parent.test.sh
+new file mode 100755
+index 00000000..245f981d
+--- /dev/null
++++ b/tests/fm-decision-queue-parent.test.sh
+@@ -0,0 +1,114 @@
++#!/usr/bin/env bash
++# A board close must resolve the decision in the first mate's ledger too.
++# The record close path (fm-decision-queue.sh close) is where a board close
++# ends; it must behave like fm-send.sh --resolve-key for the same key, or the
++# first mate keeps listing stale decisions and asks the captain again.
++set -u
++
++# shellcheck source=tests/lib.sh
++. "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
++
++TMP_ROOT=$(fm_test_tmproot fm-decision-queue-parent)
++DQ="$ROOT/bin/fm-decision-queue.sh"
++
++# fresh_home <name>: scratch home with stub tools and a stub fm-send; prints the path.
++fresh_home() {
++  local h="$TMP_ROOT/$1"
++  mkdir -p "$h/state" "$h/config" "$h/data" "$h/stubs" "$h/bin"
++  cat > "$h/stubs/say" <<'SH'
++#!/usr/bin/env bash
++[ "$1" = -- ] && shift
++printf '%s\n' "$*" >> "$FM_HOME/texts.log"
++SH
++  cat > "$h/stubs/brief" <<'SH'
++#!/usr/bin/env bash
++mkdir -p "${FM_DATA_OVERRIDE:-$FM_HOME/data}/$1"
++printf '# Task\n{TASK}\n{FIRSTMATE_SPEC}\n' > "${FM_DATA_OVERRIDE:-$FM_HOME/data}/$1/brief.md"
++SH
++  cat > "$h/stubs/spawn" <<'SH'
++#!/usr/bin/env bash
++printf '%s\n' "$1" >> "$FM_HOME/spawned.log"
++: > "$FM_HOME/state/$1.meta"
++SH
++  # Stub fm-send: record the call and append the resolved line to the origin's
++  # status ledger, exactly as the real script does for --resolve-key.
++  cat > "$h/bin/fm-send.sh" <<'SH'
++#!/usr/bin/env bash
++target=$1; shift
++[ "${1:-}" = --resolve-key ] || exit 2
++shift
++key=$1; shift
++printf '%s\t%s\t%s\n' "$target" "$key" "$*" >> "$FM_HOME/resolve-calls.log"
++printf 'resolved [key=%s]: %s\n' "$key" "$*" >> "$FM_HOME/state/$target.status"
++SH
++  chmod +x "$h/stubs/"* "$h/bin/fm-send.sh"
++  printf '%s\n' "$h"
++}
++
++# dq <home> <args...>: run the script in that home.
++dq() {
++  local h=$1; shift
++  FM_HOME="$h" FM_STATE_OVERRIDE="$h/state" FM_CONFIG_OVERRIDE="$h/config" FM_DATA_OVERRIDE="$h/data" \
++    FM_DQ_IMESSAGE="$h/stubs/say" FM_DQ_BRIEF="$h/stubs/brief" FM_DQ_SPAWN="$h/stubs/spawn" \
++    FM_DQ_SEND="$h/bin/fm-send.sh" FM_DQ_REPLY_LOG="$h/routing.jsonl" "$DQ" "$@"
++}
++
++task() {  # <home> <id> <kind> <status line>...
++  local h=$1 id=$2 kind=$3; shift 3
++  printf 'kind=%s\n' "$kind" > "$h/state/$id.meta"
++  printf '%s\n' "$@" > "$h/state/$id.status"
++}
++
++open_decisions() {  # <home> <origin>
++  local h=$1 origin=$2
++  FM_HOME="$h" STATE="$h/state" FM_STATE_OVERRIDE="$h/state" \
++    bash -c '. "$1/bin/fm-classify-lib.sh"; status_own_open_decisions "$2/state/$3.status"' \
++    _ "$ROOT" "$h" "$origin"
++}
++
++test_board_close_resolves_the_first_mates_decision() {
++  local h
++  h=$(fresh_home resolve)
++  task "$h" w ship 'needs-decision [at=1] [key=k1]: q'
++  dq "$h" enqueue w k1 needs-decision q >/dev/null
++  dq "$h" close w+k1 dismissed
++  assert_equals "w+k1" "$(dq "$h" list closed)" "record closed"
++  assert_contains "$(cat "$h/resolve-calls.log")" "w	k1	Dismissed: dismissed" \
++    "close calls fm-send --resolve-key with the origin, key, and reason"
++  assert_not_contains "$(open_decisions "$h" w)" "k1" \
++    "the first mate's open-decisions list no longer shows the key"
++  pass "a board close resolves the first mate's decision for the key"
++}
++
++test_board_close_answered_after_relay_does_not_resolve_twice() {
++  local h
++  h=$(fresh_home relayed)
++  task "$h" w ship 'needs-decision [at=1] [key=k1]: q'
++  dq "$h" enqueue w k1 needs-decision q >/dev/null
++  # The relay already resolved the ledger; closing answered must not call
++  # fm-send again.
++  printf 'resolved [key=k1]: answered: Owner instruction: go\n' >> "$h/state/w.status"
++  dq "$h" close w+k1 answered
++  assert_equals "w+k1" "$(dq "$h" list closed)" "record closed"
++  assert_absent "$h/resolve-calls.log" "a relayed answer does not resolve twice"
++  assert_not_contains "$(open_decisions "$h" w)" "k1" "decision stays resolved"
++  pass "an answered close after the relay does not resolve the ledger twice"
++}
++
++test_stale_close_does_not_send_a_dismissal() {
++  local h
++  h=$(fresh_home stale)
++  task "$h" w ship 'needs-decision [at=1] [key=k1]: q'
++  dq "$h" enqueue w k1 needs-decision q >/dev/null
++  printf 'resolved [at=2] [key=k1]: answered elsewhere\n' >> "$h/state/w.status"
++  dq "$h" close w+k1 stale
++  assert_equals "w+k1" "$(dq "$h" list closed)" "record closed"
++  assert_absent "$h/resolve-calls.log" "a stale close sends no dismissal"
++  assert_not_contains "$(open_decisions "$h" w)" "k1" "decision already gone"
++  pass "a stale close never sends a dismissal to the helper"
++}
++
++fm_test_run \
++  test_board_close_resolves_the_first_mates_decision \
++  test_board_close_answered_after_relay_does_not_resolve_twice \
++  test_stale_close_does_not_send_a_dismissal
+diff --git a/tests/fm-decision-queue.test.sh b/tests/fm-decision-queue.test.sh
+index 93539038..97f32a36 100755
+--- a/tests/fm-decision-queue.test.sh
++++ b/tests/fm-decision-queue.test.sh
+@@ -27,6 +27,12 @@ SH
+ #!/usr/bin/env bash
+ printf '%s\n' "$1" >> "$FM_HOME/spawned.log"
+ : > "$FM_HOME/state/$1.meta"
++SH
++  # Stub fm-send: the record close resolves the ledger key through it (patch 0009).
++  cat > "$h/stubs/send" <<'SH'
++#!/usr/bin/env bash
++[ "${2:-}" = --resolve-key ] || exit 2
++printf 'resolved [key=%s]: %s\n' "$3" "$4" >> "$FM_HOME/state/$1.status"
+ SH
+   chmod +x "$h/stubs/"*
+   printf '%s\n' "$h"
+@@ -36,7 +42,7 @@ SH
+ dq() {
+   local h=$1; shift
+   FM_HOME="$h" FM_STATE_OVERRIDE="$h/state" FM_CONFIG_OVERRIDE="$h/config" FM_DATA_OVERRIDE="$h/data" FM_DQ_IMESSAGE="$h/stubs/say" FM_DQ_BRIEF="$h/stubs/brief" FM_DQ_SPAWN="$h/stubs/spawn" \
+-    FM_DQ_REPLY_LOG="$h/routing.jsonl" "$DQ" "$@"
++    FM_DQ_SEND="$h/stubs/send" FM_DQ_REPLY_LOG="$h/routing.jsonl" "$DQ" "$@"
+ }
+ 
+ task() {  # <home> <id> <kind> <status line>...
+-- 
+2.53.0
+
