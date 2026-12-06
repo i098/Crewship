@@ -1,0 +1,66 @@
+From 67b5a575961bc4d31873846a8a7bf6868f39776d Mon Sep 17 00:00:00 2001
+From: Crewship <noreply@example.invalid>
+Date: Sun, 6 Dec 2026 04:50:26 +0000
+Subject: [PATCH] fix(status): stamp a status line whose time tag has no digits
+
+status_stamp_line kept every line that held "[at=" before its first colon,
+even when the tag was a template such as "[at=%s]" or "[at=<epoch>]". The
+status file then held a line with no time. A tag that holds digits is kept as
+before. A closed tag without digits gets the current time in its place, and
+the key, corr tag and note stay byte for byte. A line with no tag is stamped
+as before, and a line is unchanged when the clock cannot be read.
+---
+ bin/fm-classify-lib.sh | 25 ++++++++++++++++++-------
+ 1 file changed, 18 insertions(+), 7 deletions(-)
+
+diff --git a/bin/fm-classify-lib.sh b/bin/fm-classify-lib.sh
+index f1651f16..63ad0f2a 100755
+--- a/bin/fm-classify-lib.sh
++++ b/bin/fm-classify-lib.sh
+@@ -549,25 +549,36 @@ status_line_at_epoch() {  # <status-line> -> epoch; nonzero when unknown
+   printf '%s' "$epoch"
+ }
+ 
+-# Stamp only a newly emitted event. Preserve an existing tag, even malformed,
+-# and preserve the event itself if the clock cannot be read. Never use this to
+-# timestamp a copied historical line.
++# Stamp only a newly emitted event. Preserve an existing tag that holds digits
++# (one that never closes, such as "[at=17:00]" cut at its colon, is kept too).
++# A tag with no digits, such as an unfilled "[at=%s]" or "[at=<epoch>]", gets
++# the clock in its place; the rest of the line stays byte for byte. Preserve
++# the event itself if the clock cannot be read. Never use this to timestamp a
++# copied historical line.
+ status_stamp_line() {  # <new-status-line> -> line (without newline)
+-  local head epoch
++  local head rest before='' after='' epoch
+   case "$1" in
+     *:*) head=${1%%:*} ;;
+     *) printf '%s' "$1"; return 0 ;;
+   esac
+-  case "$head" in *\[at=*) printf '%s' "$1"; return 0 ;; esac
++  case "$head" in
++    *\[at=*\]*)
++      rest=${head#*\[at=}
++      case "${rest%%\]*}" in ''|*[!0-9]*) ;; *) printf '%s' "$1"; return 0 ;; esac
++      before=${head%%\[at=*} after=${rest#*\]} ;;
++    *\[at=*) printf '%s' "$1"; return 0 ;;
++    *) before="$head " ;;
++  esac
+   if epoch=$(date +%s); then
+-    printf '%s [at=%s]:%s' "$head" "$epoch" "${1#*:}"
++    printf '%s[at=%s]%s:%s' "$before" "$epoch" "$after" "${1#*:}"
+   else
+     printf '%s' "$1"
+   fi
+ }
+ 
+ # Characters status_stamp_line would insert into a line it stamps: the space,
+-# the "[at=" and "]" delimiters, and the clock's own digit width. A writer that
++# the "[at=" and "]" delimiters, and the clock's own digit width. A line whose
++# malformed tag it replaces gains fewer, so this bounds both shapes. A writer that
+ # caps a status line BEFORE the append stamps it must subtract this from its
+ # cap, or the bytes actually appended overrun the cap that writer enforces and
+ # every capped rendering downstream loses that much real note text. Zero when
+-- 
+2.53.0
+

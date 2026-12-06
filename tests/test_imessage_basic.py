@@ -401,6 +401,7 @@ def test_voice_stands_down_between_bubbles(tmp_path, desk_clock, activity):
         wait_for(lambda: (fake / "bubble-waiting").exists(), "the pause after the first bubble")
         assert text(fake / "sent") == f"send {first}\n"
         if activity == "new-text":
+            (fake / "answer").write_text('{"kind":"handoff"}')  # the desk reads the correction as work for Firstmate
             receive("correction", "Deploy it instead")
         elif activity == "send":
             cli("Supervisor answer")
@@ -812,7 +813,7 @@ def test_undelivered_desk_response_stops_typing(tmp_path, desk_clock, response, 
         elif ending == "expired":
             desk_clock(121_000)
         elif ending == "cancel":
-            receive("new-chat", "Deploy the build", space="iMessage;-;+10000000001")
+            receive("new-chat", "Group update", space="iMessage;+;group-test")  # a group text is Firstmate's by its origin
         else:
             bridge.terminate()
             bridge.wait(10)
@@ -972,6 +973,7 @@ def test_restored_desk_text_is_dropped(tmp_path, desk_clock, transport, failure,
         rig.stop()
         (rig.fake / "retry-pause").unlink()
         if offline_correction:
+            (rig.fake / "answer").write_text('{"kind":"handoff"}')  # the desk reads the correction as work for Firstmate
             publish_json(rig.fake / "inbound/offline-correction.json", {
                 "id": "offline-correction", "space": "iMessage;-;+10000000000",
                 "sender": "+10000000000", "text": "Deploy it instead",
@@ -991,6 +993,7 @@ def test_restored_desk_text_is_dropped(tmp_path, desk_clock, transport, failure,
         if failure == "uncertain":
             assert receipt["maybe"] == {transport: "iMessage;-;+10000000000"}
         if offline_correction:
+            desk_clock()  # the desk model reads the correction after the quiet window
             wait_for(lambda: "photon-offline-correction " in read_text(rig.notes), "the offline correction")
     finally:
         rig.close()
@@ -1194,22 +1197,29 @@ def test_bluebubbles_reaction_crash_during_health_check_preserves_only_prior_unc
         "print(json.dumps({'type': 'desk_result', 'drafted': answer, 'tools': {}}) "
         "if os.environ.get('FM_DESK_SERVER_TOOLS') == '1' else answer)\n"
     )
-    if prior_uncertain:
-        rig.relay_mode("react-garbled")
-    else:
-        (rig.fake / "model-hold").touch()
     try:
-        rig.start()
-        receive("bluebubbles", "thanks", "thanks!")
-        desk_clock()
         if prior_uncertain:
+            rig.relay_mode("react-garbled")
+            rig.start()
+            receive("bluebubbles", "thanks", "thanks!")
+            desk_clock()
             wait_for(lambda: rig.outbox() and rig.outbox()[0].get("maybe")
                      and "react thanks like" in read_text(rig.fake / "relay-sent"), "the uncertain reaction")
-        rig.stop()
-        (rig.fake / "model-hold").unlink(missing_ok=True)
-        rig.relay_mode("hold-health")
-        rig.start()
-        desk_clock()
+            rig.stop()
+            rig.relay_mode("hold-health")
+            rig.start()
+            desk_clock()
+        else:
+            # A text from before a start goes to the supervisor, so the held desk turn starts from a text after it.
+            # The health result is kept for 10 seconds: the held reaction needs a fresh check, so the clock moves past that while the model is held.
+            (rig.fake / "model-hold").touch()
+            rig.start()
+            receive("bluebubbles", "thanks", "thanks!")
+            desk_clock()
+            wait_for(lambda: "thanks model-start" in read_text(rig.state / "desk.log"), "the held desk turn")
+            rig.relay_mode("hold-health")
+            desk_clock(10_000)
+            (rig.fake / "model-hold").unlink()
         wait_for(lambda: (rig.fake / "health-waiting").exists()
                  and '"route":"done"' in read_text(rig.state / "routing.jsonl"), "the queued reaction during a held health check")
         rig.bridge.kill()
@@ -1379,7 +1389,7 @@ mock.module("node:fs", () => ({
     ("OK response count?", "OK responses: 2"),
     ("Go ahead policy?", "The policy requires owner approval."),
 ])
-def test_basic_answer_uses_haiku_without_a_supervisor_note_and_survives_replay(tmp_path, message, fact, recover, registered):
+def test_basic_text_is_answered_by_haiku_or_filed_when_it_predates_a_start_and_replays_quietly(tmp_path, message, fact, recover, registered):
     fake, state, notes, err, start, receive, cli, text, records = basic_rig(tmp_path)
     if registered:
         registry = tmp_path / "data/secondmates.md"
@@ -1396,19 +1406,25 @@ def test_basic_answer_uses_haiku_without_a_supervisor_note_and_survives_replay(t
             bridge.terminate()
             bridge.wait(10)
             bridge = start(2)
-        wait_for(lambda: text(fake / "sent"), "the direct answer")
-        assert text(fake / "sent").splitlines() == [f"send {fact}"]
-        assert text(notes) == ""
-        call = json.loads(text(fake / "model-calls").splitlines()[0])
-        assert call["args"][call["args"].index("--model") + 1] == "claude-haiku-5-5"
-        assert "--thinking=off" in call["args"]
+            wait_for(lambda: "photon-basic " in text(notes), "the filed handoff")
+            time.sleep(PAST_QUIET)
+            assert text(notes).count("photon-basic ") == 1
+            assert text(fake / "sent") == ""
+            assert text(fake / "model-calls") == ""
+        else:
+            wait_for(lambda: text(fake / "sent"), "the direct answer")
+            assert text(fake / "sent").splitlines() == [f"send {fact}"]
+            assert text(notes) == ""
+            call = json.loads(text(fake / "model-calls").splitlines()[0])
+            assert call["args"][call["args"].index("--model") + 1] == "claude-haiku-5-5"
+            assert "--thinking=off" in call["args"]
         bridge.terminate()
         bridge.wait(10)
         bridge = start(3 if recover else 2)
         receive("basic", message)
         time.sleep(PAST_QUIET)
-        assert text(fake / "sent").splitlines() == [f"send {fact}"]
-        assert text(notes) == ""
+        assert text(fake / "sent").splitlines() == ([] if recover else [f"send {fact}"])
+        assert text(notes).count("photon-basic ") == (1 if recover else 0)
         assert [r["text"] for r in records() if r["kind"] == "owner"] == [message]
     finally:
         bridge.terminate()
@@ -1416,32 +1432,14 @@ def test_basic_answer_uses_haiku_without_a_supervisor_note_and_survives_replay(t
 
 
 @pytest.mark.parametrize("recover", [False, True])
-@pytest.mark.parametrize("message,classified", [
-    ("Deploy the build", False),
-    ("Build the dashboard", True),
-    ("Please run the checks", True),
-    ("Could you restart it?", False),
-    ("Approved, proceed", False),
-    ("Approved.", False),
-    ("OK!", False),
-    ("Yes, go ahead.", False),
-    ("Proceed", False),
-    ("Approve PR 12", False),
-    ("Please approve PR 12", False),
-    ("Could you approve PR 12?", False),
-    ("yes please", False),
-    ("ok go ahead and merge", False),
-    ("Yes, merge PR 12", False),
-    ("OK, deploy staging", False),
-    ("Approved for deployment", True),
-    ("What is the account password?", False),
-    ("Run tests", True),
-    ("What should I do?", True),
+@pytest.mark.parametrize("message", [
+    "Deploy the build",
+    "Approve PR 12",
+    "What is the account password?",
 ])
-def test_work_approval_ambiguous_and_sensitive_handoff_once(tmp_path, message, classified, recover):
+def test_work_approval_ambiguous_and_sensitive_handoff_once(tmp_path, message, recover):
     fake, state, notes, err, start, receive, cli, text, records = basic_rig(tmp_path)
-    if classified:
-        (fake / "answer").write_text('{"kind":"handoff"}')
+    (fake / "answer").write_text('{"kind":"handoff"}')  # the desk model reads each text and hands it to Firstmate
     if recover:
         (fake / "inbox-fail").touch()
     bridge = start(1)
@@ -1462,8 +1460,20 @@ def test_work_approval_ambiguous_and_sensitive_handoff_once(tmp_path, message, c
         assert text(notes).count("photon-work ") == 1
         assert text(fake / "sent") == ""
         assert [r["text"] for r in records() if r["kind"] == "owner"] == [message]
-        if not classified:
-            assert text(fake / "model-calls") == ""
+    finally:
+        bridge.terminate()
+        bridge.wait(10)
+
+
+@pytest.mark.parametrize("message", ["Deploy the build", "Approved, go ahead and merge", "Restart policy?"])
+def test_words_alone_do_not_hand_off_a_text_the_desk_answers(tmp_path, message):
+    fake, state, notes, err, start, receive, cli, text, records = basic_rig(tmp_path)
+    bridge = start(1)
+    try:
+        receive("words", message)
+        wait_for(lambda: text(fake / "sent"), "the desk answer")
+        assert text(fake / "sent").splitlines() == ["send The build is paused."]
+        assert text(notes) == ""
     finally:
         bridge.terminate()
         bridge.wait(10)
@@ -2642,7 +2652,7 @@ def test_native_interrupted_write_is_not_repeated_after_restart(tmp_path, native
         bridge.wait(10)
 
 
-def test_restart_recovers_pending_inbound_but_drops_queued_desk_text(tmp_path):
+def test_restart_files_pending_inbound_once_and_drops_queued_desk_text(tmp_path):
     fake, state, notes, err, start, receive, cli, text, records = basic_rig(tmp_path)
     (fake / "model-hold").touch()
     bridge = start(1)
@@ -2652,20 +2662,17 @@ def test_restart_recovers_pending_inbound_but_drops_queued_desk_text(tmp_path):
         bridge.terminate()
         bridge.wait(10)
         (fake / "model-hold").unlink()
-        (fake / "send-unsure").touch()
         bridge = start(2)
-        wait_for(lambda: "write timed out" in text(err), "the uncertain direct send")
-        assert text(notes) == ""
-        assert len(list((state / "outbox").glob("*.json"))) == 1
+        wait_for(lambda: "photon-restart " in text(notes), "the filed handoff")
+        time.sleep(PAST_QUIET)
+        assert text(fake / "sent") == ""
+        assert not list((state / "outbox").glob("*.json"))
         bridge.terminate()
         bridge.wait(10)
-        (fake / "send-unsure").unlink()
         bridge = start(3)
-        wait_for(lambda: "photon-restart " in text(notes), "the restored desk handoff")
-        wait_for(lambda: list((state / "outbox-done").glob("*.json")), "the restored desk receipt")
+        time.sleep(PAST_QUIET)
+        assert text(notes).count("photon-restart ") == 1
         assert text(fake / "sent") == ""
-        receipt = json.loads(next((state / "outbox-done").glob("*.json")).read_text())
-        assert receipt["maybe"] == {"photon": "iMessage;-;+10000000000"}
         assert len([r for r in records() if r["kind"] == "owner"]) == 1
     finally:
         bridge.terminate()
@@ -2967,7 +2974,7 @@ def test_plain_reply_effect_and_group_contents_can_receive_a_direct_answer(tmp_p
 
 @pytest.mark.parametrize("wrapper", ["reply", "effect", "group", "markdown"])
 @pytest.mark.parametrize("restart", [False, True])
-def test_threaded_social_text_reacts_without_handoff_and_keeps_metadata(tmp_path, desk_clock, wrapper, restart):
+def test_threaded_social_text_reacts_or_is_filed_when_it_predates_a_start_and_keeps_metadata(tmp_path, desk_clock, wrapper, restart):
     fake, state, notes, err, start, receive, cli, text, records = basic_rig(tmp_path)
     (fake / "answer").write_text('{"kind":"tapback","emoji":"❤️"}')
     inner = {"type": "markdown", "markdown": "thanks!"} if wrapper == "markdown" else {"type": "text", "text": "thanks!"}
@@ -2987,9 +2994,15 @@ def test_threaded_social_text_reacts_without_handoff_and_keeps_metadata(tmp_path
             bridge.wait(10)
             bridge = start(2)
         desk_clock()
-        wait_for(lambda: text(fake / "sent"), "the threaded social reaction")
-        assert text(fake / "sent").splitlines() == ["react threaded ❤️"]
-        assert text(notes) == ""
+        if restart:
+            wait_for(lambda: "photon-threaded " in text(notes), "the filed handoff")
+            desk_clock(TEST_QUIET_MS * 6)
+            assert text(notes).count("photon-threaded ") == 1
+            assert text(fake / "sent") == ""
+        else:
+            wait_for(lambda: text(fake / "sent"), "the threaded social reaction")
+            assert text(fake / "sent").splitlines() == ["react threaded ❤️"]
+            assert text(notes) == ""
         received = next(e["received"] for e in map(json.loads, text(state / "routing.jsonl").splitlines()) if "received" in e)
         assert received["authored"] == "thanks!"
         assert 'thread reply to an earlier message from ' in received["text"]
@@ -3090,6 +3103,7 @@ def test_oversized_handoff_does_not_block_later_work_or_restart_recovery(tmp_pat
     fake, state, notes, err, start, receive, cli, text, records = basic_rig(tmp_path)
     message = "What is the build status? " + "x" * 190_001
     bridge = start(1)
+    (fake / "answer").write_text('{"kind":"handoff"}')  # the desk model reads each text and hands it to Firstmate
     try:
         receive("oversized", message)
         wait_for(lambda: "E2BIG" in text(err), "the oversized inbox argument failure")
@@ -3171,6 +3185,7 @@ def test_memory_write_failure_keeps_the_input_and_hands_off_once(tmp_path):
         assert "What is the build status?" in text(state / "routing.jsonl")
         main.unlink()
         saved.rename(main)
+        (fake / "answer").write_text('{"kind":"handoff"}')  # the desk model reads the later text as work for Firstmate
         receive("later", "Deploy the later build")
         wait_for(lambda: "photon-later " in text(notes), "the later request at the old memory index")
         bridge.terminate()
@@ -3191,12 +3206,13 @@ def test_memory_write_failure_keeps_the_input_and_hands_off_once(tmp_path):
 def test_multiline_work_bypasses_a_ready_basic_answer(tmp_path):
     fake, state, notes, err, start, receive, cli, text, records = basic_rig(tmp_path)
     bridge = start(1)
+    (fake / "answer").write_text('{"kind":"handoff"}')  # the desk model reads the whole mixed text and hands it to Firstmate
     try:
         receive("mixed", "What is the build status?\n  Restart the worker")
         wait_for(lambda: "photon-mixed " in text(notes), "the mixed-request handoff")
         assert text(notes).count("photon-mixed ") == 1
         assert text(fake / "sent") == ""
-        assert text(fake / "model-calls") == ""
+        assert "Restart the worker" in text(fake / "model-calls")
     finally:
         bridge.terminate()
         bridge.wait(10)

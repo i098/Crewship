@@ -1,6 +1,8 @@
 import importlib.util
 import json
+import os
 import sys
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace as NS
@@ -181,6 +183,20 @@ def host(monkeypatch, tmp_path):
     monkeypatch.setenv("INSTAGRAM_DM_DIR", str(tmp_path))
     monkeypatch.setenv("INSTAGRAM_DM_OPERATOR", OP)
     monkeypatch.setenv("INSTAGRAM_DM_NOTIFY", f"{sys.executable} {notifier}")
+    # fm-imessage: a stub that records its arguments, so no test texts the owner. It closes its pipes and exits 50 ms
+    # later, as a loaded host does: `subprocess.run(timeout=)` then polls with time.sleep while the child winds down.
+    stub = tmp_path / "bin" / "fm-imessage"
+    stub.parent.mkdir()
+    stub.write_text(
+        f"#!{sys.executable}\nimport json, os, sys, time\n"
+        f"open({str(tmp_path / 'imessage.calls')!r}, 'a').write(json.dumps(sys.argv[1:]) + '\\n')\n"
+        "os.close(1)\nos.close(2)\ntime.sleep(0.05)\n"
+    )
+    stub.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{stub.parent}:{os.environ['PATH']}")
+    # The script gets its own copy of `time`: a fake clock set on the real module would also move under the stdlib,
+    # whose subprocess.run(timeout=) polls with time.sleep and would push the fake clock on by minutes.
+    monkeypatch.setattr(ig, "time", NS(**{k: getattr(time, k) for k in dir(time) if not k.startswith("_")}))
     monkeypatch.setattr(ig.time, "sleep", lambda s: None)
     return tmp_path
 
@@ -475,7 +491,7 @@ def test_every_write_waits_20s_plus_jitter_after_the_last(monkeypatch, host):
     assert [at for at, _ in writes(host)] == [100000, 100030, 100060]
 
 
-def test_ten_replies_an_hour_and_forty_a_day_then_the_limiter_says_no(monkeypatch, host):
+def test_ten_replies_an_hour_and_forty_a_day_then_the_limiter_says_no(monkeypatch, host, capsys):
     clock = Clock(monkeypatch)
     fake = Fake([msg("m1", text="hi")])
     monkeypatch.setattr(ig, "client", lambda: fake)
@@ -486,10 +502,14 @@ def test_ten_replies_an_hour_and_forty_a_day_then_the_limiter_says_no(monkeypatc
             assert reply_ok(f"h{hour}-{i}", None, None, False) is None
             clock.now += 60
         if hour == 0:
-            assert "limit of 10 text writes per 1 h" in reply_ok("eleventh", None, None, False)
+            assert reply_ok("eleventh", None, None, False) == str(ig.CAP_EXIT)
+            assert "limit of 10 text writes per 1 h" in capsys.readouterr().err
+            (host / "pending.json").unlink()  # this test counts the limiter, not the held text
         clock.now += 3600  # the next hour starts empty
     assert len(fake.sent) == 40
-    assert "limit of 40 text writes per 24 h" in reply_ok("forty-first", None, None, False)
+    assert reply_ok("forty-first", None, None, False) == str(ig.CAP_EXIT)
+    assert "limit of 40 text writes per 24 h" in capsys.readouterr().err
+    (host / "pending.json").unlink()
     clock.now += 86400
     assert reply_ok("next day", None, None, False) is None
 
@@ -668,3 +688,78 @@ def test_a_shared_reel_without_metadata_and_a_plain_text_keep_the_short_note(mon
     assert run(monkeypatch, ig.poll, 1000) is None
     assert notified(host)[0][-1].endswith("fm-insta-reply] https://www.instagram.com/reel/C2/")
     assert "meta" not in json.loads((host / "messages.jsonl").read_text())
+
+
+def full_hour(host, start=100000):
+    """A limiter that has made 10 texts in the last hour, the oldest 3000 s ago: the next slot frees at start + 600."""
+    (host / "poll.json").write_text(json.dumps({"writes": [[start - 3000 + i * 60, "text"] for i in range(10)]}))
+
+
+def imessage_calls(host):
+    out = host / "imessage.calls"
+    return [json.loads(line) for line in out.read_text().splitlines()] if out.exists() else []
+
+
+def pending(host):
+    return [r["text"] for r in json.loads((host / "pending.json").read_text())]
+
+
+def test_a_full_hour_refuses_with_its_own_exit_and_the_first_free_slot_and_calls_no_instagram(monkeypatch, host, capsys):
+    Clock(monkeypatch)
+    full_hour(host)
+    monkeypatch.setattr(ig, "client", lambda: pytest.fail("a request would leave"))
+    with pytest.raises(SystemExit) as out:
+        ig.reply("it is done", None, None, False)
+    assert out.value.code == ig.CAP_EXIT == 75
+    slot = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(100601))
+    assert capsys.readouterr().err == (
+        f"not sending: limit of 10 text writes per 1 h reached; first free slot {slot}; "
+        "the answer went out by iMessage and waits for Instagram\n"
+    )
+
+
+def test_the_refused_answer_goes_out_by_imessage_once_and_firstmate_gets_one_note(monkeypatch, host):
+    Clock(monkeypatch)
+    full_hour(host)
+    monkeypatch.setattr(ig, "client", lambda: pytest.fail("a request would leave"))
+    assert reply_ok("it is done", None, "\u2764", False) == "75"
+    assert imessage_calls(host) == [["--outcome", "--", "it is done"]]  # the react is not the answer
+    assert [n[:2] for n in notified(host)] == [["--request-id", "ig-cap-100000"]]
+    assert "text cap" in notified(host)[0][-1] and "first free slot" in notified(host)[0][-1]
+
+
+@pytest.mark.parametrize("start", [100000, 100799, 100800])  # 100800 is a whole hour: the calls fall either side of a minute and an hour boundary
+def test_a_held_answer_posts_first_on_the_next_call_with_a_free_slot_and_not_before(monkeypatch, host, start):
+    clock = Clock(monkeypatch, start)
+    fake = Fake([msg("m1", text="hi")])
+    full_hour(host, start)
+    monkeypatch.setattr(ig, "client", lambda: fake)
+    assert reply_ok("first answer", None, None, False) == "75"
+    clock.now += 500  # the oldest text is 3500 s old: no slot yet
+    assert reply_ok("second answer", None, None, False) == "75"
+    assert fake.sent == [] and pending(host) == ["first answer", "second answer"]
+    clock.now += 101  # 3601 s: one slot is free
+    assert reply_ok(None, None, "\u2764", False) is None
+    assert fake.sent == [("first answer", [7])] and pending(host) == ["second answer"]
+    assert fake.reacted == [("7", "m1", "\u2764")]
+    assert len(imessage_calls(host)) == 2  # nothing sends a refused text by iMessage again
+
+
+def test_a_new_text_waits_behind_the_held_one_and_is_held_when_the_slot_is_gone(monkeypatch, host):
+    clock = Clock(monkeypatch)
+    fake = Fake([msg("m1", text="hi")])
+    full_hour(host)
+    monkeypatch.setattr(ig, "client", lambda: fake)
+    assert reply_ok("first answer", None, None, False) == "75"
+    clock.now += 601
+    assert reply_ok("third answer", None, None, False) == "75"  # the held text took the one free slot
+    assert fake.sent == [("first answer", [7])] and pending(host) == ["third answer"]
+    assert [c[-1] for c in imessage_calls(host)] == ["first answer", "third answer"]
+
+
+def test_a_cooldown_is_not_a_cap_and_sends_nothing_by_imessage(monkeypatch, host, capsys):
+    Clock(monkeypatch)
+    (host / "poll.json").write_text(json.dumps({"cooldown": 200000}))
+    monkeypatch.setattr(ig, "client", lambda: pytest.fail("a request would leave"))
+    assert "send cooldown" in reply_ok("hi", None, None, False)
+    assert imessage_calls(host) == [] and not (host / "pending.json").exists()

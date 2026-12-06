@@ -348,9 +348,9 @@ declare -A needs_scan=() reclaim_eligible=()
 
 for m in "${mounts[@]}"; do
   key=$(printf '%s' "$m" | tr -c 'A-Za-z0-9' '_')
-  p_t=0 p_used=0 warn_on=0 crit_at=0 fill_at=0 alert_seq=0
-  [ -f "$STATE/$key" ] && read -r p_t p_used warn_on crit_at fill_at alert_seq < "$STATE/$key"
-  for v in p_t p_used warn_on crit_at fill_at alert_seq; do [[ ${!v} =~ ^[0-9]+$ ]] || printf -v "$v" 0; done
+  p_t=0 p_used=0 warn_on=0 crit_at=0 fill_at=0 alert_seq=0 fill_cand=0
+  [ -f "$STATE/$key" ] && read -r p_t p_used warn_on crit_at fill_at alert_seq fill_cand < "$STATE/$key"
+  for v in p_t p_used warn_on crit_at fill_at alert_seq fill_cand; do [[ ${!v} =~ ^[0-9]+$ ]] || printf -v "$v" 0; done
   # Receipts also keep episode state if the sample replacement failed.
   for record in "$STATE/$key".*.pending "$STATE/$key".*.pending.ack; do
     [ -f "$record" ] || continue
@@ -377,16 +377,22 @@ for m in "${mounts[@]}"; do
       show "  growing $fill - below FILL floor ${FILL_MIN}%"
     elif [ "$eta" -lt $((HORIZON_H * 3600)) ]; then
       wr=; if [ "$WRITER_WINDOW" -gt 0 ]; then w=$(writers "$m"); wr="; writers ${w:-none seen in ${WRITER_WINDOW}s}"; fi
-      say "  FILL $m $fill - inside the ${HORIZON_H}h horizon$wr"
-      if [ "$pct" -ge "$CRIT" ] && [ "$crit_at" -gt 0 ]; then
+      # A burst fills and empties between two samples: send only on a second
+      # consecutive growing interval, so one short CI burst never predicts full.
+      if [ "$fill_cand" != 1 ]; then
+        fill_cand=1
+        show "  growing $fill - first growing interval; FILL waits for a second"
+      elif [ "$pct" -ge "$CRIT" ] && [ "$crit_at" -gt 0 ]; then
         show "  CRIT episode already alerted; the reminder interval is the only repeat"
       elif [ $((now - fill_at)) -ge $((REPEAT_MIN * 60)) ]; then
+        say "  FILL $m $fill - inside the ${HORIZON_H}h horizon$wr"
         notes+=("filling: $fill$wr"); fill_at=$now
       fi
     else
       show "  growing $fill - outside the ${HORIZON_H}h horizon"
     fi
   elif [ "$p_t" -gt 0 ]; then
+    fill_cand=0
     show "  not growing: $(human "$grow") in $((dt / 60))m"
   else
     show "  no previous sample; the fill projection starts next run"
@@ -444,7 +450,7 @@ for m in "${mounts[@]}"; do
 
   if [ "$DRY" = 1 ] || [ "$STATE_OWNED" != 1 ]; then continue; fi
   [ "$keep_sample" = 1 ] && now=$p_t used=$p_used
-  printf '%s %s %s %s %s %s\n' "$now" "$used" "$warn_on" "$crit_at" "$fill_at" "$alert_seq" \
+  printf '%s %s %s %s %s %s %s\n' "$now" "$used" "$warn_on" "$crit_at" "$fill_at" "$alert_seq" "$fill_cand" \
     > "$STATE/$key.tmp" && mv -f -- "$STATE/$key.tmp" "$STATE/$key" || FAILED=1
   [ -z "$pending" ] || deliver_pending "$pending" || FAILED=1
 done
@@ -506,8 +512,8 @@ for m in "${mounts[@]}"; do
   # Worktree output leads the combined note; Docker data follows.
   [ -n "$wt_note" ] && reclaimed="$wt_note${reclaimed:+, then $reclaimed}"
   if [ "$STATE_OWNED" = 1 ] && [ "$used" -lt "$before_reclaim" ] && [ -f "$STATE/$key" ]; then
-    read -r sample_time sample_used saved_warn saved_crit saved_fill saved_seq < "$STATE/$key"
-    printf '%s %s %s %s %s %s\n' "$(date +%s)" "$used" "$saved_warn" "$saved_crit" "$saved_fill" "$saved_seq" \
+    read -r sample_time sample_used saved_warn saved_crit saved_fill saved_seq saved_cand < "$STATE/$key"
+    printf '%s %s %s %s %s %s %s\n' "$(date +%s)" "$used" "$saved_warn" "$saved_crit" "$saved_fill" "$saved_seq" "$saved_cand" \
       > "$STATE/$key.tmp" && mv -f -- "$STATE/$key.tmp" "$STATE/$key" || FAILED=1
   fi
   if [ -n "${needs_scan[$m]+x}" ] || [ "$DRY" = 1 ]; then

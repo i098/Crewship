@@ -921,3 +921,17 @@ def test_spawn_quota_gate_suite_passes_on_the_patched_tree(tmp_path):
     )
     assert result.returncode == 0, result.stdout + result.stderr
     assert result.stdout.count("ok - ") >= 10
+
+
+def test_main_home_directory_keeps_the_applied_patches_first():
+    """A --local re-run replays the directory in glob order, so the five commits already on the main home must stay first and keep their names."""
+    home = sorted((ROOT / "blueprint/patches/firstmate-main-home").glob("*.patch"))
+    names = [p.name for p in home]
+    assert names[:5] == [
+        "0006-decision-queue.patch",
+        "0008-spawn-quota-check.patch",
+        "0009-decision-queue-board-close.patch",
+        "0011-watch-wake-as-steer.patch",
+        "0014-mate-model-check.patch",
+    ]
+    assert all(n > "0014-" for n in names[5:])

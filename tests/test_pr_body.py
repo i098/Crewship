@@ -13,7 +13,7 @@ SPEC = importlib.util.spec_from_file_location("check_pr_body", SCRIPT)
 checker = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(checker)
 TEMPLATE = (ROOT / ".github/PULL_REQUEST_TEMPLATE.md").read_text()
-VALID_BODY = """Refs #695
+VALID_BODY = """Closes #695
 
 ## Summary
 
@@ -74,13 +74,29 @@ class PRBodyTests(unittest.TestCase):
     def test_real_opening_issue_reference_is_required(self):
         for first in ("Refs #", "Refs #0", "Summary\nRefs #695", "<!-- Refs #695 -->"):
             with self.subTest(first=first):
-                self.assertTrue(self.check(VALID_BODY.replace("Refs #695", first, 1)))
+                self.assertTrue(self.check(VALID_BODY.replace("Closes #695", first, 1)))
 
-    def test_closing_keyword_is_rejected_anywhere(self):
-        for text in ("Closes #7", "fixes #7", "Resolved: #7", "Fixed org/repo#7"):
-            with self.subTest(text=text):
-                errors = self.check(VALID_BODY + "\n" + text + "\n")
-                self.assertTrue(any("a merge never closes an issue" in e for e in errors))
+    def test_closes_is_the_default_opening(self):
+        self.assertEqual(self.check(VALID_BODY), [])
+        for first in ("Fixes #7", "Resolves #7", "Closes org/repo#7"):
+            with self.subTest(first=first):
+                self.assertEqual(self.check(VALID_BODY.replace("Closes #695", first, 1)), [])
+
+    def test_refs_needs_a_stated_reason(self):
+        errors = self.check(VALID_BODY.replace("Closes #695", "Refs #695", 1))
+        self.assertTrue(any("Refs #N" in e and "reason" in e for e in errors))
+
+    def test_refs_with_a_reason_passes(self):
+        body = VALID_BODY.replace("Closes #695", "Refs #695: work of another person stays open", 1)
+        self.assertEqual(self.check(body), [])
+
+    def test_refs_reason_needs_three_words(self):
+        body = VALID_BODY.replace("Closes #695", "Refs #695: stays open", 1)
+        self.assertTrue(self.check(body))
+
+    def test_no_issue_reference_fails(self):
+        body = VALID_BODY.replace("Closes #695\n", "", 1)
+        self.assertTrue(self.check(body))
 
     def test_cli_rejects_a_closing_keyword_in_the_title(self):
         result = subprocess.run(
@@ -111,7 +127,7 @@ class PRBodyTests(unittest.TestCase):
             with self.subTest(prefix=prefix):
                 errors = self.check(prefix + VALID_BODY)
                 self.assertIn(
-                    "Start the body with Refs # followed by a positive issue number.", errors
+                    "Start the body with Closes #N, Fixes #N or Resolves #N, one positive issue number.", errors
                 )
 
     def test_opening_reference_allows_blank_lines_and_prose_indentation(self):
@@ -288,7 +304,7 @@ class PRBodyTests(unittest.TestCase):
             path = Path(directory) / "body.md"
             path.write_text(self.body_with_section("Summary", "<div>&nbsp;</div>"))
             for args, stdin, error in (
-                ([], "    " + VALID_BODY, "Start the body with Refs #"),
+                ([], "    " + VALID_BODY, "Start the body with Closes #N"),
                 ([str(path)], None, "Fill the ## Summary section."),
             ):
                 with self.subTest(args=args):

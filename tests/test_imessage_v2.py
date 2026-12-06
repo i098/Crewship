@@ -30,6 +30,7 @@ const server = Bun.serve({
   port: 0,
   async fetch(req) {
     const asked = await req.text();
+    require("node:fs").appendFileSync(process.env.PORT_FILE + ".calls", "call\\n");
     const content = asked.includes("status question")
       ? JSON.stringify({ answer: "Checks are running." })
       : process.env.FRONT ?? JSON.stringify({ kind: "relay", target: 0, domains: [], category: "other" });
@@ -471,3 +472,46 @@ def test_text_gets_one_read_mark_once_the_bridge_takes_it_in(tmp_path):
         wait_for(lambda: answered(rig), "the answered text", timeout=30)
         time.sleep(3)
         assert len(read_marks(rig)) == 1
+
+
+def front_calls(tmp_path):
+    """How many desk turns asked the front model, from the fake endpoint's call log."""
+    return len(read_text(tmp_path / "inception-port.calls").splitlines())
+
+
+def seed_unanswered_text(rig, guid):
+    """Store one owner text with no answer in the routing log, as a bridge that died mid-turn leaves it."""
+    rig.stop()
+    log = rig.state / "routing.jsonl"
+    row = next(e for e in events(rig) if "received" in e)
+    row["received"] |= {
+        "requestId": f"bluebubbles-{guid}",
+        "text": f"please check the repo {guid}",
+        "at": int(time.time() * 1000),
+    }
+    row["received"]["ref"]["id"] = guid
+    with log.open("a") as f:
+        f.write(json.dumps(row) + "\n")
+    rig.start()
+
+
+def test_start_files_an_unanswered_owner_text_once_and_starts_no_desk_turn(tmp_path):
+    with v2_rig(tmp_path, None, FM_IMESSAGE_TEST_STALE_MS="60000") as rig:
+        deliver(rig, "m1", "please check the whole repo")
+        wait_for(lambda: front_calls(tmp_path) == 1, "the first desk turn", timeout=60)
+        seed_unanswered_text(rig, "m2")
+        wait_for(lambda: "bluebubbles-m2 " in read_text(rig.notes), "the filed text", timeout=60)
+        time.sleep(3)
+        assert read_text(rig.notes).count("bluebubbles-m2 ") == 1
+        assert front_calls(tmp_path) == 1
+
+
+def test_a_text_after_start_still_starts_one_desk_turn(tmp_path):
+    with v2_rig(tmp_path, None, FM_IMESSAGE_TEST_STALE_MS="60000") as rig:
+        deliver(rig, "m1", "please check the whole repo")
+        wait_for(lambda: front_calls(tmp_path) == 1, "the first desk turn", timeout=60)
+        seed_unanswered_text(rig, "m2")
+        deliver(rig, "m3", "and the other repo")
+        wait_for(lambda: front_calls(tmp_path) == 2, "the desk turn of the new text", timeout=60)
+        time.sleep(2)
+        assert front_calls(tmp_path) == 2

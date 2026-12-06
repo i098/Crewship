@@ -1,10 +1,15 @@
 #!/usr/bin/env bash
 # DM the operator from the agent Instagram account (docs/architecture.md#instagram-dm-alerts).
 # fm-insta-reply [TEXT] [--thread ID] [--react EMOJI] [--typing]
+# Exit 0 = sent. Exit 75 (instagrapi backend) = a text cap refused the TEXT: the answer went out by `fm-imessage --outcome`,
+# waits in pending.json for the next call with a free slot, Firstmate got one note, and stderr names the first free slot.
+# Every other refusal or failure exits 1 or 2.
 export INSTAGRAM_DM_OPERATOR={{ crewship_instagram_dm_operator | quote }}
 export INSTAGRAM_DM_SESSION={{ crewship_instagram_dm_session | quote }}
 export INSTAGRAM_DM_DIR={{ crewship_instagram_dm_state | quote }}
 export INSTAGRAM_DM_INTERVAL={{ crewship_instagram_dm_interval | quote }}
+export INSTAGRAM_DM_NOTIFY={{ crewship_instagram_dm_notify | quote }}
+export FM_HOME={{ crewship_firstmate_dir | quote }}
 [ ! -f {{ (crewship_instagram_dm_session | dirname ~ '/dm.env') | quote }} ] || { set -a; . {{ (crewship_instagram_dm_session | dirname ~ '/dm.env') | quote }}; set +a; }
 {% if crewship_instagram_dm_backend == 'graph' %}
 # The official API (docs/architecture.md#official-instagram-api): the 24-hour window is read from the DM log.
