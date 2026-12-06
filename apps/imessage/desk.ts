@@ -6,6 +6,7 @@ import type { Message } from "spectrum-ts";
 import { CALL_OVERHEAD, Cancelled, CEILING, type Chat, clip, type Memory, OVERHEAD, STATUS_MAX, UNBUILT, VIEW_MAX, ZOOM_RESERVE } from "./memory.ts";
 import { logTokens, usageTokens } from "./tokenlog.ts";
 import { STE_STYLE } from "./ste.ts";
+import { killsUnit, sandboxed } from "./desk-sandbox.ts";
 export { steChecked } from "./ste.ts";
 export { createBurst, FRONT_TIMEOUT_REPLY, TIMEOUT_REPLY, TURN_MAX_MS, timeOutTurn, typingOutlivesTurn, withDeadline } from "./desk-deadline.ts";
 import { type Heard, isAudio } from "./transcribe.ts";
@@ -127,13 +128,15 @@ export function mateStatusLines(home: string, mates: readonly Secondmate[]): str
 const approvalAnswer = /(?:^|[,.]\s*)(?:(?:please|i|we)\s+)?approved?\b[^?]*$|^\s*go[\s.!]*$/i;
 
 // A task that only names a stored credential is work, not an approval, so it stays dispatchable to a mate;
-// supervisorOnly still masks credential words.
+// guardedText masks the secret value in it.
 export function approvalContext(text: string): boolean {
   return approvalAnswer.test(text) || /\b(?:confirm|permission|decid(?:e|ed)|decisions?|choose|merg(?:e|ed|ing)|delete|remove|wipe|drop|truncate|restart|stop|deploy|ssn|prescription|diagnosis)\b|\b(?:go ahead|ship it|do it|which (?:one|option)|should (?:i|we))\b|^\s*(?:yes|ok|okay|proceed)\b|[👍✅]/im.test(text);
 }
 
-export function supervisorOnly(text: string): boolean {
-  return approvalContext(text) || /\b(?:passwords?|secrets?|credentials?|private keys?|api keys?|access tokens?)\b/i.test(text);
+// The form of a text that a model or an owner notice may see: held whole when it asks for a decision or an approval,
+// else with its secret values masked by `safe`. A credential word alone does not hold a text.
+export function guardedText(text: string, safe: (text: string) => string, held: string): string {
+  return approvalContext(text) ? held : safe(text);
 }
 
 export function handoffPrompt(mates: Secondmate[]): string {
@@ -601,7 +604,8 @@ export function spawnDesk(o: DeskOptions): DeskProc {
       }), { mode: 0o600 });
       argv.push("--config", config);
     }
-    const proc = Bun.spawn(argv, { cwd, env, stdin: new Blob([o.prompt]), stdout: "pipe", stderr: inception && o.voice ? "inherit" : "ignore", timeout });
+    const run = sandboxed(o.env, argv, env, { cwd, maxSec: timeout / 1000 });
+    const proc = killsUnit(Bun.spawn(run.argv, { cwd, env: run.env, stdin: new Blob([o.prompt]), stdout: "pipe", stderr: inception && o.voice ? "inherit" : "ignore", timeout }), run.argv);
     if (o.serverTools) void proc.exited.finally(() => rmSync(cwd, { recursive: true, force: true }));
     return proc;
   } catch (error) {

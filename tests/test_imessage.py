@@ -109,6 +109,9 @@ def test_service_loads_shell_secrets_without_systemd_parsing(tmp_path, unit, bin
         assert f'Environment="FM_IMESSAGE_DESK_SESSION={expected_session}"' in rendered
         assert f'Environment="FM_IMESSAGE_HERDR_ALERTS={str(bool(herdr_alerts)).lower()}"' in rendered
         assert 'Environment="FM_IMESSAGE_LOCATION_FEATURES=false"' in rendered
+        assert "Environment=FM_IMESSAGE_DESK_SANDBOX=1" in rendered
+        assert f'Environment="FM_IMESSAGE_DIR={home}"' in rendered
+        assert f'Environment="FM_IMESSAGE_DEPLOY_TOOL={local_bin}/imessage-deploy.ts"' in rendered
 
 
 def send(tmp_path, *args):

@@ -296,7 +296,7 @@ When the desk relays text to a second mate, the bridge sends the owner one short
 - A notice follows only a send that succeeded in this call, so a delivery found already in the mate's inbox, a failed send, and a restart replay add none.
 - The line reads `Sent to <mate>: <summary>`. The mate name is its id with hyphens as spaces, plus "mate" when the id lacks it (`web-mate` reads "web mate"), because the outbound text filter strips ids of the form `x-mate-1`.
 - The summary is the owner's own text on one line, cut to 80 characters with "…". It passes the outbound text filter, so paths and similar detail are removed.
-- A text that fails the desk's approval and credential checks (decisions, passwords, secrets, redacted values) is not echoed: the notice then reads "(held back, it may be sensitive)".
+- A text that fails the desk's approval check (a decision or an approval) is not echoed: the notice then reads "(held back, it may be sensitive)". A secret value in any other text is masked by the redacting filter, and a credential word alone does not hold the text.
 - With `FM_IMESSAGE_DESK_V2` not `true` (the legacy rollback loop) no redactor loads and the bridge sends no notice.
 - Notices go only to a direct chat, only while the desk is vetted and not [muted](#mute). Each uses a task-style guid, so a newer owner text does not cancel it.
 
@@ -570,6 +570,21 @@ Run it from outside the bridge units, for example with `systemd-run --user --sco
 - **One deploy at a time.** `deploy.lock` serializes deploys.
 
 Run `imessage-deploy.ts` with `FM_IMESSAGE_DIR` set; exit 0 means the new slot serves the line, 1 means the new build was rolled back or failed. After exit 1 the old slot serves only if it was serving before the deploy.
+
+### Desk sandbox
+
+The desk's `omp` children (the desk session, its helper, and the one-shot desk calls) must not stop or redeploy the bridge, or rewrite it.
+On 2026-12-05 a desk session patched the live slot and ran the deploy tool from inside it, and the line was down for 53 minutes.
+With `FM_IMESSAGE_DESK_SANDBOX=1` (set by the slot unit), the bridge starts each of them with `systemd-run --user --pipe --wait` as a transient service with these properties (`desk-sandbox.ts`):
+
+- `NoNewPrivileges=yes`, so `sudo` cannot lift the limits below.
+- `ReadOnlyPaths` for `FM_IMESSAGE_DIR` (every slot and `stage/`) and for the user unit directory. `ReadWritePaths` for the state directory, which the desk keeps.
+- `InaccessiblePaths` for the deploy tool (`FM_IMESSAGE_DEPLOY_TOOL`) and for the user manager's sockets in `$XDG_RUNTIME_DIR` (`systemd` and `bus`), so `systemctl --user` and `systemd-run --user` fail.
+- `BindsTo=fm-imessage@<slot>.service`, so the desk stops with its slot, and `RuntimeMaxSec` set to the call's own timeout.
+
+The network and the model credentials stay as they were: the bridge passes each variable of the child's environment by name (`-E NAME`), so no secret is in an argv.
+The sandbox starts with the next `imessage-deploy`. A bridge started by hand, with the variable unset, runs the desk unsandboxed.
+The state directory is still writable, because it holds the desk's own memory and files; it also holds the `active` file.
 
 ## Upstream outages
 

@@ -17,6 +17,11 @@ StartLimitBurst=5
 [Service]
 WorkingDirectory={{ crewship_imessage_dir }}/%i
 Environment=FM_IMESSAGE_SLOT=%i
+# The desk's omp children run as transient user services that cannot write to the slots, stage/ or the unit files, reach the
+# deploy tool or the user manager, or gain privileges (docs/imessage.md#desk-sandbox). The bridge reads these paths.
+Environment=FM_IMESSAGE_DESK_SANDBOX=1
+Environment="FM_IMESSAGE_DIR={{ crewship_imessage_dir }}"
+Environment="FM_IMESSAGE_DEPLOY_TOOL={{ crewship_local_bin }}/imessage-deploy.ts"
 # omp (the front desk) starts with "#!/usr/bin/env bun", and bun lives in ~/.local/bin; ~/.bun/bin holds `bun add -g` tools.
 Environment=PATH=%h/.local/bin:%h/.bun/bin:/usr/local/bin:/usr/bin:/bin
 Environment="FM_HOME={{ crewship_firstmate_dir }}"
