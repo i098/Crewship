@@ -8,8 +8,8 @@
 //   imessage-deploy.ts stop-all   stop every slot unless a deploy is running (the front unit's ExecStop)
 //   imessage-deploy.ts recover    reset the active slot's start limit, start it, then start the front
 // Env: FM_IMESSAGE_DIR (required), STATE_DIRECTORY, FM_IMESSAGE_PORT (8765), FM_IMESSAGE_NEXT_PORT (8766),
-// FM_DEPLOY_SYSTEMCTL (systemctl).
-import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
+// FM_DEPLOY_SYSTEMCTL (systemctl), FM_DEPLOY_SOURCE_DIR (git worktree of the staged build; default: the dir of this file).
+import { appendFileSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { holdLock, readActive, setActive } from "./ownership.ts";
 
 const env = process.env;
@@ -119,7 +119,7 @@ async function startUngated(cur: string | undefined, prior: string | undefined, 
   setActive(STATE, target);
   await sc("start", unit(target));
   const up = await until(BACK_MS, () => get(PORT, "/health"), target);
-  if (up.ok) return finish(target);
+  if (up.ok) return finish(cur, target);
   await stopSlot(target);
   if (cur) setActive(STATE, cur);
   else rmSync(`${STATE}/active`, { force: true });
@@ -162,13 +162,36 @@ async function deploy() {
   const probe = await get(PORT, "/probe", "POST");
   if (!probe.ok) return rollback(cur!, target, `${target} probe: ${probe.body}`);
   say(`${target} confirmed one outbox pass`);
-  await finish(target);
+  await finish(cur, target);
 }
 
-async function finish(target: string) {
+// After the line is handed over, the old slot dir is copied beside itself and the deploy is recorded. The next deploy replaces the old
+// slot's dir, so the copy is the way back; nothing here deletes an older copy. A failure here must not undo a deploy that serves the line.
+function keep(cur: string | undefined, target: string) {
+  const attempt = (what: string, run: () => void) => {
+    try { run(); } catch (e) { say(`WARNING: could not ${what}: ${e instanceof Error ? e.message : e}`); }
+  };
+  attempt("keep a copy of the old slot", () => {
+    if (!cur || !existsSync(`${DIR}/${cur}`)) return;
+    const stamp = new Date().toISOString().replace(/[-:]/g, "").replace("T", "-").slice(0, 15);
+    cpSync(`${DIR}/${cur}`, `${DIR}/${cur}.bak-${stamp}`, { recursive: true, verbatimSymlinks: true });
+  });
+  attempt("record this deploy", () => {
+    let commit = "none"; // not a git worktree, or no git on the host
+    try {
+      const git = Bun.spawnSync(["git", "-C", env.FM_DEPLOY_SOURCE_DIR || import.meta.dir, "rev-parse", "HEAD"], { stderr: "ignore" });
+      if (git.exitCode === 0) commit = git.stdout.toString().trim();
+    } catch {}
+    const bridge = new Bun.CryptoHasher("sha256").update(readFileSync(`${DIR}/${target}/bridge.ts`)).digest("hex");
+    appendFileSync(`${STATE}/deploys.jsonl`, JSON.stringify({ time: new Date().toISOString(), slot: target, commit, bridge_sha256: bridge }) + "\n");
+  });
+}
+
+async function finish(cur: string | undefined, target: string) {
   writeFileSync(`${STATE}/deployed.tmp`, await buildHash());
   renameSync(`${STATE}/deployed.tmp`, `${STATE}/deployed`);
   await sc("start", FRONT);
+  keep(cur, target);
   say(`${target} serves the line`);
 }
 

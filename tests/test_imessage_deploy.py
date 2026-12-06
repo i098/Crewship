@@ -519,6 +519,41 @@ def test_the_usage_line_names_the_file_that_a_host_has(rig):
     assert result.returncode != 0 and "imessage-deploy.ts [needed|follow|stop-all|recover]" in result.stderr
 
 
+def test_a_swap_keeps_a_copy_of_the_old_slot_and_records_the_deploy(rig):
+    import hashlib
+
+    rig.stage()
+    first = rig.deploy()
+    assert first.returncode == 0 and rig.active() == "blue", first.stdout + first.stderr
+    rig.inbound("m1")  # the confirm step of the next deploy reads the latest text back
+    (rig.dir / "blue/marker.txt").write_text("the first build")
+    rig.stage()
+    second = rig.deploy()
+    assert second.returncode == 0 and rig.active() == "green", second.stdout + second.stderr
+    (backup,) = rig.dir.glob("blue.bak-*")  # the old slot, kept beside itself
+    assert (backup / "marker.txt").read_text() == "the first build" and (backup / "bridge.ts").read_bytes() == (rig.dir / "blue/bridge.ts").read_bytes()
+    assert (backup / "node_modules/spectrum-ts/package.json").exists()
+    rows = [json.loads(line) for line in (rig.state / "deploys.jsonl").read_text().splitlines()]
+    head = subprocess.run(["git", "-C", str(ROOT), "rev-parse", "HEAD"], capture_output=True, text=True, check=True).stdout.strip()
+    assert [r["slot"] for r in rows] == ["blue", "green"]
+    assert all(set(r) == {"time", "slot", "commit", "bridge_sha256"} and r["commit"] == head for r in rows)
+    assert rows[1]["bridge_sha256"] == hashlib.sha256((rig.dir / "green/bridge.ts").read_bytes()).hexdigest()
+    assert str(rig.root) not in (rig.state / "deploys.jsonl").read_text()
+    rig.stage()
+    third = rig.deploy()
+    assert third.returncode == 0, third.stdout + third.stderr
+    assert len(list(rig.dir.glob("green.bak-*"))) == 1 and backup.exists()  # an older copy stays
+
+
+def test_the_record_names_no_commit_when_the_source_is_not_a_git_worktree(rig):
+    rig.stage()
+    rig.env["FM_DEPLOY_SOURCE_DIR"] = str(rig.root)
+    assert rig.deploy().returncode == 0
+    (row,) = [json.loads(line) for line in (rig.state / "deploys.jsonl").read_text().splitlines()]
+    assert row["commit"] == "none" and row["slot"] == "blue"
+    assert not list(rig.dir.glob("*.bak-*"))  # the first install has no old slot to keep
+
+
 def test_a_slot_that_is_still_starting_is_waited_for_and_the_deploy_stays_gated(rig):
     rig.stage()
     assert rig.deploy().returncode == 0 and rig.active() == "blue"
