@@ -127,6 +127,22 @@ test("a session in one turn with notes waiting gets one owner text at the busy l
   expect(back!.text).toContain("is working again after");
 });
 
+test("a live turn with a status file 5 minutes old sends the owner no text at the busy limit", () => {
+  const w = watch();
+  const s = mainSession({ notes: 1, oldest: T0 - 20 * MIN, working: true });
+  expect(w.poll([s], T0)).toEqual([]);
+  expect(w.poll([{ ...s, statusAt: T0 + 55 * MIN }], T0 + 60 * MIN)).toEqual([]);
+});
+
+test("a live turn with a status file 20 minutes old sends the owner text at the busy limit", () => {
+  const w = watch();
+  const s = mainSession({ notes: 1, oldest: T0 - 20 * MIN, working: true });
+  expect(w.poll([s], T0)).toEqual([]);
+  const [text] = w.poll([{ ...s, statusAt: T0 + 40 * MIN }], T0 + 60 * MIN);
+  expect(text!.kind).toBe("owner");
+  expect(text!.text).toContain("has been in one turn for 1 h 0 min with unread notes");
+});
+
 test("the owner text says notes are unread since a time, not that the mate ignored them", () => {
   const w = watch();
   const s = mainSession({ notes: 2, oldest: T0 - 20 * MIN });

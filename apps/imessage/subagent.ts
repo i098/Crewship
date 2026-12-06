@@ -3,7 +3,23 @@ import {
   readDesk, spawnDesk, voiceAnswer, voicePrompt, type VoiceSource,
 } from "./desk.ts";
 import { cleanText } from "./clean.ts";
+import { clip } from "./memory.ts";
 import type { DeskReadResult } from "./desk.ts";
+
+// A subagent call starts a fresh omp run, and each tool turn of that run sends its prompt again: the memory view is capped hard.
+export const SUBAGENT_VIEW_MAX = 32_768;
+
+// The newest whole lines of the view that fit the cap; the cut drops the oldest memory first and writes one log line.
+export function capView(view: string): string {
+  const size = Buffer.byteLength(view);
+  if (size <= SUBAGENT_VIEW_MAX) return view;
+  const lines = view.split("\n");
+  let kept = size;
+  while (lines.length > 1 && kept > SUBAGENT_VIEW_MAX) kept -= Buffer.byteLength(lines.shift()!) + 1;
+  const capped = clip(lines.join("\n"), SUBAGENT_VIEW_MAX);
+  console.error(`fm-imessage: subagent view cut from ${size} to ${Buffer.byteLength(capped)} bytes`);
+  return capped;
+}
 
 type NativeOptions = Parameters<typeof spawnDesk>[0];
 
@@ -65,7 +81,7 @@ Each reply quote must equal a complete source line. Set answer to the quotes joi
 Memory lines use id+n for summaries. Use zoom(id,n) to read originals before quoting summaries; zoom(id,1) reads one message.
 Set target to the 1-based request number being answered. Do not return prose, acknowledgements, or Markdown fences.`;
     const latest = requests.map((request, index) => `owner ${index + 1}: ${JSON.stringify(request)}`).join("\n");
-    const { prompt, spent } = deskInput(system, options.view, options.status, latest, options.provider, options.recent);
+    const { prompt, spent } = deskInput(system, capView(options.view), options.status, latest, options.provider, options.recent);
     if (!prompt.includes(latest)) return { kind: "handoff", reason: "unverified", tools };
     process = spawnDesk({ ...options, system, prompt, spent, serverTools: true, bindModel: true,
       question: requests.map((request) => request.authored).join("\n") });
@@ -76,12 +92,12 @@ Set target to the 1-based request number being answered. Do not return prose, ac
     if (!current()) return;
     const answer = checkedResult(options, result);
     if (answer.kind !== "answer") return answer;
-    process = spawnDesk({ ...options, provider: "inception", model: "mercury-3", reasoning: "low",
+    process = spawnDesk({ ...options, reasoning: "low", apiKeyEnv: options.apiKeyEnv ?? null,
       system: `${voicePrompt(result.question)}\nWhen writing prose, keep the source words in order. Add only grammatical connecting words.`,
       prompt: JSON.stringify({ draft: answer.answer, question: result.question }),
       spent: 0, voice: true });
     options.onProcess(process);
-    const voiced = await readDesk(process);
+    const voiced = await readDesk(process, false, "voice");
     process = undefined;
     if (!current()) return;
     if (!voiced.ok) return { kind: "handoff", reason: "failed", tools };

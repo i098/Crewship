@@ -64,7 +64,7 @@ const input = {{
   recent: {json.dumps(recent or [])},
   mates: {json.dumps(mates or [])},
   models: {json.dumps(MODELS if models is None else models)},
-  apiKey: failure === 'missing-key' ? '' : 'test-only-key', signal: controller.signal,
+  apiKey: failure === 'missing-key' ? '' : 'test-only-key', model: 'desk-model', signal: controller.signal,
   redact: failure === 'missing-redactor' ? undefined : failure === 'redaction'
     ? () => {{ throw new Error('redaction failed'); }} : redact,
   endpoint: server ? `${{server.url}}chat/completions` : 'https://provider.invalid/chat/completions',
@@ -98,7 +98,7 @@ def test_social_uses_one_direct_low_reasoning_call(tmp_path):
     assert len(result["calls"]) == 1
     call = result["calls"][0]
     assert call["url"] == "https://provider.invalid/chat/completions"
-    assert call["body"]["model"] == "mercury-3"
+    assert call["body"]["model"] == "desk-model"
     assert call["body"]["reasoning_effort"] == "low"
     assert call["body"]["response_format"] == {"type": "json_object"}
     assert "tools" not in call["body"]
@@ -237,7 +237,7 @@ def test_dispatch_keeps_the_front_selected_model_and_effort(tmp_path):
     result = run_front(tmp_path, [selected_reply({"kind": "dispatch", "model": 0, "reasoning": 1})], original=["Read the current status"])
     assert result["result"] == {"intents": [selection]}
     body = result["calls"][0]["body"]
-    assert body["model"] == "mercury-3" and body["reasoning_effort"] == "low"
+    assert body["model"] == "desk-model" and body["reasoning_effort"] == "low"
 
 
 @pytest.mark.parametrize("models,selection", [
@@ -320,7 +320,7 @@ def test_native_masking_covers_complete_payload_and_retry_without_changing_autho
     assert len(result["calls"]) == 2
     for call in result["calls"]:
         assert call["headers"]["authorization"] == "Bearer test-only-key"
-        assert call["body"]["model"] == "mercury-3"
+        assert call["body"]["model"] == "desk-model"
         assert call["body"]["reasoning_effort"] == "low"
         payload = json.loads(call["body"]["messages"][1]["content"])
         expected = " | ".join(["[REDACTED]"] * len(secrets))
@@ -372,7 +372,7 @@ def test_short_credentials_preserve_protocol_and_redact_data_on_both_attempts(tm
     assert len(result["calls"]) == 2
     for attempt, call in enumerate(result["calls"]):
         body = call["body"]
-        assert body["model"] == "mercury-3"
+        assert body["model"] == "desk-model"
         assert body["max_tokens"] == 2048
         assert body["response_format"] == {"type": "json_object"}
         assert [message["role"] for message in body["messages"]] == (

@@ -519,6 +519,14 @@ type DeskOptions = { model: string; system: string; prompt: string; spent: numbe
 
 export const modelArg = (provider: string | undefined, model: string) => (provider === "inception" ? `inception/${model}` : model);
 
+// The OpenAI-compatible endpoint of the bridge's own JSON calls (front, status answer, STE rewrite): the desk model itself.
+// A desk provider with no such endpoint gets an empty key, and each caller takes its own no-model path. No other model is called.
+export function directApi(env: Record<string, string | undefined>, provider: string, model: string) {
+  return provider === "inception"
+    ? { apiKey: env.INCEPTION_API_KEY ?? "", endpoint: env.FM_DESK_INCEPTION_URL, model }
+    : { apiKey: "", endpoint: undefined, model };
+}
+
 export function deskCommand(o: DeskOptions, reasoning: string): string[] {
   const inception = o.provider === "inception";
   const system = o.serverTools ? `${o.system}\nHost context: FM_HOME=${o.env.FM_HOME ?? ""}.` : o.system;
@@ -602,7 +610,7 @@ export function spawnDesk(o: DeskOptions): DeskProc {
 export type DeskReadResult = { ok: boolean; drafted: string; tools: DeskEvidence; question: string };
 
 // What a desk call answered, and whether it exited cleanly with an answer.
-export async function readDesk(proc: DeskProc, serverTools = false): Promise<DeskReadResult> {
+export async function readDesk(proc: DeskProc, serverTools = false, kind = "desk"): Promise<DeskReadResult> {
   const output = await new Response(proc.stdout).text();
   let drafted = serverTools ? "" : output;
   let tools: DeskEvidence = {};
@@ -633,7 +641,7 @@ export async function readDesk(proc: DeskProc, serverTools = false): Promise<Des
       count(event.message.usage, event.message.model);
     }
   }
-  if (spent.seen) logTokens({ kind: "desk", model, input: spent.input, output: spent.output });
+  if (spent.seen) logTokens({ kind, model, input: spent.input, output: spent.output });
   return { ok: (await proc.exited) === 0 && drafted !== "", drafted, tools, question };
 }
 

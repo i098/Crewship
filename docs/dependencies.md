@@ -295,10 +295,12 @@ See the [`koncreet` profile](configuration.md#profiles) for selection and existi
 | `0012-watch-signal-new-lines.patch` | A signal wake fires only for status bytes that the wake drain did not present before. Without it, a line the drain already presented wakes the watcher again on its next cycle, and each such wake costs one supervisor turn. |
 | `0013-secondmate-restart-allowlist.patch` | `fm-secondmate-restart.sh --after-allowlist-change` is a check for a supervision pass. When `enabledModels` of the omp config differs from the value recorded at the last completed pass, it restarts each live second mate once, one at a time, with the existing persist-then-restart pass, and prints one result line per mate. A mate with no live session is reported and not restarted. A failed restart keeps the old value, so the next run retries. |
 | `0014-mate-model-check.patch` | Flags a second mate whose live model is outside the omp allowlist or off the model pin of `config/secondmate-harness`. It prints one line per violated rule and exits 1 when it printed any. It only reads; it restarts nothing. |
+| `0015-control-relaunch.patch` | `fm-control relaunch` writes the launch output to `state/<id>.relaunch.log` and prints its last lines when the launch fails. It refuses before the old agent stops when a spawn lock for the task stays held, and holds a second mate's liveness lock for the whole relaunch, so the watcher cannot respawn the mate it just stopped. A launch that fails after the stop appends a `blocked` line to the task's status file and writes `launch_error` to the relaunch journal. |
 | `0016-inbox-doorbell-composer.patch` | The ring reads the composer again after a delivery attempt and submits a stuck copy of its constant doorbell line once; the watcher runs the same check when no message is pending. A text a person typed is never submitted and never cleared. |
 | `0018-failed-relaunch-relaunchable.patch` | A second mate whose last relaunch attempt failed stays relaunchable: a missing Herdr pane is read as closed on purpose only when no failed attempt is behind it, and a successful relaunch removes a stale `.secondmate-closed-<id>` marker. |
 | `0019-status-stamp-malformed.patch` | `status_stamp_line` puts the current time in a status line whose time tag holds no digits, such as an unfilled `[at=%s]`. Before, it kept the line, so the status file held a line with no time. A tag with digits stays, and the key, correlation tag, and note stay as written. |
 | `0020-pending-reply-tokenless-answer.patch` | While a delivered marked request waits, each new line in the parent status file of the mate that holds no `corr=` token gets one `note` line in that file. It names the task, the pending-reply id, the token, and the first 160 characters of the line. The note never resolves the request and blocks nothing. |
+| `0021-pending-reply-unknown-delivery.patch` | A record escalated with no delivery proof can now end. Once the request is 30 minutes old and the endpoint of the mate answers a backend probe, the recovery send runs once with the same body; a confirmed send proves delivery. After 6 hours with no delivery marker the record closes with one `resolved [key=pending-reply-<id>]` line whose `via=` names the cause, `delivery-unknown-expired`. |
 
 Carried patches never change a test file Firstmate owns unless the change itself
 requires it; new tests ship as new files:
@@ -319,10 +321,12 @@ requires it; new tests ship as new files:
 | `0012` | `tests/fm-watch-signal-new-lines.test.sh` | — |
 | `0013` | `tests/test_firstmate_restart_allowlist_patch.py` | — |
 | `0014` | `tests/test_firstmate_mate_model_check_patch.py` | — |
+| `0015` | `tests/test_firstmate_control_relaunch_patch.py` | — |
 | `0016` | `tests/test_firstmate_doorbell_composer_patch.py` | — |
 | `0018` | `tests/test_firstmate_failed_relaunch_patch.py` | — |
 | `0019` | `tests/test_firstmate_status_stamp_patch.py` | — |
 | `0020` | `tests/test_firstmate_pending_reply_tokenless_patch.py` | — |
+| `0021` | `tests/test_firstmate_pending_reply_unknown_delivery_patch.py` | — |
 
 Patch 0008 changes only `bin/fm-spawn.sh`, so its coverage lives in this
 repository: `tests/test_firstmate_patches.py` drives it through

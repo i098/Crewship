@@ -1,0 +1,167 @@
+From d4c098d57428674ab40b78923324d3cbe4b636d1 Mon Sep 17 00:00:00 2001
+From: Crewship <crewship@example.invalid>
+Date: Sun, 6 Dec 2026 02:47:14 +0000
+Subject: [PATCH] fix(bin): never leave a stuck doorbell line in an idle
+ composer
+
+---
+ bin/fm-task-inbox-lib.sh | 63 ++++++++++++++++++++++++++++++++++++----
+ bin/fm-watch.sh          | 37 +++++++++++++++++++++--
+ 2 files changed, 92 insertions(+), 8 deletions(-)
+
+diff --git a/bin/fm-task-inbox-lib.sh b/bin/fm-task-inbox-lib.sh
+index 34245b11..9a440083 100644
+--- a/bin/fm-task-inbox-lib.sh
++++ b/bin/fm-task-inbox-lib.sh
+@@ -396,6 +396,22 @@ fm_task_inbox_doorbell_line() {  # <record-path>
+ # one call (the crew board bridge, bin/fm-board-bridge.sh); the checks above
+ # and below apply to it unchanged, and <record-path> then names no record, so
+ # fm_task_inbox_ring_busy sees no task metadata.
++# After a delivery attempt, a swallowed Enter can leave the constant doorbell
++# line in the composer. Read the composer once more: when it still holds
++# exactly that line and the pane is not busy, submit it once (Enter only,
++# never retyped) and report. Any other text is left untouched.
++fm_task_inbox_ring_finish() {  # <backend> <target> <record-path> <line> [expected-label]
++  local backend=$1 target=$2 rec=$3 line=$4 label=${5:-} dir
++  fm_task_inbox_composer_holds "$backend" "$target" "$line" "$label" || return 0
++  [ "$(fm_backend_busy_state "$backend" "$target" 2>/dev/null)" != busy ] || return 0
++  fm_backend_send_key "$backend" "$target" Enter "$label" >/dev/null 2>&1 || return 2
++  echo "submitted a stuck doorbell line in $target" >&2
++  dir=${rec%/*}
++  if [ -d "$dir" ]; then
++    : > "$dir/.doorbell-sent"
++  fi
++}
++
+ fm_task_inbox_ring() {  # <backend> <target> <record-path> [expected-label]
+   local backend=$1 target=$2 rec=$3 label=${4:-} line cstate verdict
+   case "$(fm_backend_agent_state "$backend" "$target" 2>/dev/null || true)" in
+@@ -413,8 +429,15 @@ fm_task_inbox_ring() {  # <backend> <target> <record-path> [expected-label]
+         || return 1
+       fm_backend_send_key "$backend" "$target" Enter "$label" >/dev/null 2>&1 || return 2
+       sleep 0.3
+-      fm_task_inbox_composer_holds "$backend" "$target" "$line" "$label" || return 0
++      if ! fm_task_inbox_composer_holds "$backend" "$target" "$line" "$label"; then
++        fm_task_inbox_ring_finish "$backend" "$target" "$rec" "$line" "$label" || return $?
++        return 0
++      fi
+       fm_backend_send_key "$backend" "$target" Enter "$label" >/dev/null 2>&1 || return 2
++      # Settle before finishing: without it, a pane that has not redrawn yet
++      # still shows our line, and a third Enter would go out for nothing.
++      sleep 0.3
++      fm_task_inbox_ring_finish "$backend" "$target" "$rec" "$line" "$label" || return $?
+       return 0
+       ;;
+   esac
+@@ -428,16 +451,44 @@ fm_task_inbox_ring() {  # <backend> <target> <record-path> [expected-label]
+   # The verdict is read only to report a failed keystroke; every other value
+   # (empty, pending, unknown, ...) is deliberately ignored, never proof.
+   [ "$verdict" != send-failed ] || return 2
++  if [ "$verdict" = empty ]; then
++    return 0
++  fi
++  fm_task_inbox_ring_finish "$backend" "$target" "$rec" "$line" "$label" || return $?
+   return 0
+ }
+ 
++# The composer's extracted content for a target, or failure when it cannot be
++# read. Used by fm_task_inbox_composer_action and the holds predicate below.
++fm_task_inbox_composer_text() {  # <backend> <target> [expected-label]
++  local cap
++  fm_backend_source "$1" || return 1
++  cap=$(fm_backend_capture "$1" "$2" "$FM_COMPOSER_CAPTURE_LINES" "${3:-}" 2>/dev/null) || return 1
++  fm_composer_extract_selected_content styled=0 "$cap"
++}
++
++# What to do with a composer that holds <text> when the constant doorbell line
++# is <line>: none (empty composer), submit (exactly our line: a previous ring
++# whose Enter never landed), foreign (any other text: a real draft, never typed
++# into and never cleared). Pure: the caller reads the composer, this decides.
++fm_task_inbox_composer_action() {  # <composer-text> <doorbell-line>
++  local held line
++  held=$(printf '%s' "$1" | tr -d '[:space:]')
++  line=$(printf '%s' "$2" | tr -d '[:space:]')
++  if [ -z "$held" ]; then
++    printf none
++  elif [ "$held" = "$line" ]; then
++    printf submit
++  else
++    printf foreign
++  fi
++}
++
+ # Whether the composer's content, ignoring line wrapping, is exactly <line>.
+ fm_task_inbox_composer_holds() {  # <backend> <target> <line> [expected-label]
+-  local cap held
+-  fm_backend_source "$1" || return 1
+-  cap=$(fm_backend_capture "$1" "$2" "$FM_COMPOSER_CAPTURE_LINES" "${4:-}" 2>/dev/null) || return 1
+-  held=$(fm_composer_extract_selected_content styled=0 "$cap") || return 1
+-  [ -n "$held" ] && [ "$(printf '%s' "$held" | tr -d '[:space:]')" = "$(printf '%s' "$3" | tr -d '[:space:]')" ]
++  local text
++  text=$(fm_task_inbox_composer_text "$1" "$2" "${4:-}") || return 1
++  [ "$(fm_task_inbox_composer_action "$text" "$3")" = submit ]
+ }
+ 
+ fm_task_inbox_is_fire_and_forget() {  # <record-path>
+diff --git a/bin/fm-watch.sh b/bin/fm-watch.sh
+index 0f88ee28..ea964cb5 100755
+--- a/bin/fm-watch.sh
++++ b/bin/fm-watch.sh
+@@ -580,11 +580,45 @@ inbox_steer_busy() {  # <window> <backend> <task> <tail40>
+ # Normal retries keep the watcher blocking rather than waking firstmate.
+ # Runs for secondmates too: their pane-staleness exemption is about quiet panes
+ # being healthy, while an unacknowledged instruction can still be a stuck steer.
++# The stuck-composer check runs also when no message is pending: a ring whose
++# Enter never landed can leave the constant doorbell line in the composer even
++# after its record is handled. The ring stamps `.doorbell-sent` when it
++# recovers a line, so this check runs only once after that (one extra poll)
++# and costs nothing on a home without rings. When the composer holds exactly
++# the doorbell line and the pane is alive and not busy, the shared ring
++# epilogue submits that line once. Foreign drafts are never touched.
++inbox_steer_stuck_composer() {  # <window> <backend> <task>
++  local w=$1 backend=$2 task=$3 dir line label
++  dir="$STATE/$task.inbox"
++  [ -d "$dir" ] || return 0
++  [ -f "$dir/.doorbell-sent" ] || return 0
++  case "$(fm_backend_agent_state "$backend" "$w" 2>/dev/null || true)" in
++    alive) ;;
++    *) return 0 ;;
++  esac
++  watcher_capture "$backend" "$w" 40 "$(window_label "$w")" || WATCHER_CAPTURE=
++  if inbox_steer_busy "$w" "$backend" "$task" "$WATCHER_CAPTURE"; then
++    return 0
++  fi
++  label=$(window_label "$w")
++  line=$(FM_COMPOSER_HARNESS=$(window_harness "$w") \
++    fm_task_inbox_doorbell_line "$dir/.probe") || return 0
++  if FM_COMPOSER_HARNESS=$(window_harness "$w") \
++    fm_task_inbox_ring_finish "$backend" "$w" "$dir/.probe" "$line" "$label"; then
++    triage_log "steer-inbox stuck doorbell submitted: $task"
++  fi
++  rm -f "$dir/.doorbell-sent"
++}
++
+ inbox_steer_check() {  # <window> <task>
+   local w=$1 task=$2 action verb rec count tail40 reason='' ring_rc backend agent_state
+   action=$(fm_task_inbox_due_action "$STATE" "$task") || return 0
+   verb=${action%% *}
+-  [ "$verb" != quiet ] || return 0
++  backend=$(window_backend "$w")
++  if [ "$verb" = quiet ]; then
++    inbox_steer_stuck_composer "$w" "$backend" "$task"
++    return 0
++  fi
+   if [ "$verb" = retry ] && [ -n "$(status_own_open_decisions "$STATE/$task.status")" ]; then
+     return 0
+   fi
+@@ -596,7 +630,6 @@ inbox_steer_check() {  # <window> <task>
+       rec=${rec% *}
+       ;;
+   esac
+-  backend=$(window_backend "$w")
+   agent_state=$(fm_backend_agent_state "$backend" "$w" 2>/dev/null || true)
+   case "$agent_state" in
+     dead|missing)
+-- 
+2.53.0
+

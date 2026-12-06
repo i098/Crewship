@@ -150,14 +150,13 @@ def test_blank_source_lines_cannot_bypass_answer_length_limit(tmp_path):
     assert len(result["calls"]) == 1
 
 
-def test_checked_answer_uses_direct_private_voice(tmp_path):
+def test_checked_answer_voice_runs_tool_free_on_the_desk_model(tmp_path):
     result = run_subagent(tmp_path)
     assert result["result"] == {"kind": "answer", "bubbles": [FACT], "tools": {}}
     voice = result["calls"][-1]
-    assert voice["argv"][1].endswith("/inception-desk.ts")
-    assert voice["argv"][2:4] == ["mercury-3", "low"]
-    assert "INCEPTION_API_KEY" in voice["keys"]
-    assert "ANTHROPIC_API_KEY" not in voice["keys"]
+    assert voice["argv"][voice["argv"].index("--model") + 1] == "claude-haiku-5-5"
+    assert "--no-tools" in voice["argv"]
+    assert not any("inception" in arg for arg in voice["argv"])
     assert "UNRELATED_TOKEN" not in voice["keys"]
 
 
@@ -314,9 +313,9 @@ def test_direct_openai_selection_passes_only_its_catalog_key(tmp_path):
     assert "OPENAI_API_KEY" in worker["keys"]
     assert not {"ANTHROPIC_API_KEY", "ANTHROPIC_OAUTH_TOKEN", "ANTHROPIC_BASE_URL",
                 "INCEPTION_API_KEY", "UNRELATED_TOKEN"} & set(worker["keys"])
-    assert voice["argv"][2:4] == ["mercury-3", "low"]
-    assert "INCEPTION_API_KEY" in voice["keys"]
-    assert "OPENAI_API_KEY" not in voice["keys"]
+    assert voice["argv"][voice["argv"].index("--model") + 1] == "openai/gpt-6.1-sol"
+    assert "OPENAI_API_KEY" in voice["keys"]
+    assert not {"INCEPTION_API_KEY", "ANTHROPIC_API_KEY", "UNRELATED_TOKEN"} & set(voice["keys"])
 
 
 def test_oauth_selection_passes_no_provider_key_environment(tmp_path):
