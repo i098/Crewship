@@ -122,10 +122,14 @@ export function mateStatusLines(home: string, mates: readonly Secondmate[]): str
   return lines.join("\n");
 }
 
+// An approval is a short answer: approve or approved opens the text or its last clause, or the text is a bare go. A question, a quote or a
+// sentence that only mentions the word is not one.
+const approvalAnswer = /(?:^|[,.]\s*)(?:(?:please|i|we)\s+)?approved?\b[^?]*$|^\s*go[\s.!]*$/i;
+
 // A task that only names a stored credential is work, not an approval, so it stays dispatchable to a mate;
 // supervisorOnly still masks credential words.
 export function approvalContext(text: string): boolean {
-  return /\b(?:approv(?:e|ed|al|als)|confirm|permission|decid(?:e|ed)|decisions?|choose|merg(?:e|ed|ing)|delete|remove|wipe|drop|truncate|restart|stop|deploy|ssn|prescription|diagnosis)\b|\b(?:go ahead|ship it|do it|which (?:one|option)|should (?:i|we))\b|^\s*(?:yes|ok|okay|proceed)\b|[👍✅]/im.test(text);
+  return approvalAnswer.test(text) || /\b(?:confirm|permission|decid(?:e|ed)|decisions?|choose|merg(?:e|ed|ing)|delete|remove|wipe|drop|truncate|restart|stop|deploy|ssn|prescription|diagnosis)\b|\b(?:go ahead|ship it|do it|which (?:one|option)|should (?:i|we))\b|^\s*(?:yes|ok|okay|proceed)\b|[👍✅]/im.test(text);
 }
 
 export function supervisorOnly(text: string): boolean {
