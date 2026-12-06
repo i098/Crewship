@@ -6,7 +6,7 @@ import { oldNotes } from "./desk-fresh.ts";
 import { createSessionTurn, type TurnRequest } from "./desk-session-turn.ts";
 import type { Secondmate } from "./desk.ts";
 
-const mate1: Secondmate = { id: "mate1", home: "/fleet/mate1", scope: "engram" };
+const mate1: Secondmate = { id: "mate1", home: "/fleet/mate1", scope: "demo" };
 
 function desk(text: string) {
   const calls: unknown[][] = [];
@@ -14,7 +14,7 @@ function desk(text: string) {
     requests: [{ requestId: "r1", text, mateEligible: true, firstmate: false }], current: () => true, muted: () => false, mates: () => [mate1],
     reply: (parts: string[]) => void calls.push(["reply", parts]),
     delegate: (target: unknown) => void calls.push(["delegate", typeof target === "string" ? target : (target as Secondmate).id]),
-    status: async () => "engram: working: node A checked", replies: () => "mate1: working: node A checked",
+    status: async () => "demo: working: node A checked", replies: () => "mate1: working: node A checked",
     sent: () => false, log: () => {}, decided: () => {}, safe: (t: string) => t, claim: () => true, remember: () => {}, helperBusy: () => false,
   } as unknown as ActionHost;
   return { calls, ...createActions(stub) };

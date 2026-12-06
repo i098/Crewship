@@ -134,9 +134,9 @@ test("a handoff to Firstmate is never refused for his words about a merge, an ap
 });
 
 test("the notice of a relay shows a text with the words approve or restart whole", () => {
-  const mate = { id: "engram-mate-e1", home: "/h", scope: "s" };
-  expect(relayNotice(mate, [COMPLAINT_WORDS], (t) => t)).toBe(`Sent to engram mate e1: ${COMPLAINT_WORDS.slice(0, 79).trimEnd()}…`);
-  expect(relayNotice(mate, ["A"], (t) => t)).toBe("Sent to engram mate e1: A");
+  const mate = { id: "demo-mate-x1", home: "/h", scope: "s" };
+  expect(relayNotice(mate, [COMPLAINT_WORDS], (t) => t)).toBe(`Sent to demo mate x1: ${COMPLAINT_WORDS.slice(0, 79).trimEnd()}…`);
+  expect(relayNotice(mate, ["A"], (t) => t)).toBe("Sent to demo mate x1: A");
 });
 
 test("the session prompt asks for one reading and holds no word list", () => {
