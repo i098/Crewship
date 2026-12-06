@@ -1,6 +1,7 @@
 // Stuck supervisors (docs/imessage.md#stuck-supervisors). A supervisor session (the main one or a second mate) is stuck
 // when its herdr pane sits on an interactive prompt (status "blocked") or its oldest inbox note stays unread, for
-// `stuckMs`. Unread notes get a bump (tried again each poll until it goes through or the grace ends) through the inbox path the desk already uses, and the owner is texted once per
+// `stuckMs`, unless it has shown life recently: a status file newer than `stuckMs`, or a pane in the state "working".
+// Unread notes get a bump (tried again each poll until it goes through or the grace ends) through the inbox path the desk already uses, and the owner is texted once per
 // incident if the session is still stuck `graceMs` later, then once more when it moves again. A prompt is never
 // bumped: the doorbell line is typed into the pane and could answer it, so the owner is told at once. The core is free
 // of the bridge so tests run on recorded JSON and plain files.
@@ -16,7 +17,7 @@ const PROMPT_LINES = 12;
 const SETTLE_MS = 120_000; // a limit stops each session within a minute or two; one text names them all
 const RERING_MS = 600_000; // a session that hits the limit again after a ring is not rung in a loop
 
-export type Session = { id: string; label: string; notes: number; oldest?: number; blocked: boolean; prompt?: string; limited?: boolean };
+export type Session = { id: string; label: string; notes: number; oldest?: number; blocked: boolean; prompt?: string; limited?: boolean; statusAt?: number; working?: boolean }; // statusAt: mtime of the mate's status file; working: a pane in the state "working"
 // The newest long 429 of the fleet: `at` is the failed call, `cleared` says a later call on that model went through or the reset passed.
 export type Limit = { model: string; at: number; resetAt: number; cleared: boolean };
 type Incident = { since: number; bumpedAt?: number; nudged?: boolean; texted?: boolean; calm: number };
@@ -109,11 +110,16 @@ export class StuckWatch {
     }
     const since = Math.min(this.blockedAt.get(s.id) ?? Infinity, s.oldest ?? Infinity);
     const inc = this.incidents.get(s.id);
-    if (now - since < this.config.stuckMs) return inc && this.recover(s, inc, now);
+    if (this.alive(s, now) || now - since < this.config.stuckMs) return inc && this.recover(s, inc, now);
     const incident = inc ?? { since, calm: 0 };
     this.incidents.set(s.id, incident);
     incident.calm = 0;
     return incident.texted ? undefined : this.escalate(s, incident, now);
+  }
+
+  // A mate that has shown life recently is not stuck: a status file newer than stuckMs, or a pane in the state "working".
+  private alive(s: Session, now: number): boolean {
+    return !s.blocked && (s.working || (s.statusAt !== undefined && now - s.statusAt < this.config.stuckMs));
   }
 
   // The session moves: the incident ends after CALM_POLLS polls, with one text if the owner was told it was stuck.
@@ -133,7 +139,8 @@ export class StuckWatch {
         done: this.persisted((ok) => { inc.bumpedAt ??= now; if (ok) inc.nudged = true; }) };
     }
     if (!s.blocked && waiting) return;
-    const body = [`${s.label} has been ${s.blocked ? "stuck on a prompt" : "ignoring its messages"} for ${span(now - inc.since)}.`,
+    const body = [s.blocked ? `${s.label} has been stuck on a prompt for ${span(now - inc.since)}.`
+        : `${s.label} has unread notes since ${clock(inc.since)}.`,
       s.notes ? `${messages(s.notes)} waiting.` : "",
       inc.nudged ? "I nudged it and it is still stuck."
         : s.blocked ? "I did not nudge it, because a prompt could take the nudge as its answer."
@@ -184,11 +191,14 @@ export async function collectSessions(o: { home: string; mates: readonly Secondm
     const panes = list.filter((a) => typeof a?.pane_id === "string" && here.has(String(a.foreground_cwd ?? a.cwd ?? "").replace(/\/+$/, "")));
     // Several panes in one home: only all of them waiting on input counts, so a spare pane cannot raise the alarm.
     const blocked = panes.length > 0 && panes.every((a) => a.agent_status === "blocked");
+    const working = panes.some((a) => a.agent_status === "working");
     const screen = panes.length > 0 && (blocked || o.limit || t.inbox.count > 0) ? await o.readPane(panes[0].pane_id) : undefined;
     const tail = screen?.split("\n").filter((l) => l.trim()).slice(-5).join("\n") ?? "";
     const models = tail.match(/\b(?:claude|gpt|deepseek|mercury)-[a-z0-9.-]*[a-z0-9]/g) ?? [];
     const other = !!o.limit && models.length > 0 && !models.includes(o.limit.model);
-    sessions.push({ id: t.id, label: t.label, notes: t.inbox.count, oldest: t.inbox.oldest, blocked, prompt: blocked && screen !== undefined ? promptOf(screen) : undefined,
+    // The same state dir that holds the inbox holds the status file (desk.ts mateStatusLines).
+    const statusAt = (() => { try { return statSync(`${o.home}/state/${t.id}.status`).mtimeMs; } catch { return undefined; } })();
+    sessions.push({ id: t.id, label: t.label, notes: t.inbox.count, oldest: t.inbox.oldest, blocked, working, statusAt, prompt: blocked && screen !== undefined ? promptOf(screen) : undefined,
       limited: !other && /rate_limit_error|exceeds retry\.maxDelayMs/.test(tail) });
   }
   return sessions;

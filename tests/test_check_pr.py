@@ -15,7 +15,7 @@ def check_pr(monkeypatch):
     return check_pr
 
 
-BODY = "Refs #12\n\nReview plan: run the new test.\n"
+BODY = "Closes #12\n\nReview plan: run the new test.\n"
 SHOT = (
     "\n## Review evidence\n\nBefore: none, new view\n"
     "![After](https://github.com/user-attachments/assets/672de857-f49e-4def-95f8-b576d8290bb6)\n"
@@ -41,10 +41,10 @@ def test_commit_subjects(check_pr):
 def test_body_needs_issue_first_and_plan(check_pr):
     assert check_pr.check_body(BODY, False) == []
     assert len(check_pr.check_body("Summary\nRefs #12\nReview plan: x", False)) == 1
-    assert len(check_pr.check_body("Refs #12\n", False)) == 1
+    assert len(check_pr.check_body("Refs #12: follow-up stays open\n", False)) == 1
     assert len(check_pr.check_body("```\nRefs #1\nReview plan: x\n```\n", False)) == 2
     errors = check_pr.check_body("Refs #12\nMerge fixes #12.\nReview plan: x", False)
-    assert any("a merge never closes an issue" in e for e in errors)
+    assert any("Refs #N" in e and "reason" in e for e in errors)
 
 
 def test_ui_needs_hosted_image_in_review_evidence(check_pr):
