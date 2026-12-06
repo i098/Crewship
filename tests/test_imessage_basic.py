@@ -401,6 +401,7 @@ def test_voice_stands_down_between_bubbles(tmp_path, desk_clock, activity):
         wait_for(lambda: (fake / "bubble-waiting").exists(), "the pause after the first bubble")
         assert text(fake / "sent") == f"send {first}\n"
         if activity == "new-text":
+            (fake / "answer").write_text('{"kind":"handoff"}')  # the desk reads the correction as work for Firstmate
             receive("correction", "Deploy it instead")
         elif activity == "send":
             cli("Supervisor answer")
@@ -812,7 +813,7 @@ def test_undelivered_desk_response_stops_typing(tmp_path, desk_clock, response, 
         elif ending == "expired":
             desk_clock(121_000)
         elif ending == "cancel":
-            receive("new-chat", "Deploy the build", space="iMessage;-;+10000000001")
+            receive("new-chat", "Group update", space="iMessage;+;group-test")  # a group text is Firstmate's by its origin
         else:
             bridge.terminate()
             bridge.wait(10)
@@ -972,6 +973,7 @@ def test_restored_desk_text_is_dropped(tmp_path, desk_clock, transport, failure,
         rig.stop()
         (rig.fake / "retry-pause").unlink()
         if offline_correction:
+            (rig.fake / "answer").write_text('{"kind":"handoff"}')  # the desk reads the correction as work for Firstmate
             publish_json(rig.fake / "inbound/offline-correction.json", {
                 "id": "offline-correction", "space": "iMessage;-;+10000000000",
                 "sender": "+10000000000", "text": "Deploy it instead",
@@ -991,6 +993,7 @@ def test_restored_desk_text_is_dropped(tmp_path, desk_clock, transport, failure,
         if failure == "uncertain":
             assert receipt["maybe"] == {transport: "iMessage;-;+10000000000"}
         if offline_correction:
+            desk_clock()  # the desk model reads the correction after the quiet window
             wait_for(lambda: "photon-offline-correction " in read_text(rig.notes), "the offline correction")
     finally:
         rig.close()
@@ -1416,32 +1419,14 @@ def test_basic_answer_uses_haiku_without_a_supervisor_note_and_survives_replay(t
 
 
 @pytest.mark.parametrize("recover", [False, True])
-@pytest.mark.parametrize("message,classified", [
-    ("Deploy the build", False),
-    ("Build the dashboard", True),
-    ("Please run the checks", True),
-    ("Could you restart it?", False),
-    ("Approved, proceed", False),
-    ("Approved.", False),
-    ("OK!", False),
-    ("Yes, go ahead.", False),
-    ("Proceed", False),
-    ("Approve PR 12", False),
-    ("Please approve PR 12", False),
-    ("Could you approve PR 12?", False),
-    ("yes please", False),
-    ("ok go ahead and merge", False),
-    ("Yes, merge PR 12", False),
-    ("OK, deploy staging", False),
-    ("Approved for deployment", True),
-    ("What is the account password?", False),
-    ("Run tests", True),
-    ("What should I do?", True),
+@pytest.mark.parametrize("message", [
+    "Deploy the build",
+    "Approve PR 12",
+    "What is the account password?",
 ])
-def test_work_approval_ambiguous_and_sensitive_handoff_once(tmp_path, message, classified, recover):
+def test_work_approval_ambiguous_and_sensitive_handoff_once(tmp_path, message, recover):
     fake, state, notes, err, start, receive, cli, text, records = basic_rig(tmp_path)
-    if classified:
-        (fake / "answer").write_text('{"kind":"handoff"}')
+    (fake / "answer").write_text('{"kind":"handoff"}')  # the desk model reads each text and hands it to Firstmate
     if recover:
         (fake / "inbox-fail").touch()
     bridge = start(1)
@@ -1462,8 +1447,20 @@ def test_work_approval_ambiguous_and_sensitive_handoff_once(tmp_path, message, c
         assert text(notes).count("photon-work ") == 1
         assert text(fake / "sent") == ""
         assert [r["text"] for r in records() if r["kind"] == "owner"] == [message]
-        if not classified:
-            assert text(fake / "model-calls") == ""
+    finally:
+        bridge.terminate()
+        bridge.wait(10)
+
+
+@pytest.mark.parametrize("message", ["Deploy the build", "Approved, go ahead and merge", "Restart policy?"])
+def test_words_alone_do_not_hand_off_a_text_the_desk_answers(tmp_path, message):
+    fake, state, notes, err, start, receive, cli, text, records = basic_rig(tmp_path)
+    bridge = start(1)
+    try:
+        receive("words", message)
+        wait_for(lambda: text(fake / "sent"), "the desk answer")
+        assert text(fake / "sent").splitlines() == ["send The build is paused."]
+        assert text(notes) == ""
     finally:
         bridge.terminate()
         bridge.wait(10)
@@ -3090,6 +3087,7 @@ def test_oversized_handoff_does_not_block_later_work_or_restart_recovery(tmp_pat
     fake, state, notes, err, start, receive, cli, text, records = basic_rig(tmp_path)
     message = "What is the build status? " + "x" * 190_001
     bridge = start(1)
+    (fake / "answer").write_text('{"kind":"handoff"}')  # the desk model reads each text and hands it to Firstmate
     try:
         receive("oversized", message)
         wait_for(lambda: "E2BIG" in text(err), "the oversized inbox argument failure")
@@ -3171,6 +3169,7 @@ def test_memory_write_failure_keeps_the_input_and_hands_off_once(tmp_path):
         assert "What is the build status?" in text(state / "routing.jsonl")
         main.unlink()
         saved.rename(main)
+        (fake / "answer").write_text('{"kind":"handoff"}')  # the desk model reads the later text as work for Firstmate
         receive("later", "Deploy the later build")
         wait_for(lambda: "photon-later " in text(notes), "the later request at the old memory index")
         bridge.terminate()
@@ -3191,12 +3190,13 @@ def test_memory_write_failure_keeps_the_input_and_hands_off_once(tmp_path):
 def test_multiline_work_bypasses_a_ready_basic_answer(tmp_path):
     fake, state, notes, err, start, receive, cli, text, records = basic_rig(tmp_path)
     bridge = start(1)
+    (fake / "answer").write_text('{"kind":"handoff"}')  # the desk model reads the whole mixed text and hands it to Firstmate
     try:
         receive("mixed", "What is the build status?\n  Restart the worker")
         wait_for(lambda: "photon-mixed " in text(notes), "the mixed-request handoff")
         assert text(notes).count("photon-mixed ") == 1
         assert text(fake / "sent") == ""
-        assert text(fake / "model-calls") == ""
+        assert "Restart the worker" in text(fake / "model-calls")
     finally:
         bridge.terminate()
         bridge.wait(10)
