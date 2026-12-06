@@ -39,7 +39,7 @@ import { cardLayout, cardRoutes, Cards, letter, type Layout, parseCard, type Sto
 import { MIN_SECRET, WEB_MARK, webchatRoutes } from "./webchat.ts";
 import { authorizedWritePath, createBurst, FRONT_TIMEOUT_REPLY, steChecked, TURN_MAX_MS, timeOutTurn, typingOutlivesTurn, withDeadline, type BasicAnswer, basicAnswer, bubbles, compactChat, describe, type DeskProc, DeskTiming, deskInput, directApi, deskPrompt, failover, handoffPrompt, handoffTarget, inbound, type LineMessage, localCommand, notSent, type Route, readDesk, type Saveable, type Secondmate, mateStatusLines, secondmates, socialOnly, spawnDesk, guardedText, approvalContext, typingPause, voiceAnswer, voicePrompt, type VoiceSource } from "./desk.ts";
 import { sizeView } from "./desk.ts";
-import { OUTCOME_MAX, reviewOutcome, type Outcome } from "./desk-outcome.ts";
+import { OUTCOME_MAX, settleOutcome } from "./desk-outcome.ts";
 import { type DispatchModel, dispatchSelection, loadDispatchModels } from "./dispatch-policy.ts";
 import { answerStatus, type FrontInput, type FrontIntent, type FrontResult, loadFrontRedactor, runFront } from "./front.ts";
 import { readingEvent } from "./desk-actions.ts";
@@ -57,7 +57,7 @@ import { listScripts, runScript } from "./desk-scripts.ts";
 import { claim, claimHolder, claimsDir, deskActions } from "./desk-claim.ts";
 import { brief, deskLog, heartbeat, keyOf, ownership, permanent, probeKit, Queue, sendReply, standbyChecks, transient, Turns } from "./outbox.ts";
 import { openThreadSenders } from "./sender-log.ts";
-import { keptTexts } from "./reply-target.ts";
+import { keptTexts, withTarget } from "./reply-target.ts";
 import { decodeHeic } from "./heic.ts";
 import { listenFrom, run, transcribe } from "./transcribe.ts";
 import { loadErrands, parseErrandCommand, reminder, runErrand, saveErrands, stepErrands } from "./errands.ts";
@@ -232,7 +232,7 @@ type Ref = { line?: string; space: string; id: string };
 // `since` records when the text attempt started.
 // `card` is the token of a card to send, or to edit in place once it is out.
 // `front` marks the front desk's reply to a work turn: it never answers the request it accompanies.
-type Out = Ref & { proposal?: Proposal; react?: string; reacted?: boolean; bubbles?: string[]; image?: Picture; done?: number; reply?: string; kind?: Kind; silent?: boolean; guid?: string; at?: number; maybe?: Record<string, string>; since?: number; card?: string; requestId?: string; requests?: string[]; deskGeneration?: number; deskSession?: string; loop?: "v2"; front?: boolean; delegated?: true; sender?: string; ste?: true; probe?: true; lane?: string; outcome?: Outcome };
+type Out = Ref & { proposal?: Proposal; react?: string; reacted?: boolean; bubbles?: string[]; image?: Picture; done?: number; reply?: string; kind?: Kind; silent?: boolean; guid?: string; at?: number; maybe?: Record<string, string>; since?: number; card?: string; requestId?: string; requests?: string[]; deskGeneration?: number; deskSession?: string; loop?: "v2"; front?: boolean; delegated?: true; sender?: string; ste?: true; probe?: true; lane?: string };
 type Received = { requestId: string; text: string; authored?: string; ref: Ref; memoryId: number; firstmate: boolean; ownerDesk?: true; confirmation?: Confirmed; replyToUs?: boolean; threadTarget?: string; threadMate?: string; at?: number; loop?: "v2" };
 type V2Plan = { front: Pick<Out, "requestId" | "requests">; intents: FrontIntent[]; mate?: Secondmate };
 type Routing = Received & { route: "pending" | "handoff" | "desk" | "done"; out?: Out; handoffNote?: string; mutationPath?: string; v2?: V2Plan; responded?: true | string; social?: true; noted?: true; stale?: true; dismissed?: true };
@@ -503,7 +503,7 @@ if (existsSync(ROUTING_LOG)) {
 }
 // His last texts come back from the log, so a --reply-id of a text from before this start still finds its text.
 recent.push(...keptTexts(routing.values()));
-const outbox = new Queue<Out>(OUTBOX_DIR, "outbox item", (o, save, replayed) => (o.probe ? probe.confirm(o) : cancelledByOptOut(o) ? Promise.resolve() : deliverReviewed(o, save, replayed)), RETRY_MS, lostDeskAnswer, (o) => o.requestId, outLane);
+const outbox = new Queue<Out>(OUTBOX_DIR, "outbox item", (o, save, replayed) => (o.probe ? probe.confirm(o) : cancelledByOptOut(o) ? Promise.resolve() : deliver(o, save, replayed)), RETRY_MS, lostDeskAnswer, (o) => o.requestId, outLane);
 const downloads = new Queue<Ref>(DOWNLOADS_DIR, "attachment download", fetchAgain, RETRY_MS, (ref) => {
   if (!fileNote(`${ref.line ?? "photon"}-${ref.id}-lost`, `(an earlier attachment of message ${ref.id} could not be saved; the bridge gave up, so no path will follow)`)) {
     console.error(`fm-imessage: the inbox note for the lost attachment of message ${ref.id} failed`);
@@ -645,22 +645,35 @@ function outcomeRefusal(report: string): Response | undefined {
   if (deskSafe(report) !== report) return new Response("The desk refused protected content.\n", { status: 422 });
 }
 
-// /outcome: the report goes to the desk model, which sends, rewrites or skips it (docs/imessage.md#front-desk-review). Text only.
-function outcomeRoute(req: Request, report: string, sender: string | undefined) {
+// /outcome: the desk model reviews the report before the answer, then the route sends the text it chose. The answer is `sent`, `held: <reason>` or `dropped: <reason>`,
+// and each report that is not sent writes one desk.log line with the reason (docs/imessage.md#front-desk-review). Text only.
+async function outcomeRoute(req: Request, report: string, sender: string | undefined) {
   const url = new URL(req.url);
+  const id = `outcome-${new Bun.CryptoHasher("sha256").update(report).digest("hex").slice(0, 8)}`;
+  const refuse = async (res: Response) => {
+    const reason = (await res.text()).trim();
+    trace(id, `outcome-dropped: ${reason}`);
+    return new Response(`dropped: ${reason}\n`, { status: res.status });
+  };
   const refused = outcomeRefusal(report);
-  if (refused) return refused;
+  if (refused) return refuse(refused);
+  let quoted: Routing | undefined;
+  const badTarget = withTarget(recent, url.searchParams, (target) => {
+    quoted = quotedRoute(target, url.searchParams.has("reply-id"));
+    return new Response();
+  });
+  if (!badTarget.ok) return refuse(badTarget);
   const mate = mateOfSender(sender);
   const source = mate ? `Second mate ${mate}` : !sender || sender === FM_HOME || sender === "main" ? "Firstmate" : "A worker";
-  return sendReply({ recent, params: url.searchParams, proactive: proactiveRef, muted: muted(), dir: STATE, sender: mate ?? sender ?? "main", text: report, alone: false,
-    key: () => keyOf(req), record: recordRoute,
-    queue: (target, destination, dup) => {
-      if (dup) return new Response("skipped: the same report went out today; nothing queued\n");
-      const quoted = quotedRoute(target, url.searchParams.has("reply-id"));
-      return queue({ ...destination, bubbles: [], lane: "outcome", sender, ...answeredBy(destination, target, sender),
-        reply: url.searchParams.has("no-thread") ? undefined : target?.id,
-        outcome: { source, text: report, quotedRequest: quoted?.authored ?? quoted?.text } }, "report for front desk review");
-    } });
+  return settleOutcome({ source, text: report, quotedRequest: quoted?.authored ?? quoted?.text }, deskSafe!, askDesk, (event) => trace(id, event), (text) => {
+    if (stopping) return new Response("stopping\n", { status: 503 });
+    if (req.signal.aborted) return new Response("the caller left before the review ended\n", { status: 499 });
+    return sendReply({ recent, params: url.searchParams, proactive: proactiveRef, muted: muted(), dir: STATE, sender: mate ?? sender ?? "main", text, alone: false,
+      key: () => keyOf(req), record: recordRoute,
+      queue: (target, destination, dup) => dup ? new Response("skipped: the same report went out today; nothing queued\n")
+        : queue({ ...destination, bubbles: bubbles(text), ste: true, sender, ...answeredBy(destination, target, sender),
+          reply: url.searchParams.has("no-thread") ? undefined : target?.id }, "report") });
+  });
 }
 
 // A mate's text answers none of his texts. A reply answers only its target; any other main text answers the texts that arrived before it was queued.
@@ -877,17 +890,6 @@ function cancelledByOptOut(o: Out) {
   return !LOCATION_ENABLED && /^(mac|errand)-arrival-/.test(o.requestId ?? "");
 }
 
-// Sends a queued item. A report first goes to the desk model: its text replaces the report, or nothing is sent when the desk skips it.
-async function deliverReviewed(o: Out, save: (o: Out) => void, replayed: boolean) {
-  if (!o.outcome) return deliver(o, save, replayed);
-  if (stopping) throw new Error("bridge stopping");
-  const selected = await draftOutcome(o.outcome);
-  if (stopping) throw new Error("bridge stopping");
-  if (!selected) { trace(o.requestId ?? o.guid ?? "outcome", "outcome-skipped"); return; }
-  save(o = { ...o, outcome: undefined, bubbles: bubbles(selected.text), ste: true });
-  return deliver(o, save, replayed);
-}
-
 async function deliver(o: Out, save: (o: Out) => void, replayed: boolean) {
   if (stopping) throw new Error("bridge stopping");
   const kind = o.kind ?? "supervisor";
@@ -946,15 +948,13 @@ function deliveredText(o: Out) {
   return [...(o.image ? [`[image: ${o.image.name}]`] : []), ...(o.bubbles ?? [])].slice(0, o.done).join("\n\n");
 }
 
-// The desk model's review of one report: its decision, or null to send nothing. A failed review throws and the queue retries it.
-async function draftOutcome(outcome: Outcome) {
+// One desk model call for the review of a report.
+async function askDesk(prompt: string, system: string) {
   if (!deskSafe || !DESK_VETTED) throw new Error("The desk review is unavailable.");
-  return reviewOutcome(outcome, deskSafe, async (prompt, system) => {
-    const proc = track(spawnDesk({ provider: DESK_PROVIDER, model: DESK_MODEL, reasoning: DESK_REASONING, system, prompt, spent: 0, memoryDir: MEMORY_DIR, cwd: DESK_DIR, env }));
-    const { ok, drafted } = await readDesk(proc);
-    if (!ok) throw new Error("The desk could not review the report.");
-    return drafted;
-  });
+  const proc = track(spawnDesk({ provider: DESK_PROVIDER, model: DESK_MODEL, reasoning: DESK_REASONING, system, prompt, spent: 0, memoryDir: MEMORY_DIR, cwd: DESK_DIR, env }));
+  const { ok, drafted } = await readDesk(proc);
+  if (!ok) throw new Error("The desk could not review the report.");
+  return drafted;
 }
 
 async function deliverReaction(o: Out, save: (o: Out) => void) {
