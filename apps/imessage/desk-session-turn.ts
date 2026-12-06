@@ -168,27 +168,26 @@ export function createSessionTurn<R extends TurnRequest>(host: SessionHost<R>) {
   return async function runSessionTurn(pending: R[], controller: AbortController, current: () => boolean) {
     if (!current()) return;
     if (!sessionMayAct(pending, host)) return host.handoff(pending);
-    const original = pending.map((r) => r.text);
     const safe = host.safe!;
     const mates = secondmates(host.fmHome);
-    // His Yes on a live offer (a text or a poll) executes the offered task once, with no model turn.
+    // His Yes on a live offer (typed or a thread reply, to an offer reply or to an offer poll) executes the offered task once, with no model turn; the other texts of the burst still get one.
     const selected = pending.find((r) => r.ownerDesk && r.confirmation);
     if (selected?.confirmation) {
       const { target, task, guid } = selected.confirmation;
       const mate = target === "firstmate" ? target : mates.find((m) => m.id === target && host.listed(m));
       let answer = "that offer is no longer available, nothing sent";
-      if (pending.length === 1 && mate && safe(task) === task
+      if (mate && safe(task) === task
         && host.claim("msg", selected.requestId, "desk") && host.claim("act", `confirmed-offer\n${guid}`, "desk")) {
         answer = `i'll ask ${target} and update you here`;
-        host.answer(pending, [answer], selected, true);
+        host.answer([selected], [answer], selected, true);
         delegate(mate, task, selected, [selected.requestId], (ok) => {
           if (!ok) host.report([`couldn't verify delivery to ${target}, i won't resend it`], `${TASK_GUID_PREFIX}${crypto.randomUUID()}`, selected);
         });
-        return;
-      }
-      if (current()) host.answer(pending, [answer], selected, true);
-      return;
+      } else if (current()) host.answer([selected], [answer], selected, true);
+      pending = pending.filter((r) => r !== selected);
+      if (!pending.length || !current()) return;
     }
+    const original = pending.map((r) => r.text);
     const actions = createActions({
       requests: pending, current, muted: host.muted, mates: () => mates, safe, sent: host.sent, log: host.record,
       pane: host.pane, press: host.press, scripts: host.scripts, script: host.script, remember: host.remember,
