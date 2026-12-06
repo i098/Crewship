@@ -145,7 +145,11 @@ def test_a_failed_relaunch_keeps_the_prior_meta(firstmate, case):
 
 
 def test_a_relaunch_refused_by_the_spawn_lock_keeps_the_prior_meta(firstmate, case):
-    """The lock holder is a spawn of the same task whose failure removes the record."""
+    """The lock holder is a spawn of the same task whose failure removes the record.
+
+    The relaunch refuses either in the preflight of patch 0015 (before the old agent stops) or,
+    without it, in the spawn of patch 0017; the prior meta stays in both cases.
+    """
     state = case / "home/state"
     before = (state / "t1.meta").read_text()
     holder = subprocess.Popen(
@@ -164,7 +168,10 @@ def test_a_relaunch_refused_by_the_spawn_lock_keeps_the_prior_meta(firstmate, ca
         holder.wait()
     output = result.stdout + result.stderr
     assert result.returncode == 1, output
-    assert f"lock is held by pid {holder.pid}" in output, output
+    assert (
+        f"another spawn holds task t1's spawn lock (pid {holder.pid})" in output
+        or f"lock is held by pid {holder.pid}" in output
+    ), output
     assert (state / "t1.meta").read_text() == before, output
 
 
