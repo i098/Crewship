@@ -425,6 +425,10 @@ The desk can unblock a supervisor session that waits on a selection prompt, it c
 - Every answer, every refusal and every script run is written to the desk memory log as a `desk` line. A script line holds the exit status and the first 200 characters of its output.
 - Residual risk: the deny check is a text match on the prompt and on the script's name and header, so it can refuse too much, and it cannot see what a script does. Put only scripts that you trust in the directory.
 
+## Direct send
+
+`POST /send-direct` on the bridge port sends one text to the owner with no desk turn and no model call. The dead-man switch uses it for its alarm. The route is off, and answers 404, until the bridge starts with `IMESSAGE_DIRECT_SEND_TOKEN` set (for example in `~/super.env`). A request must carry `Authorization: Bearer <token>` and the local command header of the other routes; a wrong, missing or malformed token answers 404. The body is JSON of at most 16 KB: `{"text": "...", "image": "/path/to/photo.png"}`, where `image` is optional. The text goes through the same clean-up as `/send`; a status line, an empty text or a bad body answers 400 and sends nothing. The bridge queues the text to his latest direct chat, answers 503 when it cannot (no chat yet, muted), and allows 5 sends per hour, so the sixth answers 429. Each call writes one log line with the time, the text length and the result, never the text or the token.
+
 ## Herdr status alerts
 
 The bridge can text the owner when a worker agent changes status, so the agents do not need to report it themselves.
@@ -560,6 +564,12 @@ Run it from outside the bridge units, for example with `systemd-run --user --sco
   If the new slot fails the health check or probe, the deploy stops it and restores the previous `active` value.
   The deploy tries to restart the previous slot if it is not failed.
   Both slots cannot hold the port and the outbox at the same time.
+- **Backup and record.** When a deploy has handed the line over and passed the probe, it copies the old slot directory beside itself as `<slot>.bak-<YYYYMMDD-HHMMSS>` (UTC).
+  The next deploy replaces that slot's directory, so the copy is the way back.
+  The deploy never deletes a copy: remove old ones by hand (a slot is about 135 MB with its `node_modules`).
+  It also appends one JSON line to `~/.local/state/fm-imessage/deploys.jsonl`: `time`, `slot`, `commit` and `bridge_sha256` (the sha256 of the deployed `bridge.ts`).
+  `commit` is `git rev-parse HEAD` of `FM_DEPLOY_SOURCE_DIR` (the Ansible role sets it to the Crewship checkout), or `none` when that is not a git worktree.
+  A failed copy or record prints a warning and does not undo the deploy.
 - **Retry after a failure.** A deploy records a hash of the staged files and the rendered units in `~/.local/state/fm-imessage/deployed` only when it succeeds. The Ansible role runs `imessage-deploy.ts needed` on every apply (exit 3: not deployed) and deploys whenever it answers 3, so a failed deploy runs again at the next apply.
   A rollout or rollback does not reset a slot's start limit.
   Use `recover` to reset the start limit of the active slot.

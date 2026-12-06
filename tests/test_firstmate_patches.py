@@ -716,15 +716,22 @@ def decision_queue_parent_firstmate(tmp_path):
     return checkout
 
 
-def test_decision_queue_parent_suite_passes_on_the_patched_tree(decision_queue_parent_firstmate):
-    """Board close resolves the first mate's open decision for the same key."""
+@pytest.mark.parametrize(
+    ("suite", "passes"),
+    [("fm-decision-queue-parent", 3), ("fm-decision-queue", 11)],
+)
+def test_decision_queue_suites_pass_with_the_board_close_applied(decision_queue_parent_firstmate, suite, passes):
+    """Board close resolves the first mate's open decision for the same key.
+
+    It closes records through fm-send, so the 0006 suite needs its send stub too.
+    """
     env = {k: v for k, v in os.environ.items() if not k.startswith("FM_")}
     result = subprocess.run(
-        ["bash", "tests/fm-decision-queue-parent.test.sh"],
+        ["bash", f"tests/{suite}.test.sh"],
         cwd=decision_queue_parent_firstmate, env=env, capture_output=True, text=True, timeout=300,
     )
     assert result.returncode == 0, result.stdout + result.stderr
-    assert result.stdout.count("ok - ") == 3
+    assert result.stdout.count("ok - ") == passes
 
 
 def test_decision_queue_suite_passes_on_the_patched_tree(decision_queue_firstmate):
