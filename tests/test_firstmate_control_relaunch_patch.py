@@ -192,6 +192,16 @@ def test_a_held_liveness_lock_keeps_a_secondmate_agent(case):
     assert case.exits() == 0 and case.spawns() == 0
 
 
+def test_a_secondmate_refused_before_the_stop_lets_go_of_its_liveness_lock(case):
+    meta = case.state / "t1.meta"
+    meta.write_text(meta.read_text().replace("kind=ship", "kind=secondmate"))
+    result = case.control()
+    assert result.returncode != 0
+    assert case.agent.read_text() == "claude"
+    assert case.exits() == 0 and case.spawns() == 0
+    case.hold(".secondmate-liveness-t1.lock", 1).wait()  # asserts that the lock is free
+
+
 def test_a_good_relaunch_replaces_the_agent_once(case):
     started = time.time()
     result = case.control()
