@@ -51,12 +51,15 @@ export function nativesDir(dir: string): string {
   return embedded.length ? join(dir, embedded[0]) : dir;
 }
 
+// omp 19.4 ships one unsuffixed pi_natives.linux-x64.node; older omp ships a modern and a baseline build, and this CPU needs its own.
+export const hasNative = (files: string[], avx2: boolean) =>
+  files.includes("pi_natives.linux-x64.node") || files.includes(`pi_natives.linux-x64-${avx2 ? "modern" : "baseline"}.node`);
+
 // Does every pi-natives .node under ~/.omp/natives/<omp version> load? Run in a child so a bad file cannot crash the bridge.
 async function loads(base: string, env: Env): Promise<boolean> {
   const dir = nativesDir(base);
-  const want = `pi_natives.linux-x64-${/\bavx2\b/.test(readFileSync("/proc/cpuinfo", "utf8")) ? "modern" : "baseline"}.node`;
   const files = existsSync(dir) ? readdirSync(dir).filter((f) => f.endsWith(".node")) : [];
-  if (!files.includes(want)) return false;
+  if (!hasNative(files, /\bavx2\b/.test(readFileSync("/proc/cpuinfo", "utf8")))) return false;
   for (const file of files) {
     const code = `process.dlopen({ exports: {} }, ${JSON.stringify(join(dir, file))})`;
     if ((await run([process.execPath, "-e", code], env, 20_000)).code !== 0) return false;

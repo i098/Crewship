@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { bridgeNatives, loadState, markHealthy, nativesDir, onStart, Turns } from "./selfheal.ts";
+import { bridgeNatives, hasNative, loadState, markHealthy, nativesDir, onStart, Turns } from "./selfheal.ts";
 
 // A fake omp that prints a version but unpacks no natives, so every start fails its natives check.
 const withHome = async (run: (env: Record<string, string>, dir: string) => Promise<void>) => {
@@ -113,4 +113,12 @@ test("with several embedded-* folders the newest one is used", () => {
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("the natives check accepts the one unsuffixed .node of omp 19.4 and the build that fits the CPU, and nothing else", () => {
+  expect(hasNative(["pi_natives.linux-x64.node"], true)).toBe(true);
+  expect(hasNative(["pi_natives.linux-x64.node"], false)).toBe(true);
+  expect(hasNative(["pi_natives.linux-x64-modern.node"], true)).toBe(true);
+  expect(hasNative(["pi_natives.linux-x64-baseline.node"], true)).toBe(false);
+  expect(hasNative([], true)).toBe(false);
 });
