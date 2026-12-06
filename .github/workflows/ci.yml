@@ -148,14 +148,23 @@ jobs:
       # zip is checked against the SHASUMS256.txt that same release publishes.
       - name: Install latest Bun
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
         run: |
-          mkdir -p "$RUNNER_TEMP/bun"
-          cd "$RUNNER_TEMP/bun"
-          gh release download --repo oven-sh/bun --pattern bun-linux-x64.zip --pattern SHASUMS256.txt --clobber
+          # The download goes through the API with the workflow token; the
+          # setup-bun action downloads the release asset with no token.
+          case "$(uname -m)" in
+            x86_64) asset=bun-linux-x64.zip ;;
+            aarch64) asset=bun-linux-aarch64.zip ;;
+            *) echo "unsupported CPU: $(uname -m)" >&2; exit 1 ;;
+          esac
+          tag=$(gh api repos/oven-sh/bun/releases/latest --jq .tag_name)
+          echo "Downloading Bun $tag ($asset)"
+          gh release download "$tag" -R oven-sh/bun -p "$asset" -p SHASUMS256.txt -D "$RUNNER_TEMP/bun-zip"
+          cd "$RUNNER_TEMP/bun-zip"
           sha256sum --check --ignore-missing SHASUMS256.txt
-          unzip -q bun-linux-x64.zip
-          echo "$RUNNER_TEMP/bun/bun-linux-x64" >> "$GITHUB_PATH"
+          unzip -qj "$RUNNER_TEMP/bun-zip/$asset" -d "$RUNNER_TEMP/bun"
+          echo "$RUNNER_TEMP/bun" >> "$GITHUB_PATH"
+          "$RUNNER_TEMP/bun/bun" --version
 
       - name: Lint
         if: matrix.shard == 1
@@ -224,14 +233,23 @@ jobs:
 
       - name: Install latest Bun
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
         run: |
-          mkdir -p "$RUNNER_TEMP/bun"
-          cd "$RUNNER_TEMP/bun"
-          gh release download --repo oven-sh/bun --pattern bun-linux-x64.zip --pattern SHASUMS256.txt --clobber
+          # The download goes through the API with the workflow token; the
+          # setup-bun action downloads the release asset with no token.
+          case "$(uname -m)" in
+            x86_64) asset=bun-linux-x64.zip ;;
+            aarch64) asset=bun-linux-aarch64.zip ;;
+            *) echo "unsupported CPU: $(uname -m)" >&2; exit 1 ;;
+          esac
+          tag=$(gh api repos/oven-sh/bun/releases/latest --jq .tag_name)
+          echo "Downloading Bun $tag ($asset)"
+          gh release download "$tag" -R oven-sh/bun -p "$asset" -p SHASUMS256.txt -D "$RUNNER_TEMP/bun-zip"
+          cd "$RUNNER_TEMP/bun-zip"
           sha256sum --check --ignore-missing SHASUMS256.txt
-          unzip -q bun-linux-x64.zip
-          echo "$RUNNER_TEMP/bun/bun-linux-x64" >> "$GITHUB_PATH"
+          unzip -qj "$RUNNER_TEMP/bun-zip/$asset" -d "$RUNNER_TEMP/bun"
+          echo "$RUNNER_TEMP/bun" >> "$GITHUB_PATH"
+          "$RUNNER_TEMP/bun/bun" --version
 
       - name: Token suggestion installation and runtime smoke
         if: needs.changes.outputs.scope != 'imessage'
@@ -387,14 +405,23 @@ jobs:
 
       - name: Install latest Bun
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
         run: |
-          mkdir -p "$RUNNER_TEMP/bun"
-          cd "$RUNNER_TEMP/bun"
-          gh release download --repo oven-sh/bun --pattern bun-linux-x64.zip --pattern SHASUMS256.txt --clobber
+          # The download goes through the API with the workflow token; the
+          # setup-bun action downloads the release asset with no token.
+          case "$(uname -m)" in
+            x86_64) asset=bun-linux-x64.zip ;;
+            aarch64) asset=bun-linux-aarch64.zip ;;
+            *) echo "unsupported CPU: $(uname -m)" >&2; exit 1 ;;
+          esac
+          tag=$(gh api repos/oven-sh/bun/releases/latest --jq .tag_name)
+          echo "Downloading Bun $tag ($asset)"
+          gh release download "$tag" -R oven-sh/bun -p "$asset" -p SHASUMS256.txt -D "$RUNNER_TEMP/bun-zip"
+          cd "$RUNNER_TEMP/bun-zip"
           sha256sum --check --ignore-missing SHASUMS256.txt
-          unzip -q bun-linux-x64.zip
-          echo "$RUNNER_TEMP/bun/bun-linux-x64" >> "$GITHUB_PATH"
+          unzip -qj "$RUNNER_TEMP/bun-zip/$asset" -d "$RUNNER_TEMP/bun"
+          echo "$RUNNER_TEMP/bun" >> "$GITHUB_PATH"
+          "$RUNNER_TEMP/bun/bun" --version
 
       # The recipe's own verified installer; the sentrux binary links GTK 3.
       - name: Install the latest sentrux and fallow

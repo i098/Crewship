@@ -195,7 +195,7 @@ def test_required_gate_preserves_all_workload_results(python, smokes, runtime):
     assert job_runs(gate, context)
     assert (run_gate(gate, context) == 0) == (python == smokes == runtime == "success")
 
-def test_bun_install_checks_the_published_checksum():
+def bun_install_steps():
     workflow = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())
     installs = [
         step
@@ -205,20 +205,32 @@ def test_bun_install_checks_the_published_checksum():
     ]
     # CI installs Bun in three jobs; the release stays unpinned.
     assert len(installs) == 3
-    for step in installs:
+    return installs
+
+
+def test_bun_install_downloads_with_the_workflow_token():
+    for step in bun_install_steps():
         script = step["run"]
-        # Both assets come from the same latest release via literal-name patterns.
-        assert (
-            "gh release download --repo oven-sh/bun --pattern bun-linux-x64.zip "
-            "--pattern SHASUMS256.txt --clobber"
-            in script
-        )
-        check = "sha256sum --check --ignore-missing SHASUMS256.txt"
+        # The workflow token authenticates the API calls.
+        assert step["env"] == {"GH_TOKEN": "${{ github.token }}"}
+        assert "gh api repos/oven-sh/bun/releases/latest --jq .tag_name" in script
+        assert 'gh release download "$tag" -R oven-sh/bun' in script
+
+
+def test_bun_install_checks_the_published_checksum():
+    download = (
+        'gh release download "$tag" -R oven-sh/bun '
+        '-p "$asset" -p SHASUMS256.txt -D "$RUNNER_TEMP/bun-zip"'
+    )
+    check = "sha256sum --check --ignore-missing SHASUMS256.txt"
+    for step in bun_install_steps():
+        script = step["run"]
+        # The zip and its checksum come from the same release in one call.
+        assert download in script
         assert check in script
-        # Before the check the block only makes the directory and downloads assets:
-        # no Bun command runs ahead of it.
-        prefix = script[: script.index(check)]
-        commands = {line.strip().split()[0] for line in prefix.splitlines() if line.strip()}
-        assert commands <= {"mkdir", "cd", "gh"}
         # The zip is unpacked only after the check passes.
         assert script.index(check) < script.index("unzip")
+        # No Bun command runs ahead of the check.
+        prefix = script[: script.index(check)]
+        assert "bun --version" not in prefix
+        assert '"$RUNNER_TEMP/bun/bun"' not in prefix

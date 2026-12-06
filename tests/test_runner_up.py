@@ -1279,6 +1279,27 @@ def test_the_image_is_built_with_the_build_output_removed_and_old_layers_pruned(
     assert "--label runner-up.keep=1" in build
 
 
+def test_the_image_case_removes_dead_containers_an_interrupted_build_left(stubs, tmp_path):
+    dockerfile = tmp_path / "Dockerfile"
+    dockerfile.write_text("FROM scratch\n")
+    env = {"RUNNER_UP_DOCKERFILE": str(dockerfile)}
+    calls = run_script("runner-up-maintain", stubs, "image", env=env)
+    dead = "docker container prune --force --filter status=dead"
+    (build,) = [c for c in calls if c.startswith("docker build")]
+    assert calls.index(dead) > calls.index(build)
+    assert calls[-1] == "docker image prune --force"
+    stubs[1].write_text("")
+    calls = run_script(
+        "runner-up-maintain",
+        stubs,
+        "image",
+        env={**env, "DOCKER_FAILS": "--tag crewship-ci-runner:latest"},
+        code=1,
+    )
+    assert dead in calls
+    assert calls[-1] == "docker image prune --force"
+
+
 def test_the_boot_unit_builds_a_missing_image_before_the_coordinators(home):
     apply(home, runner(home))
     boot = unit_sections(units(home) / "runner-up-image-boot.service")
