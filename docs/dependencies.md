@@ -293,6 +293,7 @@ See the [`koncreet` profile](configuration.md#profiles) for selection and existi
 | `0010-approval-merge-follow-through.patch` | Records a captain-approved GitHub pull request at its reviewed head. The Firstmate heartbeat lists approved pull requests that GitHub still reports as ready and unmerged. The check does not grant merge authority. |
 | `0011-watch-wake-as-steer.patch` | The primary watch wakes Firstmate with a steering message instead of a follow-up, so an idle session starts a turn for a wake whatever its last context message is. |
 | `0012-watch-signal-new-lines.patch` | A signal wake fires only for status bytes that the wake drain did not present before. Without it, a line the drain already presented wakes the watcher again on its next cycle, and each such wake costs one supervisor turn. |
+| `0017-relaunch-keeps-meta.patch` | A failed or refused relaunch of a task keeps its prior `state/<id>.meta`: a respawn that fails after it replaced the record puts the old record back, and the `fm-control.sh relaunch` rollback restores its saved copy when none is left. A spawn refused by its spawn lock prints one error line that names the task, the lock holder, and the age of the lock. |
 
 Carried patches never change a test file Firstmate owns unless the change itself
 requires it; new tests ship as new files:
@@ -311,6 +312,7 @@ requires it; new tests ship as new files:
 | `0010` | `tests/fm-pr-approval.test.sh` | — |
 | `0011` | `tests/test_firstmate_wake_steer_patch.py` | — |
 | `0012` | `tests/fm-watch-signal-new-lines.test.sh` | — |
+| `0017` | `tests/test_firstmate_relaunch_meta_patch.py` | — |
 
 Patch 0008 changes only `bin/fm-spawn.sh`, so its coverage lives in this
 repository: `tests/test_firstmate_patches.py` drives it through

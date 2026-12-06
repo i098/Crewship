@@ -1,0 +1,126 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Crewship <crewship@example.invalid>
+Date: Sun, 6 Dec 2026 02:55:14 +0000
+Subject: [PATCH] fix(control): keep the prior record on a failed relaunch
+
+A failed or refused relaunch could leave a task with no state/<id>.meta.
+A fresh spawn over an existing record (the mate respawn route) published a
+provisional record over it, and on a later failure its rollback removed the
+record without restoring the one it replaced. fm-control relaunch kept the
+prior record in state/<id>.control-relaunch.meta-prior but its rollback
+never put it back. The watcher cannot see a task without a record.
+
+Snapshot the existing record before a fresh spawn publishes over it and
+restore it in the rollback. Restore the transaction's saved record in
+relaunch_rollback when none is left. A spawn refused by the per-task spawn
+lock now prints one error line that names the task, the holder's pid and
+command, and the age of the lock.
+---
+ bin/fm-control.sh |  7 +++++++
+ bin/fm-spawn.sh   | 33 +++++++++++++++++++++++++++++++--
+ 2 files changed, 38 insertions(+), 2 deletions(-)
+
+diff --git a/bin/fm-control.sh b/bin/fm-control.sh
+index 16f01775..4cca7122 100755
+--- a/bin/fm-control.sh
++++ b/bin/fm-control.sh
+@@ -928,6 +928,13 @@ relaunch_rollback() {
+   [ "$RELAUNCH_ACTIVE" = 1 ] || return 0
+   [ "$RELAUNCH_PHASE" != complete ] || return 0
+   RELAUNCH_ACTIVE=0
++  # A launch owner that failed after it replaced the record may have removed it.
++  # META_PRIOR holds the record as it stood before this transaction, so a failed
++  # or refused relaunch never leaves the task without its record.
++  if [ ! -e "$META" ] && [ ! -L "$META" ] && [ -f "$META_PRIOR" ] \
++     && cp -p "$META_PRIOR" "$META.restore.$$" && mv -f "$META.restore.$$" "$META"; then
++    echo "note: restored the record of $ID from $META_PRIOR" >&2
++  fi
+   case "$RELAUNCH_PHASE" in
+     checkpoint|noted)
+       # The old agent was never touched. Restore the instructions byte-exact so
+diff --git a/bin/fm-spawn.sh b/bin/fm-spawn.sh
+index 0e0839b5..fcfb2d78 100755
+--- a/bin/fm-spawn.sh
++++ b/bin/fm-spawn.sh
+@@ -1460,6 +1460,16 @@ if [ "$RELAUNCH" -eq 0 ] && [ "$KIND" != secondmate ] && [ -n "$MODEL" ]; then
+   fi
+ fi
+ 
++# One error line for a spawn the per-task spawn lock refuses: the task, the
++# holder's pid and command, and how long the lock has been held.
++spawn_lock_refusal() {  # <lock> <task-id>
++  local pid age cmd
++  pid=$(cat "$1/pid" 2>/dev/null || true)
++  age=$(fm_path_age "$1")
++  cmd=$(ps -o command= -p "$pid" 2>/dev/null | cut -c1-120 || true)
++  echo "error: another spawn is already creating task $2: its spawn lock is held by pid ${pid:-unknown}${cmd:+ ($cmd)}, ${age}s old" >&2
++}
++
+ spawn_remote_secondmate() {
+   local id=$1 remote host root home harness positional model effort backend out rc meta tmp
+   local remote_backend remote_target remote_harness remote_herdr_session registry_lock remote_lock remote_generation
+@@ -1477,7 +1487,7 @@ spawn_remote_secondmate() {
+   }
+   SPAWN_TASK_LOCK="$STATE/.spawn-$id.lock"
+   if ! fm_lock_try_acquire "$SPAWN_TASK_LOCK"; then
+-    echo "error: another spawn is already creating task $id" >&2
++    spawn_lock_refusal "$SPAWN_TASK_LOCK" "$id"
+     return 1
+   fi
+   registry_lock=$(secondmate_registry_lock_path "$STATE")
+@@ -1828,6 +1838,7 @@ SPAWN_META_LOCK=
+ SPAWN_META_LOCK_HELD=0
+ SPAWN_META_PUBLISH_STARTED=0
+ SPAWN_FRESH_COMMIT_PENDING=0
++SPAWN_PRIOR_META=
+ SPAWN_TASK_SET_LOCK=
+ SPAWN_TASK_SET_LOCK_HELD=0
+ SPAWN_TREEHOUSE_PROJECT_LOCK=
+@@ -1855,6 +1866,15 @@ spawn_fresh_commit_rollback() {
+   if fm_backlog_atomic_transition rollback "$STATE/$ID.meta" \
+     "$FM_ROOT/bin/fm-busy-event.sh" "$STATE" "$ID" "${BUSY_GEN:-}"; then
+     SPAWN_FRESH_COMMIT_PENDING=0
++    # A respawn replaced a record that already existed; the rollback puts that
++    # record back rather than leaving the task with none.
++    if [ -n "$SPAWN_PRIOR_META" ] && [ -f "$SPAWN_PRIOR_META" ]; then
++      fm_backlog_atomic_transition publish "$SPAWN_PRIOR_META" "$STATE/$ID.meta" "task record" "$STATE" || {
++        echo "error: could not restore task $ID's prior record ($FM_BACKLOG_TRANSITION_ERROR); it is kept at $SPAWN_PRIOR_META" >&2
++        SPAWN_PRIOR_META=
++        return 1
++      }
++    fi
+     return 0
+   fi
+   echo "error: $FM_BACKLOG_TRANSITION_ERROR" >&2
+@@ -2039,6 +2059,7 @@ spawn_abort_cleanup() {
+       status=1
+     fi
+   fi
++  [ -z "$SPAWN_PRIOR_META" ] || rm -f "$SPAWN_PRIOR_META" 2>/dev/null || true
+   if [ "$SPAWN_META_LOCK_HELD" = 1 ]; then
+     SPAWN_META_LOCK_HELD=0
+     fm_lock_release "$SPAWN_META_LOCK" || true
+@@ -2545,7 +2566,7 @@ if [ "$RELAUNCH" -eq 0 ]; then
+ fi
+ SPAWN_TASK_LOCK="$STATE/.spawn-$ID.lock"
+ if ! fm_lock_try_acquire "$SPAWN_TASK_LOCK"; then
+-  echo "error: another spawn is already creating task $ID" >&2
++  spawn_lock_refusal "$SPAWN_TASK_LOCK" "$ID"
+   exit 1
+ fi
+ SPAWN_TASK_LOCK_HELD=1
+@@ -7661,6 +7682,14 @@ preserve_relaunch_meta() {
+   exit 1
+ }
+ if [ "$RELAUNCH" -eq 0 ]; then
++  if [ -f "$STATE/$ID.meta" ] && [ ! -L "$STATE/$ID.meta" ]; then
++    SPAWN_PRIOR_META="$STATE/.$ID.meta.prior.${BASHPID:-$$}"
++    cp -p "$STATE/$ID.meta" "$SPAWN_PRIOR_META" || {
++      echo "error: could not preserve task $ID's existing record before respawning it" >&2
++      SPAWN_PRIOR_META=
++      exit 1
++    }
++  fi
+   if ! fm_backlog_atomic_transition publish "$SPAWN_META_TMP" "$STATE/$ID.meta" "task record" "$STATE"; then
+     echo "error: task record for $ID could not be published ($FM_BACKLOG_TRANSITION_ERROR)" >&2
+     exit 1
