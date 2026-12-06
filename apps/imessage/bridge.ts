@@ -39,6 +39,7 @@ import { cardLayout, cardRoutes, Cards, letter, type Layout, parseCard, type Sto
 import { MIN_SECRET, WEB_MARK, webchatRoutes } from "./webchat.ts";
 import { authorizedWritePath, createBurst, FRONT_TIMEOUT_REPLY, steChecked, TURN_MAX_MS, timeOutTurn, typingOutlivesTurn, withDeadline, type BasicAnswer, basicAnswer, bubbles, compactChat, describe, type DeskProc, DeskTiming, deskInput, directApi, deskPrompt, failover, handoffPrompt, handoffTarget, inbound, type LineMessage, localCommand, notSent, type Route, readDesk, type Saveable, type Secondmate, mateStatusLines, secondmates, socialOnly, spawnDesk, guardedText, approvalContext, typingPause, voiceAnswer, voicePrompt, type VoiceSource } from "./desk.ts";
 import { sizeView } from "./desk.ts";
+import { OUTCOME_MAX, reviewOutcome, type Outcome } from "./desk-outcome.ts";
 import { type DispatchModel, dispatchSelection, loadDispatchModels } from "./dispatch-policy.ts";
 import { answerStatus, type FrontInput, type FrontIntent, type FrontResult, loadFrontRedactor, runFront } from "./front.ts";
 import { readingEvent } from "./desk-actions.ts";
@@ -230,7 +231,7 @@ type Ref = { line?: string; space: string; id: string };
 // `since` records when the text attempt started.
 // `card` is the token of a card to send, or to edit in place once it is out.
 // `front` marks the front desk's reply to a work turn: it never answers the request it accompanies.
-type Out = Ref & { proposal?: Proposal; react?: string; reacted?: boolean; bubbles?: string[]; image?: Picture; done?: number; reply?: string; kind?: Kind; silent?: boolean; guid?: string; at?: number; maybe?: Record<string, string>; since?: number; card?: string; requestId?: string; requests?: string[]; deskGeneration?: number; deskSession?: string; loop?: "v2"; front?: boolean; delegated?: true; sender?: string; ste?: true; probe?: true; lane?: string };
+type Out = Ref & { proposal?: Proposal; react?: string; reacted?: boolean; bubbles?: string[]; image?: Picture; done?: number; reply?: string; kind?: Kind; silent?: boolean; guid?: string; at?: number; maybe?: Record<string, string>; since?: number; card?: string; requestId?: string; requests?: string[]; deskGeneration?: number; deskSession?: string; loop?: "v2"; front?: boolean; delegated?: true; sender?: string; ste?: true; probe?: true; lane?: string; outcome?: Outcome };
 type Received = { requestId: string; text: string; authored?: string; ref: Ref; memoryId: number; firstmate: boolean; ownerDesk?: true; confirmation?: Confirmed; replyToUs?: boolean; threadTarget?: string; threadMate?: string; at?: number; loop?: "v2" };
 type V2Plan = { front: Pick<Out, "requestId" | "requests">; intents: FrontIntent[]; mate?: Secondmate };
 type Routing = Received & { route: "pending" | "handoff" | "desk" | "done"; out?: Out; handoffNote?: string; mutationPath?: string; v2?: V2Plan; responded?: true | string; social?: true; noted?: true; stale?: true; dismissed?: true };
@@ -499,7 +500,7 @@ if (existsSync(ROUTING_LOG)) {
   if (torn) truncateSync(ROUTING_LOG, Buffer.byteLength(saved.slice(0, saved.lastIndexOf("\n") + 1)));
   else if (saved && !saved.endsWith("\n")) appendFileSync(ROUTING_LOG, "\n");
 }
-const outbox = new Queue<Out>(OUTBOX_DIR, "outbox item", (o, save, replayed) => (o.probe ? probe.confirm(o) : cancelledByOptOut(o) ? Promise.resolve() : deliver(o, save, replayed)), RETRY_MS, lostDeskAnswer, (o) => o.requestId, outLane);
+const outbox = new Queue<Out>(OUTBOX_DIR, "outbox item", (o, save, replayed) => (o.probe ? probe.confirm(o) : cancelledByOptOut(o) ? Promise.resolve() : deliverReviewed(o, save, replayed)), RETRY_MS, lostDeskAnswer, (o) => o.requestId, outLane);
 const downloads = new Queue<Ref>(DOWNLOADS_DIR, "attachment download", fetchAgain, RETRY_MS, (ref) => {
   if (!fileNote(`${ref.line ?? "photon"}-${ref.id}-lost`, `(an earlier attachment of message ${ref.id} could not be saved; the bridge gave up, so no path will follow)`)) {
     console.error(`fm-imessage: the inbox note for the lost attachment of message ${ref.id} failed`);
@@ -564,7 +565,7 @@ Bun.serve({
     }
     if (req.method === "POST" && url.pathname === "/send-direct") return sendDirectRoute(req);
     if (req.method === "POST" && url.pathname === "/probe") return latestRef ? probe.start(latestRef) : new Response("no latest text to read back from the transport\n", { status: 503 });
-    if (req.method !== "POST" || !["/send", "/image", "/typing", "/react", "/card"].includes(url.pathname)) return new Response("not found", { status: 404 });
+    if (req.method !== "POST" || !["/send", "/outcome", "/image", "/typing", "/react", "/card"].includes(url.pathname)) return new Response("not found", { status: 404 });
     if (muted()) return new Response("nothing queued: muted\n", { status: 503 });
     const ref = latestRef;
     if (!ref) return new Response("no text from the owner yet; he must text the line first\n", { status: 503 });
@@ -604,6 +605,7 @@ Bun.serve({
     if (photo instanceof Response) return photo;
     const rawText = form ? String(form.get("caption") ?? "") : await req.text();
     const sender = req.headers.get("x-fm-sender")?.trim() || undefined;
+    if (url.pathname === "/outcome") return outcomeRoute(req, rawText.trim(), sender);
     const status = statusLine(rawText);
     if (status) return new Response(`nothing queued: this is a status line (${status}); write one plain-prose sentence for the owner\n`, { status: 422 });
     const parts = bubbles(cleanText(rawText));
@@ -616,6 +618,11 @@ Bun.serve({
   },
 });
 
+// The request that an exact reply target (reply-id) quotes.
+function quotedRoute(target: Ref | undefined, exact: boolean) {
+  return target && exact ? [...routing.values()].find((item) => sameChat(item.ref, target) && item.ref.id === target.id) : undefined;
+}
+
 // Stages the photo and queues one /send or /image item to its destination.
 function queueSend(o: { destination: Ref; target?: Ref; photo?: PreparedImage; parts: string[]; sender?: string; plain: boolean }) {
   const { destination, target, photo, parts } = o;
@@ -623,9 +630,40 @@ function queueSend(o: { destination: Ref; target?: Ref; photo?: PreparedImage; p
   const what = [image && `image ${image.name}${photo?.resized ? " (downscaled)" : ""}`, parts.length && `${parts.length} bubble(s)`].filter(Boolean).join(" and ");
   // A mate's text answers none of his texts. A reply answers only its target; any other main text answers the texts that arrived before it was queued.
   return queue({ ...destination, image, bubbles: parts,
-    ...(mateOfSender(o.sender) ? { requests: [] } : DESK_V2 ? { requests: v2ResponseIds(destination, target) }
-      : target ? { requests: [...routing.values()].filter((r) => sameChat(r.ref, target) && r.ref.id === target.id).map((r) => r.requestId) } : {}),
+    ...answeredBy(destination, target, o.sender),
     reply: o.plain ? undefined : target?.id, sender: o.sender }, what);
+}
+
+// The refusal that answers a report the desk may not review, or undefined.
+function outcomeRefusal(report: string): Response | undefined {
+  if (!report) return new Response("The report is empty.\n", { status: 400 });
+  if (!deskSafe || !DESK_VETTED) return new Response("The desk review is unavailable.\n", { status: 503 });
+  if (report.length > OUTCOME_MAX) return new Response("The report is too long.\n", { status: 413 });
+  if (deskSafe(report) !== report) return new Response("The desk refused protected content.\n", { status: 422 });
+}
+
+// /outcome: the report goes to the desk model, which sends, rewrites or skips it (docs/imessage.md#front-desk-review). Text only.
+function outcomeRoute(req: Request, report: string, sender: string | undefined) {
+  const url = new URL(req.url);
+  const refused = outcomeRefusal(report);
+  if (refused) return refused;
+  const mate = mateOfSender(sender);
+  const source = mate ? `Second mate ${mate}` : !sender || sender === FM_HOME || sender === "main" ? "Firstmate" : "A worker";
+  return sendReply({ recent, params: url.searchParams, proactive: proactiveRef, muted: muted(), dir: STATE, sender: mate ?? sender ?? "main", text: report, alone: false,
+    key: () => keyOf(req), record: recordRoute,
+    queue: (target, destination, dup) => {
+      if (dup) return new Response("skipped: the same report went out today; nothing queued\n");
+      const quoted = quotedRoute(target, url.searchParams.has("reply-id"));
+      return queue({ ...destination, bubbles: [], lane: "outcome", sender, ...answeredBy(destination, target, sender),
+        reply: url.searchParams.has("no-thread") ? undefined : target?.id,
+        outcome: { source, text: report, quotedRequest: quoted?.authored ?? quoted?.text } }, "report for front desk review");
+    } });
+}
+
+// A mate's text answers none of his texts. A reply answers only its target; any other main text answers the texts that arrived before it was queued.
+function answeredBy(destination: Ref, target: Ref | undefined, sender: string | undefined): Pick<Out, "requests"> {
+  return mateOfSender(sender) ? { requests: [] } : DESK_V2 ? { requests: v2ResponseIds(destination, target) }
+    : target ? { requests: [...routing.values()].filter((r) => sameChat(r.ref, target) && r.ref.id === target.id).map((r) => r.requestId) } : {};
 }
 
 // Queues a direct text, like the stuck-watch owner text: to his latest direct chat, answering none of his texts.
@@ -836,6 +874,17 @@ function cancelledByOptOut(o: Out) {
   return !LOCATION_ENABLED && /^(mac|errand)-arrival-/.test(o.requestId ?? "");
 }
 
+// Sends a queued item. A report first goes to the desk model: its text replaces the report, or nothing is sent when the desk skips it.
+async function deliverReviewed(o: Out, save: (o: Out) => void, replayed: boolean) {
+  if (!o.outcome) return deliver(o, save, replayed);
+  if (stopping) throw new Error("bridge stopping");
+  const selected = await draftOutcome(o.outcome);
+  if (stopping) throw new Error("bridge stopping");
+  if (!selected) { trace(o.requestId ?? o.guid ?? "outcome", "outcome-skipped"); return; }
+  save(o = { ...o, outcome: undefined, bubbles: bubbles(selected.text), ste: true });
+  return deliver(o, save, replayed);
+}
+
 async function deliver(o: Out, save: (o: Out) => void, replayed: boolean) {
   if (stopping) throw new Error("bridge stopping");
   const kind = o.kind ?? "supervisor";
@@ -892,6 +941,17 @@ function deliveryTyping(kind: Kind, on: boolean) {
 function deliveredText(o: Out) {
   if (o.silent || !o.done) return;
   return [...(o.image ? [`[image: ${o.image.name}]`] : []), ...(o.bubbles ?? [])].slice(0, o.done).join("\n\n");
+}
+
+// The desk model's review of one report: its decision, or null to send nothing. A failed review throws and the queue retries it.
+async function draftOutcome(outcome: Outcome) {
+  if (!deskSafe || !DESK_VETTED) throw new Error("The desk review is unavailable.");
+  return reviewOutcome(outcome, deskSafe, async (prompt, system) => {
+    const proc = track(spawnDesk({ provider: DESK_PROVIDER, model: DESK_MODEL, reasoning: DESK_REASONING, system, prompt, spent: 0, memoryDir: MEMORY_DIR, cwd: DESK_DIR, env }));
+    const { ok, drafted } = await readDesk(proc);
+    if (!ok) throw new Error("The desk could not review the report.");
+    return drafted;
+  });
 }
 
 async function deliverReaction(o: Out, save: (o: Out) => void) {
