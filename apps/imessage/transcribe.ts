@@ -21,7 +21,7 @@ export const listenFrom = (env: Record<string, string | undefined>, track: Liste
   track,
 });
 
-async function run(listen: Listen, cmd: string[]) {
+export async function run(listen: Listen, cmd: string[]) {
   const proc = listen.track(Bun.spawn(cmd, { stdin: "ignore", stdout: "ignore", stderr: "pipe", timeout: listen.timeoutMs, killSignal: "SIGKILL" }));
   const [err, exit] = await Promise.all([new Response(proc.stderr).text(), proc.exited]);
   if (exit !== 0) throw new Error(`${cmd[0]!.split("/").pop()} failed (exit ${exit}): ${err.trim().split("\n").at(-1) ?? ""}`);

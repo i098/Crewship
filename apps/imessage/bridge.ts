@@ -23,6 +23,7 @@
 //   (instagram-webhook.ts).
 // Runs as the systemd --user service fm-imessage (docs/imessage.md). Docs: https://photon.codes/docs/spectrum-ts
 import { cleanText, statusLine } from "./clean.ts";
+import { directSend, type DirectSender } from "./direct-send.ts";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { appendFileSync, closeSync, existsSync, fsyncSync, mkdirSync, openSync, readdirSync, readFileSync, mkdtempSync, realpathSync, renameSync, rmSync, statSync, truncateSync, writeFileSync, writeSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -53,7 +54,8 @@ import { listScripts, runScript } from "./desk-scripts.ts";
 import { claim, claimHolder, claimsDir, deskActions } from "./desk-claim.ts";
 import { brief, deskLog, heartbeat, keyOf, ownership, permanent, probeKit, Queue, sendReply, standbyChecks, transient, Turns } from "./outbox.ts";
 import { openThreadSenders } from "./sender-log.ts";
-import { listenFrom, transcribe } from "./transcribe.ts";
+import { decodeHeic } from "./heic.ts";
+import { listenFrom, run, transcribe } from "./transcribe.ts";
 import { loadErrands, parseErrandCommand, reminder, runErrand, saveErrands, stepErrands } from "./errands.ts";
 import { describePlaces, digest, insideAny, isUrgent, loadHeld, loadPlaces, metersBetween, parseQuietCommand, PLACE_RADIUS_M, saveHeld, savePlaces, type HeldText, type LocationPoint, type QuietCommand } from "./quiet-places.ts";
 import { clearMacVisit, loadMac, parseMacCommand, runMac, saveMac, stepHome, type MacCommand, type MacState } from "./mac-tasks.ts";
@@ -484,9 +486,8 @@ const reads = new Queue<Ref>(READS_DIR, "read receipt", async (ref) => {
 }, RETRY_MS, undefined, (ref) => `${ref.line ?? "photon"}-${ref.id}`);
 for (const item of routing.values()) {
   ensureRemembered(item);
-  if (item.route === "pending" && (item.loop === "v2") !== DESK_V2) {
-    recordRoute({ ids: [item.requestId], route: "handoff" });
-  }
+  // A text from before the start goes to Firstmate: a resumed desk session carries old context and must not act on it.
+  if (item.route === "pending") recordRoute({ ids: [item.requestId], route: "handoff" });
   if (item.route === "done") watchStale(item.requestId);
 }
 flushRoutes();
@@ -500,10 +501,6 @@ if (loadHeld(STATE).length) {
 if (!LOCATION_ENABLED) {
   try { clearMacVisit(STATE); } catch (e) { log("mac tasks")(e); }
 }
-if (pendingRoutes().length) {
-  if (!DESK_V2) prefetchInboxStatus();
-  desk.inboundText();
-}
 
 // Stop a pending or running desk turn: he sent more, or Firstmate is active on the line.
 function cancelDesk(keepTyping = false) {
@@ -512,6 +509,9 @@ function cancelDesk(keepTyping = false) {
   deskRun.kill();
   deskRun = undefined;
 }
+
+// POST /send-direct: the dead-man alarm path, a text with no desk turn (docs/imessage.md#direct-send).
+const sendDirectRoute = directSend({ token: env.IMESSAGE_DIRECT_SEND_TOKEN, send: sendDirect, now: Date.now });
 
 Bun.serve({
   hostname: "127.0.0.1",
@@ -530,6 +530,7 @@ Bun.serve({
         return new Response(`no location: ${e instanceof Error ? e.message : String(e)}; he shares it with the line in Find My\n`, { status: 503 });
       }
     }
+    if (req.method === "POST" && url.pathname === "/send-direct") return sendDirectRoute(req);
     if (req.method === "POST" && url.pathname === "/probe") return latestRef ? probe.start(latestRef) : new Response("no latest text to read back from the transport\n", { status: 503 });
     if (req.method !== "POST" || !["/send", "/image", "/typing", "/react", "/card"].includes(url.pathname)) return new Response("not found", { status: 404 });
     if (muted()) return new Response("nothing queued: muted\n", { status: 503 });
@@ -593,6 +594,24 @@ function queueSend(o: { destination: Ref; target?: Ref; photo?: PreparedImage; p
     ...(mateOfSender(o.sender) ? { requests: [] } : DESK_V2 ? { requests: v2ResponseIds(destination, target) }
       : target ? { requests: [...routing.values()].filter((r) => sameChat(r.ref, target) && r.ref.id === target.id).map((r) => r.requestId) } : {}),
     reply: o.plain ? undefined : target?.id, sender: o.sender }, what);
+}
+
+// Queues a direct text, like the stuck-watch owner text: to his latest direct chat, answering none of his texts.
+async function sendDirect(text: string, imagePath?: string): ReturnType<DirectSender> {
+  const chat = proactiveRef;
+  if (!chat || !lineOf(chat)) return { status: 503, error: "no direct chat with him yet" };
+  let image: Picture | undefined;
+  if (imagePath) {
+    if (!lineOf(chat)!.sendImage) return { status: 503, error: "photos need the photon transport" };
+    try {
+      image = stage(await prepareImage(readFileSync(imagePath), imagePath.split("/").pop()!));
+    } catch (e) {
+      return { status: 400, error: e instanceof ImageError ? e.message : "cannot read the image" };
+    }
+  }
+  if (put({ ...chat, image, bubbles: bubbles(text), requests: [] })) return;
+  if (image) rmSync(image.path, { force: true });
+  return { status: 503, error: stopping ? "stopping" : "muted" };
 }
 
 // The photo of an /image request, checked and downscaled, or the refusal to answer with.
@@ -1790,7 +1809,10 @@ async function noteText(message: LineMessage) {
   }), (path) => transcribe(path, listen).catch((e) => {
     log("transcribe")(e);
     throw e;
-  }), whoSent);
+  }), whoSent, (path) => decodeHeic(path, (cmd) => run(listen, cmd)).catch((e) => {
+    log("heic")(e);
+    throw e;
+  }));
   // The desk cannot see a picture, so a thread reply to one we sent carries the caption of the newest photo we sent.
   const target = message.content.type === "reply" ? message.content.target : undefined;
   const answersPicture = target?.content.type === "attachment" && whoSent(target.id) !== "the owner";

@@ -289,11 +289,13 @@ See the [`koncreet` profile](configuration.md#profiles) for selection and existi
 | `0005-herdr-pane-life.patch` | A Herdr pane closes when its agent exits cleanly, and a pane closed on purpose is never relaunched: not by secondmate liveness, not by the stale wake. A crash leaves the pane as a `dead` husk, and that is still recovered. Pairs with `[session] resume_agents_on_restore = false` in [Herdr](herdr.md). |
 | `0006-decision-queue.patch` | With `config/decision-queue` present, the watcher queues decision records and runs `import` and `dispatch` about once per minute. Up to three workers ask the owner through `fm-imessage`. The queue sends one digest for decisions over the limit. A second mate's `done` line can send a rate-limited progress text. At the attempt limit, the queue uses the [supervisor inbox handoff](recovery.md#decision-dispatch-stops) without sending the raw note. The reply reader uses `jq` and the bridge's `routing.jsonl`. |
 | `0008-spawn-quota-check.patch` | A fresh ship or scout spawn reads provider quota headroom before launch and defers with exit 75 when neither the chosen model nor any model of its chain has quota left; the task stays queued. A missing `quota-axi` or an unreadable reading never stops a spawn. |
-| `0009-decision-queue-board-close.patch` | A record close (the board close) also resolves the decision in the first mate's open-decisions ledger for the same key, with the same effect as `fm-send.sh --resolve-key`: the opening helper gets the close notice and the first mate stops listing a stale decision. Stale closes send nothing, and a close after a relayed answer is a no-op. |
+| `0009-decision-queue-board-close.patch` | A record close (the board close) also resolves the decision in the first mate's open-decisions ledger for the same key, with the same effect as `fm-send.sh --resolve-key`: the opening helper gets the close notice and the first mate stops listing a stale decision. When the worker record of the decision is gone, the close writes the resolution to the ledger directly and returns 0; a live worker keeps the `fm-send` path. Stale closes send nothing, a close after a relayed answer is a no-op, and any other send failure returns 1 with the reason on stderr. |
 | `0010-approval-merge-follow-through.patch` | Records a captain-approved GitHub pull request at its reviewed head. The Firstmate heartbeat lists approved pull requests that GitHub still reports as ready and unmerged. The check does not grant merge authority. |
 | `0011-watch-wake-as-steer.patch` | The primary watch wakes Firstmate with a steering message instead of a follow-up, so an idle session starts a turn for a wake whatever its last context message is. |
 | `0012-watch-signal-new-lines.patch` | A signal wake fires only for status bytes that the wake drain did not present before. Without it, a line the drain already presented wakes the watcher again on its next cycle, and each such wake costs one supervisor turn. |
+| `0014-mate-model-check.patch` | Flags a second mate whose live model is outside the omp allowlist or off the model pin of `config/secondmate-harness`. It prints one line per violated rule and exits 1 when it printed any. It only reads; it restarts nothing. |
 | `0015-control-relaunch.patch` | `fm-control relaunch` writes the launch output to `state/<id>.relaunch.log` and prints its last lines when the launch fails. It refuses before the old agent stops when a spawn lock for the task stays held, and holds a second mate's liveness lock for the whole relaunch, so the watcher cannot respawn the mate it just stopped. A launch that fails after the stop appends a `blocked` line to the task's status file and writes `launch_error` to the relaunch journal. |
+| `0018-failed-relaunch-relaunchable.patch` | A second mate whose last relaunch attempt failed stays relaunchable: a missing Herdr pane is read as closed on purpose only when no failed attempt is behind it, and a successful relaunch removes a stale `.secondmate-closed-<id>` marker. |
 
 Carried patches never change a test file Firstmate owns unless the change itself
 requires it; new tests ship as new files:
@@ -308,11 +310,13 @@ requires it; new tests ship as new files:
 | `0006` | `tests/fm-decision-queue.test.sh` | — |
 | `0007` | `tests/fm-pr-poll-webhook.test.sh` | `tests/fm-pr-check-security.test.sh` |
 | `0008` | — | — |
-| `0009` | `tests/fm-decision-queue-parent.test.sh` | — |
+| `0009` | `tests/fm-decision-queue-parent.test.sh`, `tests/test_firstmate_decision_close_patch.py` | — |
 | `0010` | `tests/fm-pr-approval.test.sh` | — |
 | `0011` | `tests/test_firstmate_wake_steer_patch.py` | — |
 | `0012` | `tests/fm-watch-signal-new-lines.test.sh` | — |
+| `0014` | `tests/test_firstmate_mate_model_check_patch.py` | — |
 | `0015` | `tests/test_firstmate_control_relaunch_patch.py` | — |
+| `0018` | `tests/test_firstmate_failed_relaunch_patch.py` | — |
 
 Patch 0008 changes only `bin/fm-spawn.sh`, so its coverage lives in this
 repository: `tests/test_firstmate_patches.py` drives it through

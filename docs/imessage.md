@@ -242,7 +242,7 @@ Keep the journal, receipts, memory, downloads, and pending outbox together durin
 The basic-answer system prompt is `deskPrompt` in `apps/imessage/desk.ts`.
 The owner's name and the two model names come from the config.
 
-The service ignores texts from all other senders. It saves attachments in `~/.local/state/fm-imessage/attachments/` for Firstmate to open. That directory is private to the account (mode `0700`). The service also keeps the owner's latest text on each transport, with the time of the message (its own timestamp, or the time received when it has none), in `~/.local/state/fm-imessage/latest` (and `latest-<transport>`). After a restart, typing and command tapbacks target the newest saved text. A file from before the time was kept counts as the oldest.
+The service ignores texts from all other senders. It saves attachments in `~/.local/state/fm-imessage/attachments/` for Firstmate to open. A HEIC photo (`.heic`, `.heif`) is also decoded in full to a JPEG next to it (`<name>.jpg`, through `uv run --with pillow-heif`), and the note names the JPEG; ffmpeg reads only the first 512x512 tile of a HEIC. If the decode fails, the note names the HEIC and says the decode failed. That directory is private to the account (mode `0700`). The service also keeps the owner's latest text on each transport, with the time of the message (its own timestamp, or the time received when it has none), in `~/.local/state/fm-imessage/latest` (and `latest-<transport>`). After a restart, typing and command tapbacks target the newest saved text. A file from before the time was kept counts as the oldest.
 The service replaces latest-message files atomically, including the direct-chat destinations described in [Choose the transports](#choose-the-transports).
 
 ### Second-mate handoffs
@@ -424,6 +424,10 @@ The desk can unblock a supervisor session that waits on a selection prompt, it c
 - Every answer, every refusal and every script run is written to the desk memory log as a `desk` line. A script line holds the exit status and the first 200 characters of its output.
 - Residual risk: the deny check is a text match on the prompt and on the script's name and header, so it can refuse too much, and it cannot see what a script does. Put only scripts that you trust in the directory.
 
+## Direct send
+
+`POST /send-direct` on the bridge port sends one text to the owner with no desk turn and no model call. The dead-man switch uses it for its alarm. The route is off, and answers 404, until the bridge starts with `IMESSAGE_DIRECT_SEND_TOKEN` set (for example in `~/super.env`). A request must carry `Authorization: Bearer <token>` and the local command header of the other routes; a wrong, missing or malformed token answers 404. The body is JSON of at most 16 KB: `{"text": "...", "image": "/path/to/photo.png"}`, where `image` is optional. The text goes through the same clean-up as `/send`; a status line, an empty text or a bad body answers 400 and sends nothing. The bridge queues the text to his latest direct chat, answers 503 when it cannot (no chat yet, muted), and allows 5 sends per hour, so the sixth answers 429. Each call writes one log line with the time, the text length and the result, never the text or the token.
+
 ## Herdr status alerts
 
 The bridge can text the owner when a worker agent changes status, so the agents do not need to report it themselves.
@@ -456,6 +460,7 @@ A session counts as stuck when either of these holds for `FM_IMESSAGE_STUCK_MS` 
 - **Prompt.** Every herdr pane in its home is `blocked`, which means it waits on an interactive prompt. If several panes share the home and one is not `blocked`, the session is not stuck by this test.
 - **Unread notes.** The oldest unread inbox note is older than the limit. The main inbox is `state/inbox/*.note`, and a mate's is `state/<id>.inbox/*.msg`. A note counts as read when it moves to `handled/`.
 
+The notes test does not count a session as stuck while it shows life: its status file (`state/<id>.status`) is newer than the limit, or a pane in its home is `working`.
 Each incident goes through these steps, once:
 
 1. **Bump (unread notes only).** The bridge files one inbox note marked `[desk stuck-check]`. For the main session it uses `fm-inbox.sh note`. For a mate it uses `fm-send.sh --fire-and-forget`, which rings the doorbell and arms no reply wait. The bump is not counted as an unread note. A bump that fails is tried again on each poll until one goes through or the grace period ends.

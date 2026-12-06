@@ -1,0 +1,117 @@
+From fb66271dd0dcf05303aaa033ccc8f427808fc99a Mon Sep 17 00:00:00 2001
+From: Crewship <crewship@example.invalid>
+Date: Sun, 6 Dec 2026 02:48:49 +0000
+Subject: [PATCH] fix(bin): flag a second mate whose live model is off the
+ rules
+
+---
+ bin/fm-check-mate-model.sh | 97 ++++++++++++++++++++++++++++++++++++++
+ 1 file changed, 97 insertions(+)
+ create mode 100755 bin/fm-check-mate-model.sh
+
+diff --git a/bin/fm-check-mate-model.sh b/bin/fm-check-mate-model.sh
+new file mode 100755
+index 00000000..a24aa5d3
+--- /dev/null
++++ b/bin/fm-check-mate-model.sh
+@@ -0,0 +1,97 @@
++#!/usr/bin/env bash
++# fm-check-mate-model.sh - flag a second mate whose live model is off a rule.
++#
++# For each second mate recorded in data/secondmates.md that has a live omp
++# session, this check reads the live model from the session record and reports
++# the mate when the model is outside the omp allowlist (enabledModels) or off
++# the model pin of config/secondmate-harness. It prints one line per violated
++# rule and exits 1 when it printed at least one line. It only reads: it
++# restarts nothing.
++#
++# The session record is the omp session file under ~/.omp/agent/sessions/:
++# the newest jsonl of a session carries a `model_change` event with the live
++# model. A session is live when its newest record is fresh; a mate with no
++# live session prints nothing.
++#
++# Env:
++#   FM_HOME                        the Firstmate home (config/ and data/ live there)
++#   FM_OMP_AGENT_DIR               omp agent dir (default $HOME/.omp/agent)
++#   FM_MATE_SESSION_STALE_SECS     how old a session's newest record may be and
++#                                  still count as live (default 3600)
++set -u
++
++SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
++FM_HOME="${FM_HOME:-}"
++if [ -z "$FM_HOME" ]; then
++  echo "error: FM_HOME must name a Firstmate home" >&2
++  exit 2
++fi
++CONFIG=$FM_HOME/config
++AGENT_DIR=${FM_OMP_AGENT_DIR:-$HOME/.omp/agent}
++SESSIONS=$AGENT_DIR/sessions
++ALLOWLIST_FILE=$AGENT_DIR/config.yml
++SECONDMATES=$FM_HOME/data/secondmates.md
++rc=0
++
++
++report() { # <mate> <model> <rule>
++  printf 'check: mate model not allowed: %s runs %s; rule %s; restart: bin/fm-secondmate-restart.sh %s\n' \
++    "$1" "$2" "$3" "$1"
++  rc=1
++}
++
++# Print each model listed under enabledModels in the omp config.
++read_allowlist() {
++  [ -f "$ALLOWLIST_FILE" ] || return 0
++  awk '
++    /^enabledModels:[[:space:]]*$/ { on = 1; next }
++    on && /^[[:space:]]*$/ { next }
++    on && /^[[:space:]]*#/ { next }
++    on && /^[^[:space:]#-]/ { exit }
++    on && /^[[:space:]]*-[[:space:]]+/ { sub(/^[[:space:]]*-[[:space:]]+/, ""); print }
++  ' "$ALLOWLIST_FILE"
++}
++
++# Print the live model of the session whose cwd is <home>, or nothing.
++mate_live_model() { # <home>
++  local home=$1 stale=${FM_MATE_SESSION_STALE_SECS:-3600}
++  local cutoff d newest cwd model
++  home=${home%/}
++  cutoff=$(date -d "@$(( $(date +%s) - stale ))" +%s)
++  while IFS= read -r d; do
++    newest=$(ls -t "$d"/*.jsonl 2>/dev/null | head -n 1)
++    [ -n "$newest" ] || continue
++    cwd=$(sed -n '/"type"[[:space:]]*:[[:space:]]*"session"/s/.*"cwd"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$newest" | tail -n 1)
++    [ -n "$cwd" ] || continue
++    [ "${cwd%/}" = "$home" ] || continue
++    model=$(sed -n '/"type"[[:space:]]*:[[:space:]]*"model_change"/s/.*"model"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$newest" | tail -n 1)
++    [ -n "$model" ] || continue
++    printf '%s\n' "$model"
++    return 0
++  done < <(find -L "$SESSIONS" -maxdepth 2 -type f -name '*.jsonl' -newermt "@$cutoff" -printf '%h\n' | sort -u)
++  return 1
++}
++
++allowlist=$(read_allowlist)
++[ -f "$SECONDMATES" ] || exit 0
++while IFS= read -r line; do
++  case "$line" in
++    '- '*)
++      id=$(printf '%s\n' "$line" | sed -n 's/^- \([A-Za-z0-9._-]*\) - .*/\1/p')
++      home=$(printf '%s\n' "$line" | sed -n 's/.*(home: *\([^;]*\);.*/\1/p')
++      if [ -n "$id" ] && [ -n "$home" ]; then
++        model=$(mate_live_model "$home") || continue
++        if [ -n "$allowlist" ] && ! grep -Fxq -- "$model" <<<"$allowlist"; then
++          report "$id" "$model" allowlist
++        fi
++        pin=$(FM_HOME="$FM_HOME" FM_CONFIG_OVERRIDE="$CONFIG" \
++          "$SCRIPT_DIR/fm-harness.sh" secondmate-model "$id" 2>/dev/null) || pin=
++        if [ -n "$pin" ] && [ "$model" != "$pin" ]; then
++          report "$id" "$model" secondmate-harness
++        fi
++      fi
++      ;;
++  esac
++done < "$SECONDMATES"
++
++exit "$rc"
+-- 
+2.53.0
+
