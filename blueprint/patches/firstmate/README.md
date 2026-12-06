@@ -73,6 +73,8 @@ A run with another directory drops the commits of the first, so always pass this
 | `0017-watch-signal-new-lines.patch` | `0012` | ported (`fm-wake-lib.sh`, and the test uses the home's own `tests/wake-helpers.sh`); renumbered |
 | `0018-failed-relaunch-relaunchable.patch` | `0018` | shipped file; same number |
 | `0019-watch-crewboard-event-source.patch` | `0004` | ported (the home's `surface_queued_checks` and `.seen-board-*` markers); renumbered |
+| `0020-secondmate-restart-allowlist.patch` | `0013` | shipped file, applies clean; renumbered |
+| `0021-inbox-doorbell-composer.patch` | `0016` | ported (the home has no `fm_task_inbox_ring_busy`, so the ring uses `fm_backend_busy_state`; `inbox_steer_check` differs); renumbered |
 
 Not carried, because the home already has the feature under its own history; each stops the run as shipped:
 
