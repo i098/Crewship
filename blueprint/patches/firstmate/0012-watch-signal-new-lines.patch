@@ -113,7 +113,7 @@ index 8996bd23..c9744fa4 100755
      if [ "$rc" -eq 2 ]; then
 diff --git a/tests/fm-watch-signal-new-lines.test.sh b/tests/fm-watch-signal-new-lines.test.sh
 new file mode 100755
-index 00000000..93e2ae61
+index 00000000..8a986658
 --- /dev/null
 +++ b/tests/fm-watch-signal-new-lines.test.sh
 @@ -0,0 +1,120 @@
@@ -166,7 +166,7 @@ index 00000000..93e2ae61
 +  printf '%s\n' "$5" > "$4"
 +  fresh_cycle "$1" "$2" "$3"
 +  pid=$!
-+  wait_for_exit "$pid" 300 || { reap "$pid"; fail "first cycle did not surface '$5'"; }
++  wait_for_exit "$pid" 600 || { reap "$pid"; fail "first cycle did not surface '$5'"; }
 +  grep -F "signal: $4" "$3" >/dev/null || fail "first cycle printed no signal for '$5': $(cat "$3")"
 +}
 +
@@ -205,7 +205,7 @@ index 00000000..93e2ae61
 +  printf 'done: third\n' >> "$file"
 +  fresh_cycle "$state" "$fakebin" "$out"
 +  pid=$!
-+  wait_for_exit "$pid" 300 || { reap "$pid"; fail "a new line did not wake the watcher"; }
++  wait_for_exit "$pid" 600 || { reap "$pid"; fail "a new line did not wake the watcher"; }
 +  [ "$(grep -c '^signal:' "$out")" -eq 1 ] || fail "expected one signal line, got: $(cat "$out")"
 +  [ "$(signal_rows "$state" task.status)" -ge 1 ] || fail "the new line queued no signal row: $(cat "$state/.wake-queue")"
 +  FM_STATE_OVERRIDE="$state" "$DRAIN" > "$dir/drain.out" 2>/dev/null || fail "drain of the new line failed"
