@@ -63,6 +63,7 @@ LINK = re.compile(
 # A /share/ link holds no shortcode: it only resolves by redirect, so it passes through unchanged.
 SHARE = re.compile(r"https?://(?:www\.)?instagram\.com/share/[\w/-]+")
 SEEN_KEEP = 5000
+CAP_EXIT = 75  # `reply` exits with this when a text cap refuses it (EX_TEMPFAIL): no send failure uses it
 REPLY_MAX = 500  # characters: the operator asked for short plain texts
 TYPING_MIN = 100  # characters: a typing indicator only comes before a reply longer than this
 # What the shared limiter counts: per write kind, (window in s, kinds counted together, env name, default cap).
@@ -253,15 +254,22 @@ def save_state(state):
     (state_dir() / "poll.json").write_text(json.dumps(state))
 
 
+def capped(state, kind, now):
+    """(why, time the first slot frees) when a cap forbids a write of this kind now, else None. With two caps full, the later slot wins."""
+    worst = None
+    for window, kinds, env, default in CAPS.get(kind, ()):
+        cap = int(num(env, default))
+        used = sorted(at for at, k in state["writes"] if k in kinds and now - at < window)
+        if len(used) >= cap and (worst is None or used[len(used) - cap] + window > worst[1]):
+            worst = (f"limit of {cap} {'/'.join(kinds)} writes per {window // 3600} h reached", used[len(used) - cap] + window)
+    return worst
+
+
 def allow(state, kind, now):
     """Why a write of this kind may not go out now (the error cooldown or a cap), or None. `seen` has no cap."""
     if now < state["cooldown"]:
         return f"send cooldown, {int(state['cooldown'] - now)}s more after an error"
-    for window, kinds, env, default in CAPS.get(kind, ()):
-        cap = int(num(env, default))
-        if sum(k in kinds and now - at < window for at, k in state["writes"]) >= cap:
-            return f"limit of {cap} {'/'.join(kinds)} writes per {window // 3600} h reached"
-    return None
+    return (cap := capped(state, kind, now)) and cap[0]
 
 
 def pace(state, kind):
@@ -530,8 +538,73 @@ def plan(text, emoji, typing):
     return [kind for kind, on in wanted if on]
 
 
+def pending_file():
+    return state_dir() / "pending.json"
+
+
+def load_pending():
+    """The texts a cap refused, oldest first: each is still owed to Instagram.
+    shortcut: no expiry, a held text posts whenever the next slot frees; add an age limit if that is ever too late."""
+    return json.loads(pending_file().read_text()) if pending_file().is_file() else []
+
+
+def save_pending(rows):
+    pending_file().write_text(json.dumps(rows))
+
+
+def deliver(state, now, operator, thread, text, emoji, typing):
+    """Post the oldest held text when a slot is free, then this reply. Returns the cap that stops this text, or None."""
+    cl = None
+    try:
+        cl = client()
+        t = operator_thread(cl, thread, operator)
+        if (held := load_pending()) and not allow(state, "text", time.time()):
+            write(state, "text", t.id, lambda: cl.direct_send(held[0]["text"], thread_ids=[int(t.id)]), held[0]["text"])
+            save_pending(held[1:])
+        if text and (cap := capped(state, "text", time.time())):
+            return cap
+        send_actions(cl, state, t, operator, text, emoji, typing)
+    except SystemExit:
+        raise
+    except Exception as e:
+        err = fail(state, e, now)
+        sys.exit(f"reply {err}")
+    finally:
+        save_state(state)  # the writes made before a failure still count
+        if cl:
+            with contextlib.suppress(Exception):
+                cl.realtime_disconnect()
+
+
+def front_desk(text):
+    """Send the answer through the iMessage front desk. True when it took it. A `fm-imessage` without --outcome exits 2
+    with nothing sent: then the plain call goes."""
+    for flags in (["--outcome"], []):
+        try:
+            code = subprocess.run(["fm-imessage", *flags, "--", text], capture_output=True, timeout=200).returncode
+        except (OSError, subprocess.TimeoutExpired):
+            return False
+        if code != 2:
+            return code == 0
+    return False
+
+
+def refuse_cap(text, why, free_at, now):
+    """A cap refused this text. It goes out through iMessage at once, waits in the pending file for Instagram, and
+    Firstmate gets one note. Exits CAP_EXIT with one line: the reason and the first free slot."""
+    sent = front_desk(text)
+    slot = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(int(free_at) + 1))
+    line = f"{why}; first free slot {slot}; the answer {'went out by iMessage' if sent else 'could NOT go out by iMessage'} and waits for Instagram"
+    if cmd := conf("INSTAGRAM_DM_NOTIFY").split():
+        with contextlib.suppress(Exception):
+            subprocess.run([*cmd, "--request-id", f"ig-cap-{int(now)}", "--", f"[Instagram text cap] {line}"], capture_output=True, timeout=30)
+    print(f"not sending: {line}", file=sys.stderr)
+    sys.exit(CAP_EXIT)
+
+
 def reply(text, thread, emoji, typing):
-    """DM the operator: an optional typing indicator, an optional reaction to his latest message, an optional text."""
+    """DM the operator: an optional typing indicator, an optional reaction to his latest message, an optional text.
+    A text a cap refuses is held for Instagram and goes out by iMessage now (refuse_cap)."""
     operator = conf("INSTAGRAM_DM_OPERATOR")
     text = " ".join((text or "").split())
     if not operator:
@@ -540,24 +613,17 @@ def reply(text, thread, emoji, typing):
         return print("no typing indicator for a short reply: nothing to send")
     with locked():
         state, now = load_state(), time.time()
-        if why := blocked(state, now) or next(filter(None, (allow(state, k, now) for k in kinds)), None):
+        if why := blocked(state, now):
             sys.exit(f"not sending: {why}")
-        cl = None
-        try:
-            cl = client()
-            send_actions(
-                cl, state, operator_thread(cl, thread, operator), operator, text, emoji, typing
-            )
-        except SystemExit:
-            raise
-        except Exception as e:
-            err = fail(state, e, now)
-            sys.exit(f"reply {err}")
-        finally:
-            save_state(state)  # the writes made before a failure still count
-            if cl:
-                with contextlib.suppress(Exception):
-                    cl.realtime_disconnect()
+        cap = text and capped(state, "text", now)
+        if not cap:
+            if why := next(filter(None, (allow(state, k, now) for k in kinds)), None):
+                sys.exit(f"not sending: {why}")
+            cap = deliver(state, now, operator, thread, text, emoji, typing)
+        if cap:
+            save_pending(load_pending() + [{"at": int(now), "text": text}])
+    if cap:
+        refuse_cap(text, *cap, now)
 
 
 def code_handler(username, choice):
