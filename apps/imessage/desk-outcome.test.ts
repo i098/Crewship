@@ -60,5 +60,5 @@ test("a rewrite that drops a link inside a sentence still delivers the link on i
     : JSON.stringify({ evidence: "The pricing review is ready.", text: "the pricing board is ready, which plan do you want?" }));
   expect(decision?.text.split("\n\n").at(-1)).toBe(link);
   const kept = await reviewOutcome(report, safe, async () => JSON.stringify({ evidence: report.text, text: report.text }));
-  expect(kept?.text.match(new RegExp(link, "g"))).toHaveLength(1);
+  expect(kept?.text.match(new RegExp(link.replaceAll(".", "\\."), "g"))).toHaveLength(1);
 });
