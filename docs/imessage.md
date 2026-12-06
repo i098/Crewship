@@ -462,7 +462,7 @@ A session counts as stuck when either of these holds for `FM_IMESSAGE_STUCK_MS` 
 - **Unread notes.** The oldest unread inbox note has waited the limit while the session was idle. A session is idle when none of its panes is `working`; time in a live turn does not count. The main inbox is `state/inbox/*.note`, and a mate's is `state/<id>.inbox/*.msg`. A note counts as read when it moves to `handled/`.
 
 The notes test does not count a session as stuck while its status file (`state/<id>.status`) is newer than the limit.
-A session in one live turn (a pane is `working`) is never bumped. It gets one text, and only when the oldest unread note has waited `FM_IMESSAGE_STUCK_BUSY_MS` (default 60 minutes) in that turn, so a session that hangs in one turn is still caught.
+A session in one live turn (a pane is `working`) is never bumped. It gets one text, and only when the oldest unread note has waited `FM_IMESSAGE_STUCK_BUSY_MS` (default 60 minutes) in that turn and its status file is older than the limit, so a session that hangs in one turn is still caught.
 Each incident goes through these steps, once:
 
 1. **Bump (unread notes only).** The bridge files one inbox note marked `[desk stuck-check]`. For the main session it uses `fm-inbox.sh note`. For a mate it uses `fm-send.sh --fire-and-forget`, which rings the doorbell and arms no reply wait. The bump is not counted as an unread note. A bump that fails is tried again on each poll until one goes through or the grace period ends.
