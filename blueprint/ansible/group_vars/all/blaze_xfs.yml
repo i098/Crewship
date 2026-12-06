@@ -1,0 +1,10 @@
+---
+# Pinned Blaze on an XFS image (runner_up.blaze_xfs_mount, docs/runner-up.md#blaze-on-an-xfs-image).
+# Opt-in, and only with runner_up.build_gate: the shim that applies the settings is the build gate's.
+crewship_blaze_xfs_mount: "{{ crewship_runner_up.blaze_xfs_mount | default('') }}"
+crewship_blaze_xfs_enabled: "{{ (crewship_runner_up_build_gate | bool) and (crewship_blaze_xfs_mount | length > 0) }}"
+crewship_blaze_xfs_env: "{{ crewship_cfg.home }}/.config/blaze/xfs.env"
+# The pinned Blaze refuses a CARGO_HOME config that sets a rustc wrapper, so it gets its own.
+crewship_blaze_xfs_cargo_home: "{{ crewship_cfg.home }}/.local/share/crewship/tools/blaze/cargo-home"
+crewship_blaze_xfs_clean_bin: /usr/local/libexec/crewship-blaze-xfs-clean
+crewship_blaze_xfs_unit_dir: /etc/systemd/system

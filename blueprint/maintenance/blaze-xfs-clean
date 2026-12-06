@@ -1,0 +1,21 @@
+#!/bin/sh
+# Installed root-owned as /usr/local/libexec/crewship-blaze-xfs-clean, run daily by crewship-blaze-xfs-clean.timer
+# (docs/runner-up.md#blaze-on-an-xfs-image). Usage: crewship-blaze-xfs-clean <mount>
+# Removes the target of a lane copy that left the pool, then returns freed blocks to the sparse image.
+# Never runs blaze: the daemon is the only writer of the store.
+set -eu
+mnt=${1:?usage: crewship-blaze-xfs-clean <mount>}
+mountpoint -q "$mnt" || { echo "blaze-xfs-clean: $mnt is not mounted" >&2; exit 1; }
+for dir in "$mnt"/targets/*/; do
+  dir=${dir%/}
+  [ -f "$dir/source" ] || continue
+  src=$(cat "$dir/source")
+  case $src in /?*) ;; *) continue ;; esac
+  # A missing parent may be an unmounted disk, not a returned lane copy.
+  [ -d "$(dirname "$src")" ] && [ ! -e "$src" ] || continue
+  # A build that runs from a deleted directory still writes its source file.
+  [ -z "$(find "$dir/source" -mmin -1440)" ] || continue
+  rm -rf --one-file-system -- "$dir"
+  echo "blaze-xfs-clean: removed $dir (source $src is gone)"
+done
+fstrim -v "$mnt"

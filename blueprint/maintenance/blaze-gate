@@ -1,5 +1,6 @@
 #!/bin/sh
 # Installed as ~/.local/bin/blaze: heavy subcommands run behind build-gate's worker pool, then the real blaze (docs/runner-up.md#build-gate).
+# With the pinned blaze-bin and ~/.config/blaze/xfs.env, every call uses the XFS image (docs/runner-up.md#blaze-on-an-xfs-image).
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
 real=
@@ -11,6 +12,22 @@ for d in $PATH; do
 done
 IFS=$old_ifs
 [ -n "$real" ] || { echo "blaze-gate: no blaze on PATH besides $here" >&2; exit 127; }
+xfs=${BLAZE_XFS_ENV:-${HOME-}/.config/blaze/xfs.env}
+if [ "$real" = "$here/blaze-bin" ] && [ -r "$xfs" ]; then
+  . "$xfs"
+  export BLAZE_HOME XDG_CACHE_HOME CARGO_HOME
+  case "${1-}" in
+    build | test | check | run | bench)
+      # The pinned blaze places files by reflink: the target must sit on the store's file system.
+      mountpoint -q "$BLAZE_XFS_MOUNT" || { echo "blaze-gate: $BLAZE_XFS_MOUNT is not mounted" >&2; exit 1; }
+      cwd=$(pwd -P)
+      CARGO_TARGET_DIR=$BLAZE_XFS_MOUNT/targets/$(printf %s "$cwd" | sha256sum | cut -c1-16)
+      export CARGO_TARGET_DIR
+      mkdir -p "$CARGO_TARGET_DIR"
+      printf '%s\n' "$cwd" > "$CARGO_TARGET_DIR/source"
+      ;;
+  esac
+fi
 case "${1-}" in
   build | test | check) BUILD_GATE_WORKER=1 exec "$here/build-gate" "$real" "$@" ;;
   *) exec "$real" "$@" ;;

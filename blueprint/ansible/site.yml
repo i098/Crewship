@@ -292,6 +292,17 @@
         - crewship_cfg.runner_up is defined
       tags: [runner_up]
 
+    - name: Pinned Blaze on an XFS image - daemon unit, settings file and daily clean-up
+      ansible.builtin.include_tasks:
+        file: tasks/blaze_xfs.yml
+        apply:
+          tags: [runner_up]
+      when:
+        - crewship_account_ready | bool
+        - crewship_cfg.runner_up is defined
+        - crewship_blaze_xfs_enabled | bool
+      tags: [runner_up]
+
     - name: Cloudflare container runner - one Cloudflare Container per GitHub Actions job
       ansible.builtin.include_tasks:
         file: tasks/cloudflare_runner.yml

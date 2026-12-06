@@ -1,0 +1,116 @@
+---
+# Pinned Blaze on an XFS image (docs/runner-up.md#blaze-on-an-xfs-image): the directories, the settings
+# file that the shim and the daemon unit share, the daemon unit and the daily clean-up timer.
+# The image and its mount are a one-time host step; this file asserts the mount.
+# The daemon unit is started when it is not running and never restarted: a restart ends builds.
+#
+# Check-mode safe. Idempotent: every file is a copy or a template.
+
+- name: Require the XFS image to be mounted
+  ansible.builtin.command:
+    argv: [findmnt, -n, -o, FSTYPE, --mountpoint, "{{ crewship_blaze_xfs_mount }}"]
+  register: crewship_blaze_xfs_fstype
+  changed_when: false
+  check_mode: false
+
+- name: Check that the mount is XFS
+  ansible.builtin.assert:
+    that: crewship_blaze_xfs_fstype.stdout == 'xfs'
+    fail_msg: "runner_up.blaze_xfs_mount must be an XFS mount (reflink); see docs/runner-up.md#blaze-on-an-xfs-image."
+
+- name: Read the cargo config of the account
+  ansible.builtin.slurp:
+    src: "{{ crewship_cfg.home }}/.cargo/config.toml"
+  register: crewship_blaze_xfs_cargo_config
+  failed_when: false
+
+- name: Prepare the Blaze directories and settings for the account
+  become: true
+  block:
+    - name: Create the directories on the image and for the settings
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: directory
+        owner: "{{ crewship_cfg.user }}"
+        group: "{{ crewship_group }}"
+        mode: "0755"
+      loop:
+        - "{{ crewship_blaze_xfs_mount }}/blaze-home"
+        - "{{ crewship_blaze_xfs_mount }}/cache"
+        - "{{ crewship_blaze_xfs_mount }}/targets"
+        - "{{ crewship_blaze_xfs_env | dirname }}"
+        - "{{ crewship_blaze_xfs_cargo_home }}"
+
+    - name: Write the settings file of the shim and the daemon unit
+      ansible.builtin.copy:
+        content: |
+          BLAZE_XFS_MOUNT={{ crewship_blaze_xfs_mount }}
+          BLAZE_HOME={{ crewship_blaze_xfs_mount }}/blaze-home
+          XDG_CACHE_HOME={{ crewship_blaze_xfs_mount }}/cache
+          CARGO_HOME={{ crewship_blaze_xfs_cargo_home }}
+        dest: "{{ crewship_blaze_xfs_env }}"
+        owner: "{{ crewship_cfg.user }}"
+        group: "{{ crewship_group }}"
+        mode: "0644"
+
+    - name: Write the cargo config of Blaze, the account config without the rustc wrappers
+      ansible.builtin.copy:
+        content: >-
+          {{ (crewship_blaze_xfs_cargo_config.content | default('') | b64decode)
+             | regex_replace('(?m)^rustc-(workspace-)?wrapper[ \t]*=.*\n', '') }}
+        dest: "{{ crewship_blaze_xfs_cargo_home }}/config.toml"
+        owner: "{{ crewship_cfg.user }}"
+        group: "{{ crewship_group }}"
+        mode: "0644"
+
+    - name: Share the cargo registry and git caches of the account
+      ansible.builtin.file:
+        path: "{{ crewship_cfg.home }}/.cargo/{{ item }}"
+        state: directory
+        owner: "{{ crewship_cfg.user }}"
+        group: "{{ crewship_group }}"
+      loop: [registry, git]
+
+    - name: Link them in the cargo home of Blaze
+      ansible.builtin.file:
+        src: "{{ crewship_cfg.home }}/.cargo/{{ item }}"
+        dest: "{{ crewship_blaze_xfs_cargo_home }}/{{ item }}"
+        state: link
+        owner: "{{ crewship_cfg.user }}"
+        group: "{{ crewship_group }}"
+      loop: [registry, git]
+
+    - name: Install the clean-up script (owned by root through become, because a root unit runs it)
+      ansible.builtin.copy:
+        src: "{{ crewship_blueprint }}/maintenance/blaze-xfs-clean"
+        dest: "{{ crewship_blaze_xfs_clean_bin }}"
+        mode: "0755"
+        remote_src: true
+
+    - name: Write the daemon and clean-up units
+      ansible.builtin.template:
+        src: "{{ item }}.j2"
+        dest: "{{ crewship_blaze_xfs_unit_dir }}/{{ item }}"
+        mode: "0644"
+      loop:
+        - blaze-pinned.service
+        - crewship-blaze-xfs-clean.service
+        - crewship-blaze-xfs-clean.timer
+      notify: reload system systemd
+
+    - name: Load the units before they start
+      ansible.builtin.systemd_service:
+        daemon_reload: true
+      when:
+        - crewship_manage_services | bool
+        - not ansible_check_mode
+
+    - name: Enable the daemon and the clean-up timer, and start them when they stop
+      ansible.builtin.systemd_service:
+        name: "{{ item }}"
+        enabled: true
+        state: started
+      loop: [blaze-pinned.service, crewship-blaze-xfs-clean.timer]
+      when:
+        - crewship_manage_services | bool
+        - not ansible_check_mode

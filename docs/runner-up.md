@@ -102,6 +102,34 @@ Set `build_gate: true` under `runner_up` to install the pool on a host:
 - Host builds (workers, mates): `~/.local/bin/cargo` and `~/.local/bin/blaze` are shims. A shim runs the heavy subcommands (`build`, `test`, `check`, `clippy`, `nextest`, `doc`, `install`, `bench` for cargo; `build`, `test`, `check` for blaze) through `build-gate` with `BUILD_GATE_WORKER` set, then `cargo.wrap` beside the cargo shim when that file is executable (it sets the shared target dir), else the next real binary on `PATH`; the blaze shim prefers `blaze-bin` beside it, then the next real binary; other subcommands skip the gate. A worker build or test takes one of the 4 worker slots (`BUILD_GATE_WORKER_SLOTS`; written to `~/.local/share/build-gate/worker-slots`; set `build_gate_worker_slots` under `runner_up`) and never a CI slot. Rule: run each build and each test suite of a worker as `build-gate <command>`. The install puts `~/.local/bin` before `~/.cargo/bin` in `~/.profile` and `~/.bashrc`; rollout check: `command -v cargo` and `command -v blaze` must print `~/.local/bin/cargo` and `~/.local/bin/blaze`.
 - Rollout is a host step, not code: set `build_gate: true` for the `codex-gpui` host or coordinator first, wait one full cycle, then set it fleet-wide.
 
+## Blaze on an XFS image
+
+The pinned Blaze (`crewship_blaze_version`) places files by reflink and refuses to copy.
+The store, every target directory and the std cache must be on one file system that shares blocks.
+ext4 cannot (`ext2/3/4 cannot share blocks: Operation not supported`).
+On a host whose disks are ext4, keep them on an XFS image file.
+
+Set `blaze_xfs_mount` under `runner_up` (with `build_gate: true`) to the mount of the image.
+Apply asserts that the mount is XFS, then:
+
+- writes `~/.config/blaze/xfs.env` (`BLAZE_XFS_MOUNT`, `BLAZE_HOME`, `XDG_CACHE_HOME`, `CARGO_HOME`), which the blaze shim and the daemon unit both read;
+- gives Blaze its own `CARGO_HOME` (`~/.local/share/crewship/tools/blaze/cargo-home`): the account's `~/.cargo/config.toml` without `rustc-workspace-wrapper` and `rustc-wrapper` (the pinned Blaze fails on a rustc wrapper), with `registry` and `git` linked to the account's caches;
+- installs `/etc/systemd/system/blaze-pinned.service`, the one daemon (`blaze-bin serve --memory-gb 24`, `MemoryMax=32G`, `LimitMEMLOCK=64M`). It starts again every 15 s, up to 30 times in 15 minutes, because `serve` can fail with `io_uring_setup failed with ENOMEM` while the host is short of memory. Apply starts it when it is not running and never restarts it: a restart ends the builds that run;
+- installs `crewship-blaze-xfs-clean.timer` (daily, root): it removes `<mount>/targets/<hash>` when the directory in its `source` file is gone and untouched for a day, then runs `fstrim` on the mount.
+
+With the settings file, the shim gives each `build`, `test`, `check`, `run` and `bench` its own `CARGO_TARGET_DIR=<mount>/targets/<hash of the real working directory>` and writes the directory into `source`.
+It overrides a `CARGO_TARGET_DIR` that the caller exported, and it fails when the mount is missing.
+A build that already runs keeps its old target.
+Without the settings file the shim works as before.
+
+One-time host steps (apply does not make the image):
+
+1. `truncate -s <size> <image>` on a file of the data disk, never on the system disk; `mkfs.xfs <image>`; a line `<image> <mount> xfs loop,nofail,x-systemd.requires-mounts-for=<data disk> 0 0` in `/etc/fstab`; `mount <mount>`; `chown` the mount root to the account.
+2. `administrator soft memlock 65536` and `administrator hard memlock 65536` in `/etc/security/limits.d/` (the account name replaces `administrator`).
+
+The size of the image file is the hard cap for the store, all targets and the cache together: a full image fails a build with `ENOSPC` and never fills the data disk. The image grows online (`truncate -s <larger>`, then `xfs_growfs <mount>`) and does not shrink.
+The pin has no store-size setting: `BLAZE_STORE_MAX_GB` in the unit starts to work at v0.20261127.0.
+
 ## Disk
 
 A job container is removed when its job ends (`docker run --rm`), and its work directory goes with it.
@@ -280,6 +308,9 @@ Limits: sccache caches only builds that run `rustc` through the wrapper, with th
 | `~/.local/bin/build-gate` | The shared build gate. |
 | `~/.local/bin/cargo` | The cargo shim, with `build_gate`. |
 | `~/.local/share/build-gate/slots` | The host-wide build slot count, with `build_gate`. |
+| `~/.config/blaze/xfs.env` | The settings of the shim and the Blaze daemon unit, with `blaze_xfs_mount`. |
+| `/etc/systemd/system/blaze-pinned.service` | The one Blaze daemon, with `blaze_xfs_mount`. |
+| `/etc/systemd/system/crewship-blaze-xfs-clean.{service,timer}` | The daily target clean-up and `fstrim`, with `blaze_xfs_mount`. |
 | `~/.local/share/runner-up/` | The docker shim and the image recipe. |
 | `~/.local/bin/runner-up-maintain` | The image build and the cleanup. |
 

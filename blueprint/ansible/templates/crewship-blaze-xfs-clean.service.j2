@@ -1,0 +1,14 @@
+{{ ansible_managed | comment }}
+# Triggered by crewship-blaze-xfs-clean.timer; not enabled on its own.
+# Removes the targets of lane copies that left the pool, then trims the image.
+
+[Unit]
+Description=Blaze XFS image clean-up (Crewship managed)
+RequiresMountsFor={{ crewship_blaze_xfs_mount }}
+
+[Service]
+Type=oneshot
+ExecStart={{ crewship_blaze_xfs_clean_bin }} {{ crewship_blaze_xfs_mount }}
+TimeoutStartSec=1800
+Nice=19
+IOSchedulingClass=idle
