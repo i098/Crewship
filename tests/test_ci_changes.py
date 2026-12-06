@@ -194,3 +194,34 @@ def test_required_gate_preserves_all_workload_results(python, smokes, runtime):
     gate = jobs["config-and-python"]
     assert job_runs(gate, context)
     assert (run_gate(gate, context) == 0) == (python == smokes == runtime == "success")
+
+def test_bun_install_checks_the_published_checksum():
+    workflow = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())
+    installs = [
+        step
+        for job in workflow["jobs"].values()
+        for step in job.get("steps", [])
+        if step.get("name") == "Install latest Bun"
+    ]
+    # CI installs Bun in three jobs; the release stays unpinned.
+    assert len(installs) == 3
+    for step in installs:
+        script = step["run"]
+        # Both assets come from the same latest release via literal-name patterns.
+        assert (
+            "gh release download --repo oven-sh/bun --pattern bun-linux-x64.zip --clobber"
+            in script
+        )
+        assert (
+            "gh release download --repo oven-sh/bun --pattern SHASUMS256.txt --clobber"
+            in script
+        )
+        check = "sha256sum --check --ignore-missing SHASUMS256.txt"
+        assert check in script
+        # Before the check the block only makes the directory and downloads assets:
+        # no Bun command runs ahead of it.
+        prefix = script[: script.index(check)]
+        commands = {line.strip().split()[0] for line in prefix.splitlines() if line.strip()}
+        assert commands <= {"mkdir", "cd", "gh"}
+        # The zip is unpacked only after the check passes.
+        assert script.index(check) < script.index("unzip")

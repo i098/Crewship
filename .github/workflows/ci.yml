@@ -144,11 +144,17 @@ jobs:
       - name: Sync locked dependencies
         run: uv sync --locked --group dev
 
-      # Bun tracks its latest release, the same as every ./ship.sh launch.
+      # Bun tracks its latest release, the same as every ./ship.sh launch; the
+      # zip is checked against the SHASUMS256.txt that same release publishes.
       - name: Install latest Bun
-        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
-        with:
-          bun-version: latest
+        run: |
+          mkdir -p "$RUNNER_TEMP/bun"
+          cd "$RUNNER_TEMP/bun"
+          gh release download --repo oven-sh/bun --pattern bun-linux-x64.zip --clobber
+          gh release download --repo oven-sh/bun --pattern SHASUMS256.txt --clobber
+          sha256sum --check --ignore-missing SHASUMS256.txt
+          unzip -q bun-linux-x64.zip
+          echo "$RUNNER_TEMP/bun/bun-linux-x64" >> "$GITHUB_PATH"
 
       - name: Lint
         if: matrix.shard == 1
@@ -216,9 +222,14 @@ jobs:
         run: uv sync --locked --group dev
 
       - name: Install latest Bun
-        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
-        with:
-          bun-version: latest
+        run: |
+          mkdir -p "$RUNNER_TEMP/bun"
+          cd "$RUNNER_TEMP/bun"
+          gh release download --repo oven-sh/bun --pattern bun-linux-x64.zip --clobber
+          gh release download --repo oven-sh/bun --pattern SHASUMS256.txt --clobber
+          sha256sum --check --ignore-missing SHASUMS256.txt
+          unzip -q bun-linux-x64.zip
+          echo "$RUNNER_TEMP/bun/bun-linux-x64" >> "$GITHUB_PATH"
 
       - name: Token suggestion installation and runtime smoke
         if: needs.changes.outputs.scope != 'imessage'
@@ -373,9 +384,14 @@ jobs:
           fetch-depth: 0
 
       - name: Install latest Bun
-        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
-        with:
-          bun-version: latest
+        run: |
+          mkdir -p "$RUNNER_TEMP/bun"
+          cd "$RUNNER_TEMP/bun"
+          gh release download --repo oven-sh/bun --pattern bun-linux-x64.zip --clobber
+          gh release download --repo oven-sh/bun --pattern SHASUMS256.txt --clobber
+          sha256sum --check --ignore-missing SHASUMS256.txt
+          unzip -q bun-linux-x64.zip
+          echo "$RUNNER_TEMP/bun/bun-linux-x64" >> "$GITHUB_PATH"
 
       # The recipe's own verified installer; the sentrux binary links GTK 3.
       - name: Install the latest sentrux and fallow
