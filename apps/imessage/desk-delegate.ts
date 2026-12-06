@@ -103,7 +103,12 @@ async function run<O>(host: DelegateHost<O>, live: Set<string>, target: Delegate
   try {
     if (!await attempt(host, target, id, task, requests)) {
       rmSync(`${base}.task`, { force: true });
-      if (receipt) return receipt(false); // the caller tells the owner once; an uncertain delivery is never replayed
+      if (receipt) { // the caller tells the owner once; an uncertain delivery is never replayed to the mate, but Firstmate gets the task
+        receipt(false);
+        const note = `${text}\nFirstmate: the desk could not confirm that this owner task reached ${typeof target === "string" ? target : target.id}. Firstmate, make sure it is handled.`;
+        if (!await attempt(host, "firstmate", `${id}-lost`, note, requests)) host.log(new Error(`desk task ${id} reached no inbox`));
+        return;
+      }
       host.log(new Error(`desk task for ${typeof target === "string" ? target : target.id} was not delivered`));
       return await lost(host, job, "not delivered");
     }

@@ -133,7 +133,7 @@ export function replyText(args: Record<string, unknown>, safe: (text: string) =>
 }
 
 // The orders of a worker are not answers for the owner: an imperative aimed at a mate, a report-back request, a tool flag, a code to copy.
-const WORKER_ORDER = /^\W*(?:please\s+)?(?:send|copy|run|log\s?in|sign\s?in|ssh|probe|check|report|submit|forward|email|install|deploy|fix|restart|retry|scan)\b(?!\s+(?:me|us)\b)|\bfm-imessage\b|--outcome\b|\b(?:then|and)\s+report\b|\bcopy\b[^.\n]{0,30}\bcode\b/i;
+const WORKER_ORDER = /^\W*(?:please\s+)?(?:send|copy|run|log\s?in|sign\s?in|ssh|probe|check|report|submit|forward|email|install|deploy|fix|restart|retry|scan)\b(?!\s+(?:me|us|is|was|are|were|has|had|done|finished|failed|passed|ready)\b)|\bfm-imessage\b|--outcome\b|\b(?:then|and)\s+report\b|\bcopy\b[^.\n]{0,30}\bcode\b/i;
 const DELEGATE_HINT = "call delegate_task with the mate that owns the work (his own words go to it), or reply in one plain line that says what you did";
 // After an order the owner gets one line that the work started: no question back to him and no link to open.
 const ASKS_OWNER = /\?|https?:\/\//;
@@ -364,7 +364,7 @@ export function createActions(host: ActionHost): { run: ToolRunner; acted(): boo
     },
     reply: (args) => {
       open(); live();
-      if (!host.requests.every(r => r.ownerDesk)) may();
+      may();
       claimed(args);
       refuseStale(readings, succeeded);
       if (kinds.has("order") && ASKS_OWNER.test(String(args.text))) throw new Error(`refused: he gave an order; a question or a link back to him is no answer; ${DELEGATE_HINT}`);
@@ -419,7 +419,7 @@ export function createActions(host: ActionHost): { run: ToolRunner; acted(): boo
     },
     delegate_task: async (args) => {
       open(); live();
-      if (!host.requests.every(r => r.ownerDesk)) may();
+      may();
       const id = String(args.target);
       const mate = delegateTarget(host, id);
       if (!mate) throw new Error(`refused: ${id} is not a listed mate; use firstmate, helper:install, helper:lookup, helper:read-link or call handoff_main`);
