@@ -4,6 +4,10 @@ import { join } from "node:path";
 import { createSessionTurn, noAction, type TurnRequest } from "./desk-session-turn.ts";
 
 const FAKE = join(import.meta.dir, "../../tests/fake_desk_omp.ts");
+// The fake child reports 90000 tokens a turn and the parent logs them: keep that out of the host's live token log.
+const stateDir = mkdtempSync(join(process.env.TMPDIR || "/tmp", "desk-turn-state-"));
+process.env.STATE_DIRECTORY = stateDir;
+process.on("exit", () => rmSync(stateDir, { recursive: true, force: true }));
 const cleanup: (() => void)[] = [];
 afterEach(() => { for (const done of cleanup.splice(0)) done(); });
 
@@ -30,6 +34,7 @@ async function sessionArgv(provider: string, model: string): Promise<string[]> {
 test.each([["omp", "claude-haiku-5-5", "claude-haiku-5-5"], ["inception", "mercury-3", "inception/mercury-3"]])("the %s session starts omp with the model argument %s -> %s", async (provider, model, expected) => {
   const argv = await sessionArgv(provider, model);
   expect(argv[argv.indexOf("--model") + 1]).toBe(expected);
+  expect(readFileSync(join(stateDir, "tokens.jsonl"), "utf8")).toContain('"kind":"desk-session"');
 });
 
 test("the system prompt the child starts with tells the desk to ack an owner instruction and hand it to Firstmate", async () => {
