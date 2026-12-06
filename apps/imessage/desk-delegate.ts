@@ -90,9 +90,9 @@ async function helped<O>(host: DelegateHost<O>, kind: HelperKind, text: string, 
   return await finish(host, job, answer);
 }
 
-async function run<O>(host: DelegateHost<O>, live: Set<string>, target: DelegateTarget, text: string, origin: O, requests: string[]) {
+async function run<O>(host: DelegateHost<O>, live: Set<string>, target: DelegateTarget, text: string, origin: O, requests: string[], receipt?: (ok: boolean) => void) {
   const kind = typeof target === "string" ? helperKind(target) : undefined;
-  if (kind) return helped(host, kind, text, origin, requests); // no await first: the helper is busy before the tool call returns
+  if (kind) { const work = helped(host, kind, text, origin, requests); receipt?.(true); return await work; } // no await before helped: the helper is busy before the tool call returns
   mkdirSync(host.answerDir, { recursive: true, mode: 0o700 });
   const id = crypto.randomUUID();
   const base = `${host.answerDir}/${id}`;
@@ -103,9 +103,16 @@ async function run<O>(host: DelegateHost<O>, live: Set<string>, target: Delegate
   try {
     if (!await attempt(host, target, id, task, requests)) {
       rmSync(`${base}.task`, { force: true });
+      if (receipt) { // the caller tells the owner once; an uncertain delivery is never replayed to the mate, but Firstmate gets the task
+        receipt(false);
+        const note = `${text}\nFirstmate: the desk could not confirm that this owner task reached ${typeof target === "string" ? target : target.id}. Firstmate, make sure it is handled.`;
+        if (!await attempt(host, "firstmate", `${id}-lost`, note, requests)) host.log(new Error(`desk task ${id} reached no inbox`));
+        return;
+      }
       host.log(new Error(`desk task for ${typeof target === "string" ? target : target.id} was not delivered`));
       return await lost(host, job, "not delivered");
     }
+    receipt?.(true);
     const answer = await answerFrom(host, `${base}.answer`);
     if (answer === undefined) return host.stopping() ? undefined : await lost(host, job, "no answer in time", "", typeof target === "string" ? undefined : target);
     rmSync(`${base}.task`, { force: true });
@@ -136,5 +143,5 @@ function sweep<O>(host: DelegateHost<O>, live: Set<string>) {
 export function createDelegator<O>(host: DelegateHost<O>) {
   const live = new Set<string>();
   setInterval(() => sweep(host, live), host.pollMs).unref();
-  return (target: DelegateTarget, text: string, origin: O, requests: string[] = []) => void run(host, live, target, text, origin, requests).catch(host.log);
+  return (target: DelegateTarget, text: string, origin: O, requests: string[] = [], receipt?: (ok: boolean) => void) => void run(host, live, target, text, origin, requests, receipt).catch((error) => { receipt?.(false); host.log(error); });
 }

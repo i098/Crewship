@@ -42,7 +42,8 @@ import { sizeView } from "./desk.ts";
 import { type DispatchModel, dispatchSelection, loadDispatchModels } from "./dispatch-policy.ts";
 import { answerStatus, type FrontInput, type FrontIntent, type FrontResult, loadFrontRedactor, runFront } from "./front.ts";
 import { readingEvent } from "./desk-actions.ts";
-import { deskMayAct, deskRequestMarker, directChat, mateInboxHas, mayNotice, relayNotice, relayTarget, relayTargetCurrent } from "./relay.ts";
+import { confirmedOffer, reviewOffer, type Confirmed, type Proposal } from "./proposal.ts";
+import { deskMayAct, deskRequestMarker, directChat, mateInboxHas, mayNotice, messageMate, relayNotice, relayTarget, relayTargetCurrent } from "./relay.ts";
 import { ACK_GUID_PREFIX, createSessionTurn, sessionMayAct, TASK_GUID_PREFIX } from "./desk-session-turn.ts";
 import { runSubagent } from "./subagent.ts";
 import { ImageError, type Picture, type PreparedImage, prepareImage } from "./image.ts";
@@ -121,7 +122,7 @@ const DESK_V2 = env.FM_IMESSAGE_DESK_V2 === "true";
 // One long-lived omp session keeps the whole chat; false keeps the one-shot V2 loop.
 const DESK_SESSION = DESK_V2 && env.FM_IMESSAGE_DESK_SESSION === "true";
 // The desks vetted for direct answers; any other provider and model hands every request to Firstmate.
-const DESK_VETTED = ["omp claude-haiku-5-5"].includes(`${DESK_PROVIDER} ${DESK_MODEL}`);
+const DESK_VETTED = ["omp claude-haiku-5-5", "inception mercury-3"].includes(`${DESK_PROVIDER} ${DESK_MODEL}`);
 const SUPERVISOR_MODEL = env.FM_IMESSAGE_SUPERVISOR_MODEL || "";
 const DIRECT_API = directApi(env, DESK_PROVIDER, DESK_MODEL);
 const DESK_PROMPT = deskPrompt(env.FM_IMESSAGE_OWNER_NAME || "the owner", DESK_MODEL, SUPERVISOR_MODEL);
@@ -229,12 +230,12 @@ type Ref = { line?: string; space: string; id: string };
 // `since` records when the text attempt started.
 // `card` is the token of a card to send, or to edit in place once it is out.
 // `front` marks the front desk's reply to a work turn: it never answers the request it accompanies.
-type Out = Ref & { react?: string; reacted?: boolean; bubbles?: string[]; image?: Picture; done?: number; reply?: string; kind?: Kind; silent?: boolean; guid?: string; at?: number; maybe?: Record<string, string>; since?: number; card?: string; requestId?: string; requests?: string[]; deskGeneration?: number; deskSession?: string; loop?: "v2"; front?: boolean; delegated?: true; sender?: string; ste?: true; probe?: true; lane?: string };
-type Received = { requestId: string; text: string; authored?: string; ref: Ref; memoryId: number; firstmate: boolean; replyToUs?: boolean; threadTarget?: string; threadMate?: string; at?: number; loop?: "v2" };
+type Out = Ref & { proposal?: Proposal; react?: string; reacted?: boolean; bubbles?: string[]; image?: Picture; done?: number; reply?: string; kind?: Kind; silent?: boolean; guid?: string; at?: number; maybe?: Record<string, string>; since?: number; card?: string; requestId?: string; requests?: string[]; deskGeneration?: number; deskSession?: string; loop?: "v2"; front?: boolean; delegated?: true; sender?: string; ste?: true; probe?: true; lane?: string };
+type Received = { requestId: string; text: string; authored?: string; ref: Ref; memoryId: number; firstmate: boolean; ownerDesk?: true; confirmation?: Confirmed; replyToUs?: boolean; threadTarget?: string; threadMate?: string; at?: number; loop?: "v2" };
 type V2Plan = { front: Pick<Out, "requestId" | "requests">; intents: FrontIntent[]; mate?: Secondmate };
-type Routing = Received & { route: "pending" | "handoff" | "desk" | "done"; out?: Out; handoffNote?: string; mutationPath?: string; v2?: V2Plan; responded?: true | string; social?: true; noted?: true; stale?: true };
+type Routing = Received & { route: "pending" | "handoff" | "desk" | "done"; out?: Out; handoffNote?: string; mutationPath?: string; v2?: V2Plan; responded?: true | string; social?: true; noted?: true; stale?: true; dismissed?: true };
 type DeskResult = { answer: { bubbles: string[] } | { react: string; text?: string } | { handled: true }; target: Routing };
-type RouteEvent = { received: Received } | { ids: string[]; route: Routing["route"]; out?: Out; handoffNote?: string; mutationPath?: string; social?: true } | { deskCancelled: true } | { ids: string[]; v2: V2Plan } | { ids: string[]; responded: true | string } | { ids: string[]; stale: true } | { replyTarget: string; space: string; by: "id" | "position" };
+type RouteEvent = { received: Received } | { ids: string[]; route: Routing["route"]; out?: Out; handoffNote?: string; mutationPath?: string; social?: true } | { deskCancelled: true } | { ids: string[]; v2: V2Plan } | { ids: string[]; responded: true | string } | { ids: string[]; stale: true } | { ids: string[]; dismissed: true } | { replyTarget: string; space: string; by: "id" | "position" };
 // Rolling deploy confirm (ownership.ts): one item through the outbox that reads from the transport and sends no text.
 // It has its own lane, so a retrying text never holds it, and it reads the owner's latest text back from the transport.
 const probe = probeKit<Ref, Out>(
@@ -242,6 +243,9 @@ const probe = probeKit<Ref, Out>(
   (o) => lineOf(o)!.find(o).catch((e: unknown) => { if (!permanent(e)) throw e; }),
 );
 const ROUTING_LOG = `${STATE}/routing.jsonl`;
+const directDesk = (ref: Ref) => DESK_SESSION && directChat.test(ref.space);
+const deskOwnsInput = (item: Pick<Received, "ref" | "loop" | "requestId">) =>
+  item.loop === "v2" && directDesk(item.ref) && !item.requestId.startsWith("web-");
 const routing = new Map<string, Routing>();
 const mateDeliveries = new Set<string>();
 function quotedTarget(c: LineMessage["content"]): { id: string } | undefined {
@@ -265,6 +269,27 @@ const ackBurst = createBurst(); // one honest line per burst of texts
 const deadlineTimers = new Map<string, NodeJS.Timeout>(); // one deadline per request; a fired entry stays so it never fires twice
 const staleNoted = new Set<string>(); // one stale note per request
 type Bubble = string | Picture;
+// The last poll sent from this chat, so results need no guid in the conversation.
+const POLLS = `${STATE}/polls.json`;
+// A poll that offers a task keeps its proposal here until his answer closes it; the file survives a restart.
+type PollRecord = { guid: string; title: string; proposal?: Proposal; at?: number };
+function savePolls(change: (all: Record<string, PollRecord>) => void) {
+  let all: Record<string, PollRecord> = {};
+  try { all = JSON.parse(readFileSync(POLLS, "utf8")); } catch { /* first poll */ }
+  change(all);
+  writeFileSync(`${POLLS}.tmp`, JSON.stringify(Object.fromEntries(Object.entries(all).slice(-50))), { mode: 0o600 });
+  renameSync(`${POLLS}.tmp`, POLLS);
+}
+function rememberPoll(space: string, guid: string, title: string, proposal?: Proposal) {
+  savePolls((all) => { all[space] = { guid, title, ...(proposal && { proposal, at: Date.now() }) }; });
+}
+function closePollOffer(guid: string) {
+  savePolls((all) => { for (const poll of Object.values(all)) if (poll.guid === guid) delete poll.proposal; });
+}
+function latestPoll(space: string) {
+  try { return JSON.parse(readFileSync(POLLS, "utf8"))[space] as PollRecord | undefined; }
+  catch { return; }
+}
 // One transport. `find` reads a message whole (with its attachments); `send` sends one bubble into a conversation,
 // threaded to message `reply` when set; `home` is a conversation with him that works before he texts this transport;
 // `latest` is his latest text on it.
@@ -274,6 +299,7 @@ type Line = {
   find(ref: Ref): Promise<LineMessage>;
   send(space: string, text: string, reply?: string, guid?: string, beforeSend?: () => void, sentId?: (id: string) => void): Promise<"accepted" | "reconciled">;
   sendImage?(space: string, picture: Picture, reply?: string): Promise<unknown>; // Photon only
+  sendPoll?(space: string, title: string, choices: string[]): Promise<string>; // Photon only; returns the poll message guid
   sendCard?(space: string, url: string, layout: Layout, live?: boolean, session?: unknown): Promise<unknown>; // Photon only; returns the card session
   sent?(space: string, text: string, since: number): Promise<boolean>;
   react(ref: Ref, emoji: string, beforeSend: () => void): Promise<unknown>;
@@ -377,6 +403,10 @@ async function startLine(name: string): Promise<Line> {
       const target = { id: Reflect.get(session as object, "messageGuid"), direction: "outbound", content: { type: "app" }, miniAppCardSession: session };
       await chat.send(edit(content, target as never));
       return target.miniAppCardSession;
+    },
+    async sendPoll(space, title, choices) {
+      if (!raw) throw new Error("Polls need the native Photon client.");
+      return (await raw.polls.create(space, title, choices)).pollMessageGuid;
     },
     react: async (ref, emoji, beforeSend) => {
       const message = await find(ref).catch((e: unknown) => {
@@ -1188,12 +1218,13 @@ function handoffV2(pending: Routing[]) {
   flushRoutes();
 }
 
-function commitV2Answer(pending: Routing[], parts: string[], target = pending.at(-1)!, delegated?: true) {
+function commitV2Answer(pending: Routing[], parts: string[], target = pending.at(-1)!, delegated?: true, proposal?: Proposal) {
+  if (proposal) for (const item of routing.values()) if (!item.dismissed && item.out?.proposal && sameChat(item.ref, target.ref)) recordRoute({ ids: [item.requestId], dismissed: true });
   ackBurst.reset(chatKey(pending.at(-1)!.ref));
   const ids = pending.map((r) => r.requestId);
   recordRoute({ ids, route: "desk", out: {
     ...target.ref, requestId: target.requestId, requests: ids, kind: "desk", loop: "v2",
-    guid: crypto.randomUUID(), at: Date.now(), bubbles: parts, reply: target.ref.id, ...(delegated && { delegated }),
+    guid: crypto.randomUUID(), at: Date.now(), bubbles: parts, reply: target.ref.id, ...(delegated && { delegated }), ...(proposal && { proposal }),
   } });
   flushRoutes();
 }
@@ -1325,7 +1356,29 @@ const runSessionTurn = createSessionTurn<Routing>({
   handoff: handoffV2, answer: commitV2Answer, react: commitV2Reaction, relay: handoffToMate, inbox: readInboxStatus,
   stopping: () => stopping, listed: (mate) => relayTargetCurrent(mate, secondmates(FM_HOME)), held: (mate, id) => mateInboxHas(FM_HOME, mate.id, id),
   send: sendDeskTask,
-  message: async (mate, text) => await spawnSender(mate, `[from desk] ${text}`).exited === 0,
+  message: (mate, text) => messageMate(FM_HOME, mate, text, (m, t) => spawnSender(m, t).exited),
+  sendPoll: async (title, choices, origin, proposal) => {
+    const line = lineOf(origin.ref);
+    if (!line?.sendPoll || !origin.ownerDesk || line.name !== "photon" || origin.ref.space !== `any;-;${OWNER}`) throw new Error("Polls need the owner's direct Photon chat.");
+    const guid = await line.sendPoll(origin.ref.space, title, choices);
+    if (!guid) throw new Error("Photon didn't return a poll receipt; don't resend.");
+    rememberPoll(origin.ref.space, guid, title, proposal);
+    return guid;
+  },
+  pollResults: async (origin) => {
+    if (!raw) throw new Error("Poll results need the photon transport.");
+    const known = latestPoll(origin.ref.space);
+    if (!known) return "No poll has been sent from here in this chat yet.";
+    const poll = await raw.polls.get(known.guid);
+    if (poll.chatGuid !== origin.ref.space || poll.pollMessageGuid !== known.guid) throw new Error("Poll receipt belongs to another chat.");
+    const counts = new Map<string, number>();
+    for (const vote of poll.votes) counts.set(vote.optionIdentifier, (counts.get(vote.optionIdentifier) ?? 0) + 1);
+    const mine = poll.votes.filter((v) => v.participant.address === OWNER)
+      .map((v) => poll.options.find((o) => o.optionIdentifier === v.optionIdentifier)?.text).filter(Boolean);
+    const summary = JSON.stringify({ title: poll.title, totalVotes: poll.votes.length, ownerVote: mine.join(", ") || null,
+      options: poll.options.map((o) => ({ text: o.text, votes: counts.get(o.optionIdentifier) ?? 0 })) });
+    return deskSafe ? deskSafe(summary) : summary;
+  },
   pane: deskPanes.read, press: deskPanes.press,
   scripts: () => listScripts(SCRIPTS_DIR), script: (name) => runScript(SCRIPTS_DIR, name, { ...env, FM_HOME }),
   remember: (text) => void remember("desk", text),
@@ -1691,7 +1744,7 @@ async function rewriteVoice(source: VoiceSource, question: string): Promise<stri
 function applyReceived(received: Received) {
   deskGeneration++;
   if (DESK_SESSION && !received.requestId.startsWith("web-")) ownerBubbles.add(received.ref.id);
-  routing.set(received.requestId, { ...received, route: "pending" });
+  routing.set(received.requestId, { ...received, ...(deskOwnsInput(received) ? { ownerDesk: true } : {}), route: "pending" });
 }
 
 function applyOut(ids: string[], event: { route: Routing["route"]; out?: Out; handoffNote?: string; mutationPath?: string; social?: true }) {
@@ -1707,6 +1760,8 @@ function applyRoute(event: RouteEvent) {
     for (const id of event.ids) routing.get(id)!.v2 = event.v2;
   } else if ("stale" in event) {
     for (const id of event.ids) routing.get(id)!.stale = true;
+  } else if ("dismissed" in event) {
+    for (const id of event.ids) routing.get(id)!.dismissed = true;
   } else if ("responded" in event) {
     for (const id of event.ids) routing.get(id)!.responded = event.responded;
   } else if ("route" in event) applyOut(event.ids, event);
@@ -2150,7 +2205,12 @@ async function handle(line: Line, message: LineMessage) {
   }
   const authored = authoredText(message.content);
   const target = DESK_SESSION ? quotedTarget(message.content) : undefined;
-  receive(`${line.name}-${message.id}`, text, ref, authored === undefined || !directChat.test(ref.space), authored, target ? target.id ?? "" : undefined);
+  const sentAt = message.timestamp?.getTime();
+  const offer = message.sender?.id === OWNER && directDesk(ref) && authored !== undefined ? pendingOffer(ref, sentAt, target?.id) : undefined;
+  const decision = offer && authored ? await reviewOffer(offer, authored, DIRECT_API) : "OTHER";
+  if (offer && decision === "DISMISS") dismissOffer(offer);
+  receive(`${line.name}-${message.id}`, text, ref, authored === undefined || !directChat.test(ref.space), authored, target ? target.id ?? "" : undefined,
+    decision === "ACCEPT" ? sentAt : undefined, decision === "ACCEPT" ? offer?.guid : undefined);
   heard(message.id, text);
   if (failed !== undefined) {
     log("download an attachment")(failed);
@@ -2165,11 +2225,31 @@ async function handle(line: Line, message: LineMessage) {
 }
 
 // Persist the full input before marking it read or seen. A duplicate never opens another routing decision.
-function receive(requestId: string, text: string, ref: Ref, firstmate: boolean, authored = text, threadTarget?: string) {
+// The offer his text answers: the newest of a reply that carried a proposal and a poll that did, sent before he wrote.
+function pendingOffer(ref: Ref, sentAt?: number, target?: string) {
+  const parent = target ? routing.get(`photon-${target}`) : undefined;
+  const prior = parent?.out?.proposal && !parent.dismissed && sameChat(parent.ref, ref) ? parent
+    : [...routing.values()].filter((r) => !r.dismissed && r.out?.proposal && sameChat(r.ref, ref)).at(-1);
+  const poll = latestPoll(ref.space);
+  const asked = poll?.proposal && poll.at && (!prior?.out?.at || poll.at > prior.out.at) ? poll : undefined;
+  const at = asked ? asked.at : prior?.out?.at;
+  if (!at || !sentAt || sentAt < at) return;
+  return asked ? { ...asked.proposal!, guid: asked.guid } : confirmedOffer(prior!.out);
+}
+function dismissOffer(offer: { guid: string }) {
+  const ids = [...routing.values()].filter((r) => r.out?.guid === offer.guid && !r.dismissed).map((r) => r.requestId);
+  if (ids.length) recordRoute({ ids, dismissed: true });
+  closePollOffer(offer.guid);
+}
+function receive(requestId: string, text: string, ref: Ref, firstmate: boolean, authored = text, threadTarget?: string, assentTime?: number, acceptedGuid?: string) {
   if (routing.has(requestId)) return;
-  const received: Received = { requestId, text, ...(authored === text ? {} : { authored }), ref, memoryId: memory.msgs.length, firstmate, ...(threadTarget === undefined ? {} : { threadTarget, replyToUs: threadTarget !== "" && !isOwnerBubble(threadTarget) }), at: Date.now(), ...(DESK_V2 ? { loop: "v2" } : {}) };
+  const ownerDesk = deskOwnsInput({ requestId, ref, loop: DESK_V2 ? "v2" : undefined });
+  const candidate = acceptedGuid !== undefined && ownerDesk && !firstmate ? pendingOffer(ref, assentTime, threadTarget) : undefined;
+  const confirmation = candidate?.guid === acceptedGuid ? candidate : undefined;
+  const received: Received = { requestId, text, ...(authored === text ? {} : { authored }), ref, memoryId: memory.msgs.length, firstmate, ...(ownerDesk ? { ownerDesk: true } : {}), ...(threadTarget === undefined ? {} : { threadTarget, replyToUs: threadTarget !== "" && !isOwnerBubble(threadTarget) }), ...(confirmation && { confirmation }), at: Date.now(), ...(DESK_V2 ? { loop: "v2" } : {}) };
   if (!DESK_V2) prefetchInboxStatus();
   recordRoute({ received });
+  if (confirmation) dismissOffer(confirmation);
   ensureRemembered(received);
   flushRoutes();
   if (DESK_V2) cancelV2(ref);

@@ -9,7 +9,8 @@ import { DeskSession, sessionConfig, type PromptResult, type ToolRunner } from "
 import { sandboxed } from "./desk-sandbox.ts";
 import { mateStatusLines, modelArg, secondmates, writeDeskSecrets, type Secondmate } from "./desk.ts";
 import type { Memory } from "./memory.ts";
-import { deskMayAct, relayNotice, type RelayRequest } from "./relay.ts";
+import { deskMayAct, type RelayRequest } from "./relay.ts";
+import type { Proposal } from "./proposal.ts";
 
 export { ACK_GUID_PREFIX, TASK_GUID_PREFIX };
 
@@ -47,7 +48,7 @@ export type SessionHost<R extends TurnRequest> = {
   track<T extends Bun.Subprocess>(proc: T): T;
   log(what: string): (error: unknown) => void;
   handoff(pending: R[]): void;
-  answer(pending: R[], parts: string[], target: R, delegated?: true): void; // delegated: a background task already holds the text, so a lost ack must not hand it off again
+  answer(pending: R[], parts: string[], target: R, delegated?: true, proposal?: Proposal): void; // delegated: a background task already holds the text, so a lost ack must not hand it off again
   react(pending: R[], emoji: string): void;
   relay(items: R[], mate: Secondmate, current: () => boolean): Promise<void>;
   inbox(): Promise<{ status: string; statusOk: boolean }>;
@@ -58,6 +59,8 @@ export type SessionHost<R extends TurnRequest> = {
   message(mate: Secondmate, text: string): Promise<boolean>; // the desk's own text to a mate; true when the mate's inbox took it
   sent(key: string | undefined, text: string): boolean; // sender log of texts to the owner (sender-log.ts)
   record(key: string | undefined, text: string): void;
+  sendPoll(title: string, choices: string[], origin: R, proposal?: Proposal): Promise<string>;
+  pollResults(origin: R): Promise<string>;
   report(parts: string[], guid: string, origin: R): void; // a text queued on the chat of the request: a background task's answer, or the ack of a handoff
   decided(origin: R, reading: Reading): void; // one desk-log line per reading of the owner's text
   notice(origin: R | undefined, mate: Secondmate, texts: readonly string[]): void; // the fixed "Sent to" line: direct chat only, never rewritten
@@ -165,9 +168,26 @@ export function createSessionTurn<R extends TurnRequest>(host: SessionHost<R>) {
   return async function runSessionTurn(pending: R[], controller: AbortController, current: () => boolean) {
     if (!current()) return;
     if (!sessionMayAct(pending, host)) return host.handoff(pending);
-    const original = pending.map((r) => r.text);
     const safe = host.safe!;
     const mates = secondmates(host.fmHome);
+    // His Yes on a live offer (typed or a thread reply, to an offer reply or to an offer poll) executes the offered task once, with no model turn; the other texts of the burst still get one.
+    const selected = pending.find((r) => r.ownerDesk && r.confirmation);
+    if (selected?.confirmation) {
+      const { target, task, guid } = selected.confirmation;
+      const mate = target === "firstmate" ? target : mates.find((m) => m.id === target && host.listed(m));
+      let answer = "that offer is no longer available, nothing sent";
+      if (mate && safe(task) === task
+        && host.claim("msg", selected.requestId, "desk") && host.claim("act", `confirmed-offer\n${guid}`, "desk")) {
+        answer = `i'll ask ${target} and update you here`;
+        host.answer([selected], [answer], selected, true);
+        delegate(mate, task, selected, [selected.requestId], (ok) => {
+          if (!ok) host.report([`couldn't verify delivery to ${target}, i won't resend it`], `${TASK_GUID_PREFIX}${crypto.randomUUID()}`, selected);
+        });
+      } else if (current()) host.answer([selected], [answer], selected, true);
+      pending = pending.filter((r) => r !== selected);
+      if (!pending.length || !current()) return;
+    }
+    const original = pending.map((r) => r.text);
     const actions = createActions({
       requests: pending, current, muted: host.muted, mates: () => mates, safe, sent: host.sent, log: host.record,
       pane: host.pane, press: host.press, scripts: host.scripts, script: host.script, remember: host.remember,
@@ -179,7 +199,9 @@ export function createSessionTurn<R extends TurnRequest>(host: SessionHost<R>) {
         return sent;
       },
       replies: (mate) => safe(readStatusTail(host.fmHome, mate.id)),
-      reply: (parts, target) => host.answer(pending, parts, pending[target - 1]),
+      reply: (parts, target, proposal) => host.answer(pending, parts, pending[target - 1], undefined, proposal),
+      sendPoll: (title, choices, target, proposal) => host.sendPoll(title, choices, pending[target - 1]!, proposal),
+      pollResults: () => host.pollResults(pending.at(-1)!),
       react: (emoji) => host.react(pending, emoji),
       relay: async (mate) => {
         const items = pending.filter((r) => r.route === "pending");
@@ -188,11 +210,19 @@ export function createSessionTurn<R extends TurnRequest>(host: SessionHost<R>) {
       },
       handoff: (reason, ack) => handoffWithAck(host, pending, reason, ack),
       helperBusy: helper.busy,
-      delegate: (mate, target) => {
-        // The ack is the bridge's own text and claims only that the text is queued: whether the send worked is reported later.
-        const ack = typeof mate === "string" ? "Your text is queued for Firstmate" : relayNotice(mate, pending.map((r) => r.authored ?? r.text), safe, "Your text is queued for");
-        host.answer(pending, [ack], pending[target - 1], true);
-        delegate(mate, original.join("\n"), pending.at(-1)!, pending.map((r) => r.requestId));
+      delegate: async (mate, target) => {
+        // The bridge's own ack says one line that the work started, and a failed delivery is reported later.
+        const ids = pending.map((r) => r.requestId);
+        if (!ids.every((id) => host.claim("msg", id, "desk")) || !host.claim("act", `${ids.join(",")}\ndelegate_task`, "desk")) {
+          host.answer(pending, ["i already tried that handoff, i won't send a second copy"], pending[target - 1], true);
+          return;
+        }
+        const origin = pending[target - 1];
+        const name = typeof mate === "string" ? mate : mate.id;
+        host.answer(pending, [name.startsWith("helper:") ? "i'm checking" : `i'll ask ${name} and update you here`], origin, true);
+        delegate(mate, original.join("\n"), origin, ids, (ok) => {
+          if (!ok) host.report([`couldn't verify delivery to ${name}, i won't resend it`], `${TASK_GUID_PREFIX}${crypto.randomUUID()}`, origin);
+        });
       },
       status: async () => {
         const inbox = await host.inbox();
