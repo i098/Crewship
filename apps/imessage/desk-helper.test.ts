@@ -59,7 +59,7 @@ test("a spawned helper gets the kind's tools and the narrow environment", () => 
   (Bun as { spawn: unknown }).spawn = (argv: string[], o: { env: Record<string, string> }) => (spawned.push({ argv, env: o.env }), { exited: Promise.resolve(0), stdout: new Blob([]) });
   try {
     for (const kind of ["install", "lookup"] as const) {
-      spawnHelper({ model: "m", reasoning: "low", thresholdKey: "anthropic/m", owner: "o", dir, kind, track: (p) => p,
+      spawnHelper({ model: "m", reasoning: "low", thresholdKey: "anthropic/m", owner: "o", dir, kind, bridgeEnv: {}, track: (p) => p,
         env: { HOME: "/h", PATH: "/bin", FM_HOME: "/fm", OPENAI_API_KEY: "o", ANTHROPIC_API_KEY: "a" } }, "task");
     }
   } finally { (Bun as { spawn: unknown }).spawn = real; rmSync(dir, { recursive: true, force: true }); }

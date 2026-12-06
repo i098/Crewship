@@ -5,6 +5,7 @@ import { ACK_GUID_PREFIX, createActions, HOST_TOOLS, sessionPrompt, TASK_GUID_PR
 import { createDelegator, WAIT_MS } from "./desk-delegate.ts";
 import { createHelper, spawnHelper, type HelperKind } from "./desk-helper.ts";
 import { DeskSession, sessionConfig, type PromptResult, type ToolRunner } from "./desk-session.ts";
+import { sandboxed } from "./desk-sandbox.ts";
 import { mateStatusLines, modelArg, secondmates, supervisorOnly, writeDeskSecrets, type Secondmate } from "./desk.ts";
 import type { Memory } from "./memory.ts";
 import { deskMayAct, relayNotice, type RelayRequest } from "./relay.ts";
@@ -95,14 +96,12 @@ function startSession<R extends TurnRequest>(host: SessionHost<R>): DeskSession 
   writeDeskSecrets(cwd, env);
   const config = `${cwd}/session-config.json`;
   writeFileSync(config, sessionConfig(thresholdKeyOf(host.provider, host.model), HOST_TOOLS), { mode: 0o600 });
-  return new DeskSession({
-    argv: ["omp", "--mode", "rpc", "--no-ui", "--no-extensions", "-e", `${import.meta.dir}/zoom.ts`,
-      "--tools=read,grep,glob,bash,zoom", "--config", `${import.meta.dir}/desk-tools.yml`, "--config", config, "--approval-mode=write",
-      "--no-skills", "--no-rules", "--no-context-files", "--no-title", `--thinking=${instant ? "off" : host.reasoning}`, "--model", model,
-      "--session-dir", `${dir}/sessions`, "--continue", "--system-prompt", sessionPrompt(env.FM_IMESSAGE_OWNER_NAME || "the owner", host.model, host.supervisorModel)],
-    cwd, sessionDir: `${dir}/sessions`, model, tools: HOST_TOOLS, track: host.track, log: host.log("desk session"),
-    env: { ...childEnv(env, inception), FM_DESK_MEMORY: host.memoryDir, FM_DESK_SESSION: "1", FM_DESK_INCEPTION_INSTANT: instant ? "1" : undefined, OMP_SKIP_SETUP: "1" },
-  });
+  const run = sandboxed(env, ["omp", "--mode", "rpc", "--no-ui", "--no-extensions", "-e", `${import.meta.dir}/zoom.ts`,
+    "--tools=read,grep,glob,bash,zoom", "--config", `${import.meta.dir}/desk-tools.yml`, "--config", config, "--approval-mode=write",
+    "--no-skills", "--no-rules", "--no-context-files", "--no-title", `--thinking=${instant ? "off" : host.reasoning}`, "--model", model,
+    "--session-dir", `${dir}/sessions`, "--continue", "--system-prompt", sessionPrompt(env.FM_IMESSAGE_OWNER_NAME || "the owner", host.model, host.supervisorModel)],
+    { ...childEnv(env, inception), FM_DESK_MEMORY: host.memoryDir, FM_DESK_SESSION: "1", FM_DESK_INCEPTION_INSTANT: instant ? "1" : undefined, OMP_SKIP_SETUP: "1" }, { cwd });
+  return new DeskSession({ argv: run.argv, cwd, sessionDir: `${dir}/sessions`, model, tools: HOST_TOOLS, track: host.track, log: host.log("desk session"), env: run.env });
 }
 
 // The desk's helper (desk-helper.ts): the desk model and environment, one run at a time, each step in the log.
@@ -113,7 +112,7 @@ function createDeskHelper<R extends TurnRequest>(host: SessionHost<R>) {
   const helper = createHelper((task, kind) => spawnHelper({
     model: modelArg(host.provider, host.model), reasoning: instant ? "off" : host.reasoning, thresholdKey: thresholdKeyOf(host.provider, host.model),
     owner: host.env.FM_IMESSAGE_OWNER_NAME || "the owner", dir: `${host.stateDir}/desk-helper`, track: host.track,
-    env: { ...childEnv(host.env, inception), FM_DESK_INCEPTION_INSTANT: instant ? "1" : undefined }, kind,
+    env: { ...childEnv(host.env, inception), FM_DESK_INCEPTION_INSTANT: instant ? "1" : undefined }, bridgeEnv: host.env, kind,
   }, task));
   return {
     busy: helper.busy,
