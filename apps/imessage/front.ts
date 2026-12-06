@@ -23,6 +23,7 @@ export type FrontInput = {
   signal: AbortSignal;
   redact: (payload: string) => string;
   endpoint?: string;
+  model: string; // the desk model: the front never calls another
 };
 
 export async function loadFrontRedactor(cwd: string, agentDir: string, env: Record<string, string | undefined> = process.env): Promise<FrontInput["redact"]> {
@@ -212,7 +213,7 @@ export async function runFront(input: FrontInput): Promise<FrontResult> {
   const signal = AbortSignal.any([input.signal, AbortSignal.timeout(15_000)]);
   try {
     for (let turn = 0; turn < 2; turn++) {
-      const body = input.redact(JSON.stringify({ model: "mercury-3", reasoning_effort: "low", max_tokens: 2048, response_format: { type: "json_object" }, messages }));
+      const body = input.redact(JSON.stringify({ model: input.model, reasoning_effort: "low", max_tokens: 2048, response_format: { type: "json_object" }, messages }));
       if (Buffer.byteLength(body) > 100_000) return fallback(input);
       const response = await fetch(input.endpoint ?? "https://api.inceptionlabs.ai/v1/chat/completions", {
         method: "POST",
@@ -224,7 +225,7 @@ export async function runFront(input: FrontInput): Promise<FrontResult> {
       if (!response.ok) return failed(input, `HTTP ${response.status}`);
       const payload = await response.json();
       const used = record(payload) ? usageTokens(payload.usage) : undefined;
-      if (used) logTokens({ kind: "front", model: "mercury-3", ...used });
+      if (used) logTokens({ kind: "front", model: input.model, ...used });
       const content = responseText(payload);
       input.signal.throwIfAborted();
       if (content === undefined) return failed(input, "no usable content");
@@ -250,11 +251,11 @@ Return {"answer":""} when the status text does not answer the question, or when 
 ${STE_STYLE}`;
 
 // The desk's own answer to a status question, or undefined when it must hand the text to Firstmate.
-export async function answerStatus(input: { original: readonly string[]; status: string; apiKey: string; signal: AbortSignal; redact: FrontInput["redact"]; endpoint?: string }): Promise<string | undefined> {
+export async function answerStatus(input: { original: readonly string[]; status: string; apiKey: string; signal: AbortSignal; redact: FrontInput["redact"]; endpoint?: string; model: string }): Promise<string | undefined> {
   input.signal.throwIfAborted();
   if (!input.apiKey) return;
   const body = input.redact(JSON.stringify({
-    model: "mercury-3", reasoning_effort: "low", max_tokens: 512, response_format: { type: "json_object" },
+    model: input.model, reasoning_effort: "low", max_tokens: 512, response_format: { type: "json_object" },
     messages: [{ role: "system", content: STATUS_SYSTEM }, { role: "user", content: JSON.stringify({ question: input.original, status: input.status }) }],
   }));
   if (Buffer.byteLength(body) > 100_000) return;
@@ -267,7 +268,7 @@ export async function answerStatus(input: { original: readonly string[]; status:
     if (!response.ok) return;
     const payload = await response.json();
     const used = record(payload) ? usageTokens(payload.usage) : undefined;
-    if (used) logTokens({ kind: "status", model: "mercury-3", ...used });
+    if (used) logTokens({ kind: "status", model: input.model, ...used });
     const content = responseText(payload);
     const value: unknown = content === undefined ? undefined : JSON.parse(content);
     const text = record(value) && typeof value.answer === "string" ? value.answer.trim() : "";

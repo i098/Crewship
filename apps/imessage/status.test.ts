@@ -14,7 +14,7 @@ process.on("exit", () => rmSync(dir, { recursive: true, force: true }));
 const reply = (content: unknown, usage = { prompt_tokens: 40, completion_tokens: 6 }) =>
   Response.json({ choices: [{ message: { content: JSON.stringify(content) } }], usage });
 const front = (original: string[]) => ({
-  original, recent: [], mates: [{ id: "web-mate", scope: "the web app" }], models: [], apiKey: "k",
+  original, recent: [], mates: [{ id: "web-mate", scope: "the web app" }], models: [], apiKey: "k", model: "desk-model",
   signal: new AbortController().signal, redact: (text: string) => text,
 });
 const tokenRows = () => readFileSync(`${dir}/tokens.jsonl`, "utf8").trim().split("\n").map((row) => JSON.parse(row));
@@ -22,7 +22,7 @@ const tokenRows = () => readFileSync(`${dir}/tokens.jsonl`, "utf8").trim().split
 test("a status question becomes a status intent and its tokens are logged", async () => {
   globalThis.fetch = (async () => reply({ kind: "status", text: "" })) as unknown as typeof fetch;
   expect(await runFront(front(["what is web-mate doing?"]))).toEqual({ intents: [{ kind: "status" }] });
-  expect(tokenRows().at(-1)).toMatchObject({ kind: "front", model: "mercury-3", input_tokens: 40, output_tokens: 6 });
+  expect(tokenRows().at(-1)).toMatchObject({ kind: "front", model: "desk-model", input_tokens: 40, output_tokens: 6 });
 });
 
 test("a clear order to a mate still relays to that mate", async () => {
@@ -34,14 +34,14 @@ test("a clear order to a mate still relays to that mate", async () => {
 test("the desk answers a status question from the status text and logs the call", async () => {
   let sent = "";
   globalThis.fetch = (async (_url: unknown, init?: RequestInit) => { sent = String(init?.body); return reply({ answer: " web-mate is waiting on CI. " }); }) as unknown as typeof fetch;
-  const input = { original: ["how is web-mate?"], status: "web-mate: working: waiting on CI", apiKey: "k", signal: new AbortController().signal, redact: (t: string) => t };
+  const input = { original: ["how is web-mate?"], status: "web-mate: working: waiting on CI", apiKey: "k", model: "desk-model", signal: new AbortController().signal, redact: (t: string) => t };
   expect(await answerStatus(input)).toBe("web-mate is waiting on CI.");
   expect(sent).toContain("waiting on CI");
   expect(tokenRows().at(-1)).toMatchObject({ kind: "status", input_tokens: 40 });
 });
 
 test("an empty, oversize or failed status answer hands off", async () => {
-  const input = { original: ["how is web-mate?"], status: "s", apiKey: "k", signal: new AbortController().signal, redact: (t: string) => t };
+  const input = { original: ["how is web-mate?"], status: "s", apiKey: "k", model: "desk-model", signal: new AbortController().signal, redact: (t: string) => t };
   globalThis.fetch = (async () => reply({ answer: "" })) as unknown as typeof fetch;
   expect(await answerStatus(input)).toBeUndefined();
   globalThis.fetch = (async () => reply({ answer: "x".repeat(601) })) as unknown as typeof fetch;
