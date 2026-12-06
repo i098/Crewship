@@ -484,9 +484,8 @@ const reads = new Queue<Ref>(READS_DIR, "read receipt", async (ref) => {
 }, RETRY_MS, undefined, (ref) => `${ref.line ?? "photon"}-${ref.id}`);
 for (const item of routing.values()) {
   ensureRemembered(item);
-  if (item.route === "pending" && (item.loop === "v2") !== DESK_V2) {
-    recordRoute({ ids: [item.requestId], route: "handoff" });
-  }
+  // A text from before the start goes to Firstmate: a resumed desk session carries old context and must not act on it.
+  if (item.route === "pending") recordRoute({ ids: [item.requestId], route: "handoff" });
   if (item.route === "done") watchStale(item.requestId);
 }
 flushRoutes();
@@ -499,10 +498,6 @@ if (loadHeld(STATE).length) {
 }
 if (!LOCATION_ENABLED) {
   try { clearMacVisit(STATE); } catch (e) { log("mac tasks")(e); }
-}
-if (pendingRoutes().length) {
-  if (!DESK_V2) prefetchInboxStatus();
-  desk.inboundText();
 }
 
 // Stop a pending or running desk turn: he sent more, or Firstmate is active on the line.
