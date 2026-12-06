@@ -2,6 +2,7 @@
 // The bridge passes its effects in (SessionHost); a turn that ends with no action gets one reminder, then its words go out as the reply or the text goes to Firstmate.
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { ACK_GUID_PREFIX, createActions, HOST_TOOLS, sessionPrompt, TASK_GUID_PREFIX, turnMessage, type ActionHost, type Reading } from "./desk-actions.ts";
+import { oldNotes } from "./desk-fresh.ts";
 import { createDelegator, WAIT_MS } from "./desk-delegate.ts";
 import { createHelper, spawnHelper, type HelperKind } from "./desk-helper.ts";
 import { DeskSession, sessionConfig, type PromptResult, type ToolRunner } from "./desk-session.ts";
@@ -156,7 +157,8 @@ export function createSessionTurn<R extends TurnRequest>(host: SessionHost<R>) {
     const last = Math.max(...indexes);
     const missed = seed ? [] : missedLines(new Set(pending.map((r) => r.requestId)), last, safe);
     writeFileSync(seenPath, String(last + 1));
-    return turnMessage({ view: seed ? host.memory.render(Math.min(...indexes)) : undefined, missed, burst: original });
+    const from = Math.min(...indexes);
+    return turnMessage({ view: seed ? host.memory.render(from) : undefined, notes: seed ? oldNotes(host.memory.msgs, from) : undefined, missed, burst: original });
   }
 
   // The session reads, then ends in one bridge-checked action. No action hands the burst to Firstmate.
