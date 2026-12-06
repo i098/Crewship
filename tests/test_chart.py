@@ -482,6 +482,8 @@ def test_batched_checks_preserve_existing_preferences_and_respect_firstmate_mode
     stow_skill = home / "firstmate/.agents/skills/stow/SKILL.md"
     assert f"`{stow_skill}`" in include
     assert "skill://" not in include and "{{" not in include
+    assert "ohmyrust.mjs gate" in include
+    print(next(x for x in include.splitlines() if "ohmyrust" in x))
     dispatch = json.loads((destination / "crew-dispatch.json").read_text())
     choices = {choice["model"]: choice for rule in dispatch["rules"] for choice in rule["use"]}
     assert choices["inception/mercury-3"]["effort"] == "high"
