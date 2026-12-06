@@ -32,6 +32,10 @@ Environment="FM_IMESSAGE_DESK_SESSION={{ crewship_cfg.imessage.desk_session | de
 Environment="FM_IMESSAGE_HERDR_ALERTS={{ crewship_cfg.imessage.herdr_alerts | default(false) | ternary('true', 'false') }}"
 Environment="FM_IMESSAGE_DESK_PROVIDER={{ crewship_imessage_desk_provider }}"
 Environment="FM_IMESSAGE_DESK_MODEL={{ crewship_imessage_desk_model }}"
+{% if crewship_cfg.imessage.desk_model is defined %}
+# A desk model set in the host config is the host's choice: the bridge vets it (issue 1655).
+Environment="FM_IMESSAGE_DESK_VETTED={{ crewship_imessage_desk_provider }} {{ crewship_imessage_desk_model }}"
+{% endif %}
 Environment="FM_IMESSAGE_DESK_REASONING={{ crewship_imessage_desk_reasoning }}"
 Environment="FM_IMESSAGE_SUPERVISOR_MODEL={{ crewship_imessage_supervisor_model }}"
 Environment="FM_IMESSAGE_OWNER_NAME={{ crewship_imessage_owner_name }}"
