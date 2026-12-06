@@ -559,6 +559,12 @@ Run it from outside the bridge units, for example with `systemd-run --user --sco
   If the new slot fails the health check or probe, the deploy stops it and restores the previous `active` value.
   The deploy tries to restart the previous slot if it is not failed.
   Both slots cannot hold the port and the outbox at the same time.
+- **Backup and record.** When a deploy has handed the line over and passed the probe, it copies the old slot directory beside itself as `<slot>.bak-<YYYYMMDD-HHMMSS>` (UTC).
+  The next deploy replaces that slot's directory, so the copy is the way back.
+  The deploy never deletes a copy: remove old ones by hand (a slot is about 135 MB with its `node_modules`).
+  It also appends one JSON line to `~/.local/state/fm-imessage/deploys.jsonl`: `time`, `slot`, `commit` and `bridge_sha256` (the sha256 of the deployed `bridge.ts`).
+  `commit` is `git rev-parse HEAD` of `FM_DEPLOY_SOURCE_DIR` (the Ansible role sets it to the Crewship checkout), or `none` when that is not a git worktree.
+  A failed copy or record prints a warning and does not undo the deploy.
 - **Retry after a failure.** A deploy records a hash of the staged files and the rendered units in `~/.local/state/fm-imessage/deployed` only when it succeeds. The Ansible role runs `imessage-deploy.ts needed` on every apply (exit 3: not deployed) and deploys whenever it answers 3, so a failed deploy runs again at the next apply.
   A rollout or rollback does not reset a slot's start limit.
   Use `recover` to reset the start limit of the active slot.
@@ -570,6 +576,21 @@ Run it from outside the bridge units, for example with `systemd-run --user --sco
 - **One deploy at a time.** `deploy.lock` serializes deploys.
 
 Run `imessage-deploy.ts` with `FM_IMESSAGE_DIR` set; exit 0 means the new slot serves the line, 1 means the new build was rolled back or failed. After exit 1 the old slot serves only if it was serving before the deploy.
+
+### Desk sandbox
+
+The desk's `omp` children (the desk session, its helper, and the one-shot desk calls) must not stop or redeploy the bridge, or rewrite it.
+On 2026-12-05 a desk session patched the live slot and ran the deploy tool from inside it, and the line was down for 53 minutes.
+With `FM_IMESSAGE_DESK_SANDBOX=1` (set by the slot unit), the bridge starts each of them with `systemd-run --user --pipe --wait` as a transient service with these properties (`desk-sandbox.ts`):
+
+- `NoNewPrivileges=yes`, so `sudo` cannot lift the limits below.
+- `ReadOnlyPaths` for `FM_IMESSAGE_DIR` (every slot and `stage/`) and for the user unit directory. `ReadWritePaths` for the state directory, which the desk keeps.
+- `InaccessiblePaths` for the deploy tool (`FM_IMESSAGE_DEPLOY_TOOL`) and for the user manager's sockets in `$XDG_RUNTIME_DIR` (`systemd` and `bus`), so `systemctl --user` and `systemd-run --user` fail.
+- `BindsTo=fm-imessage@<slot>.service`, so the desk stops with its slot, and `RuntimeMaxSec` set to the call's own timeout.
+
+The network and the model credentials stay as they were: the bridge passes each variable of the child's environment by name (`-E NAME`), so no secret is in an argv.
+The sandbox starts with the next `imessage-deploy`. A bridge started by hand, with the variable unset, runs the desk unsandboxed.
+The state directory is still writable, because it holds the desk's own memory and files; it also holds the `active` file.
 
 ## Upstream outages
 
