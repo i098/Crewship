@@ -299,6 +299,7 @@ See the [`koncreet` profile](configuration.md#profiles) for selection and existi
 | `0016-inbox-doorbell-composer.patch` | The ring reads the composer again after a delivery attempt and submits a stuck copy of its constant doorbell line once; the watcher runs the same check when no message is pending. A text a person typed is never submitted and never cleared. |
 | `0017-relaunch-keeps-meta.patch` | A failed or refused relaunch of a task keeps its prior `state/<id>.meta`: a respawn that fails after it replaced the record puts the old record back, and the `fm-control.sh relaunch` rollback restores its saved copy when none is left. A spawn refused by its spawn lock prints one error line that names the task, the lock holder, and the age of the lock. |
 | `0018-failed-relaunch-relaunchable.patch` | A second mate whose last relaunch attempt failed stays relaunchable: a missing Herdr pane is read as closed on purpose only when no failed attempt is behind it, and a successful relaunch removes a stale `.secondmate-closed-<id>` marker. |
+| `0019-status-stamp-malformed.patch` | `status_stamp_line` puts the current time in a status line whose time tag holds no digits, such as an unfilled `[at=%s]`. Before, it kept the line, so the status file held a line with no time. A tag with digits stays, and the key, correlation tag, and note stay as written. |
 
 Carried patches never change a test file Firstmate owns unless the change itself
 requires it; new tests ship as new files:
@@ -323,6 +324,7 @@ requires it; new tests ship as new files:
 | `0016` | `tests/test_firstmate_doorbell_composer_patch.py` | — |
 | `0017` | `tests/test_firstmate_relaunch_meta_patch.py` | — |
 | `0018` | `tests/test_firstmate_failed_relaunch_patch.py` | — |
+| `0019` | `tests/test_firstmate_status_stamp_patch.py` | — |
 
 Patch 0008 changes only `bin/fm-spawn.sh`, so its coverage lives in this
 repository: `tests/test_firstmate_patches.py` drives it through

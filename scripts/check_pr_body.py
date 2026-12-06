@@ -197,10 +197,25 @@ def closing_keyword_errors(messages, where="Commit", remedy=""):
 def check_issue_reference(body):
     errors = []
     first = next((line for line in body.splitlines() if line.strip()), "")
-    if not re.fullmatch(r" {0,3}Refs #[1-9][0-9]*[ \t]*", first):
-        errors.append("Start the body with Refs # followed by a positive issue number.")
-    if CLOSING_KEYWORD.search(body):
-        errors.append(CLOSING_ERROR)
+    if re.fullmatch(
+        r" {0,3}(?:Closes|Fixes|Resolves)\s+(?:[\w.-]+/[\w.-]+)?#[1-9][0-9]*[ \t]*",
+        first, flags=re.I,
+    ):
+        return errors
+    if re.fullmatch(
+        r" {0,3}Refs\s+#[1-9][0-9]*:[ \t]+\S+(?:[ \t]+\S+){2,}[ \t]*",
+        first, flags=re.I,
+    ):
+        return errors
+    if re.search(r"\bRefs\b\s+#[1-9][0-9]*", first):
+        errors.append(
+            "Closes #N is the default when the PR closes its issue. "
+            "Refs #N needs a stated reason on the same line: Refs #N: <reason>, at least three words."
+        )
+    else:
+        errors.append(
+            "Start the body with Closes #N, Fixes #N or Resolves #N, one positive issue number."
+        )
     return errors
 
 
