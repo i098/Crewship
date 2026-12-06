@@ -1,0 +1,114 @@
+From 0972a0da1e7ed65e1af3ec5b2df1f0dae3442e04 Mon Sep 17 00:00:00 2001
+From: Crewship <noreply@example.invalid>
+Date: Sun, 6 Dec 2026 12:00:00 +0000
+Subject: [PATCH] fix(pending-reply): flag a second mate answer that has no
+ corr token
+
+A mate may answer a marked request in prose and leave out corr=<id>. The
+resolve path needs the token, so that answer looked like silence. While a
+delivered request waits, each new line of its parent status file with no corr=
+token now gets one informational note line in the same file. The note names the
+task, the pending-reply id, the token, and the first 160 characters of the line.
+It never resolves the request and never blocks the parent.
+---
+ bin/fm-pending-reply-lib.sh | 49 ++++++++++++++++++++++++++++++++++++-
+ 1 file changed, 48 insertions(+), 1 deletion(-)
+
+diff --git a/bin/fm-pending-reply-lib.sh b/bin/fm-pending-reply-lib.sh
+index 3189ac34..5eb1bccd 100755
+--- a/bin/fm-pending-reply-lib.sh
++++ b/bin/fm-pending-reply-lib.sh
+@@ -77,6 +77,9 @@
+ #                           missed-report escalation, are eligible - measured
+ #                           from the relevant turn's completion (request or
+ #                           recovery), never from delivery or send time
++#   tokenless_scan_lines=   lines of parent_status already checked for a
++#                           tokenless answer (fm_pending_reply_flag_tokenless);
++#                           reset to the line count when delivery is confirmed
+ #
+ # Child result (config/reply-child-state, off by default): these three fields
+ # are added only at resolution in an opted-in parent home. Answering a request
+@@ -411,6 +414,7 @@ wrong_home_first_sighting=
+ wrong_home_sightings=
+ wrong_home_scan_signature=
+ grace_secs=$(fm_pending_reply_grace_secs)
++tokenless_scan_lines=
+ EOF
+   chmod 600 "$tmp" 2>/dev/null || true
+   mv -f "$tmp" "$rec" || return 1
+@@ -431,6 +435,9 @@ fm_pending_reply_mark_delivered() {  # <state-dir> <corr_id> [confirmed-epoch]
+   if [ -z "$delivered" ]; then
+     now=${confirmed_epoch:-$(fm_pending_reply_now)}
+     fm_pending_reply_set "$rec" delivered_epoch "$now" || return 1
++    # Lines the mate wrote before delivery answer nothing: start the scan here.
++    fm_pending_reply_set "$rec" tokenless_scan_lines \
++      "$(fm_pending_reply_line_count "$(fm_pending_reply_get "$rec" parent_status)")" || return 1
+   fi
+   if [ "$phase" = delivery_unknown ]; then
+     fm_pending_reply_set "$rec" phase awaiting_report || return 1
+@@ -632,7 +639,7 @@ fm_pending_reply_line_resolves() {  # <line> <corr_id>
+   local line=$1 corr=$2
+   [ -n "$line" ] && [ -n "$corr" ] || return 1
+   case "$line" in
+-    *pending-reply-missed*) return 1 ;;
++    *pending-reply-missed*|*pending-reply-tokenless*) return 1 ;;
+   esac
+   fm_pending_reply_text_has_corr "$line" "$corr"
+ }
+@@ -651,6 +658,45 @@ fm_pending_reply_find_resolve_line() {  # <status-file> <corr_id>
+   return 0
+ }
+ 
++# Newline-terminated lines in <file>; 0 when it is missing.
++fm_pending_reply_line_count() {  # <file>
++  [ -f "$1" ] || { printf 0; return 0; }
++  wc -l < "$1" | tr -d ' '
++}
++
++# A mate may answer a marked request in prose with no corr= token, which
++# try_resolve cannot tell from silence. While a delivered request waits, each
++# new parent-status line with no corr= token gets one informational note in the
++# same log, so the parent sees it; it blocks nothing and never resolves the
++# request (fm_pending_reply_line_resolves skips it). Lines this library wrote
++# carry "pending-reply-" and are skipped.
++# shortcut: a log that shrinks keeps its old mark, so notices resume only past the old line count.
++fm_pending_reply_flag_tokenless() {  # <state-dir> <corr_id>
++  local state=$1 corr=$2 rec status_file total seen mark line cut task_id
++  rec=$(fm_pending_reply_path "$state" "$corr")
++  [ -f "$rec" ] || return 1
++  [ -n "$(fm_pending_reply_get "$rec" delivered_epoch)" ] || return 0
++  [ "$(fm_pending_reply_get "$rec" phase)" != resolved ] || return 0
++  status_file=$(fm_pending_reply_get "$rec" parent_status)
++  [ -f "$status_file" ] || return 0
++  total=$(fm_pending_reply_line_count "$status_file")
++  mark=$(fm_pending_reply_get "$rec" tokenless_scan_lines)
++  [ "$mark" != "$total" ] || return 0
++  seen=$mark
++  case "$seen" in ''|*[!0-9]*) seen=$total ;; esac
++  task_id=$(fm_pending_reply_get "$rec" task_id)
++  while IFS= read -r line; do
++    case "$line" in ''|*pending-reply-*) continue ;; esac
++    if [[ $line =~ $FM_PENDING_REPLY_CORR_RE ]]; then continue; fi
++    line=$(printf '%s' "$line" | LC_ALL=C tr -d '\000-\010\013-\037\177')
++    cut=$(fm_pending_reply_char_cut "$line" 160 160)
++    if [ "$cut" -ge 0 ]; then line="$(printf '%s' "$line" | head -c "$cut")..."; fi
++    printf '%s\n' "$(status_stamp_line "note: pending-reply-tokenless: task=$task_id pending-reply-id=$corr corr=$corr line=$line")" \
++      >> "$status_file" || return 1
++  done < <(sed -n "$((seen + 1)),${total}p" "$status_file")
++  fm_pending_reply_set "$rec" tokenless_scan_lines "$total"
++}
++
+ fm_pending_reply_file_signature() {  # <path>
+   local path=$1
+   [ -f "$path" ] || { printf 'missing'; return 0; }
+@@ -1689,6 +1735,7 @@ fm_pending_reply_tick() {  # <state-dir> [checkpoint-command]
+       esac
+       continue
+     fi
++    fm_pending_reply_flag_tokenless "$state" "$corr" || true
+     case "$phase" in
+       awaiting_report|recovery_sending)
+         if [ -n "$(fm_pending_reply_get "$rec" recovery_attempted_epoch)" ]; then
+-- 
+2.53.0
+
