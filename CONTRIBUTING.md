@@ -217,7 +217,7 @@ The script applies the form's label and rejects missing required fields or commi
 
 - One concern per PR.
 - The title uses the commit format, for example `docs(contributing): add git conventions and branch rules`.
-- The body starts with `Refs #N` for the issue that the PR addresses. Never write a closing keyword (`Closes`, `Fixes`, `Resolves`) with an issue reference in the body, the PR title, or a commit message on the branch: a merge never closes an issue. An issue closes only after the change is deployed where it runs and tested there for real; the closing comment holds the deploy proof and the test proof. The [PR template](.github/PULL_REQUEST_TEMPLATE.md) fills in the other sections.
+- The body starts with `Closes #N` for the issue the PR closes (also `Fixes #N` or `Resolves #N`). Use `Refs #N: <reason>` only when known work stays open after the merge: a deploy that waits, a live test that waits, or work of another person. Never write a closing keyword (`Closes`, `Fixes`, `Resolves`) with an issue number in a commit message on the branch: a merge never closes an issue. An issue closes only after the change is deployed where it runs and tested there for real; the closing comment holds the deploy proof and the test proof. The [PR template](.github/PULL_REQUEST_TEMPLATE.md) fills in the other sections.
   Put the opening reference on its own line, outside a code block.
   Fill `Summary`, `What changed and why`, `Test evidence`, and `Checklist`.
   Follow the [Review evidence guide](docs/review-evidence.md) for what to capture and where to put it.
@@ -266,7 +266,7 @@ python3 scripts/check_pr.py /tmp/pr-body.md [--base origin/main] [--no-ui] [--ti
 
 It fails when a commit subject in `base..HEAD` is not Conventional Commits (`<type>[(<scope>)][!]: <text>`, 100 characters at most, no final period). It also accepts `no-mistakes(<step>): <text>` subjects from the no-mistakes pipeline.
 The allowed types are `build`, `chore`, `ci`, `docs`, `feat`, `fix`, `perf`, `refactor`, `revert`, `style`, and `test`.
-It also fails when the body does not start with `Refs #N`, has no `Review plan: <text>` line, fails the same screenshot check as CI, or when the body, the PR title given with `--title`, or a commit message holds a closing keyword.
+It also fails when the first body line is not `Closes #N` (or `Fixes #N`, `Resolves #N`) or `Refs #N: <reason>` with a reason of at least three words on the same line, when it has no `Review plan: <text>` line, when it fails the same screenshot check as CI, or when the PR title given with `--title`, or a commit message holds a closing keyword.
 Use `--ui` or `--no-ui` to override UI detection for the local pre-push check only.
 
 ## Branch rules
