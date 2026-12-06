@@ -54,7 +54,8 @@ import { listScripts, runScript } from "./desk-scripts.ts";
 import { claim, claimHolder, claimsDir, deskActions } from "./desk-claim.ts";
 import { brief, deskLog, heartbeat, keyOf, ownership, permanent, probeKit, Queue, sendReply, standbyChecks, transient, Turns } from "./outbox.ts";
 import { openThreadSenders } from "./sender-log.ts";
-import { listenFrom, transcribe } from "./transcribe.ts";
+import { decodeHeic } from "./heic.ts";
+import { listenFrom, run, transcribe } from "./transcribe.ts";
 import { loadErrands, parseErrandCommand, reminder, runErrand, saveErrands, stepErrands } from "./errands.ts";
 import { describePlaces, digest, insideAny, isUrgent, loadHeld, loadPlaces, metersBetween, parseQuietCommand, PLACE_RADIUS_M, saveHeld, savePlaces, type HeldText, type LocationPoint, type QuietCommand } from "./quiet-places.ts";
 import { clearMacVisit, loadMac, parseMacCommand, runMac, saveMac, stepHome, type MacCommand, type MacState } from "./mac-tasks.ts";
@@ -1808,7 +1809,10 @@ async function noteText(message: LineMessage) {
   }), (path) => transcribe(path, listen).catch((e) => {
     log("transcribe")(e);
     throw e;
-  }), whoSent);
+  }), whoSent, (path) => decodeHeic(path, (cmd) => run(listen, cmd)).catch((e) => {
+    log("heic")(e);
+    throw e;
+  }));
   // The desk cannot see a picture, so a thread reply to one we sent carries the caption of the newest photo we sent.
   const target = message.content.type === "reply" ? message.content.target : undefined;
   const answersPicture = target?.content.type === "attachment" && whoSent(target.id) !== "the owner";
