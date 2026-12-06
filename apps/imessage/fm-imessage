@@ -2,6 +2,7 @@
 # Send iMessage to the owner from the Firstmate line (docs/imessage.md).
 # Usage: fm-imessage [--reply N | --reply-id ID] [--no-thread] [--key TOPIC] [--] 'text' | fm-imessage [--reply N | --reply-id ID] [--no-thread] --image PATH ['caption']
 #        fm-imessage --typing | fm-imessage --react '👍' | fm-imessage --card '<json>'|-|FILE
+#        fm-imessage --outcome [--reply N | --reply-id ID] [--no-thread] [--key TOPIC] [--] 'report'  (the front desk reviews the report and may send, rewrite or skip it; text only)
 # Blank-line-separated paragraphs become separate bubbles; a list stays one bubble. Sends are plain by default.
 # --reply N threads the first bubble only; --no-thread forces plain even with --reply N.
 # --reply-id ID threads to that exact message id, so a newer text cannot move the target; an unknown id sends nothing.
@@ -18,6 +19,7 @@ url=http://127.0.0.1:${FM_IMESSAGE_PORT:-8765}
 B=(curl -sS --fail-with-body --max-time 60 -H 'X-Firstmate: 1' -H "X-Fm-Sender: ${FM_MATE_ID:-${FM_HOME:-}}")
 q=
 image=
+endpoint=send
 rn=
 rid=
 here=$(dirname "$(readlink -f "$0")")
@@ -40,7 +42,7 @@ post() { # post CURL_ARGS...: stdin is kept in a file, so a retry sends the same
 }
 while [ $# -gt 0 ]; do
   case "$1" in
-    -h|--help) sed -n '2,14p' "$0" | cut -c3-; exit 0 ;;
+    -h|--help) sed -n '2,15p' "$0" | cut -c3-; exit 0 ;;
     --typing) post -X POST "$url/typing" </dev/null; exit ;;
     --react) printf '%s' "${2:?emoji}" | post --data-binary @- "$url/react"; exit ;;
     --card) [ -n "${2:-}" ] || fail "--card needs JSON, - or a file"
@@ -53,6 +55,7 @@ while [ $# -gt 0 ]; do
                 rid=$(LC_ALL=C; e=; v=$2; for ((i=0; i<${#v}; i++)); do c=${v:i:1}; case $c in [A-Za-z0-9._~-]) e+=$c ;; *) e+=$(printf '%%%02X' "'$c") ;; esac; done; printf %s "$e")
                 q="${q:+$q&}reply-id=$rid"; shift 2 ;;
     --key) [ -n "${2:-}" ] || fail "--key needs a topic key"; B+=(-H "X-Fm-Key: $2"); shift 2 ;;
+    --outcome) endpoint=outcome; shift ;;
     --no-thread) q="${q:+$q&}no-thread=1"; shift ;;
     --image) [ -n "${2:-}" ] || fail "--image needs a file path"; image=$2; shift 2 ;;
     --) shift; break ;;
@@ -75,6 +78,7 @@ clean() { # filter stdin; send it unchanged with a warning when bun or clean.ts 
     echo "fm-imessage: filter unavailable or failed, sending text unfiltered" >&2; printf '%s' "$buf"
   fi
 }
+[ "$endpoint" = send ] || [ -z "$image" ] || fail "--outcome takes text only, not --image"
 if [ -n "$image" ]; then
   # The bridge checks the content and the size again; these checks only give the quick answer.
   [ -f "$image" ] && [ -r "$image" ] || fail "$image is not a readable file"
@@ -86,4 +90,4 @@ if [ -n "$image" ]; then
   if [ -n "$cap" ]; then cap=$(printf '%s' "$cap" | clean; echo x); cap=${cap%x}; fi
   post -F "image=@\"$p\"" --form-string "caption=$cap" "$url/image${q:+?$q}" </dev/null; exit
 fi
-{ if [ $# -gt 0 ]; then printf '%s' "$*"; else cat; fi; } | clean | post --data-binary @- "$url/send${q:+?$q}"
+{ if [ $# -gt 0 ]; then printf '%s' "$*"; else cat; fi; } | clean | post --data-binary @- "$url/$endpoint${q:+?$q}"
