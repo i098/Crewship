@@ -8,7 +8,7 @@
 //   imessage-deploy.ts stop-all   stop every slot unless a deploy is running (the front unit's ExecStop)
 //   imessage-deploy.ts recover    reset the active slot's start limit, start it, then start the front
 // Env: FM_IMESSAGE_DIR (required), STATE_DIRECTORY, FM_IMESSAGE_PORT (8765), FM_IMESSAGE_NEXT_PORT (8766),
-// FM_DEPLOY_SYSTEMCTL (systemctl).
+// FM_DEPLOY_SYSTEMCTL (systemctl), FM_DEPLOY_CGROUP_FILE (/proc/self/cgroup).
 import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { holdLock, readActive, setActive } from "./ownership.ts";
 
@@ -254,6 +254,15 @@ async function stopAll() {
   } finally { lock.release(); }
 }
 
+// Stopping a bridge unit kills its whole cgroup (KillMode=mixed on a slot, the default on the front): a deploy that runs inside it dies with it and leaves the line down.
+function refuseInsideBridgeUnit() {
+  const file = env.FM_DEPLOY_CGROUP_FILE || "/proc/self/cgroup";
+  const unitName = /(?:^|\/)(fm-imessage(?:@[^/]+)?\.service)(?:\/|$)/m.exec(readFileSync(file, "utf8"))?.[1];
+  if (!unitName) return;
+  say(`refused: this process runs inside ${unitName}, and a deploy stops that unit and kills itself; run it outside the bridge units, for example with systemd-run --user --scope`);
+  process.exit(1);
+}
+
 const mode = process.argv[2];
 if (mode === "follow") process.exit(await follow().catch((e) => { say(e.message); return 1; }));
 else if (mode === "needed") await needed();
@@ -262,5 +271,8 @@ else if (mode === "recover") {
   await recover();
   process.exit(0);
 }
-else if (mode === undefined) await deploy().then(() => process.exit(0), (e) => { say(`FAILED: ${e instanceof Error ? e.message : e}`); process.exit(1); });
+else if (mode === undefined) {
+  refuseInsideBridgeUnit();
+  await deploy().then(() => process.exit(0), (e) => { say(`FAILED: ${e instanceof Error ? e.message : e}`); process.exit(1); });
+}
 else throw new Error("usage: bun ~/.local/bin/imessage-deploy.ts [needed|follow|stop-all|recover]");
