@@ -296,6 +296,11 @@ function refuseUnproven(args: Record<string, unknown>, succeeded: ReadonlySet<st
   if (why) throw new Error(why);
 }
 
+function refuseStale(readings: readonly Reading[], succeeded: ReadonlySet<string>) {
+  const why = staleAnswer(readings, succeeded);
+  if (why) throw new Error(why);
+}
+
 // `reading()` is the last reading of the owner's text in this turn, for other desk code to check in the same turn.
 export function createActions(host: ActionHost): { run: ToolRunner; acted(): boolean; reading(): Reading | undefined } {
   let done = false;
@@ -330,8 +335,7 @@ export function createActions(host: ActionHost): { run: ToolRunner; acted(): boo
     reply: (args) => {
       open(); may();
       claimed(args);
-      const stale = staleAnswer(readings, succeeded);
-      if (stale) throw new Error(stale);
+      refuseStale(readings, succeeded);
       const { parts, target, logged } = replyParts(args, host.requests.length, host);
       done = true;
       host.reply(parts, target);
