@@ -4,6 +4,7 @@
 // omp compacts the session itself at the fixed trigger the bridge puts in its config (compaction.modelThresholds).
 import { existsSync, mkdirSync, readdirSync } from "node:fs";
 import { logTokens, usageTokens } from "./tokenlog.ts";
+import { killsUnit } from "./desk-sandbox.ts";
 
 export type HostTool = { name: string; description: string; parameters: Record<string, unknown> };
 export type ToolRunner = (name: string, args: Record<string, unknown>) => Promise<string>;
@@ -64,7 +65,7 @@ export class DeskSession {
     // A directory with no session file is a new thread: the next prompt carries the memory view as its seed.
     this.seed = !existsSync(this.o.sessionDir) || readdirSync(this.o.sessionDir).length === 0;
     mkdirSync(this.o.sessionDir, { recursive: true, mode: 0o700 });
-    const spawned = Bun.spawn(this.o.argv, { cwd: this.o.cwd, env: this.o.env, stdin: "pipe", stdout: "pipe", stderr: "ignore" });
+    const spawned = killsUnit(Bun.spawn(this.o.argv, { cwd: this.o.cwd, env: this.o.env, stdin: "pipe", stdout: "pipe", stderr: "ignore" }), this.o.argv);
     const proc = this.o.track ? this.o.track(spawned) : spawned;
     this.proc = proc;
     const ready = this.expect("ready", this.o.startMs ?? 30_000);

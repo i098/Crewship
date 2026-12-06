@@ -692,7 +692,7 @@
         argv:
           - "{{ crewship_local_bin }}/bun"
           - "{{ crewship_local_bin }}/imessage-deploy.ts"
-      environment: "{{ crewship_user_systemd_env | combine({'HOME': crewship_cfg.home, 'FM_IMESSAGE_DIR': crewship_imessage_dir}) }}"
+      environment: "{{ crewship_user_systemd_env | combine({'HOME': crewship_cfg.home, 'FM_IMESSAGE_DIR': crewship_imessage_dir, 'FM_DEPLOY_SOURCE_DIR': crewship_repo}) }}"
       become: "{{ crewship_become_target | bool }}"
       become_user: "{{ crewship_cfg.user }}"
       changed_when: true
