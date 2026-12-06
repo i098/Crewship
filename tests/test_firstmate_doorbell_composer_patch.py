@@ -75,14 +75,18 @@ case "$cmd" in
     op=$2
     case "$op" in
       text)
-        { cat "$ST/composer"; printf '\\n%s' "$3"; } > "$ST/composer.new"
+        { cat "$ST/composer"; printf '%s' "$3"; } > "$ST/composer.new"
         mv "$ST/composer.new" "$ST/composer"
         ;;
       keys)
         key=$3
         case "$key" in
           enter)
-            if [ -e "$ST/swallow-once" ]; then rm -f "$ST/swallow-once"; exit 0; fi
+            if [ -s "$ST/swallow-left" ] && [ "$(cat "$ST/swallow-left")" -gt 0 ]; then
+              n=$(($(cat "$ST/swallow-left") - 1))
+              echo "$n" > "$ST/swallow-left"
+              exit 0
+            fi
             if [ -s "$ST/composer" ]; then
               { cat "$ST/submissions"; printf 'SUBMIT:%s\\n' "$(cat "$ST/composer")"; } > "$ST/submissions.new"
               mv "$ST/submissions.new" "$ST/submissions"
@@ -96,7 +100,7 @@ case "$cmd" in
     ;;
   run)
     shift
-    { cat "$ST/composer"; printf '\\n%s' "$1"; } > "$ST/composer.new"
+    { cat "$ST/composer"; printf '%s' "$1"; } > "$ST/composer.new"
     mv "$ST/composer.new" "$ST/composer"
     if [ -s "$ST/composer" ]; then
       { cat "$ST/submissions"; printf 'SUBMIT:%s\\n' "$(cat "$ST/composer")"; } > "$ST/submissions.new"
@@ -179,7 +183,7 @@ def run_bash(firstmate, tmp_path, body, state=None):
         env["FAKE_TERN_STATE"] = str(state)
     result = subprocess.run(["bash", str(script), str(firstmate)], env=env, capture_output=True, text=True)
     assert result.returncode == 0, result.stdout + result.stderr
-    return result.stdout
+    return result.stdout, result.stderr
 
 
 def test_composer_action_classes(firstmate, tmp_path):
@@ -187,7 +191,7 @@ def test_composer_action_classes(firstmate, tmp_path):
     (tmp_path / "bin").mkdir()
     (tmp_path / "bin" / "tern").write_text(FAKE_TERN)
     (tmp_path / "bin" / "tern").chmod(0o755)
-    out = run_bash(
+    out, _ = run_bash(
         firstmate,
         tmp_path,
         """\
@@ -218,7 +222,7 @@ def test_ring_submits_its_stuck_line_after_a_swallowed_enter(firstmate, tmp_path
     (tmp_path / "bin").mkdir()
     (tmp_path / "bin" / "tern").write_text(FAKE_TERN)
     (tmp_path / "bin" / "tern").chmod(0o755)
-    out = run_bash(
+    out, err = run_bash(
         firstmate,
         tmp_path,
         """\
@@ -228,8 +232,10 @@ dir="$FAKE_TERN_STATE/state"
 mkdir -p "$dir/demo.inbox/handled"
 rec=$(fm_task_inbox_write "$dir" demo "instruction one") || { echo write-failed >&2; exit 1; }
 line=$(fm_task_inbox_doorbell_line "$rec")
-# The fake pane swallows the first Enter, so the line stays in the composer.
-: > "$FAKE_TERN_STATE/swallow-once"
+# The fake pane swallows the ring's own submit Enter. Only the epilogue's
+# Enter can land, so the submission below proves ring_finish did the work
+# (pre-patch code would leave the line stuck in the composer).
+echo 1 > "$FAKE_TERN_STATE/swallow-left"
 fm_task_inbox_ring tern "1:2" "$rec"
 rc=$?
 [ "$rc" -eq 0 ] || { echo "ring rc=$rc" >&2; exit 1; }
@@ -245,6 +251,7 @@ echo RING-OK
         state=state,
     )
     assert "RING-OK" in out
+    assert "submitted a stuck doorbell line" in err
 
 
 def test_ring_finish_leaves_foreign_or_empty_text_alone(firstmate, tmp_path):
@@ -252,7 +259,7 @@ def test_ring_finish_leaves_foreign_or_empty_text_alone(firstmate, tmp_path):
     (tmp_path / "bin").mkdir()
     (tmp_path / "bin" / "tern").write_text(FAKE_TERN)
     (tmp_path / "bin" / "tern").chmod(0o755)
-    out = run_bash(
+    out, _ = run_bash(
         firstmate,
         tmp_path,
         """\
