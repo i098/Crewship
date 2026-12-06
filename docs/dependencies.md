@@ -297,6 +297,7 @@ See the [`koncreet` profile](configuration.md#profiles) for selection and existi
 | `0014-mate-model-check.patch` | Flags a second mate whose live model is outside the omp allowlist or off the model pin of `config/secondmate-harness`. It prints one line per violated rule and exits 1 when it printed any. It only reads; it restarts nothing. |
 | `0016-inbox-doorbell-composer.patch` | The ring reads the composer again after a delivery attempt and submits a stuck copy of its constant doorbell line once; the watcher runs the same check when no message is pending. A text a person typed is never submitted and never cleared. |
 | `0018-failed-relaunch-relaunchable.patch` | A second mate whose last relaunch attempt failed stays relaunchable: a missing Herdr pane is read as closed on purpose only when no failed attempt is behind it, and a successful relaunch removes a stale `.secondmate-closed-<id>` marker. |
+| `0019-status-stamp-malformed.patch` | `status_stamp_line` puts the current time in a status line whose time tag holds no digits, such as an unfilled `[at=%s]`. Before, it kept the line, so the status file held a line with no time. A tag with digits stays, and the key, correlation tag, and note stay as written. |
 
 Carried patches never change a test file Firstmate owns unless the change itself
 requires it; new tests ship as new files:
@@ -319,6 +320,7 @@ requires it; new tests ship as new files:
 | `0014` | `tests/test_firstmate_mate_model_check_patch.py` | — |
 | `0016` | `tests/test_firstmate_doorbell_composer_patch.py` | — |
 | `0018` | `tests/test_firstmate_failed_relaunch_patch.py` | — |
+| `0019` | `tests/test_firstmate_status_stamp_patch.py` | — |
 
 Patch 0008 changes only `bin/fm-spawn.sh`, so its coverage lives in this
 repository: `tests/test_firstmate_patches.py` drives it through
