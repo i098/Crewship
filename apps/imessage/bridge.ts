@@ -36,7 +36,7 @@ import { DEFAULT_HOME_ZONE, ZoneFollower } from "./zone.ts";
 import { BlueBubbles } from "./bluebubbles.ts";
 import { cardLayout, cardRoutes, Cards, letter, type Layout, parseCard, type Stored } from "./cards.ts";
 import { MIN_SECRET, WEB_MARK, webchatRoutes } from "./webchat.ts";
-import { authorizedWritePath, createBurst, FRONT_TIMEOUT_REPLY, steChecked, TURN_MAX_MS, timeOutTurn, typingOutlivesTurn, withDeadline, type BasicAnswer, basicAnswer, bubbles, compactChat, describe, type DeskProc, DeskTiming, deskInput, deskPrompt, failover, handoffPrompt, handoffTarget, inbound, type LineMessage, localCommand, notSent, type Route, readDesk, type Saveable, type Secondmate, mateStatusLines, secondmates, socialOnly, spawnDesk, supervisorOnly, approvalContext, typingPause, voiceAnswer, voicePrompt, type VoiceSource } from "./desk.ts";
+import { authorizedWritePath, createBurst, FRONT_TIMEOUT_REPLY, steChecked, TURN_MAX_MS, timeOutTurn, typingOutlivesTurn, withDeadline, type BasicAnswer, basicAnswer, bubbles, compactChat, describe, type DeskProc, DeskTiming, deskInput, deskPrompt, failover, handoffPrompt, handoffTarget, inbound, type LineMessage, localCommand, notSent, type Route, readDesk, type Saveable, type Secondmate, mateStatusLines, secondmates, socialOnly, spawnDesk, guardedText, approvalContext, typingPause, voiceAnswer, voicePrompt, type VoiceSource } from "./desk.ts";
 import { sizeView } from "./desk.ts";
 import { type DispatchModel, dispatchSelection, loadDispatchModels } from "./dispatch-policy.ts";
 import { answerStatus, type FrontInput, type FrontIntent, type FrontResult, loadFrontRedactor, runFront } from "./front.ts";
@@ -1263,8 +1263,7 @@ async function draftV2Front(pending: Routing[], signal: AbortSignal, mates: Seco
   });
   if (original.some((text) => frontContextText(v2Redact, text) !== text)) return handoff;
   const recent = history.map(({ kind, text }) => {
-    const safe = frontContextText(v2Redact, text);
-    return { kind, text: supervisorOnly(text) || safe !== text ? "Protected approval context requires Firstmate." : text };
+    return { kind, text: guardedText(text, (t) => frontContextText(v2Redact, t), "Protected approval context requires Firstmate.") };
   });
   return runFront({
     original, recent, mates: mates.map(({ id, scope }) => ({ id, scope })),

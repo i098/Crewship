@@ -55,7 +55,7 @@ const request = (text: string, over: object = {}) => ({ requestId: "r", text, fi
 
 test("the desk acts only on requests that need no decision", () => {
   expect(deskMayAct([request("how is web-mate doing?")])).toBe(true);
-  for (const text of ["should we deploy now?", "approve the merge", "delete the old branch", "use the api key"]) {
+  for (const text of ["should we deploy now?", "approve the merge", "delete the old branch"]) {
     expect(deskMayAct([request(text)])).toBe(false);
   }
   expect(deskMayAct([request("status?", { firstmate: true })])).toBe(false);

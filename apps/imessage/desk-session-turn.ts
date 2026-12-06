@@ -6,7 +6,7 @@ import { createDelegator, WAIT_MS } from "./desk-delegate.ts";
 import { createHelper, spawnHelper, type HelperKind } from "./desk-helper.ts";
 import { DeskSession, sessionConfig, type PromptResult, type ToolRunner } from "./desk-session.ts";
 import { sandboxed } from "./desk-sandbox.ts";
-import { mateStatusLines, modelArg, secondmates, supervisorOnly, writeDeskSecrets, type Secondmate } from "./desk.ts";
+import { guardedText, mateStatusLines, modelArg, secondmates, writeDeskSecrets, type Secondmate } from "./desk.ts";
 import type { Memory } from "./memory.ts";
 import { deskMayAct, relayNotice, type RelayRequest } from "./relay.ts";
 
@@ -76,7 +76,7 @@ const RETRY_MESSAGE = "You ended your turn without an action tool. Send your ans
 const seenInTurn = (m: { kind: string; requestId?: string }, ids: Set<string>) =>
   (m.kind === "desk" && !m.requestId?.startsWith(`outbox-text-${TASK_GUID_PREFIX}`)) || (!!m.requestId && ids.has(m.requestId));
 
-const mask = (text: string, safe: (text: string) => string) => (supervisorOnly(text) || safe(text) !== text ? "Protected context requires Firstmate." : text);
+const mask = (text: string, safe: (text: string) => string) => guardedText(text, safe, "Protected context requires Firstmate.");
 
 function childEnv(env: SessionEnv, inception: boolean): SessionEnv {
   const keys = inception ? ["INCEPTION_API_KEY"] : ["ANTHROPIC_API_KEY", "ANTHROPIC_OAUTH_TOKEN", "ANTHROPIC_BASE_URL"];
