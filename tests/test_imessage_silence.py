@@ -226,7 +226,7 @@ def test_first_chat_deadline_leaves_another_chat_model_running(tmp_path, desk_cl
     (fake / "typing-down").unlink()
     bridge = start(1)
     try:
-        receive("release", "Deploy the release job")
+        receive("release", "Group update", space="iMessage;+;group-test")  # a group text is Firstmate's by its origin
         desk_clock(4000)
         (fake / "model-hold").touch()
         receive("build", "What is the build status?", space="iMessage;-;+10000000001")
