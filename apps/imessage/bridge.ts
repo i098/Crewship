@@ -23,6 +23,7 @@
 //   (instagram-webhook.ts).
 // Runs as the systemd --user service fm-imessage (docs/imessage.md). Docs: https://photon.codes/docs/spectrum-ts
 import { cleanText, statusLine } from "./clean.ts";
+import { directSend, type DirectSender } from "./direct-send.ts";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { appendFileSync, closeSync, existsSync, fsyncSync, mkdirSync, openSync, readdirSync, readFileSync, mkdtempSync, realpathSync, renameSync, rmSync, statSync, truncateSync, writeFileSync, writeSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -513,6 +514,9 @@ function cancelDesk(keepTyping = false) {
   deskRun = undefined;
 }
 
+// POST /send-direct: the dead-man alarm path, a text with no desk turn (docs/imessage.md#direct-send).
+const sendDirectRoute = directSend({ token: env.IMESSAGE_DIRECT_SEND_TOKEN, send: sendDirect, now: Date.now });
+
 Bun.serve({
   hostname: "127.0.0.1",
   port: PORT,
@@ -530,6 +534,7 @@ Bun.serve({
         return new Response(`no location: ${e instanceof Error ? e.message : String(e)}; he shares it with the line in Find My\n`, { status: 503 });
       }
     }
+    if (req.method === "POST" && url.pathname === "/send-direct") return sendDirectRoute(req);
     if (req.method === "POST" && url.pathname === "/probe") return latestRef ? probe.start(latestRef) : new Response("no latest text to read back from the transport\n", { status: 503 });
     if (req.method !== "POST" || !["/send", "/image", "/typing", "/react", "/card"].includes(url.pathname)) return new Response("not found", { status: 404 });
     if (muted()) return new Response("nothing queued: muted\n", { status: 503 });
@@ -593,6 +598,24 @@ function queueSend(o: { destination: Ref; target?: Ref; photo?: PreparedImage; p
     ...(mateOfSender(o.sender) ? { requests: [] } : DESK_V2 ? { requests: v2ResponseIds(destination, target) }
       : target ? { requests: [...routing.values()].filter((r) => sameChat(r.ref, target) && r.ref.id === target.id).map((r) => r.requestId) } : {}),
     reply: o.plain ? undefined : target?.id, sender: o.sender }, what);
+}
+
+// Queues a direct text, like the stuck-watch owner text: to his latest direct chat, answering none of his texts.
+async function sendDirect(text: string, imagePath?: string): ReturnType<DirectSender> {
+  const chat = proactiveRef;
+  if (!chat || !lineOf(chat)) return { status: 503, error: "no direct chat with him yet" };
+  let image: Picture | undefined;
+  if (imagePath) {
+    if (!lineOf(chat)!.sendImage) return { status: 503, error: "photos need the photon transport" };
+    try {
+      image = stage(await prepareImage(readFileSync(imagePath), imagePath.split("/").pop()!));
+    } catch (e) {
+      return { status: 400, error: e instanceof ImageError ? e.message : "cannot read the image" };
+    }
+  }
+  if (put({ ...chat, image, bubbles: bubbles(text), requests: [] })) return;
+  if (image) rmSync(image.path, { force: true });
+  return { status: 503, error: stopping ? "stopping" : "muted" };
 }
 
 // The photo of an /image request, checked and downscaled, or the refusal to answer with.
