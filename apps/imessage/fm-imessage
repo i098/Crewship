@@ -23,11 +23,16 @@ rid=
 here=$(dirname "$(readlink -f "$0")")
 fail() { echo "fm-imessage: $1 (nothing sent)" >&2; exit 2; }
 post() { # post CURL_ARGS...: stdin is kept in a file, so a retry sends the same bytes
-  local body out err code end=$((SECONDS + ${FM_IMESSAGE_WAIT_S:-150}))
+  local body out err code start=$SECONDS end=$((SECONDS + ${FM_IMESSAGE_WAIT_S:-150})) said=0 warn=0
   body=$(mktemp) out=$(mktemp) err=$(mktemp); cat > "$body"
   while :; do
     "${B[@]}" "$@" < "$body" > "$out" 2> "$err"; code=$?
     { [ $code = 7 ] || [ $code = 52 ] || [ $code = 56 ] || { [ $code = 22 ] && [ "$(head -c 8 "$out")" = stopping ]; }; } && [ $SECONDS -lt $end ] || break
+    if [ "$said" = 0 ] || [ $((SECONDS - warn)) -ge 10 ]; then
+      [ "$said" = 0 ] && cat "$err" >&2
+      echo "fm-imessage: the bridge does not answer, waiting ($((SECONDS - start))s of $((end - start)))" >&2
+      said=1; warn=$SECONDS
+    fi
     sleep 1
   done
   cat "$out"; cat "$err" >&2; rm -f "$body" "$out" "$err"
