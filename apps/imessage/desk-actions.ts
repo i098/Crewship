@@ -21,6 +21,10 @@ export const STATUS_MAX = 12_000; // chars of fleet status one tool call returns
 
 export const READING_KINDS = ["approval", "choice", "question", "order", "talk"] as const;
 export const QUESTION_TOPICS = ["technical", "status", "other"] as const;
+// After the desk read an approval or a choice, the decision belongs to Firstmate: only handoff_main (and pane_choose, which has its own refusals) still runs.
+function refuseAfterDecision(read: ReadonlySet<string>): void {
+  if (["approval", "choice"].some((kind) => read.has(kind))) throw new Error("refused: an approval or a choice goes to Firstmate; call handoff_main");
+}
 export type Reading = { kind: (typeof READING_KINDS)[number]; option?: string; topic?: (typeof QUESTION_TOPICS)[number]; sentence: string };
 
 export const HOST_TOOLS: HostTool[] = [
@@ -295,7 +299,7 @@ function refuseUnproven(args: Record<string, unknown>, succeeded: ReadonlySet<st
 export function createActions(host: ActionHost): { run: ToolRunner; acted(): boolean; reading(): Reading | undefined } {
   let done = false;
   let stated: Reading | undefined;
-  let decision = false; // the desk read an approval or a choice in this turn
+  const kinds = new Set<string>(); // the kinds the desk read in this turn
   const succeeded = new Set<string>(); // the tools that succeeded in this turn
   const claimed = (args: Record<string, unknown>) => refuseUnproven(args, succeeded);
   const live = () => {
@@ -308,17 +312,16 @@ export function createActions(host: ActionHost): { run: ToolRunner; acted(): boo
   const mayAnswer = () => {
     if (!deskMayAct(host.requests)) throw new Error("refused: this request is protected; call handoff_main");
   };
-  // After the desk read an approval or a choice, the decision belongs to Firstmate: only handoff_main (and pane_choose, which has its own refusals) still runs.
   const may = () => {
     mayAnswer();
-    if (decision) throw new Error("refused: an approval or a choice goes to Firstmate; call handoff_main");
+    refuseAfterDecision(kinds);
   };
   const handlers: Record<string, (args: Record<string, unknown>) => string | Promise<string>> = {
     reading: (args) => {
       live();
       const reading = readingOf(args, host.requests);
       stated = { ...reading, sentence: host.safe(reading.sentence) };
-      decision ||= reading.kind === "approval" || reading.kind === "choice";
+      kinds.add(reading.kind);
       host.decided(stated);
       return `noted: ${reading.kind}`;
     },
