@@ -372,5 +372,5 @@ test("reply refuses noun-first claims but not the owner's own past acts", async 
   for (const text of ["Order placed.", "I placed the order for the plug.", "Done, it is on its way."]) {
     await expect(host(["x"]).run("reply", { text })).rejects.toThrow("no desk tool can do that");
   }
-  expect(await host(["x"]).run("reply", { text: "Check the email you sent yesterday." })).toContain("turn is over");
+  expect(await host(["x"]).run("reply", { text: "The email you sent yesterday looks fine." })).toContain("turn is over");
 });

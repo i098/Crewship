@@ -94,7 +94,7 @@ test("delegate_task answers with a queued ack that names no send, then the task 
   const request: TurnRequest = { requestId: "r1", text: "DELEGATE firstmate", firstmate: false, memoryId: 0, route: "pending" };
   await turn([request], new AbortController(), () => true);
   for (let i = 0; i < 300 && events.length < 2; i++) await Bun.sleep(10);
-  expect(events).toEqual([["answer", ["Your text is queued for Firstmate"], true], ["send", "firstmate", "DELEGATE firstmate"]]);
+  expect(events).toEqual([["answer", ["i'll ask firstmate and update you here"], true], ["send", "firstmate", "DELEGATE firstmate"]]);
 });
 
 test("a delegated thread reply sends the quoted parent bubble, not only the authored text", async () => {
@@ -138,10 +138,10 @@ test("a mate delegation acks synchronously with its own text, before the send fi
     send: async (target) => { await gate.promise; events.push(["send", typeof target === "string" ? target : target.id]); return true; }, report: () => {}, notice: () => {}, roots: { write: [], read: [] }, claim: () => true, sendImage: async () => {}, canSend: () => true,
   });
   await turn([{ requestId: "r1", text: "DELEGATE mate1", firstmate: false, memoryId: 0, route: "pending" }], new AbortController(), () => true);
-  expect(events).toEqual([["answer", ["Your text is queued for mate1 mate: DELEGATE mate1"]]]);
+  expect(events).toEqual([["answer", ["i'll ask mate1 and update you here"]]]);
   gate.resolve();
   for (let i = 0; i < 300 && events.length < 2; i++) await Bun.sleep(10);
-  expect(events).toEqual([["answer", ["Your text is queued for mate1 mate: DELEGATE mate1"]], ["send", "mate1"]]);
+  expect(events).toEqual([["answer", ["i'll ask mate1 and update you here"]], ["send", "mate1"]]);
 });
 
 test("message_mate hands the owner notice to the host with the mate and the sent text", async () => {
