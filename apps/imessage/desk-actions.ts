@@ -259,6 +259,11 @@ function refuseUnproven(args: Record<string, unknown>, succeeded: ReadonlySet<st
   if (why) throw new Error(why);
 }
 
+function refuseStale(requests: readonly RelayRequest[], succeeded: ReadonlySet<string>) {
+  const why = staleAnswer(requests.map((r) => r.authored ?? r.text), succeeded);
+  if (why) throw new Error(why);
+}
+
 export function createActions(host: ActionHost): { run: ToolRunner; acted(): boolean } {
   let done = false;
   const succeeded = new Set<string>(); // the tools that succeeded in this turn
@@ -277,8 +282,7 @@ export function createActions(host: ActionHost): { run: ToolRunner; acted(): boo
     reply: (args) => {
       open(); may();
       claimed(args);
-      const stale = staleAnswer(host.requests.map((r) => r.authored ?? r.text), succeeded);
-      if (stale) throw new Error(stale);
+      refuseStale(host.requests, succeeded);
       const { parts, target, logged } = replyParts(args, host.requests.length, host);
       done = true;
       host.reply(parts, target);

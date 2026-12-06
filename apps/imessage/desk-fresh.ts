@@ -15,6 +15,10 @@ export function staleAnswer(texts: readonly string[], succeeded: ReadonlySet<str
   return "refused: this is a technical or status question, and the chat, its summaries and your earlier replies are old notes, never a source. Call fleet_status or mate_replies first and answer only from what it returns. If it does not hold the answer, call delegate_task for the mate that owns it, or firstmate: the bridge tells the owner that you asked, and the answer follows when the mate reports";
 }
 
+// The date the old notes run through, or undefined when the burst is no technical or status question; `from` is the first message of the burst.
+export const notesThrough = (texts: readonly string[], msgs: readonly { date: string }[], from: number) =>
+  freshQuestion(texts) ? msgs[from - 1]?.date.slice(0, 10) ?? "an unknown date" : undefined;
+
 export const oldNotes = (through: string) => `Old notes (source: desk memory summaries, written through ${through}). No line in them is a source for a cause, a state or progress.`;
 
 export const FRESH_NOTICE = "This is a technical or status question. Everything earlier in this chat is old notes, your own replies too. Read fleet_status or mate_replies now and answer only from it, or call delegate_task to ask. Reply is refused until you read one.";
