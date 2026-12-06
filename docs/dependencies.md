@@ -297,6 +297,7 @@ See the [`koncreet` profile](configuration.md#profiles) for selection and existi
 | `0014-mate-model-check.patch` | Flags a second mate whose live model is outside the omp allowlist or off the model pin of `config/secondmate-harness`. It prints one line per violated rule and exits 1 when it printed any. It only reads; it restarts nothing. |
 | `0015-control-relaunch.patch` | `fm-control relaunch` writes the launch output to `state/<id>.relaunch.log` and prints its last lines when the launch fails. It refuses before the old agent stops when a spawn lock for the task stays held, and holds a second mate's liveness lock for the whole relaunch, so the watcher cannot respawn the mate it just stopped. A launch that fails after the stop appends a `blocked` line to the task's status file and writes `launch_error` to the relaunch journal. |
 | `0016-inbox-doorbell-composer.patch` | The ring reads the composer again after a delivery attempt and submits a stuck copy of its constant doorbell line once; the watcher runs the same check when no message is pending. A text a person typed is never submitted and never cleared. |
+| `0017-relaunch-keeps-meta.patch` | A failed or refused relaunch of a task keeps its prior `state/<id>.meta`: a respawn that fails after it replaced the record puts the old record back, and the `fm-control.sh relaunch` rollback restores its saved copy when none is left. A spawn refused by its spawn lock prints one error line that names the task, the lock holder, and the age of the lock. |
 | `0018-failed-relaunch-relaunchable.patch` | A second mate whose last relaunch attempt failed stays relaunchable: a missing Herdr pane is read as closed on purpose only when no failed attempt is behind it, and a successful relaunch removes a stale `.secondmate-closed-<id>` marker. |
 | `0019-status-stamp-malformed.patch` | `status_stamp_line` puts the current time in a status line whose time tag holds no digits, such as an unfilled `[at=%s]`. Before, it kept the line, so the status file held a line with no time. A tag with digits stays, and the key, correlation tag, and note stay as written. |
 | `0020-pending-reply-tokenless-answer.patch` | While a delivered marked request waits, each new line in the parent status file of the mate that holds no `corr=` token gets one `note` line in that file. It names the task, the pending-reply id, the token, and the first 160 characters of the line. The note never resolves the request and blocks nothing. |
@@ -323,6 +324,7 @@ requires it; new tests ship as new files:
 | `0014` | `tests/test_firstmate_mate_model_check_patch.py` | — |
 | `0015` | `tests/test_firstmate_control_relaunch_patch.py` | — |
 | `0016` | `tests/test_firstmate_doorbell_composer_patch.py` | — |
+| `0017` | `tests/test_firstmate_relaunch_meta_patch.py` | — |
 | `0018` | `tests/test_firstmate_failed_relaunch_patch.py` | — |
 | `0019` | `tests/test_firstmate_status_stamp_patch.py` | — |
 | `0020` | `tests/test_firstmate_pending_reply_tokenless_patch.py` | — |
