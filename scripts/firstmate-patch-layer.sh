@@ -84,7 +84,8 @@ for patch in "${patches[@]}"; do
   gone=
   while IFS= read -r f; do
     case $'\n'"$made"$'\n' in *$'\n'"$f"$'\n'*) continue ;; esac
-    g cat-file -e "$layer:$f" 2>/dev/null || { gone=$f; break; }
+    g cat-file -e "$layer:$f" 2>/dev/null && continue
+    [ -z "$(g rev-list --all -- "$f")" ] && { gone=$f; break; }
   done < <(git apply --numstat "$patch" | cut -f3-)
   if [ -n "$gone" ]; then
     echo "skip $name: $gone is not in this checkout"
