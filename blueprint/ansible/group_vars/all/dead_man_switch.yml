@@ -1,0 +1,13 @@
+---
+# Dead-man switch for main Firstmate (docs/fleet-guards.md#main-dead-man-switch): fm-main-dead-man-switch.timer
+# texts the owner once per incident when the oldest wake does not move or the watcher is silent.
+# The limits are minutes. A wake waiting warn_min logs a warning, alert_min starts the alarm; beat_min is the age
+# of the watcher beat file that counts as silent. mode is dry (log only) or live (send). A live mode is
+# honored only dry_hours after the first run: change it by hand after you read the log.
+crewship_dead_man_script: "{{ crewship_local_bin }}/fm-main-dead-man-switch"
+crewship_dead_man_state_dir: "{{ crewship_cfg.home }}/.local/state/fm-main-dead-man-switch"
+crewship_dead_man_mode: dry
+crewship_dead_man_warn_min: 15
+crewship_dead_man_alert_min: 30
+crewship_dead_man_beat_min: 10
+crewship_dead_man_dry_hours: 24
