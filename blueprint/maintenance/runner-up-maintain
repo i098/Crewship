@@ -42,6 +42,14 @@ if ! [ "$limit" -gt 0 ] 2>/dev/null || ! [ "$limit" -lt 210 ]; then
 fi
 failed=0
 prune() { timeout --kill-after=5s "$limit" docker "$@" >/dev/null || { echo "runner-up: docker $1 $2 failed with status $?" >&2; failed=1; }; }
+# Docker 29 accepts only `until` and `label` on `container prune`, so list the dead ones and remove them.
+# A pipe would hide a failed `docker ps`, so the list comes first and a status is kept for each step.
+remove_dead() {
+  dead=$(timeout --kill-after=5s "$limit" docker ps -aq --filter status=dead) ||
+    { echo "runner-up: docker ps failed with status $?" >&2; failed=1; return 0; }
+  # shellcheck disable=SC2086 # Container IDs hold no spaces.
+  [ -z "$dead" ] || prune rm --force $dead
+}
 
 case "${1-}" in
 start)
@@ -93,7 +101,7 @@ image)
     fi
   fi
   # An interrupted build leaves a container in state dead; its image is gone, so nothing else removes it.
-  prune container prune --force --filter status=dead
+  remove_dead
   # The untagged layers of the previous build; images that a container uses stay.
   docker image prune --force >/dev/null
   [ "$build_status" = 0 ] || exit "$build_status"
