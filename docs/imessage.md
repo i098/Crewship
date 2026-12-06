@@ -424,6 +424,10 @@ The desk can unblock a supervisor session that waits on a selection prompt, it c
 - Every answer, every refusal and every script run is written to the desk memory log as a `desk` line. A script line holds the exit status and the first 200 characters of its output.
 - Residual risk: the deny check is a text match on the prompt and on the script's name and header, so it can refuse too much, and it cannot see what a script does. Put only scripts that you trust in the directory.
 
+## Direct send
+
+`POST /send-direct` on the bridge port sends one text to the owner with no desk turn and no model call. The dead-man switch uses it for its alarm. The route is off, and answers 404, until the bridge starts with `IMESSAGE_DIRECT_SEND_TOKEN` set (for example in `~/super.env`). A request must carry `Authorization: Bearer <token>` and the local command header of the other routes; a wrong, missing or malformed token answers 404. The body is JSON of at most 16 KB: `{"text": "...", "image": "/path/to/photo.png"}`, where `image` is optional. The text goes through the same clean-up as `/send`; a status line, an empty text or a bad body answers 400 and sends nothing. The bridge queues the text to his latest direct chat, answers 503 when it cannot (no chat yet, muted), and allows 5 sends per hour, so the sixth answers 429. Each call writes one log line with the time, the text length and the result, never the text or the token.
+
 ## Herdr status alerts
 
 The bridge can text the owner when a worker agent changes status, so the agents do not need to report it themselves.
