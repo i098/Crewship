@@ -26,43 +26,49 @@ async function readCapped(req: Request, max: number): Promise<string | undefined
   return Buffer.concat(chunks).toString("utf8");
 }
 
+function authorized(want: string | undefined, header: string | null): boolean {
+  const given = /^Bearer (\S+)$/.exec(header ?? "")?.[1];
+  return !!want && !!given && timingSafeEqual(digest(want), digest(given));
+}
+
+// The cleaned text and image of a request body, or the reason it is refused with a 400.
+function parseBody(raw: string | undefined): { text: string; image?: string } | { error: string; text: string } {
+  let body: { text?: unknown; image?: unknown } | undefined;
+  try {
+    body = raw === undefined ? undefined : JSON.parse(raw);
+  } catch {}
+  if (!body || typeof body !== "object" || typeof body.text !== "string" || (body.image !== undefined && typeof body.image !== "string")) {
+    return { text: "", error: `nothing sent: the body must be JSON of at most ${BODY_MAX} bytes with a text and an optional image path` };
+  }
+  const status = statusLine(body.text);
+  const text = cleanText(body.text).trim();
+  if (status) return { text, error: `nothing sent: this is a status line (${status})` };
+  return text ? { text, image: body.image } : { text, error: "nothing sent: empty text" };
+}
+
 export function directSend(o: { token: string | undefined; send: DirectSender; now: () => number; log?: (line: string) => void }) {
   const log = o.log ?? console.log;
   const sent: number[] = []; // times of the sends in the last hour, a reservation included while a send runs
 
   return async (req: Request): Promise<Response> => {
-    const want = o.token;
-    const given = /^Bearer (\S+)$/.exec(req.headers.get("authorization") ?? "")?.[1];
     const now = o.now();
-    if (!want || !given || !timingSafeEqual(digest(want), digest(given))) {
-      if (want) log(`fm-imessage: direct send at=${new Date(now).toISOString()} len=0 result=404 bad token`); // the route is silent while off
-      return new Response("not found", { status: 404 });
-    }
-    while (sent.length && now - sent[0] >= HOUR_MS) sent.shift();
     const reply = (status: number, text: string, why: string) => {
       log(`fm-imessage: direct send at=${new Date(now).toISOString()} len=${text.length} result=${status} ${why}`);
       const at = sent.lastIndexOf(now);
       if (status !== 429 && status !== 200 && at >= 0) sent.splice(at, 1); // a refused send does not use the limit
       return new Response(`${why}\n`, { status });
     };
+    if (!authorized(o.token, req.headers.get("authorization"))) {
+      if (o.token) log(`fm-imessage: direct send at=${new Date(now).toISOString()} len=0 result=404 bad token`); // the route is silent while off
+      return new Response("not found", { status: 404 });
+    }
+    while (sent.length && now - sent[0] >= HOUR_MS) sent.shift();
     if (sent.length >= SENDS_PER_HOUR) return reply(429, "", `at most ${SENDS_PER_HOUR} direct sends per hour`);
     sent.push(now); // reserve before any await, so parallel requests cannot pass the limit together
 
-    const raw = await readCapped(req, BODY_MAX);
-    let body: { text?: unknown; image?: unknown } | undefined;
-    try {
-      body = raw === undefined ? undefined : JSON.parse(raw);
-    } catch {}
-    if (!body || typeof body !== "object" || typeof body.text !== "string" || (body.image !== undefined && typeof body.image !== "string")) {
-      return reply(400, "", `nothing sent: the body must be JSON of at most ${BODY_MAX} bytes with a text and an optional image path`);
-    }
-    const status = statusLine(body.text);
-    const text = cleanText(body.text).trim();
-    if (status) return reply(400, text, `nothing sent: this is a status line (${status})`);
-    if (!text) return reply(400, text, "nothing sent: empty text");
-
-    const failure = await o.send(text, body.image);
-    if (failure) return reply(failure.status, text, `nothing sent: ${failure.error}`);
-    return reply(200, text, "queued");
+    const parsed = parseBody(await readCapped(req, BODY_MAX));
+    if ("error" in parsed) return reply(400, parsed.text, parsed.error);
+    const failure = await o.send(parsed.text, parsed.image);
+    return failure ? reply(failure.status, parsed.text, `nothing sent: ${failure.error}`) : reply(200, parsed.text, "queued");
   };
 }
