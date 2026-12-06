@@ -16,24 +16,28 @@ relaunch_rollback when none is left. A spawn refused by the per-task spawn
 lock now prints one error line that names the task, the holder's pid and
 command, and the age of the lock.
 ---
- bin/fm-control.sh |  7 +++++++
+ bin/fm-control.sh | 11 +++++++++++
  bin/fm-spawn.sh   | 33 +++++++++++++++++++++++++++++++--
- 2 files changed, 38 insertions(+), 2 deletions(-)
+ 2 files changed, 42 insertions(+), 2 deletions(-)
 
 diff --git a/bin/fm-control.sh b/bin/fm-control.sh
-index 16f01775..4cca7122 100755
+index 16f01775..5bc55ba3 100755
 --- a/bin/fm-control.sh
 +++ b/bin/fm-control.sh
-@@ -928,6 +928,13 @@ relaunch_rollback() {
+@@ -928,6 +928,17 @@ relaunch_rollback() {
    [ "$RELAUNCH_ACTIVE" = 1 ] || return 0
    [ "$RELAUNCH_PHASE" != complete ] || return 0
    RELAUNCH_ACTIVE=0
 +  # A launch owner that failed after it replaced the record may have removed it.
 +  # META_PRIOR holds the record as it stood before this transaction, so a failed
 +  # or refused relaunch never leaves the task without its record.
-+  if [ ! -e "$META" ] && [ ! -L "$META" ] && [ -f "$META_PRIOR" ] \
-+     && cp -p "$META_PRIOR" "$META.restore.$$" && mv -f "$META.restore.$$" "$META"; then
-+    echo "note: restored the record of $ID from $META_PRIOR" >&2
++  if [ ! -e "$META" ] && [ ! -L "$META" ] && [ -f "$META_PRIOR" ]; then
++    if cp -p "$META_PRIOR" "$META.restore.$$" && mv -f "$META.restore.$$" "$META"; then
++      echo "note: restored the record of $ID from $META_PRIOR" >&2
++    else
++      rm -f "$META.restore.$$" 2>/dev/null || true
++      echo "error: could not restore the record of $ID; the prior record is kept at $META_PRIOR" >&2
++    fi
 +  fi
    case "$RELAUNCH_PHASE" in
      checkpoint|noted)

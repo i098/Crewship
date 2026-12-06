@@ -56,19 +56,10 @@ esac
 exit 0
 """
 
-# The launch owner of a relaunch, replaced. `held` models a spawn lock refusal
-# while the lock holder's own failed spawn removes the record.
-FAKE_SPAWN = r"""#!/usr/bin/env bash
-id=$1
-case "${FAKE_SPAWN_MODE:-}" in
-  refused)
-    echo "error: another spawn is already creating task $id" >&2
-    rm -f "$FM_HOME/state/$id.meta"
-    exit 1 ;;
-  *)
-    rm -f "$FM_HOME/state/$id.meta"
-    exit 1 ;;
-esac
+# A launch owner whose spawn failed after it had replaced the record.
+FAKE_SPAWN = """#!/usr/bin/env bash
+rm -f "$FM_HOME/state/$1.meta"
+exit 1
 """
 
 
@@ -134,25 +125,47 @@ def case(tmp_path):
     return tmp_path
 
 
-def relaunch(firstmate, case, mode):
-    spawn = firstmate / "bin/fm-spawn.sh"
-    spawn.write_text(FAKE_SPAWN)
-    spawn.chmod(0o755)
-    env = {**env_for(case), "FAKE_SPAWN_MODE": mode}
+def relaunch(firstmate, case):
     return subprocess.run(
         [firstmate / "bin/fm-control.sh", "t1", "relaunch", "--note", "carry on"],
-        env=env, capture_output=True, text=True, timeout=120,
+        env=env_for(case), capture_output=True, text=True, timeout=120,
     )
 
 
-@pytest.mark.parametrize("mode", ["failed", "refused"])
-def test_a_failed_or_refused_relaunch_keeps_the_prior_meta(firstmate, case, mode):
+def test_a_failed_relaunch_keeps_the_prior_meta(firstmate, case):
+    spawn = firstmate / "bin/fm-spawn.sh"
+    spawn.write_text(FAKE_SPAWN)
+    spawn.chmod(0o755)
     meta = case / "home/state/t1.meta"
     before = meta.read_text()
-    result = relaunch(firstmate, case, mode)
+    result = relaunch(firstmate, case)
     assert result.returncode == 1, result.stdout + result.stderr
     assert "could not be launched" in result.stdout + result.stderr
     assert meta.read_text() == before, result.stdout + result.stderr
+
+
+def test_a_relaunch_refused_by_the_spawn_lock_keeps_the_prior_meta(firstmate, case):
+    """The lock holder is a spawn of the same task whose failure removes the record."""
+    state = case / "home/state"
+    before = (state / "t1.meta").read_text()
+    holder = subprocess.Popen(
+        ["bash", "-c", (
+            f". {firstmate}/bin/fm-wake-lib.sh; fm_lock_try_acquire {state}/.spawn-t1.lock && echo ready && "
+            f"while [ ! -e {state}/t1.control-relaunch.meta-prior ]; do sleep 0.05; done; "
+            f"rm -f {state}/t1.meta; sleep 60"
+        )],
+        stdout=subprocess.PIPE, text=True, start_new_session=True,
+    )
+    try:
+        assert holder.stdout.readline().strip() == "ready"
+        result = relaunch(firstmate, case)
+    finally:
+        os.killpg(holder.pid, signal.SIGKILL)
+        holder.wait()
+    output = result.stdout + result.stderr
+    assert result.returncode == 1, output
+    assert f"lock is held by pid {holder.pid}" in output, output
+    assert (state / "t1.meta").read_text() == before, output
 
 
 @pytest.fixture
