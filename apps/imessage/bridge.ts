@@ -500,7 +500,7 @@ if (existsSync(ROUTING_LOG)) {
   if (torn) truncateSync(ROUTING_LOG, Buffer.byteLength(saved.slice(0, saved.lastIndexOf("\n") + 1)));
   else if (saved && !saved.endsWith("\n")) appendFileSync(ROUTING_LOG, "\n");
 }
-const outbox = new Queue<Out>(OUTBOX_DIR, "outbox item", (o, save, replayed) => (o.probe ? probe.confirm(o) : cancelledByOptOut(o) ? Promise.resolve() : deliver(o, save, replayed)), RETRY_MS, lostDeskAnswer, (o) => o.requestId, outLane);
+const outbox = new Queue<Out>(OUTBOX_DIR, "outbox item", (o, save, replayed) => (o.probe ? probe.confirm(o) : cancelledByOptOut(o) ? Promise.resolve() : deliverReviewed(o, save, replayed)), RETRY_MS, lostDeskAnswer, (o) => o.requestId, outLane);
 const downloads = new Queue<Ref>(DOWNLOADS_DIR, "attachment download", fetchAgain, RETRY_MS, (ref) => {
   if (!fileNote(`${ref.line ?? "photon"}-${ref.id}-lost`, `(an earlier attachment of message ${ref.id} could not be saved; the bridge gave up, so no path will follow)`)) {
     console.error(`fm-imessage: the inbox note for the lost attachment of message ${ref.id} failed`);
@@ -623,27 +623,37 @@ function queueSend(o: { destination: Ref; target?: Ref; photo?: PreparedImage; p
   const { destination, target, photo, parts } = o;
   const image = photo && stage(photo);
   const what = [image && `image ${image.name}${photo?.resized ? " (downscaled)" : ""}`, parts.length && `${parts.length} bubble(s)`].filter(Boolean).join(" and ");
-  // A mate's text answers none of his texts. A reply answers only its target; any other main text answers the texts that arrived before it was queued.
+  // The request that an exact reply target (reply-id) quotes.
+function quotedRoute(target: Ref | undefined, exact: boolean) {
+  return target && exact ? [...routing.values()].find((item) => sameChat(item.ref, target) && item.ref.id === target.id) : undefined;
+}
+
+// A mate's text answers none of his texts. A reply answers only its target; any other main text answers the texts that arrived before it was queued.
   return queue({ ...destination, image, bubbles: parts,
     ...answeredBy(destination, target, o.sender),
     reply: o.plain ? undefined : target?.id, sender: o.sender }, what);
 }
 
-// /outcome: the report goes to the desk model, which sends, rewrites or skips it (docs/imessage.md#front-desk-review). Text only.
-function outcomeRoute(req: Request, report: string, sender: string | undefined) {
-  const url = new URL(req.url);
+// The refusal that answers a report the desk may not review, or undefined.
+function outcomeRefusal(report: string): Response | undefined {
   if (!report) return new Response("The report is empty.\n", { status: 400 });
   if (!deskSafe || !DESK_VETTED) return new Response("The desk review is unavailable.\n", { status: 503 });
   if (report.length > OUTCOME_MAX) return new Response("The report is too long.\n", { status: 413 });
   if (deskSafe(report) !== report) return new Response("The desk refused protected content.\n", { status: 422 });
+}
+
+// /outcome: the report goes to the desk model, which sends, rewrites or skips it (docs/imessage.md#front-desk-review). Text only.
+function outcomeRoute(req: Request, report: string, sender: string | undefined) {
+  const url = new URL(req.url);
+  const refused = outcomeRefusal(report);
+  if (refused) return refused;
   const mate = mateOfSender(sender);
   const source = mate ? `Second mate ${mate}` : !sender || sender === FM_HOME || sender === "main" ? "Firstmate" : "A worker";
   return sendReply({ recent, params: url.searchParams, proactive: proactiveRef, muted: muted(), dir: STATE, sender: mate ?? sender ?? "main", text: report, alone: false,
     key: () => keyOf(req), record: recordRoute,
     queue: (target, destination, dup) => {
       if (dup) return new Response("skipped: the same report went out today; nothing queued\n");
-      const quoted = target && url.searchParams.has("reply-id")
-        ? [...routing.values()].find((item) => sameChat(item.ref, target) && item.ref.id === target.id) : undefined;
+      const quoted = quotedRoute(target, url.searchParams.has("reply-id"));
       return queue({ ...destination, bubbles: [], lane: "outcome", sender, ...answeredBy(destination, target, sender),
         reply: url.searchParams.has("no-thread") ? undefined : target?.id,
         outcome: { source, text: report, quotedRequest: quoted?.authored ?? quoted?.text } }, "report for front desk review");
@@ -864,14 +874,19 @@ function cancelledByOptOut(o: Out) {
   return !LOCATION_ENABLED && /^(mac|errand)-arrival-/.test(o.requestId ?? "");
 }
 
+// Sends a queued item. A report first goes to the desk model: its text replaces the report, or nothing is sent when the desk skips it.
+async function deliverReviewed(o: Out, save: (o: Out) => void, replayed: boolean) {
+  if (!o.outcome) return deliver(o, save, replayed);
+  if (stopping) throw new Error("bridge stopping");
+  const selected = await draftOutcome(o.outcome);
+  if (stopping) throw new Error("bridge stopping");
+  if (!selected) { trace(o.requestId ?? o.guid ?? "outcome", "outcome-skipped"); return; }
+  save(o = { ...o, outcome: undefined, bubbles: bubbles(selected.text), ste: true });
+  return deliver(o, save, replayed);
+}
+
 async function deliver(o: Out, save: (o: Out) => void, replayed: boolean) {
   if (stopping) throw new Error("bridge stopping");
-  if (o.outcome) {
-    const selected = await draftOutcome(o.outcome);
-    if (stopping) throw new Error("bridge stopping");
-    if (!selected?.text) { trace(o.requestId ?? o.guid ?? "outcome", "outcome-skipped"); return; }
-    save(o = { ...o, outcome: undefined, bubbles: bubbles(selected.text), ste: true });
-  }
   const kind = o.kind ?? "supervisor";
   if (o.card) return deliverCard(o, kind);
   if (o.done) recordResponse(o);
