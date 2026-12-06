@@ -52,13 +52,22 @@ const CLAIMS: [kind: string, pattern: RegExp, tools: string[]][] = [
   ["order", /\b(?:ordered|order placed|placed (?:the|an?|your) order|purchased|bought|paid|payment (?:made|sent)|booked|reserved|subscribed|on its way|on the way)\b/i, []],
   ["post", /\b(?:posted|published|tweeted|submitted|cancell?ed|scheduled)\b/i, []],
   ["send", /\b(?:sent|emailed|texted|messaged)\b/i, ["message_mate", "send_file"]],
+  // The desk's own shell is a scratch home, not the host: a result it reports as work done is false. Only a mate's own answer proves work.
+  ["work", /\b(?:installed|set up|logged in|signed in|configured)\b/i, ["mate_replies", "handoff_status"]],
 ].map(([kind, re, tools]) => [kind, new RegExp(OTHER + (re as RegExp).source, "i"), tools]) as [string, RegExp, string[]][];
+
+// A start of a worker is a fact of the fleet, not of the desk: a mate report may only be passed on with its source, unless fleet_status showed it.
+const WORKER_START = /\b(?:crew)?workers? (?:starts?|started|is (?:now )?(?:running|working)|are (?:now )?running)\b/i;
+const WORKER_SOURCE = /\breport of the worker\b/i;
 
 // The refusal for `text`, or undefined; `succeeded` holds the tools that succeeded so far in this turn.
 export function unprovenClaim(text: string, succeeded: ReadonlySet<string>): string | undefined {
   for (const [kind, pattern, tools] of CLAIMS) {
     const said = pattern.exec(text)?.[0];
     if (said && !tools.some((t) => succeeded.has(t)))
-      return `refused: the text says "${said}" (${kind}) but ${tools.length ? `${tools.join(" or ")} did not succeed in this turn` : "no desk tool can do that"}; say what you recommend or what is queued, not that it is done`;
+      return `refused: the text says "${said}" (${kind}) but ${tools.length ? `${tools.join(" or ")} did not succeed in this turn` : "no desk tool can do that"}; say what you recommend or what is queued, not that it is done${kind === "work" ? "; the desk does no work on the host: call delegate_task so a mate does it" : ""}`;
   }
+  const started = WORKER_START.exec(text)?.[0];
+  if (started && !succeeded.has("fleet_status") && !WORKER_SOURCE.test(text))
+    return `refused: the text says "${started}" but only fleet_status shows a worker that runs; name the source ("per the report of the worker") or read fleet_status first`;
 }

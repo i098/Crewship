@@ -112,6 +112,9 @@ export class InstagramDesk {
     this.burstFrom = undefined;
     this.reels = new Set();
     const decision = verdict(ok, drafted);
+    // A direct question gets a text or nothing, never a tapback (issue 1657).
+    const asked = this.memory.msgs.slice(from).some((m) => m.kind === "owner" && /\?\s*$/.test(m.text.trim()));
+    if (decision.kind === "tapback" && asked) decision.kind = "skip";
     let sent = "";
     if (decision.kind === "tapback" || decision.kind === "reply") {
       // `--` keeps a text that starts with "-" from being read as an option. The desk's own call must not stand it down.

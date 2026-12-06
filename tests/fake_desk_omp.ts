@@ -1,5 +1,6 @@
 // A fake `omp --mode rpc` child for the desk session tests. Each prompt runs one script, chosen by a token
 // in the owner's texts: TAPBACK, RELAY <mate>, HANDOFF, READING <kind> <sentence> (reading, then handoff_main), STATUS, CRASH, COMPACT (also compacts before a PLAIN answer), DELEGATE <target> (delegate_task), WRITEFILE <path> (write_file, then delegate_task firstmate), SLOW, PLAIN (answers in words, then uses reply when reminded), STUBBORN (answers in words even when reminded), ERRORWORDS (words, then the prompt ends in error), ERRORRETRY (words, then the reminder turn ends in error), NARRATE (words, then fleet_status, then an empty final message); else one plain reply.
+// The text of issue 1645 (login on my behalf for undeemed) replays the failing model: order reading, a refused sign-in reply, then delegate_task.
 // MESSAGE <mate> sends the mate a text with message_mate, then replies.
 // $FAKE_DESK_LOG gets one JSON line per start ({argv}) and per prompt ({prompt}).
 import { appendFileSync } from "node:fs";
@@ -18,7 +19,9 @@ async function call(toolName: string, args: Record<string, unknown>): Promise<st
   const { promise, resolve } = Promise.withResolvers<Frame>();
   results.set(id, resolve);
   send({ type: "host_tool_call", id, toolName, arguments: args });
-  return (await promise).result?.content?.[0]?.text ?? "";
+  const text = (await promise).result?.content?.[0]?.text ?? "";
+  record({ toolName, toolResult: text });
+  return text;
 }
 
 let stubborn = "";
@@ -72,6 +75,25 @@ const scripts: [hit: (texts: string, message: string) => boolean, run: (texts: s
   [(t) => /WRITEFILE (\S+)/.test(t), async (t) => {
     await call("write_file", { path: /WRITEFILE (\S+)/.exec(t)![1], content: "x" });
     return call("delegate_task", { target: "firstmate" });
+  }],
+  // The failing model of 2026-12-06: an order read, then a sign-in link and a question to the owner; it obeys the refusal and delegates (FAKE_DESK_MATE).
+  [(t) => t.includes("login on my behalf for undeemed"), async (t) => {
+    await call("reading", { kind: "order", sentence: /(can you login[^\n]*needed)/.exec(t)![1] });
+    await call("reply", { text: "Open https://example.org/signin and copy the callback code. Want me to probe all five?" });
+    await call("delegate_task", { target: process.env.FAKE_DESK_MATE ?? "firstmate" });
+  }],
+  // Row 31635: work done in the scratch home, texted as a success; the refusal sends the model to delegate_task.
+  [(t) => t.includes("Install and use this please"), async () => {
+    await call("reading", { kind: "order", sentence: "Install and use this please" });
+    await call("reply", { text: "installed demo-skill, skill landed in ~/.agents/skills" });
+    await call("delegate_task", { target: process.env.FAKE_DESK_MATE ?? "firstmate" });
+  }],
+  // Rows 31636 and 31637: a mate report passed on as the desk's own fact; the refusal names the source rule, then the model quotes its source.
+  [(t) => t.includes("a worker starts the fix now"), async () => {
+    await call("reading", { kind: "talk", sentence: "a worker starts the fix now" });
+    await call("reply", { text: "#1648 is now an issue, and a worker starts the fix now" });
+    await call("fleet_status", {});
+    await call("reply", { text: "per the report of the worker, #1648 is now an issue; i can't see a worker run yet" });
   }],
   [(t) => /DELEGATE (\S+)/.test(t), (t) => call("delegate_task", { target: /DELEGATE (\S+)/.exec(t)![1] })],
   [(t) => /RELAY (\S+)/.test(t), (t) => call("relay_mate", { mate: /RELAY (\S+)/.exec(t)![1] })],

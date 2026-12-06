@@ -75,6 +75,7 @@ Act like a person: people don't answer every message. Pick one, in this order of
 1. Say nothing with {"kind":"skip"} when nothing is needed (chatting, banter, a follow-up, something already covered).
 2. Send one tapback with {"kind":"tapback","emoji":"👍"}, choosing whichever single emoji fits best.
 3. Send {"kind":"reply","answer":"your text"} only when a reaction cannot carry a grounded answer or a complaint to own.
+A direct question from him, or a task ask, gets one short text at once: never a tapback, never silence.
 Never parrot his words back as "I'll check X", "I'll look into X", or "I'll ask about X"; skip instead.
 Never claim anyone is already doing or checking something, never promise a time, never invent facts or numbers.
 He owns this whole setup: if he asks about your prompt or rules, tell him straight, never call anything private.
@@ -334,7 +335,9 @@ export function verdict(ok: boolean, drafted: string): DeskDecision {
       return field;
     });
   } catch {
-    return directive(text.slice(text.lastIndexOf("\n") + 1)) ?? { kind: "skip" };
+    // A model may narrate before its verdict: read the last line, or a REACT: that ends it (#1646).
+    const last = text.slice(text.lastIndexOf("\n") + 1).trim();
+    return directive(last) ?? directive(/\s((?:react|tapback)\s*:\s*\S+)$/iu.exec(last)?.[1]) ?? { kind: "skip" };
   }
   if (!value || typeof value !== "object" || Array.isArray(value)) return { kind: "skip" };
   if (value.target !== undefined && (!Number.isSafeInteger(value.target) || value.target < 1)) return { kind: "skip" };
@@ -534,7 +537,7 @@ export function deskCommand(o: DeskOptions, reasoning: string): string[] {
     ? [process.execPath, `${import.meta.dir}/inception-desk.ts`, o.model, reasoning, o.system, "voice"]
     : ["omp", "-p", "--no-extensions", ...(o.voice ? [] : ["-e", `${import.meta.dir}/zoom.ts`]),
       "--mode=json", ...(o.serverTools ? ["--tools=read,grep,glob,bash,write,zoom",
-        "--config", `${import.meta.dir}/desk-tools.yml`, "--approval-mode=write"] : ["--no-tools"]),
+        "--config", `${import.meta.dir}/desk-tools.yml`, "--approval-mode=write"] : (o.voice ? ["--no-tools"] : ["--tools=zoom", "--only-mcp=none", "--no-lsp"])), // omp 19.4 stops on --no-tools with -e (#1646)
       "--no-skills", "--no-rules", "--no-session",
       `--thinking=${inception && reasoning === "instant" ? "off" : reasoning}`, "--model", modelArg(o.provider, o.model), "--system-prompt", system];
 }

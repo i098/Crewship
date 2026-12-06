@@ -2,11 +2,12 @@
 // but acts only through reply, tapback, relay_mate, delegate_task, handoff_main, message_mate, pane_choose and run_script, and each of those runs the bridge's checks first.
 // The bridge supplies the effects (ActionHost); this file holds the checks, so tests run without the bridge.
 import { unprovenClaim } from "./desk-claim.ts";
-import { staleAnswer } from "./desk-fresh.ts";
+import { staleAnswer, unreadFact } from "./desk-fresh.ts";
 import { cleanText, ownerInThirdPerson, statusLine } from "./clean.ts";
 import { KEY_PATTERN } from "./sender-log.ts";
 import { STE_STYLE } from "./ste.ts";
 import { bubbles, type Secondmate } from "./desk.ts";
+import { assent, chatPunctuation, type Proposal } from "./proposal.ts";
 import type { HostTool, ToolRunner } from "./desk-session.ts";
 import { helperKind, helperMayAct, type HelperKind } from "./desk-helper.ts";
 import { deskMayAct, relayTarget, type RelayRequest } from "./relay.ts";
@@ -39,8 +40,14 @@ export const HOST_TOOLS: HostTool[] = [
     parameters: { type: "object", properties: { mate: { type: "string" } }, required: ["mate"], additionalProperties: false } },
   { name: "handoff_main", description: "Give the owner's text to Firstmate. Ends your turn. Use it for anything you may not do or cannot answer. Firstmate gets the owner's own text. No text goes to the owner unless you pass `text`, a short ack sent first (checked like reply; `to` is as in reply). The ack goes to the owner, so write it to him (\"Firstmate has your text.\"), never to Firstmate. `reason` is an internal log note that the owner never sees; name Firstmate in it, never \"you\". Firstmate takes it and nothing else follows.",
     parameters: { type: "object", properties: { reason: { type: "string" }, text: { type: "string" }, to: { type: "integer", minimum: 1 }, key: { type: "string" } }, additionalProperties: false } },
+  { name: "propose_task", description: "Offer one concrete task to one registered mate or firstmate, for a task you thought of yourself. Never use it for a work request the owner sent: that is his order, and delegate_task carries it out. The owner reads only `question`; the `task` text is the order for the mate and he never sees it. Nothing is sent until his Yes, and then the bridge sends the task by itself. Name the affected records or unambiguous selection criteria; never use 'it' or 'option a' as the task.",
+    parameters: { type: "object", properties: { target: { type: "string" }, task: { type: "string", description: "The actual order for the mate, self-contained. Keep the constraints, skip the backstory." }, question: { type: "string", description: "One short line to the owner in plain words: what will be done, for example 'send that email to both?'. Do not imply it has been sent." } }, required: ["target", "task", "question"], additionalProperties: false } },
   { name: "delegate_task", description: "Start the owner's text as background work with `helper:install`, `helper:lookup` or `helper:read-link` (your own helper, only for one self-contained ask of that kind), `firstmate` or one listed second mate. Ends your turn. The bridge texts the owner that the text is queued for the target; you write no text. The target's answer reaches the owner later as another text from you. `to` is as in reply.",
     parameters: { type: "object", properties: { target: { type: "string" }, to: { type: "integer", minimum: 1 } }, required: ["target"], additionalProperties: false } },
+  { name: "send_poll", description: "Send an iMessage poll to the owner in this chat. 2 to 10 short choices. Does not end your turn. A poll is for a genuine choice, not every question. To offer a task as a poll, pass `target` and `task` as for propose_task: nothing is sent until he says yes, then the bridge sends the task once; this ends your turn.",
+    parameters: { type: "object", properties: { title: { type: "string" }, target: { type: "string" }, task: { type: "string" }, options: { type: "array", items: { type: "string" }, minItems: 2, maxItems: 10 } }, required: ["title", "options"], additionalProperties: false } },
+  { name: "poll_results", description: "Read vote counts on the latest poll sent from here in this chat. Count only; never report participant addresses.",
+    parameters: { type: "object", properties: {}, additionalProperties: false } },
   { name: "fleet_status", description: "Read what Firstmate and the second mates report right now: inbox status, the listed second mates with their ids and scopes, and each mate's last status line.",
     parameters: { type: "object", properties: {}, additionalProperties: false } },
   { name: "message_mate", description: "Send one listed second mate a text of your own, directly. Does not end your turn; read the answer later with mate_replies.",
@@ -68,12 +75,14 @@ export type ActionHost = {
   current(): boolean;
   muted(): boolean;
   mates(): Secondmate[];
-  reply(parts: string[], target: number): void;
+  reply(parts: string[], target: number, proposal?: Proposal): void;
   react(emoji: string): void;
   relay(mate: Secondmate): Promise<boolean>; // true when every request reached the mate
   handoff(reason: string, ack?: { parts: string[]; target: number }): void; // the ack, when given, is sent to the owner with no background task
   helperBusy(): boolean; // the desk's helper is running an ask
-  delegate(target: Secondmate | `helper:${HelperKind}` | "firstmate", replyTarget: number): void; // sends the bridge's queued ack, then starts the background work; the bridge reports the answer later
+  delegate(target: Secondmate | `helper:${HelperKind}` | "firstmate", replyTarget: number): void | Promise<void>; // sends the bridge's queued ack, then starts the background work; awaiting it checks the delivery
+  sendPoll?(title: string, choices: string[], target: number, proposal?: Proposal): Promise<string>;
+  pollResults?(): Promise<string>;
   status(): Promise<string>;
   message(mate: Secondmate, text: string): Promise<boolean>; // true when the mate's inbox took the text
   replies(mate: Secondmate): string; // the mate's newest status lines
@@ -123,6 +132,21 @@ export function replyText(args: Record<string, unknown>, safe: (text: string) =>
   return clean;
 }
 
+// The orders of a worker are not answers for the owner: an imperative aimed at a mate, a report-back request, a tool flag, a code to copy.
+const WORKER_ORDER = /^\W*(?:please\s+)?(?:send|copy|run|log\s?in|sign\s?in|ssh|probe|check|report|submit|forward|email|install|deploy|fix|restart|retry|scan)\b(?!\s+(?:me|us|is|was|are|were|has|had|done|finished|failed|passed|ready)\b)|\bfm-imessage\b|--outcome\b|\b(?:then|and)\s+report\b|\bcopy\b[^.\n]{0,30}\bcode\b/i;
+const DELEGATE_HINT = "call delegate_task with the mate that owns the work (his own words go to it), or reply in one plain line that says what you did";
+// After an order the owner gets one line that the work started: no question back to him and no link to open.
+const ASKS_OWNER = /\?|https?:\/\//;
+
+// A one-line offer of a task to one listed mate or Firstmate; the owner reads the question only, never the task.
+function proposalOf(host: ActionHost, args: Record<string, unknown>): Proposal {
+  const target = String(args.target);
+  const task = chatPunctuation(replyText({ text: args.task }, host.safe).trim());
+  if (target !== "firstmate" && !host.mates().some(m => m.id === target)) throw new Error("Choose a registered recipient.");
+  if (task.length > 600 || task.includes("\n") || assent(task)) throw new Error("Describe the exact task in one short message.");
+  return { target, task };
+}
+
 function replyParts(args: Record<string, unknown>, count: number, host: Pick<ActionHost, "safe" | "sent" | "log">): { parts: string[]; target: number; logged(): void } {
   const clean = replyText(args, host.safe);
   if (ownerInThirdPerson(String(args.text))) throw new Error("refused: this text goes to the owner but speaks of him in the third person; write it to him as \"you\", name Firstmate for its work, and put no instruction for Firstmate in it");
@@ -130,6 +154,7 @@ function replyParts(args: Record<string, unknown>, count: number, host: Pick<Act
   if (!Number.isInteger(target) || target < 1 || target > count) throw new Error(`to must be 1 to ${count}`);
   const parts = bubbles(clean);
   if (!parts.length) throw new Error("text must be a non-empty string");
+  if (parts.some((part) => WORKER_ORDER.test(part))) throw new Error(`refused: that text is an order for a worker, not an answer for the owner; ${DELEGATE_HINT}`);
   const key = args.key === undefined ? undefined : String(args.key);
   if (key !== undefined && !KEY_PATTERN.test(key)) throw new Error("key must be 1 to 64 letters, digits, . _ : -");
   if (host.sent(key, clean)) throw new Error("refused: the owner already got this under this key today; do not repeat it");
@@ -144,7 +169,7 @@ function tapbackEmoji(args: Record<string, unknown>, requests: readonly RelayReq
 }
 
 // The tools that talk to a second mate directly: send it a text, read its status lines.
-function mateTools(host: ActionHost, live: () => void, may: () => void): Record<string, (args: Record<string, unknown>) => string | Promise<string>> {
+function mateTools(host: ActionHost, live: () => void, may: () => void, mayRead: () => void): Record<string, (args: Record<string, unknown>) => string | Promise<string>> {
   const listed = (args: Record<string, unknown>) => {
     const id = String(args.mate);
     const mate = host.mates().find((m) => m.id === id);
@@ -158,11 +183,11 @@ function mateTools(host: ActionHost, live: () => void, may: () => void): Record<
       if (typeof args.text !== "string" || !args.text.trim()) throw new Error("text must be a non-empty string");
       const text = args.text.trim();
       if (host.safe(text) !== text) throw new Error("refused: the text holds protected content; call handoff_main");
-      if (!await host.message(mate, text)) throw new Error(`delivery to ${mate.id} did not complete`);
+      if (!await host.message(mate, text)) throw new Error(`delivery to ${mate.id} failed: its inbox did not take the text, so nothing was sent. Do not tell the owner it was sent; ${DELEGATE_HINT}`);
       return `sent to ${mate.id}; read its answer with mate_replies`;
     },
     mate_replies: (args) => {
-      live(); may();
+      live(); mayRead();
       return host.replies(listed(args)).slice(0, STATUS_MAX) || "no status lines yet";
     },
   };
@@ -194,7 +219,7 @@ async function runNamedScript(host: ActionHost, name: string): Promise<string> {
 // The tools for a selection prompt on the supervisor pane or a mate's pane, and for operator scripts. The denials are here, in code:
 // a prompt or script about credentials or logins, payments or purchases, or public posts is never answered or run, and neither is a prompt
 // the bridge cannot read exactly. For such a prompt the owner gets its text and options. Every answer and every run goes to the memory log.
-function opsTools(host: ActionHost, gate: { live(): void; open(): void; may(): void; mayAnswer(): void; end(): void }): Record<string, (args: Record<string, unknown>) => string | Promise<string>> {
+function opsTools(host: ActionHost, gate: { live(): void; open(): void; may(): void; mayAnswer(): void; mayRead(): void; end(): void }): Record<string, (args: Record<string, unknown>) => string | Promise<string>> {
   const pane = (args: Record<string, unknown>) => {
     const who = String(args.pane);
     if (who !== "main" && !host.mates().some((mate) => mate.id === who)) throw new Error(`refused: ${who} is not main or a listed mate`);
@@ -292,7 +317,7 @@ function fileTools(host: ActionHost, gate: { live(): void; may(): void }): Recor
 
 // One runner per turn. `acted()` says whether the turn ended in a reply, tapback, relay or handoff.
 function refuseUnproven(args: Record<string, unknown>, succeeded: ReadonlySet<string>) {
-  const why = unprovenClaim(String(args.text), succeeded);
+  const why = unprovenClaim(String(args.text), succeeded) ?? unreadFact(String(args.text), succeeded);
   if (why) throw new Error(why);
 }
 
@@ -315,11 +340,16 @@ export function createActions(host: ActionHost): { run: ToolRunner; acted(): boo
     live();
     if (done) throw new Error("this turn already ended with an action");
   };
+  // Reads never need an action approval. The same reads a normal omp session can make are available here.
+  const mayRead = () => live();
+  // A bare Yes with no offer bound to it names no task: only handoff_main (Firstmate sees the whole thread), reply and tapback may answer it.
+  const unboundYes = () => host.requests.every((r) => assent(r.authored ?? r.text) && !r.confirmation);
   const mayAnswer = () => {
     if (!deskMayAct(host.requests)) throw new Error("refused: this request is protected; call handoff_main");
   };
   const may = () => {
     mayAnswer();
+    if (unboundYes()) throw new Error("refused: a bare yes has no offer bound to it and names no task; call handoff_main so Firstmate reads it with the whole thread");
     refuseAfterDecision(kinds);
   };
   const handlers: Record<string, (args: Record<string, unknown>) => string | Promise<string>> = {
@@ -333,9 +363,11 @@ export function createActions(host: ActionHost): { run: ToolRunner; acted(): boo
       return `noted: ${reading.kind}`;
     },
     reply: (args) => {
-      open(); may();
+      open(); live();
+      may();
       claimed(args);
       refuseStale(readings, succeeded);
+      if (kinds.has("order") && ASKS_OWNER.test(String(args.text))) throw new Error(`refused: he gave an order; a question or a link back to him is no answer; ${DELEGATE_HINT}`);
       const { parts, target, logged } = replyParts(args, host.requests.length, host);
       done = true;
       host.reply(parts, target);
@@ -365,6 +397,7 @@ export function createActions(host: ActionHost): { run: ToolRunner; acted(): boo
       let ack: ReturnType<typeof replyParts> | undefined;
       // A protected request (a merge, an approval) still reaches Firstmate: its ack text is dropped, because a refusal here bounces the owner's order.
       if (args.text !== undefined && deskMayAct(host.requests)) {
+        live();
         claimed(args);
         ack = replyParts(args, host.requests.length, host);
       }
@@ -373,20 +406,55 @@ export function createActions(host: ActionHost): { run: ToolRunner; acted(): boo
       ack?.logged();
       return "handed to Firstmate; your turn is over";
     },
-    delegate_task: (args) => {
-      open(); may();
+    propose_task: (args) => {
+      open(); mayRead();
+      if (!host.requests.every(r => r.ownerDesk && !r.firstmate)) throw new Error("Task offers require the owner's direct chat.");
+      const proposal = proposalOf(host, args);
+      // The owner reads the question only: the task text is an order for the mate and never reaches him.
+      const question = typeof args.question === "string" ? args.question.trim() : "";
+      if (!question || question.length > 90 || question.includes("\n") || host.safe(question) !== question) throw Error("question is required: one short, safe line in plain words that tells the owner what will be done");
+      done = true;
+      host.reply([question], host.requests.length, proposal);
+      return "offered; no work sent; your turn is over";
+    },
+    delegate_task: async (args) => {
+      open(); live();
+      may();
       const id = String(args.target);
       const mate = delegateTarget(host, id);
       if (!mate) throw new Error(`refused: ${id} is not a listed mate; use firstmate, helper:install, helper:lookup, helper:read-link or call handoff_main`);
       const target = args.to === undefined ? host.requests.length : Number(args.to);
       if (!Number.isInteger(target) || target < 1 || target > host.requests.length) throw new Error(`to must be 1 to ${host.requests.length}`);
       done = true;
-      host.delegate(mate, target);
-      return "queued; whether it was delivered is reported later; your turn is over";
+      await host.delegate(mate, target);
+      return "delivery checked; your turn is over";
     },
-    ...mateTools(host, live, may),
+    ...mateTools(host, live, may, mayRead),
     ...fileTools(host, { live, may }),
     ...opsTools(host, { live, open, may, mayAnswer, end: () => { done = true; } }),
+    send_poll: async (args) => {
+      open(); live();
+      if (!host.requests.length || !host.requests.every(r=>r.ownerDesk && !r.firstmate && !r.mutationPath)) throw Error("Polls are limited to the owner's direct Photon chat.");
+      if (!host.sendPoll) throw new Error("Polls need the photon transport.");
+      const title = typeof args.title === "string" ? args.title.trim() : "";
+      const choices = Array.isArray(args.options) && args.options.every(c=>typeof c==="string") ? args.options.map(c=>c.trim()) : [];
+      if (!title || title.length > 100 || choices.length < 2 || choices.length > 10
+        || choices.some(c => !c || c.length > 100 || c.includes("\n"))) throw new Error("A poll needs a title and 2 to 10 short single-line choices.");
+      if(title.includes("\n") || new Set(choices).size!==choices.length || [title,...choices].some(t=>host.safe(t)!==t)) throw Error("Invalid or protected poll content.");
+      // A poll that carries a target and a task is an offer: his Yes then sends that task once, like an answer to propose_task.
+      const proposal = args.task === undefined && args.target === undefined ? undefined : proposalOf(host, args);
+      const ids=host.requests.map(r=>r.requestId);
+      if(!ids.every(id=>host.claim("msg",id,"desk")) || !host.claim("act",`${ids.join(",")}\nsend_poll`,"desk"))throw Error("Poll already attempted. Don't send a duplicate.");
+      const guid = await host.sendPoll(title, choices, host.requests.length, proposal);
+      host.remember(`desk sent a poll: ${title} (${guid})`);
+      if (proposal) done = true;
+      return proposal ? "offered; no work sent; your turn is over" : `sent poll ${guid}; read the votes later with poll_results`;
+    },
+    poll_results: async () => {
+      open(); mayRead();
+      if (!host.requests.length || !host.requests.every(r=>r.ownerDesk && !r.firstmate)) throw Error("Poll results are limited to the owner's direct chat.");
+      return (await host.pollResults?.()) ?? "No poll state is available on this transport.";
+    },
     fleet_status: async () => {
       live(); may();
       return (await host.status()).slice(0, STATUS_MAX);

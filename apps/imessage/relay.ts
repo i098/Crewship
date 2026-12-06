@@ -1,3 +1,4 @@
+import type { Confirmed } from "./proposal.ts";
 import { readdirSync, readFileSync } from "node:fs";
 import { cleanText } from "./clean.ts";
 import type { Secondmate } from "./desk.ts";
@@ -8,6 +9,8 @@ export type RelayRequest = Readonly<{
   authored?: string;
   firstmate: boolean;
   replyToUs?: boolean; // a thread reply to a message that is not his own
+  ownerDesk?: true;
+  confirmation?: Confirmed;
   mutationPath?: string;
 }>;
 
@@ -30,6 +33,13 @@ export function relayTargetCurrent(mate: Secondmate, mates: readonly Secondmate[
 }
 
 export const deskRequestMarker = (requestId: string) => `[desk request ${requestId}]`;
+
+// A text to a mate counts as sent only when the sender put it in the mate's inbox: the sender script can exit 0 and drop a refused text.
+export async function messageMate(fmHome: string, mate: Secondmate, text: string, send: (mate: Secondmate, text: string) => Promise<number>): Promise<boolean> {
+  const id = crypto.randomUUID();
+  await send(mate, `[from desk] ${text}\n${deskRequestMarker(id)}`);
+  return mateInboxHas(fmHome, mate.id, id);
+}
 
 // True when a record in the mate's steering inbox (open or handled) holds the marker line of `requestId`. The sender
 // may report a failure after it wrote the record, so this decides whether a delivery needs a retry or an "incomplete" note.
