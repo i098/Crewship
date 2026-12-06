@@ -541,6 +541,8 @@ A build with broken natives can start while systemd says `active`.
 `bun ~/.local/bin/imessage-deploy.ts` rolls out the build in `<imessage dir>/stage/` beside the running one.
 The Ansible role runs it as its only upgrade step.
 The code is `apps/imessage/deploy.ts`, `ownership.ts` and `standby.ts`.
+A deploy refuses to start when its process runs inside the cgroup of `fm-imessage.service` or `fm-imessage@<slot>.service` (it reads `/proc/self/cgroup`): the slot units use `KillMode=mixed`, so stopping the unit would end the deploy and leave the line down.
+Run it from outside the bridge units, for example with `systemd-run --user --scope`.
 
 - **Slots.** The bridge runs as `fm-imessage@blue`, `fm-imessage@green`, or `fm-imessage@legacy`.
   The legacy slot keeps the files from before slots as the first install's rollback target.
