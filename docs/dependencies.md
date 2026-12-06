@@ -300,6 +300,7 @@ See the [`koncreet` profile](configuration.md#profiles) for selection and existi
 | `0017-relaunch-keeps-meta.patch` | A failed or refused relaunch of a task keeps its prior `state/<id>.meta`: a respawn that fails after it replaced the record puts the old record back, and the `fm-control.sh relaunch` rollback restores its saved copy when none is left. A spawn refused by its spawn lock prints one error line that names the task, the lock holder, and the age of the lock. |
 | `0018-failed-relaunch-relaunchable.patch` | A second mate whose last relaunch attempt failed stays relaunchable: a missing Herdr pane is read as closed on purpose only when no failed attempt is behind it, and a successful relaunch removes a stale `.secondmate-closed-<id>` marker. |
 | `0019-status-stamp-malformed.patch` | `status_stamp_line` puts the current time in a status line whose time tag holds no digits, such as an unfilled `[at=%s]`. Before, it kept the line, so the status file held a line with no time. A tag with digits stays, and the key, correlation tag, and note stay as written. |
+| `0020-pending-reply-tokenless-answer.patch` | While a delivered marked request waits, each new line in the parent status file of the mate that holds no `corr=` token gets one `note` line in that file. It names the task, the pending-reply id, the token, and the first 160 characters of the line. The note never resolves the request and blocks nothing. |
 
 Carried patches never change a test file Firstmate owns unless the change itself
 requires it; new tests ship as new files:
@@ -325,6 +326,7 @@ requires it; new tests ship as new files:
 | `0017` | `tests/test_firstmate_relaunch_meta_patch.py` | — |
 | `0018` | `tests/test_firstmate_failed_relaunch_patch.py` | — |
 | `0019` | `tests/test_firstmate_status_stamp_patch.py` | — |
+| `0020` | `tests/test_firstmate_pending_reply_tokenless_patch.py` | — |
 
 Patch 0008 changes only `bin/fm-spawn.sh`, so its coverage lives in this
 repository: `tests/test_firstmate_patches.py` drives it through

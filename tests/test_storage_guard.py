@@ -228,8 +228,8 @@ def test_crit_that_reclaim_cannot_fix_alerts_loudly_rate_limited(guard):
 
 def _age_crit_alert(guard, hours):
     path = guard.doctor / ".storage-guard/_"
-    t, used, warn, _crit, fill, seq = path.read_text().split()
-    path.write_text(f"{t} {used} {warn} {int(time.time()) - hours * 3600} {fill} {seq}\n")
+    t, used, warn, _crit, fill, seq, cand = path.read_text().split()
+    path.write_text(f"{t} {used} {warn} {int(time.time()) - hours * 3600} {fill} {seq} {cand}\n")
 
 
 def test_open_crit_episode_alerts_once_then_reminds_after_the_interval(guard):
@@ -250,8 +250,8 @@ def test_growing_mount_held_at_crit_files_no_fill_alert_inside_the_reminder_inte
     assert len(guard.alerts()) == 1
     state = guard.doctor / ".storage-guard/_"
     for used in (97, 98):
-        _t, _used, warn, crit, _fill, seq = state.read_text().split()
-        state.write_text(f"{int(time.time()) - 600} {(used - 2) * G} {warn} {crit} 0 {seq}\n")
+        _t, _used, warn, crit, _fill, seq, cand = state.read_text().split()
+        state.write_text(f"{int(time.time()) - 600} {(used - 2) * G} {warn} {crit} 0 {seq} {cand}\n")
         guard.fs({"/": used})
         guard.run()
     assert len(guard.alerts()) == 1
@@ -302,7 +302,7 @@ def test_fill_rate_alarm_fires_below_warn_and_names_the_fastest_grower(guard):
     guard.run()
     assert guard.alerts() == []  # 0.5G in 10 min: full in ~16h, outside 6h
 
-    (state / "_").write_text(f"{now - 600} {40 * G} 0 0 0\n")
+    (state / "_").write_text(f"{now - 600} {40 * G} 0 0 0 0 1\n")  # second growing interval: the first ran last tick
     (state / "_.scan").write_text(
         f"{now - 600} 1\n{30 * G}\t/var\n{1 * G}\t/var/log/syslog\n{20 * G}\t/home\n"
     )
@@ -323,7 +323,7 @@ def test_fill_rate_alarm_fires_below_warn_and_names_the_fastest_grower(guard):
 def test_fill_line_names_the_heaviest_leaf_writers_with_cgroup_and_process(guard):
     state = guard.doctor / ".storage-guard"
     state.mkdir()
-    (state / "_").write_text(f"{int(time.time()) - 600} {40 * G} 0 0 0\n")
+    (state / "_").write_text(f"{int(time.time()) - 600} {40 * G} 0 0 0 0 1\n")  # second growing interval
     cg, proc = guard.stub / "cg", guard.stub / "proc"
     docker = "docker-0123456789ab" + "cdef" * 13 + ".scope"
 
@@ -365,6 +365,55 @@ def test_fill_line_names_the_heaviest_leaf_writers_with_cgroup_and_process(guard
     assert (guard.stub / "sleeps").read_text() == "60\n"
     (alert,) = guard.alerts()
     assert "; writers 3.0G/min docker-0123456789ab.scope (cargo test pid 300)" in alert
+
+
+def test_one_growing_interval_then_a_shrinking_one_sends_no_fill_note(guard):
+    state = guard.doctor / ".storage-guard"
+    state.mkdir()
+    now = int(time.time())
+    (state / "_").write_text(f"{now - 600} {40 * G} 0 0 0 0 0\n")
+    guard.fs({"/": 50})
+    guard.run(STORAGE_FILL_MIN_PCT="0")
+    assert guard.alerts() == []  # a growing interval only records a candidate
+    fields = (state / "_").read_text().split()
+    assert fields[-1] == "1"
+    fields[0] = str(int(time.time()) - 600)
+    (state / "_").write_text(" ".join(fields) + "\n")
+    guard.fs({"/": 45})  # the burst ended: the disk shrinks again
+    guard.run(STORAGE_FILL_MIN_PCT="0")
+    assert guard.alerts() == []
+    assert (state / "_").read_text().split()[-1] == "0"  # the candidate cleared
+
+
+def test_two_growing_intervals_in_a_row_send_one_fill_note_with_the_second_rate(guard):
+    state = guard.doctor / ".storage-guard"
+    state.mkdir()
+    now = int(time.time())
+    (state / "_").write_text(f"{now - 600} {40 * G} 0 0 0 0 0\n")
+    guard.fs({"/": 50})
+    guard.run(STORAGE_FILL_MIN_PCT="0")
+    assert guard.alerts() == []  # the first growing interval sends nothing
+    fields = (state / "_").read_text().split()
+    fields[0] = str(int(time.time()) - 600)
+    (state / "_").write_text(" ".join(fields) + "\n")
+    guard.fs({"/": 54})
+    guard.run(STORAGE_FILL_MIN_PCT="0")
+    (alert,) = guard.alerts()
+    assert alert.startswith("FILL / 54% used, 46.0G free: filling: +4.0G in 10m")
+    assert "+10.0G in 10m" not in alert  # the rate is the second interval's
+
+
+def test_state_file_with_the_old_field_count_loads_and_starts_with_no_candidate(guard):
+    state = guard.doctor / ".storage-guard"
+    state.mkdir()
+    now = int(time.time())
+    (state / "_").write_text(f"{now - 600} {40 * G} 0 0 0 0\n")  # old format: one field less
+    guard.fs({"/": 50})
+    guard.run(STORAGE_FILL_MIN_PCT="0")
+    assert guard.alerts() == []  # still a first growing interval: no note
+    fields = (state / "_").read_text().split()
+    assert len(fields) == 7
+    assert fields[-1] == "1"
 
 
 def test_every_real_block_filesystem_is_measured_once_and_pseudo_ones_are_skipped(guard):
@@ -430,7 +479,7 @@ def test_crit_runs_the_configured_prune_command_instead_of_the_bundled_script(gu
 def test_fill_alert_uses_pressure_before_reclaim(guard):
     state = guard.doctor / ".storage-guard"
     state.mkdir()
-    (state / "_").write_text(f"{int(time.time()) - 600} {90 * G} 0 0 0\n")
+    (state / "_").write_text(f"{int(time.time()) - 600} {90 * G} 0 0 0 0 1\n")  # second growing interval
     guard.fs({"/": 95})
     guard.free(builder=1, dangling=2, old=8)
     guard.run()
@@ -519,7 +568,7 @@ def test_fill_rate_alarm_waits_for_the_fill_floor(guard, pct, alerted):
     state = guard.doctor / ".storage-guard"
     state.mkdir()
     now = int(time.time())
-    (state / "_").write_text(f"{now - 600} {(pct - 10) * G} 0 0 0\n")  # +10G in 10 min
+    (state / "_").write_text(f"{now - 600} {(pct - 10) * G} 0 0 0 0 1\n")  # second growing interval; the floor gates even a confirmed candidate
     guard.fs({"/": pct})
     dry = guard.run("--dry-run").stdout
     assert ("+10.0G in 10m" in dry) and (("below FILL floor 70%" in dry) == (not alerted))
@@ -553,7 +602,7 @@ def test_initialization_errors_notify_without_changing_saved_state(guard, failur
         state.mkdir()
         now = int(time.time())
         (state / "_").write_text(f"{now - 600} {80 * G} 0 0 0 0\n")
-        (state / "_data").write_text(f"{now - 600} {65 * G} 0 0 0 0\n")
+        (state / "_data").write_text(f"{now - 600} {65 * G} 0 0 0 0 1\n")  # second growing interval on /data
         (state / "_archive.WARN.pending").write_text(f"retained-request 1 0 0 1\n{original_body}\n")
         (state / "storage-guard.log").write_text("Saved log\n")
         (state / "COMMS.md").write_text("Saved communications\n")
@@ -673,7 +722,7 @@ exec "$FM_HOME/bin/original-inbox" "$@"
 def test_failed_pending_staging_attempts_all_alerts_before_maintenance(guard, staging, delivery):
     state = guard.doctor / ".storage-guard"
     state.mkdir()
-    (state / "_data").write_text(f"{int(time.time()) - 600} {65 * G} 0 0 0 0\n")
+    (state / "_data").write_text(f"{int(time.time()) - 600} {65 * G} 0 0 0 0 1\n")  # second growing interval on /data
     records = ("_.CRIT.pending", "_home.WARN.pending", "_data.FILL.pending")
     if staging == "write":
         for record in records:
@@ -720,7 +769,7 @@ exec /usr/bin/mv "$@"
     assert not list(state.glob("*.broadcast"))
     assert not (state / "_").exists()
     assert not (state / "_home").exists()
-    assert (state / "_data").read_text().split()[2:] == ["0", "0", "0", "0"]
+    assert (state / "_data").read_text().split()[2:] == ["0", "0", "0", "0", "1"]
 
 
 @pytest.mark.parametrize("configured_data", [False, True])
@@ -901,6 +950,7 @@ def test_growth_after_reclaim_uses_the_reclaimed_usage_sample(guard):
     state = guard.doctor / ".storage-guard/_"
     fields = state.read_text().split()
     fields[0] = str(int(time.time()) - 600)
+    fields[-1] = "1"  # second growing interval
     state.write_text(" ".join(fields) + "\n")
     guard.fs({"/": 75})
     guard.run()

@@ -1,0 +1,96 @@
+From 6b4de63fe1510ef4e12656a4a34e311fd4b7724a Mon Sep 17 00:00:00 2001
+From: Crewship <noreply@example.invalid>
+Date: Sun, 29 Nov 2026 18:01:31 +0000
+Subject: [PATCH] feat(spawn): defer launch when provider quota is exhausted
+
+---
+ bin/fm-spawn.sh | 73 +++++++++++++++++++++++++++++++++++++++++++++++++
+ 1 file changed, 73 insertions(+)
+
+diff --git a/bin/fm-spawn.sh b/bin/fm-spawn.sh
+index 9c9cebe..985bcab 100755
+--- a/bin/fm-spawn.sh
++++ b/bin/fm-spawn.sh
+@@ -1350,6 +1350,79 @@ else
+     }
+   fi
+ fi
++# Quota headroom gate (audit 2026-11-29): before a fresh ship or scout
++# launch, check that the chosen model's provider (and its omp fallback chain)
++# has quota left, so a spawn never starts a worker whose provider is
++# exhausted. A missing quota-axi or an unreadable reading never stops a spawn,
++# and a candidate whose provider has no row counts as eligible; only a
++# measured "none" defers (exit 75, the task stays queued, like the capacity
++# gates). A relaunch replaces a worker that already holds its place, so it is
++# not gated.
++if [ "$RELAUNCH" -eq 0 ] && [ "$KIND" != secondmate ] && [ -n "$MODEL" ]; then
++  if ! command -v quota-axi >/dev/null 2>&1; then
++    echo "notice: quota-axi is not on the PATH; continuing without a quota check" >&2
++  else
++    QUOTA_CFG=${FM_OMP_CONFIG:-$HOME/.omp/agent/config.yml}
++    # Chain of the chosen model from the effective omp config; empty when absent.
++    QUOTA_CHAIN=$(awk -v m="$MODEL" '
++      /^retry:/ { retry = 1; next }
++      retry && /^  fallbackChains:/ { fb = 1; next }
++      !fb { next }
++      /^    [^ -]/ {
++        if (active) exit
++        if ($1 == (m ":")) active = 1
++        next
++      }
++      /^    - / {
++        if (active) { s = $0; sub(/^    - /, "", s); sub(/:.*$/, "", s); print s }
++        next
++      }
++      /^[^ ]/ { exit }
++    ' "$QUOTA_CFG" 2>/dev/null)
++    QUOTA_SNAPSHOT=$(quota-axi --json --max-age 10m 2>/dev/null) || QUOTA_SNAPSHOT=
++    if printf '%s\n' "$QUOTA_SNAPSHOT" | jq -e 'type == "object"' >/dev/null 2>&1; then
++      QUOTA_CANDIDATES=()
++      QUOTA_CHECKED=()
++      QUOTA_CHOSEN=
++      for qm in "$MODEL" $QUOTA_CHAIN; do
++        [ -n "$qm" ] || continue
++        case "$qm" in
++          anthropic/*) qh=claude ;;
++          openai-codex/*) qh=codex ;;
++          claude-bridge/*) qh=claude-bridge ;;
++          *) continue ;;
++        esac
++        case "$qh" in
++          claude|claude-bridge) qp=claude ;;
++          codex) qp=codex ;;
++        esac
++        if ! printf '%s\n' "$QUOTA_SNAPSHOT" | jq -e --arg p "$qp" \
++          'any(.providers[]?; .provider == $p)' >/dev/null 2>&1; then
++          QUOTA_CHOSEN=$qm
++          break
++        fi
++        QUOTA_CANDIDATES+=("$qh:$qm")
++        QUOTA_CHECKED+=("$qm")
++      done
++      if [ -z "$QUOTA_CHOSEN" ] && [ "${#QUOTA_CANDIDATES[@]}" -gt 0 ]; then
++        QUOTA_RESULT=$(printf '%s\n' "$QUOTA_SNAPSHOT" | \
++          "$SCRIPT_DIR/fm-quota-choose.sh" --candidate "${QUOTA_CANDIDATES[@]}" 2>/dev/null) || QUOTA_RC=$?
++        : "${QUOTA_RC:=0}"
++        case "$QUOTA_RC" in
++          0) QUOTA_CHOSEN=${QUOTA_RESULT#* } ;;
++          1)
++            echo "deferred: quota headroom is exhausted for $(IFS=,; printf '%s' "${QUOTA_CHECKED[*]}"); task ${POS[0]:-} was not launched and its backlog item stays queued - dispatch it again once quota frees up" >&2
++            exit 75
++            ;;
++          *) echo "notice: quota headroom could not be read; continuing without it" >&2 ;;
++        esac
++      fi
++      [ -z "$QUOTA_CHOSEN" ] || echo "notice: quota headroom ok; launching with $QUOTA_CHOSEN" >&2
++    else
++      echo "notice: quota reading unavailable; continuing without it" >&2
++    fi
++  fi
++fi
+ 
+ spawn_remote_secondmate() {
+   local id=$1 remote host root home harness positional model effort backend out rc meta tmp
+-- 
+2.53.0
+

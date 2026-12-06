@@ -4,6 +4,10 @@ import { join } from "node:path";
 import { DeskSession, sessionConfig, type SessionOptions, type ToolRunner } from "./desk-session.ts";
 
 const FAKE = join(import.meta.dir, "../../tests/fake_desk_omp.ts");
+// The fake child reports 90000 tokens a turn and the parent logs them: keep that out of the host's live token log.
+const stateDir = mkdtempSync(join(process.env.TMPDIR || "/tmp", "desk-session-state-"));
+process.env.STATE_DIRECTORY = stateDir;
+process.on("exit", () => rmSync(stateDir, { recursive: true, force: true }));
 const cleanup: (() => void)[] = [];
 afterEach(() => { for (const done of cleanup.splice(0)) done(); });
 
@@ -79,17 +83,11 @@ test("the session config keys the fixed trigger by provider/model-id, as omp req
   expect(Object.keys(thresholds).every((key) => /^[^/*]+\/.+/.test(key))).toBe(true);
 });
 
-test("the usage of each assistant message goes to the token log", async () => {
-  const { desk, dir } = session();
-  const before = process.env.STATE_DIRECTORY;
-  process.env.STATE_DIRECTORY = join(dir, "state");
-  try {
-    await desk.ask(() => "hi", live(), run);
-    const row = JSON.parse(readFileSync(join(dir, "state/tokens.jsonl"), "utf8").trim());
-    expect(row).toMatchObject({ kind: "desk-session", model: "fake/desk-model", input_tokens: 90000, output_tokens: 10 });
-  } finally {
-    if (before === undefined) delete process.env.STATE_DIRECTORY; else process.env.STATE_DIRECTORY = before;
-  }
+test("the usage of each assistant message goes to the token log in the test state directory", async () => {
+  const { desk } = session();
+  await desk.ask(() => "hi", live(), run);
+  const row = JSON.parse(readFileSync(join(stateDir, "tokens.jsonl"), "utf8").trim().split("\n").at(-1)!);
+  expect(row).toMatchObject({ kind: "desk-session", model: "fake/desk-model", input_tokens: 90000, output_tokens: 10 });
 });
 
 test("an abort signal aborts the turn in flight", async () => {
