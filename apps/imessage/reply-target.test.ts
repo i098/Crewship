@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { sendRecorded, sendReply } from "./outbox";
-import { pickTarget, refusal, routeRow, withTarget } from "./reply-target";
+import { keptTexts, pickTarget, refusal, routeRow, withTarget } from "./reply-target";
 
 const dir = mkdtempSync(`${tmpdir()}/reply-send-`);
 const texts = (...ids: string[]) => ids.map((id) => ({ id, space: "chat" }));
@@ -100,4 +100,14 @@ test("/send path: muted queues nothing", () => {
 test("the routing row names the target, its space and how it was chosen", () => {
   expect(routeRow({ id: "a", space: "chat" }, q("reply-id=a"))).toEqual({ replyTarget: "a", space: "chat", by: "id" });
   expect(routeRow({ id: "a", space: "chat" }, q("reply=1"))).toEqual({ replyTarget: "a", space: "chat", by: "position" });
+});
+
+test("after a restart the kept texts come back from the routing log, so --reply-id finds an older id", () => {
+  const saved = Array.from({ length: 12 }, (_, i) => ({ requestId: `photon-m${i}`, ref: { space: "chat", id: `m${i}` } }));
+  saved.splice(5, 0, { requestId: "web-1", ref: { space: "web", id: "w1" } });
+  const recent = keptTexts(saved);
+  expect(recent.map((r) => r.id)).toEqual(["m2", "m3", "m4", "m5", "m6", "m7", "m8", "m9", "m10", "m11"]);
+  expect(pickTarget(recent, q("reply-id=m4")).target?.id).toBe("m4");
+  expect(pickTarget(recent, q("reply-id=m1")).error).toContain("no kept text");
+  expect(pickTarget(recent, q("reply-id=w1")).error).toContain("no kept text");
 });
