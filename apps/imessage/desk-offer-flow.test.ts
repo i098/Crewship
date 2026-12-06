@@ -243,3 +243,17 @@ function fakeTurn(events: unknown[][]) {
     },
   };
 }
+
+test("a Yes in a burst sends the offered task once and leaves the other text for the desk", async () => {
+  const proposal: Proposal = { target: mate.id, task: "send the drafted email to <person> and report when it is sent" };
+  const events: unknown[][] = [];
+  const turn = fakeTurn(events);
+  const yes = own("Yes", { memoryId: 2, route: "pending", confirmation: { ...proposal, guid: "offer-2" } }) as TurnRequest & RelayRequest;
+  const other = own("how are you", { requestId: "r-other", memoryId: 1, route: "pending" }) as TurnRequest & RelayRequest;
+  await turn.run([other, yes]);
+  expect(events.filter((e) => e[0] === "send")).toEqual([["send", mate.id, expect.stringContaining(proposal.task)]]);
+  expect(events.filter((e) => e[0] === "answer").length).toBeGreaterThanOrEqual(1);
+  expect(events.filter((e) => JSON.stringify(e).includes("no longer available"))).toEqual([]);
+  expect(events.filter((e) => e[0] === "handoff")).toEqual([]);
+});
+

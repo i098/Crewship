@@ -2206,10 +2206,10 @@ async function handle(line: Line, message: LineMessage) {
   const authored = authoredText(message.content);
   const target = DESK_SESSION ? quotedTarget(message.content) : undefined;
   const sentAt = message.timestamp?.getTime();
-  const offer = message.sender?.id === OWNER && directDesk(ref) && message.content.type === "text" ? pendingOffer(ref, sentAt, target?.id) : undefined;
+  const offer = message.sender?.id === OWNER && directDesk(ref) && authored !== undefined ? pendingOffer(ref, sentAt, target?.id) : undefined;
   const decision = offer && authored ? await reviewOffer(offer, authored, DIRECT_API) : "OTHER";
   if (offer && decision === "DISMISS") dismissOffer(offer);
-  receive(`${line.name}-${message.id}`, text, ref, !directChat.test(ref.space) || (!directDesk(ref) && authored === undefined), authored, target ? target.id ?? "" : undefined,
+  receive(`${line.name}-${message.id}`, text, ref, authored === undefined || !directChat.test(ref.space), authored, target ? target.id ?? "" : undefined,
     decision === "ACCEPT" ? sentAt : undefined, decision === "ACCEPT" ? offer?.guid : undefined);
   heard(message.id, text);
   if (failed !== undefined) {
@@ -2228,7 +2228,7 @@ async function handle(line: Line, message: LineMessage) {
 // The offer his text answers: the newest of a reply that carried a proposal and a poll that did, sent before he wrote.
 function pendingOffer(ref: Ref, sentAt?: number, target?: string) {
   const parent = target ? routing.get(`photon-${target}`) : undefined;
-  const prior = parent?.out?.proposal && sameChat(parent.ref, ref) ? parent
+  const prior = parent?.out?.proposal && !parent.dismissed && sameChat(parent.ref, ref) ? parent
     : [...routing.values()].filter((r) => !r.dismissed && r.out?.proposal && sameChat(r.ref, ref)).at(-1);
   const poll = latestPoll(ref.space);
   const asked = poll?.proposal && poll.at && (!prior?.out?.at || poll.at > prior.out.at) ? poll : undefined;
@@ -2237,8 +2237,8 @@ function pendingOffer(ref: Ref, sentAt?: number, target?: string) {
   return asked ? { ...asked.proposal!, guid: asked.guid } : confirmedOffer(prior!.out);
 }
 function dismissOffer(offer: { guid: string }) {
-  const prior = [...routing.values()].find((r) => r.out?.guid === offer.guid && !r.dismissed);
-  if (prior) recordRoute({ ids: [prior.requestId], dismissed: true });
+  const ids = [...routing.values()].filter((r) => r.out?.guid === offer.guid && !r.dismissed).map((r) => r.requestId);
+  if (ids.length) recordRoute({ ids, dismissed: true });
   closePollOffer(offer.guid);
 }
 function receive(requestId: string, text: string, ref: Ref, firstmate: boolean, authored = text, threadTarget?: string, assentTime?: number, acceptedGuid?: string) {
