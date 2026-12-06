@@ -123,13 +123,15 @@ export function mateStatusLines(home: string, mates: readonly Secondmate[]): str
 }
 
 // A task that only names a stored credential is work, not an approval, so it stays dispatchable to a mate;
-// supervisorOnly still masks credential words.
+// guardedText masks the secret value in it.
 export function approvalContext(text: string): boolean {
   return /\b(?:approv(?:e|ed|al|als)|confirm|permission|decid(?:e|ed)|decisions?|choose|merg(?:e|ed|ing)|delete|remove|wipe|drop|truncate|restart|stop|deploy|ssn|prescription|diagnosis)\b|\b(?:go ahead|ship it|do it|which (?:one|option)|should (?:i|we))\b|^\s*(?:yes|ok|okay|proceed)\b|[👍✅]/im.test(text);
 }
 
-export function supervisorOnly(text: string): boolean {
-  return approvalContext(text) || /\b(?:passwords?|secrets?|credentials?|private keys?|api keys?|access tokens?)\b/i.test(text);
+// The form of a text that a model or an owner notice may see: held whole when it asks for a decision or an approval,
+// else with its secret values masked by `safe`. A credential word alone does not hold a text.
+export function guardedText(text: string, safe: (text: string) => string, held: string): string {
+  return approvalContext(text) ? held : safe(text);
 }
 
 export function handoffPrompt(mates: Secondmate[]): string {

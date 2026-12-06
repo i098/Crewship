@@ -26,10 +26,9 @@ test("the outbound filter still applies to the summary", () => {
   expect(relayNotice(mate("web-mate"), ["see /home/me/work/notes.txt now"], same)).toBe("Sent to web mate: see now");
 });
 
-test("a sensitive text holds the summary back", () => {
-  const held = "Sent to web mate: (held back, it may be sensitive)";
-  expect(relayNotice(mate("web-mate"), ["the password is hunter2"], same)).toBe(held);
-  expect(relayNotice(mate("web-mate"), ["token abc123"], (t) => t.replace("abc123", "[REDACTED]"))).toBe(held);
+test("an approval text holds the summary back; a secret value is masked", () => {
+  expect(relayNotice(mate("web-mate"), ["approve the merge"], same)).toBe("Sent to web mate: (held back, it may be sensitive)");
+  expect(relayNotice(mate("web-mate"), ["token abc123"], (t) => t.replace("abc123", "[REDACTED]"))).toBe("Sent to web mate: token [REDACTED]");
 });
 
 test("a notice goes only to a direct chat, with a redactor, a vetted desk and no mute", () => {

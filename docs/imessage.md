@@ -296,7 +296,7 @@ When the desk relays text to a second mate, the bridge sends the owner one short
 - A notice follows only a send that succeeded in this call, so a delivery found already in the mate's inbox, a failed send, and a restart replay add none.
 - The line reads `Sent to <mate>: <summary>`. The mate name is its id with hyphens as spaces, plus "mate" when the id lacks it (`web-mate` reads "web mate"), because the outbound text filter strips ids of the form `x-mate-1`.
 - The summary is the owner's own text on one line, cut to 80 characters with "…". It passes the outbound text filter, so paths and similar detail are removed.
-- A text that fails the desk's approval and credential checks (decisions, passwords, secrets, redacted values) is not echoed: the notice then reads "(held back, it may be sensitive)".
+- A text that fails the desk's approval check (a decision or an approval) is not echoed: the notice then reads "(held back, it may be sensitive)". A secret value in any other text is masked by the redacting filter, and a credential word alone does not hold the text.
 - With `FM_IMESSAGE_DESK_V2` not `true` (the legacy rollback loop) no redactor loads and the bridge sends no notice.
 - Notices go only to a direct chat, only while the desk is vetted and not [muted](#mute). Each uses a task-style guid, so a newer owner text does not cancel it.
 
