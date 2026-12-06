@@ -8,13 +8,14 @@ import type { Secondmate } from "./desk.ts";
 
 const mate1: Secondmate = { id: "mate1", home: "/fleet/mate1", scope: "engram" };
 
-function desk(text: string) {
+function desk(text: string, status = "engram: working: node A checked") {
   const calls: unknown[][] = [];
   const stub = {
     requests: [{ requestId: "r1", text, mateEligible: true, firstmate: false }], current: () => true, muted: () => false, mates: () => [mate1],
     reply: (parts: string[]) => void calls.push(["reply", parts]),
+    handoff: (reason: string) => void calls.push(["handoff", reason]),
     delegate: (target: unknown) => void calls.push(["delegate", typeof target === "string" ? target : (target as Secondmate).id]),
-    status: async () => "engram: working: node A checked", replies: () => "mate1: working: node A checked",
+    status: async () => status, replies: () => "mate1: working: node A checked", message: async () => true,
     sent: () => false, log: () => {}, decided: () => {}, safe: (t: string) => t, claim: () => true, remember: () => {}, helperBusy: () => false,
   } as unknown as ActionHost;
   return { calls, ...createActions(stub) };
@@ -44,13 +45,53 @@ test("a status question is refused, asking the owning mate is allowed, and mate_
   expect(await p.run("reply", { text: "Mate1 reports node A checked." })).toContain("turn is over");
 });
 
-test("a reading of kind order or talk, or a question on another topic, is not held back", async () => {
-  const cases: [string, string?][] = [["order"], ["talk"], ["question", "other"]];
+test("a reading of kind talk, or a question on another topic, is not held back", async () => {
+  const cases: [string, string?][] = [["talk"], ["question", "other"]];
   for (const [kind, topic] of cases) {
     const h = desk("Then clean kube up instead of deleting my shit");
     await read(h, kind, "Then clean kube up instead of deleting my shit", topic);
     expect(await h.run("reply", { text: "Okay." })).toContain("turn is over");
   }
+});
+
+// Issue 1630: the desk refused an order of work in its own voice, and Firstmate never got the order.
+const ORDER = "spin up a new second mate for the project and create a github repo for it";
+
+test("an order is never answered by the desk's own words: it goes to Firstmate", async () => {
+  const h = desk(ORDER);
+  await read(h, "order", ORDER);
+  await expect(h.run("reply", { text: "I won't do that. Firstmate makes the repo." })).rejects.toThrow("handoff_main");
+  expect(h.acted()).toBe(false);
+  expect(await h.run("handoff_main", { reason: "owner order", text: "Firstmate has your text." })).toContain("handed to Firstmate");
+  expect(h.calls).toEqual([["handoff", "owner order"]]);
+});
+
+test("an order a desk tool carried out may be reported with a reply", async () => {
+  const h = desk("tell mate1 to check node A");
+  await read(h, "order", "tell mate1 to check node A");
+  await h.run("message_mate", { mate: "mate1", text: "check node A" });
+  expect(await h.run("reply", { text: "Mate1 has your text." })).toContain("turn is over");
+});
+
+// Issue 1631: a deadline from an old memory note was texted as a fact, with no source in the turn.
+const GUIDE = "guide says dec 13 cutoff";
+
+test("a deadline needs a date from a source read in this turn", async () => {
+  const h = desk("how are you");
+  await read(h, "talk", "how are you");
+  const message = await h.run("reply", { text: `Fine. ${GUIDE}` }).catch((e: Error) => e.message);
+  expect(message).toContain("deadline");
+  await h.run("fleet_status", {}); // reads no date: the old note still stands unproven
+  await expect(h.run("reply", { text: `Fine. ${GUIDE}` })).rejects.toThrow("deadline");
+  expect(h.acted()).toBe(false);
+});
+
+test("a deadline the fresh source holds, or one the desk says it does not know, is texted", async () => {
+  const fresh = desk("how are you", "engram: working: charter cutoff Dec 10, 23:59 CET");
+  await fresh.run("fleet_status", {});
+  expect(await fresh.run("reply", { text: "The cutoff is dec 10." })).toContain("turn is over");
+  const unknown = desk("when is the cutoff");
+  expect(await unknown.run("reply", { text: "I do not know the cutoff: an old note says dec 13." })).toContain("turn is over");
 });
 
 test("every reading of the turn counts: a question and then a talk reading is still held back", async () => {

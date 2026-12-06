@@ -6,7 +6,7 @@
 type Read = { kind: string; topic?: string };
 
 // The tools that read a fresh source. A question that needs more than they hold goes to the owning mate with delegate_task.
-const FRESH_TOOLS = ["fleet_status", "mate_replies"];
+export const FRESH_TOOLS = ["fleet_status", "mate_replies"];
 
 // The refusal for a reply when a reading of this turn is a technical or status question, or undefined; `succeeded` holds the tools that succeeded so far in this turn.
 export function staleAnswer(readings: readonly Read[], succeeded: ReadonlySet<string>): string | undefined {
@@ -28,9 +28,27 @@ export function unreadFact(text: string, succeeded: ReadonlySet<string>): string
   if (fact) return `refused: "${fact.trim().slice(0, 80)}" states a repository fact with no read in this turn. Call fleet_status or mate_replies first, or say the fact is not proven.`;
 }
 
+// A deadline is texted only with a date that a fresh source of this turn holds, or as not known (issue 1631: an old note said "dec 13", the charter said "dec 10").
+// `fresh` is the text the fresh tools returned in this turn. shortcut: a sentence with a deadline word and a month-day or ISO date; a weekday or a relative day slips through, upgrade to a reading kind for dates.
+const MONTH = "(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\\.?";
+const DEADLINE_WORD = /\b(?:deadlines?|cut-?offs?|due|closes?|closing|expires?|last day)\b/i;
+const DATE = new RegExp(`\\b${MONTH}\\s+\\d{1,2}\\b|\\b\\d{1,2}\\s+${MONTH}|\\b\\d{4}-\\d{2}-\\d{2}\\b|\\b\\d{1,2}/\\d{1,2}\\b`, "gi");
+const NOT_KNOWN = /\b(?:not (?:proven|verified|sure)|(?:do not|don't|dont) know|unknown)\b/i;
+
+// The refusal for a text that states a deadline no fresh source of this turn holds, or undefined.
+export function unreadDeadline(text: string, fresh: string): string | undefined {
+  if (NOT_KNOWN.test(text)) return;
+  const seen = fresh.toLowerCase().replace(/\s+/g, " ");
+  for (const sentence of text.split(/(?<=[.!?])\s+|\n/)) {
+    if (DEADLINE_WORD.test(sentence) && sentence.match(DATE)?.some((date) => !seen.includes(date.toLowerCase().replace(/\s+/g, " ")))) {
+      return `refused: "${sentence.trim().slice(0, 80)}" states a deadline that no source of this turn holds; the chat, its summaries and your earlier replies are old notes. Call fleet_status or mate_replies and use only a date it returns, or say you do not know the deadline.`;
+    }
+  }
+}
+
 // The line that marks the memory view as old notes, with the dates it covers; `end` is the first message the view leaves out.
 export function oldNotes(msgs: readonly { date: string }[], end: number): string {
   const [from, to] = [msgs[0]?.date, msgs[end - 1]?.date].map((date) => date?.slice(0, 10));
   const span = !from || !to ? "an unknown date" : from === to ? from : `${from} to ${to}`;
-  return `Old notes (source: desk memory summaries, dated ${span}). No line in them is a source for a cause, a state or progress.`;
+  return `Old notes (source: desk memory summaries, dated ${span}). No line in them is a source for a cause, a state, progress or a deadline.`;
 }
