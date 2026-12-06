@@ -292,6 +292,7 @@ See the [`koncreet` profile](configuration.md#profiles) for selection and existi
 | `0009-decision-queue-board-close.patch` | A record close (the board close) also resolves the decision in the first mate's open-decisions ledger for the same key, with the same effect as `fm-send.sh --resolve-key`: the opening helper gets the close notice and the first mate stops listing a stale decision. Stale closes send nothing, and a close after a relayed answer is a no-op. |
 | `0010-approval-merge-follow-through.patch` | Records a captain-approved GitHub pull request at its reviewed head. The Firstmate heartbeat lists approved pull requests that GitHub still reports as ready and unmerged. The check does not grant merge authority. |
 | `0011-watch-wake-as-steer.patch` | The primary watch wakes Firstmate with a steering message instead of a follow-up, so an idle session starts a turn for a wake whatever its last context message is. |
+| `0012-watch-signal-new-lines.patch` | A signal wake fires only for status bytes that the wake drain did not present before. Without it, a line the drain already presented wakes the watcher again on its next cycle, and each such wake costs one supervisor turn. |
 
 Carried patches never change a test file Firstmate owns unless the change itself
 requires it; new tests ship as new files:
@@ -309,6 +310,7 @@ requires it; new tests ship as new files:
 | `0009` | `tests/fm-decision-queue-parent.test.sh` | — |
 | `0010` | `tests/fm-pr-approval.test.sh` | — |
 | `0011` | `tests/test_firstmate_wake_steer_patch.py` | — |
+| `0012` | `tests/fm-watch-signal-new-lines.test.sh` | — |
 
 Patch 0008 changes only `bin/fm-spawn.sh`, so its coverage lives in this
 repository: `tests/test_firstmate_patches.py` drives it through
