@@ -96,6 +96,37 @@ test("a fresh status file or a working pane means old notes do not make a mate s
   expect(watch().poll([stale], T0).map((a) => a.kind)).toEqual(["bump"]);
 });
 
+test("a live turn pauses the unread-notes clock: old notes in a turn give no bump and no text, and the idle time before and after adds up", () => {
+  const w = watch();
+  const idle = mainSession({ notes: 2, oldest: T0 });
+  const working = { ...idle, working: true };
+  expect(w.poll([idle], T0 + 10 * MIN)).toEqual([]);
+  for (const m of [11, 25, 40, 55]) expect(w.poll([working], T0 + m * MIN)).toEqual([]);
+  expect(w.poll([idle], T0 + 56 * MIN)).toEqual([]); // 10 + 1 idle minutes
+  const [bump] = w.poll([idle], T0 + 60 * MIN);
+  expect(bump!.kind).toBe("bump");
+  bump!.done(true);
+  const [text] = w.poll([idle], T0 + 65 * MIN);
+  expect(text!.kind).toBe("owner");
+  expect(text!.text).toContain("I nudged it and it is still stuck");
+});
+
+test("a session in one turn with notes waiting gets one owner text at the busy limit, and no bump", () => {
+  const w = watch();
+  const s = mainSession({ notes: 2, oldest: T0 - 40 * MIN, working: true });
+  expect(w.poll([s], T0)).toEqual([]);
+  expect(w.poll([s], T0 + 59 * MIN)).toEqual([]);
+  const actions = w.poll([s], T0 + 60 * MIN);
+  expect(actions.map((a) => a.kind)).toEqual(["owner"]);
+  expect(actions[0]!.text).toContain("has been in one turn for 1 h 0 min with unread notes");
+  expect(actions[0]!.text).toContain("I did not nudge it");
+  actions[0]!.done(true);
+  expect(w.poll([s], T0 + 61 * MIN)).toEqual([]);
+  w.poll([{ ...s, notes: 0, oldest: undefined }], T0 + 62 * MIN);
+  const [back] = w.poll([{ ...s, notes: 0, oldest: undefined }], T0 + 63 * MIN);
+  expect(back!.text).toContain("is working again after");
+});
+
 test("the owner text says notes are unread since a time, not that the mate ignored them", () => {
   const w = watch();
   const s = mainSession({ notes: 2, oldest: T0 - 20 * MIN });
