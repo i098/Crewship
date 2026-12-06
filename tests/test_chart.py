@@ -483,6 +483,8 @@ def test_batched_checks_preserve_existing_preferences_and_respect_firstmate_mode
     assert f"`{stow_skill}`" in include
     assert "skill://" not in include and "{{" not in include
     assert "ohmyrust.mjs gate" in include
+    assert "scratch directory of its own task" in include
+    print(next(x for x in include.splitlines() if "scratch directory" in x))
     print(next(x for x in include.splitlines() if "ohmyrust" in x))
     dispatch = json.loads((destination / "crew-dispatch.json").read_text())
     choices = {choice["model"]: choice for rule in dispatch["rules"] for choice in rule["use"]}
