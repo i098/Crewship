@@ -3,7 +3,7 @@ import { describe, type Whose } from "./desk.ts";
 
 const reply = (target: unknown, whose?: Whose) => describe(
   { type: "reply", content: { type: "text", text: "Whats the cost of each card" }, target: { id: "p1", content: target } } as never,
-  "m1", async () => "", async () => ({ text: "", seconds: 0 }), whose,
+  "m1", async () => "", async () => ({ text: "", seconds: 0 }), whose, async (path) => path,
 );
 
 test("a thread reply quotes a shortened parent and names who sent it", async () => {
