@@ -63,6 +63,8 @@ class Rig:
         self.root = tmp_path
         self.dir, self.state, self.fake, self.run = (tmp_path / d for d in ("imessage", "state", "fake", "run"))
         self.notes = tmp_path / "notes"
+        self.cgroup_file = tmp_path / "cgroup"
+        self.in_cgroup("app.slice/run-user-shell.scope")
         bin_dir = tmp_path / "bin"
         for d in (self.dir, self.state, self.run, bin_dir, self.fake / "inbound", self.fake / "messages", self.fake / "edits"):
             d.mkdir(parents=True)
@@ -94,8 +96,13 @@ class Rig:
             "FM_IMESSAGE_TEST": "1", "FM_IMESSAGE_TEST_QUIET_MS": "2000",
             "FM_IMESSAGE_TEST_NATIVES": f"test ! -e {self.fake}/natives-broken",
             "FM_DEPLOY_POLL_MS": "200", "FM_DEPLOY_GATE_MS": "40000", "FM_DEPLOY_OWN_MS": "30000", "FM_DEPLOY_BACK_MS": "40000",
+            "FM_DEPLOY_CGROUP_FILE": str(self.cgroup_file),
         }
         self.sent_file = self.fake / "sent"
+
+    def in_cgroup(self, path):
+        """Names the cgroup that the tool reads instead of /proc/self/cgroup (a cgroup v2 line)."""
+        self.cgroup_file.write_text(f"0::/user.slice/user-1000.slice/user@1000.service/{path}\n")
 
     def stage(self, plant=None):
         """Copies the bridge into <dir>/stage the way the Ansible role does."""
@@ -517,6 +524,35 @@ def test_every_start_of_a_slot_starts_the_front_unit(tmp_path):
 def test_the_usage_line_names_the_file_that_a_host_has(rig):
     result = subprocess.run(["bun", str(ROOT / "apps/imessage/deploy.ts"), "bogus"], capture_output=True, text=True, env=rig.env, timeout=30)
     assert result.returncode != 0 and "imessage-deploy.ts [needed|follow|stop-all|recover]" in result.stderr
+
+
+@pytest.mark.parametrize("cgroup, unit", [("app.slice/fm-imessage@blue.service", "fm-imessage@blue.service"),
+                                          ("app.slice/fm-imessage@green.service/sub.scope", "fm-imessage@green.service"),
+                                          ("app.slice/fm-imessage.service", "fm-imessage.service")])
+def test_a_deploy_inside_a_bridge_cgroup_is_refused_and_changes_nothing(rig, cgroup, unit):
+    rig.stage()
+    rig.in_cgroup(cgroup)
+    result = rig.deploy()
+    assert result.returncode != 0 and unit in result.stdout and len(result.stdout.splitlines()) == 1, result.stdout + result.stderr
+    assert not (rig.state / "active").exists() and not (rig.dir / "blue").exists() and not rig.alive("blue")
+
+
+def test_a_deploy_beside_the_bridge_units_runs(rig):
+    rig.stage()
+    rig.in_cgroup("app.slice/fm-imessage-heal@blue.service")  # a unit whose name only starts like a bridge unit
+    result = rig.deploy()
+    assert result.returncode == 0 and rig.alive("blue"), result.stdout + result.stderr
+
+
+def test_the_modes_that_the_units_run_stay_allowed_inside_their_cgroups(rig):
+    rig.stage()
+    assert rig.deploy().returncode == 0 and rig.alive("blue")
+    rig.in_cgroup("app.slice/fm-imessage@blue.service")
+    assert rig.needed() == 0  # a slot's process may ask
+    rig.in_cgroup("app.slice/fm-imessage.service")
+    result = subprocess.run(["bun", str(ROOT / "apps/imessage/deploy.ts"), "stop-all"], capture_output=True, text=True, env=rig.env, timeout=60)
+    assert result.returncode == 0, result.stderr  # the front unit's ExecStop
+    assert not rig.alive("blue")
 
 
 def test_a_slot_that_is_still_starting_is_waited_for_and_the_deploy_stays_gated(rig):
