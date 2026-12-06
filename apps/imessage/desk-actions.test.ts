@@ -52,7 +52,7 @@ test("reply refuses a raw status line", async () => {
 });
 
 test("reply cleans the text, splits bubbles and ends the turn", async () => {
-  const h = host(["how are you", "and the build?"]);
+  const h = host(["how are you", "and the weather?"]);
   expect(await h.run("reply", { text: "done: it works\n\nAll good." })).toContain("turn is over");
   expect(h.calls).toEqual([["reply", ["it works", "All good."], 2]]);
   expect(h.acted()).toBe(true);
