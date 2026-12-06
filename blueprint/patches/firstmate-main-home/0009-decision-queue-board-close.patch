@@ -1,28 +1,28 @@
-From 4b96b5e0b9c3db4d54750e8db4498ef5b5fba8f7 Mon Sep 17 00:00:00 2001
+From 6227c57919e4e3cace3f1f186ac1ecc56755fa69 Mon Sep 17 00:00:00 2001
 From: Crewship <crewship@example.invalid>
-Date: Mon, 30 Nov 2026 08:47:38 +0000
-Subject: [PATCH] fix(decision-queue): resolve a closed record in the first
- mate's ledger
+Date: Sat, 6 Dec 2026 10:00:00 +0000
+Subject: [PATCH] fix(decision-queue): close a board record whose worker record
+ is gone
 
-A record close (the board close) only marked the queue record closed. The
-first mate's open-decisions ledger for the same key stayed open, so the
-first mate kept listing stale decisions and asked the captain again.
+A board close resolves the first mate's ledger key through fm-send, and
+only while the decision is live. When the worker record of the decision
+is gone, the close skipped fm-send entirely: the queue record closed,
+but the first mate's open-decisions list kept the stale decision.
 
-Resolve the key in the origin's ledger at close time, with the same effect
-as fm-send.sh --resolve-key: notify the opening helper, and let the fold
-drop the key. Skipped for stale records; an answered close after the relay
-is a no-op because the key is already resolved.
-
-Crewship-Patch: 0009-decision-queue-board-close.patch
+Close now writes the resolution to the ledger directly when the worker
+record is gone, with the same resolved line fm-send appends for a live
+worker. A live worker keeps the fm-send path; a send failure for any
+other reason still returns 1 with the reason on stderr and leaves the
+record open.
 ---
- bin/fm-decision-queue.sh               |  20 ++++-
+ bin/fm-decision-queue.sh               |  30 ++++++-
  tests/fm-decision-queue-parent.test.sh | 114 +++++++++++++++++++++++++
  tests/fm-decision-queue.test.sh        |   8 +-
- 3 files changed, 139 insertions(+), 3 deletions(-)
+ 3 files changed, 149 insertions(+), 3 deletions(-)
  create mode 100755 tests/fm-decision-queue-parent.test.sh
 
 diff --git a/bin/fm-decision-queue.sh b/bin/fm-decision-queue.sh
-index 0117a413..24cee025 100755
+index 0117a413..975c506e 100755
 --- a/bin/fm-decision-queue.sh
 +++ b/bin/fm-decision-queue.sh
 @@ -20,12 +20,13 @@
@@ -41,7 +41,7 @@ index 0117a413..24cee025 100755
  # bridge's routing.jsonl, default under $STATE_DIRECTORY or ~/.local/state/fm-imessage).
  # The reply log needs jq.
  set -u
-@@ -265,9 +266,24 @@ cmd_resolve() {
+@@ -265,9 +266,34 @@ cmd_resolve() {
  
  cmd_close() {
    need_id "${1:-}"
@@ -54,13 +54,23 @@ index 0117a413..24cee025 100755
 +# --resolve-key), so the parent's open-decisions list can never keep a closed
 +# record stale. Stale records are already gone from the ledger.
 +dq_close_resolve_ledger() {  # <id> <reason>
-+  local id=$1 reason=$2
++  local id=$1 reason=$2 origin=${1%%+*} key=${1#*+}
 +  case "$reason" in
 +    stale) return 0 ;;
 +  esac
++  # A worker whose record is gone cannot be reached through fm-send: resolve
++  # the ledger directly, with the same line fm-send appends for a live worker.
++  # A live worker keeps the send path; any other send failure keeps returning
++  # 1 with the reason on stderr.
++  if [ ! -f "$STATE/$origin.meta" ]; then
++    status_own_open_decisions "$STATE/$origin.status" |
++      awk -F'\t' -v key="$key" '$1 "" == key "" { found=1 } END { exit !found }' || return 0
++    printf 'resolved [key=%s]: Dismissed: %s\n' "$key" "$reason" >> "$STATE/$origin.status"
++    return 0
++  fi
 +  dq_live_decision "$id" >/dev/null || return 0
 +  FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" "${FM_DQ_SEND:-$SCRIPT_DIR/fm-send.sh}" \
-+    "${id%%+*}" --resolve-key "${id#*+}" "Dismissed: $reason" || return 1
++    "$origin" --resolve-key "$key" "Dismissed: $reason" || return 1
 +}
 +
  cmd_progress() {
