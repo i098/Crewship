@@ -110,13 +110,16 @@ export class StuckWatch {
     }
     const since = Math.min(this.blockedAt.get(s.id) ?? Infinity, s.oldest ?? Infinity);
     const inc = this.incidents.get(s.id);
-    // A mate that has shown life recently is not stuck: a status file newer than stuckMs, or a pane in the state "working".
-    const alive = !s.blocked && (s.working || (s.statusAt !== undefined && now - s.statusAt < this.config.stuckMs));
-    if (alive || now - since < this.config.stuckMs) return inc && this.recover(s, inc, now);
+    if (this.alive(s, now) || now - since < this.config.stuckMs) return inc && this.recover(s, inc, now);
     const incident = inc ?? { since, calm: 0 };
     this.incidents.set(s.id, incident);
     incident.calm = 0;
     return incident.texted ? undefined : this.escalate(s, incident, now);
+  }
+
+  // A mate that has shown life recently is not stuck: a status file newer than stuckMs, or a pane in the state "working".
+  private alive(s: Session, now: number): boolean {
+    return !s.blocked && (s.working || (s.statusAt !== undefined && now - s.statusAt < this.config.stuckMs));
   }
 
   // The session moves: the incident ends after CALM_POLLS polls, with one text if the owner was told it was stuck.
