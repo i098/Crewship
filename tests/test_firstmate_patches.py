@@ -727,6 +727,17 @@ def test_decision_queue_parent_suite_passes_on_the_patched_tree(decision_queue_p
     assert result.stdout.count("ok - ") == 3
 
 
+def test_decision_queue_suite_passes_with_the_board_close_applied(decision_queue_parent_firstmate):
+    """Patch 0009 closes records through fm-send; the 0006 suite must not reach the real one."""
+    env = {k: v for k, v in os.environ.items() if not k.startswith("FM_")}
+    result = subprocess.run(
+        ["bash", "tests/fm-decision-queue.test.sh"],
+        cwd=decision_queue_parent_firstmate, env=env, capture_output=True, text=True, timeout=300,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert result.stdout.count("ok - ") == 11
+
+
 def test_decision_queue_suite_passes_on_the_patched_tree(decision_queue_firstmate):
     """Drive the patched queue and watcher hook in their own shell suite."""
     env = {k: v for k, v in os.environ.items() if not k.startswith("FM_")}
