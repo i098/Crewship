@@ -189,7 +189,7 @@ async function runNamedScript(host: ActionHost, name: string): Promise<string> {
 // The tools for a selection prompt on the supervisor pane or a mate's pane, and for operator scripts. The denials are here, in code:
 // a prompt or script about credentials or logins, payments or purchases, or public posts is never answered or run, and neither is a prompt
 // the bridge cannot read exactly. For such a prompt the owner gets its text and options. Every answer and every run goes to the memory log.
-function opsTools(host: ActionHost, gate: { live(): void; open(): void; may(): void; end(): void }): Record<string, (args: Record<string, unknown>) => string | Promise<string>> {
+function opsTools(host: ActionHost, gate: { live(): void; open(): void; may(): void; mayAnswer(): void; end(): void }): Record<string, (args: Record<string, unknown>) => string | Promise<string>> {
   const pane = (args: Record<string, unknown>) => {
     const who = String(args.pane);
     if (who !== "main" && !host.mates().some((mate) => mate.id === who)) throw new Error(`refused: ${who} is not main or a listed mate`);
@@ -211,7 +211,7 @@ function opsTools(host: ActionHost, gate: { live(): void; open(): void; may(): v
   };
   return {
     pane_prompt: async (args) => {
-      gate.live(); gate.may();
+      gate.live(); gate.mayAnswer(); // the id pane_choose needs
       const who = pane(args);
       const p = await prompt(who);
       if (!p) return `no selection prompt is open on ${who}`;
@@ -220,7 +220,7 @@ function opsTools(host: ActionHost, gate: { live(): void; open(): void; may(): v
       return host.safe(`prompt ${p.id} on ${who}:\n${shown(p)}${cursor}`) + (why ? `\nyou may not answer it (${why}): pane_choose texts the owner the prompt instead` : "");
     },
     pane_choose: async (args) => {
-      gate.open(); gate.may();
+      gate.open(); gate.mayAnswer();
       const who = pane(args);
       const p = await prompt(who);
       if (!p) throw new Error(`no selection prompt is open on ${who}`);
@@ -295,6 +295,7 @@ function refuseUnproven(args: Record<string, unknown>, succeeded: ReadonlySet<st
 export function createActions(host: ActionHost): { run: ToolRunner; acted(): boolean; reading(): Reading | undefined } {
   let done = false;
   let stated: Reading | undefined;
+  let decision = false; // the desk read an approval or a choice in this turn
   const succeeded = new Set<string>(); // the tools that succeeded in this turn
   const claimed = (args: Record<string, unknown>) => refuseUnproven(args, succeeded);
   const live = () => {
@@ -304,14 +305,20 @@ export function createActions(host: ActionHost): { run: ToolRunner; acted(): boo
     live();
     if (done) throw new Error("this turn already ended with an action");
   };
-  const may = () => {
+  const mayAnswer = () => {
     if (!deskMayAct(host.requests)) throw new Error("refused: this request is protected; call handoff_main");
+  };
+  // After the desk read an approval or a choice, the decision belongs to Firstmate: only handoff_main (and pane_choose, which has its own refusals) still runs.
+  const may = () => {
+    mayAnswer();
+    if (decision) throw new Error("refused: an approval or a choice goes to Firstmate; call handoff_main");
   };
   const handlers: Record<string, (args: Record<string, unknown>) => string | Promise<string>> = {
     reading: (args) => {
       live();
       const reading = readingOf(args, host.requests);
       stated = { ...reading, sentence: host.safe(reading.sentence) };
+      decision ||= reading.kind === "approval" || reading.kind === "choice";
       host.decided(stated);
       return `noted: ${reading.kind}`;
     },
@@ -368,7 +375,7 @@ export function createActions(host: ActionHost): { run: ToolRunner; acted(): boo
     },
     ...mateTools(host, live, may),
     ...fileTools(host, { live, may }),
-    ...opsTools(host, { live, open, may, end: () => { done = true; } }),
+    ...opsTools(host, { live, open, may, mayAnswer, end: () => { done = true; } }),
     fleet_status: async () => {
       live(); may();
       return (await host.status()).slice(0, STATUS_MAX);

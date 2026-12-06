@@ -16,16 +16,18 @@ const COMPLAINT: RelayRequest = { requestId: "r-complaint", text: `${COMPLAINT_W
 // Firstmate's report of 2026-12-06 01:00Z (desk memory row 31435): it holds the words merged, live, bridge update and approve.
 const REPORT = "Re your text \"What the fuck - make sure this doesn't happen again\":\n\nCrewship: fix 2 for the iMessage line stop is merged.\nhttps://github.com/i098/Crewship/pull/1589\n\nBefore: your text with the word \"approve\" made the iMessage line stop the desk from messaging a mate.\n\nAfter: the desk counts only a short real answer as an approval, for example \"approve\", \"yes\", \"ok\" or \"go\". A text that only mentions \"approve\" no longer stops a message to a mate.\n\nThe other guards are still open. Fix 2 is merged and not live. It goes live with the bridge update, which still waits for your word. (via Firstmate)";
 
-function host(requests: RelayRequest[]) {
+const mate1 = { id: "mate1", home: "/h", scope: "s" };
+
+function host(requests: RelayRequest[], over: object = {}) {
   const calls: unknown[][] = [];
   const readings: Reading[] = [];
   const stub = {
-    requests, current: () => true, muted: () => false, mates: () => [], safe: (text: string) => text.replaceAll("hunter2", "[REDACTED]"),
+    requests, current: () => true, muted: () => false, mates: () => [mate1], relay: async () => true, safe: (text: string) => text.replaceAll("hunter2", "[REDACTED]"),
     handoff: (reason: string) => void calls.push(["handoff", reason]),
     delegate: (target: unknown) => void calls.push(["delegate", target]),
     reply: (parts: string[]) => void calls.push(["reply", parts]),
     sent: () => false, log: () => {}, claim: () => true, helperBusy: () => false,
-    decided: (reading: Reading) => void readings.push(reading),
+    decided: (reading: Reading) => void readings.push(reading), ...over,
   } as unknown as ActionHost;
   return { calls, readings, ...createActions(stub) };
 }
@@ -65,6 +67,37 @@ test("a complaint that holds the word approve is read as talk and logged with it
   expect(readingEvent({ kind: "choice", option: "A", sentence: "A" })).toBe('reading choice option="A" sentence="A"');
   await expect(h.run("reading", { kind: "maybe", sentence: "x" })).rejects.toThrow("kind must be one of");
   await expect(h.run("reading", { kind: "talk", sentence: " " })).rejects.toThrow("sentence");
+});
+
+test("after an approval or a choice, every action but handoff_main and pane_choose is refused", async () => {
+  const refusal = "an approval or a choice goes to Firstmate; call handoff_main";
+  const h = host([YES_AND_ORDER]);
+  await h.run("reading", { kind: "approval", sentence: "Sure" });
+  await expect(h.run("relay_mate", { mate: "mate1" })).rejects.toThrow(refusal);
+  await expect(h.run("delegate_task", { target: "mate1" })).rejects.toThrow(refusal);
+  await expect(h.run("reply", { text: "On it." })).rejects.toThrow(refusal);
+  await h.run("handoff_main", { reason: "approval" });
+  expect(h.calls).toEqual([["handoff", "approval"]]);
+});
+
+test("after an order or talk, the desk may still relay to a mate", async () => {
+  for (const kind of ["order", "talk"]) {
+    const h = host([YES_AND_ORDER]);
+    await h.run("reading", { kind, sentence: "also make sure u fix the hard coded approvals - remove them" });
+    expect(await h.run("relay_mate", { mate: "mate1" })).toContain("mate1");
+  }
+});
+
+test("after a choice, pane_choose still answers its prompt", async () => {
+  let open = true;
+  const pressed: string[] = [];
+  const pane = async () => open ? [" Spend a saved reset?", "", " ❯ Yes", "   No", "", " ↑↓ navigate  enter select  esc cancel", "", "❯"].join("\n") : "idle";
+  const press = async (_who: string, keys: string[]) => { pressed.push(...keys); if (keys.includes("enter")) open = false; };
+  const h = host([CHOICE], { pane, press, remember: () => {} });
+  await h.run("reading", { kind: "choice", option: "A", sentence: "A" });
+  const id = /prompt (\w+) on/.exec(await h.run("pane_prompt", { pane: "main" }))![1]!;
+  expect(await h.run("pane_choose", { pane: "main", prompt: id, option: 1 })).toBe("answered; the prompt is gone");
+  expect(pressed).toEqual(["enter"]);
 });
 
 test("a question carries its topic: technical, status or other, as the model reads it from the whole text", async () => {
