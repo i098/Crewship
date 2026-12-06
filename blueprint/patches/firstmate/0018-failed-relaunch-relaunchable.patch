@@ -1,0 +1,65 @@
+From c52a30d8da3846aeee93fb67797bf570460b1866 Mon Sep 17 00:00:00 2001
+From: Crewship <noreply@example.invalid>
+Date: Sun, 6 Dec 2026 02:52:11 +0000
+Subject: [PATCH] fix(secondmate): keep a mate relaunchable after a failed
+ relaunch
+
+A missing Herdr pane under a running server is read as closed on purpose and
+recorded in .secondmate-closed-<id>. A pane that vanished because a relaunch
+stopped the old one and failed to start the new one is not a deliberate close:
+when the last ledger row is failed, the probe keeps the mate relaunchable and
+writes no marker. A successful relaunch now removes any stale close marker.
+---
+ bin/fm-secondmate-liveness-lib.sh | 21 +++++++++++++++++++--
+ 1 file changed, 19 insertions(+), 2 deletions(-)
+
+diff --git a/bin/fm-secondmate-liveness-lib.sh b/bin/fm-secondmate-liveness-lib.sh
+index e4cf30f0..8e595f58 100644
+--- a/bin/fm-secondmate-liveness-lib.sh
++++ b/bin/fm-secondmate-liveness-lib.sh
+@@ -100,6 +100,15 @@ fm_secondmate_liveness_ledger_add() {  # <id> <attempt|relaunched|failed|rearmed
+   printf '%s\t%s\n' "$(date +%s)" "$2" >> "$STATE/.secondmate-relaunch-$1" 2>/dev/null
+ }
+ 
++# True when the last recorded relaunch outcome for <id> is `failed`: the pane
++# vanished because a relaunch stopped the old one and never started the new
++# one, so it is recovery work, not a deliberate close.
++fm_secondmate_liveness_last_attempt_failed() {  # <id>
++  local ledger="$STATE/.secondmate-relaunch-$1"
++  [ -f "$ledger" ] || return 1
++  tail -n 1 "$ledger" 2>/dev/null | grep -q $'\tfailed$'
++}
++
+ # Count of attempt rows no older than <window-secs> that follow the last
+ # `rearmed` row. An absent ledger counts
+ # zero; an existing ledger that cannot be read fails rather than counting zero.
+@@ -249,9 +258,13 @@ fm_secondmate_liveness_probe() {  # <meta> <id> <full|poll>
+       # A Herdr pane that is gone while its server runs was closed on purpose:
+       # by the operator, or by the launch line after a clean agent exit
+       # (bin/fm-spawn.sh). A crash leaves the pane as a `dead` husk instead.
+-      # Record the close once and never relaunch it.
++      # Record the close once and never relaunch it, unless the last recorded
++      # relaunch attempt failed: then the pane vanished because that relaunch
++      # stopped the old one and never started the new one, so it is recovery
++      # work and stays relaunchable.
+       if [ "$agent_state" = missing ] && [ "$backend" = herdr ] && fm_backend_source herdr \
+-        && [ "$(fm_backend_herdr_server_running_state "${target%%:*}")" = running ]; then
++        && [ "$(fm_backend_herdr_server_running_state "${target%%:*}")" = running ] \
++        && ! fm_secondmate_liveness_last_attempt_failed "$id"; then
+         [ -e "$STATE/.secondmate-closed-$id" ] || date +%s > "$STATE/.secondmate-closed-$id" 2>/dev/null || true
+         FM_SM_LIVE_REASON="herdr pane was closed on purpose; not relaunched (backend=$backend)"
+         return 0
+@@ -387,6 +400,10 @@ fm_secondmate_liveness_relaunch() {  # <meta> <id> [timeout-secs]
+   FM_SM_LIVE_RC=$rc
+   if [ "$rc" -eq 0 ]; then
+     fm_secondmate_liveness_ledger_add "$id" relaunched || true
++    # A successful relaunch proves the pane is back, so any close marker from
++    # an earlier episode is stale; drop it so a later probe reads this mate as
++    # relaunchable again.
++    rm -f "$STATE/.secondmate-closed-$id" 2>/dev/null || true
+   else
+     fm_secondmate_liveness_ledger_add "$id" failed || true
+   fi
+-- 
+2.53.0
+

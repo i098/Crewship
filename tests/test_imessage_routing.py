@@ -60,6 +60,10 @@ def routing_rig(tmp_path):
     ("data-mate", "Fix the database report export query"),
     ("build-mate", "Fix the compiler build in CI"),
     ("web-mate", "The website password is a test value"),
+    ("web-mate", "Merge the website change"),
+    ("web-mate", "Delete the website data"),
+    ("web-mate", "Restart the website service"),
+    ("web-mate", "Deploy the website"),
 ])
 def test_mate_handoff_preserves_text_without_notifying_firstmate(tmp_path, desk_clock, mate, message):
     fake, state, notes, err, start, receive, cli, text, records = routing_rig(tmp_path)
@@ -91,12 +95,8 @@ def test_mate_handoff_preserves_text_without_notifying_firstmate(tmp_path, desk_
 @pytest.mark.parametrize("message,decision", [
     ("Fix the website and database exports", {"domains": ["web-mate", "data-mate"]}),
     ("Can you handle that?", {"confidence": "low"}),
-    ("Approved, go ahead with the website", {}),
-    ("Merge the website change", {}),
-    ("Choose which website design we should use", {}),
-    ("Delete the website data", {}),
-    ("Restart the website service", {}),
-    ("Deploy the website", {}),
+    ("Approved, go ahead with the website", {"category": "approval"}),
+    ("Choose which website design we should use", {"category": "choice"}),
     ("Fix the website menu", {"target": "unknown-mate", "domains": ["unknown-mate"]}),
     ("Fix the website menu", {"category": "approval"}),
     ("Fix the website menu", {"target": "firstmate"}),
