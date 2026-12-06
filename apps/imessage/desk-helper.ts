@@ -3,6 +3,7 @@
 // One helper at a time, one time limit. A failure goes to Firstmate (desk-delegate.ts), so the helper never decides alone.
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { readDesk, writeDeskSecrets, type DeskProc } from "./desk.ts";
+import { sandboxed } from "./desk-sandbox.ts";
 import { STE_STYLE } from "./ste.ts";
 import { sessionConfig } from "./desk-session.ts";
 import { deskMayAct, type RelayRequest } from "./relay.ts";
@@ -60,6 +61,7 @@ export type HelperLaunch = {
   thresholdKey: string;
   owner: string;
   env: Record<string, string | undefined>; // the child's environment; spawnHelper narrows it to helperEnv
+  bridgeEnv: Record<string, string | undefined>; // the bridge's own: where the desk sandbox reads its paths (desk-sandbox.ts)
   kind: HelperKind;
   dir: string; // state directory for the helper's scratch directories
   track<T extends Bun.Subprocess>(proc: T): T;
@@ -78,9 +80,10 @@ export function spawnHelper(o: HelperLaunch, task: string): DeskProc {
     writeDeskSecrets(cwd, env);
     const config = `${cwd}/helper-config.json`;
     writeFileSync(config, JSON.stringify({ ...JSON.parse(sessionConfig(o.thresholdKey)), secrets: { enabled: true }, memory: { backend: "off" } }), { mode: 0o600 });
-    const proc = o.track(Bun.spawn(["omp", "-p", "--mode=json", "--no-extensions", "--no-skills", "--no-rules", "--no-context-files", "--no-session", "--no-title",
+    const run = sandboxed(o.bridgeEnv, ["omp", "-p", "--mode=json", "--no-extensions", "--no-skills", "--no-rules", "--no-context-files", "--no-session", "--no-title",
       `--tools=${HELPER_TOOLS[o.kind]}`, "--approval-mode=yolo", "--config", config, `--thinking=${o.reasoning}`, "--model", o.model,
-      "--system-prompt", helperPrompt(o.owner)], { cwd, env, stdin: new Blob([task]), stdout: "pipe", stderr: "ignore", timeout: HELPER_MS }));
+      "--system-prompt", helperPrompt(o.owner)], env, { cwd, maxSec: HELPER_MS / 1000 });
+    const proc = o.track(Bun.spawn(run.argv, { cwd, env: run.env, stdin: new Blob([task]), stdout: "pipe", stderr: "ignore", timeout: HELPER_MS }));
     void proc.exited.finally(() => rmSync(cwd, { recursive: true, force: true }));
     return proc;
   } catch (error) {

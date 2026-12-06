@@ -569,6 +569,21 @@ The code is `apps/imessage/deploy.ts`, `ownership.ts` and `standby.ts`.
 
 Run `imessage-deploy.ts` with `FM_IMESSAGE_DIR` set; exit 0 means the new slot serves the line, 1 means the new build was rolled back or failed. After exit 1 the old slot serves only if it was serving before the deploy.
 
+### Desk sandbox
+
+The desk's `omp` children (the desk session, its helper, and the one-shot desk calls) must not stop or redeploy the bridge, or rewrite it.
+On 2026-12-05 a desk session patched the live slot and ran the deploy tool from inside it, and the line was down for 53 minutes.
+With `FM_IMESSAGE_DESK_SANDBOX=1` (set by the slot unit), the bridge starts each of them with `systemd-run --user --pipe --wait` as a transient service with these properties (`desk-sandbox.ts`):
+
+- `NoNewPrivileges=yes`, so `sudo` cannot lift the limits below.
+- `ReadOnlyPaths` for `FM_IMESSAGE_DIR` (every slot and `stage/`) and for the user unit directory. `ReadWritePaths` for the state directory, which the desk keeps.
+- `InaccessiblePaths` for the deploy tool (`FM_IMESSAGE_DEPLOY_TOOL`) and for the user manager's sockets in `$XDG_RUNTIME_DIR` (`systemd` and `bus`), so `systemctl --user` and `systemd-run --user` fail.
+- `BindsTo=fm-imessage@<slot>.service`, so the desk stops with its slot, and `RuntimeMaxSec` set to the call's own timeout.
+
+The network and the model credentials stay as they were: the bridge passes each variable of the child's environment by name (`-E NAME`), so no secret is in an argv.
+The sandbox starts with the next `imessage-deploy`. A bridge started by hand, with the variable unset, runs the desk unsandboxed.
+The state directory is still writable, because it holds the desk's own memory and files; it also holds the `active` file.
+
 ## Upstream outages
 
 The Photon service can be unavailable for minutes. It then answers `UNAVAILABLE` (gRPC) or HTTP 502 or 503.
