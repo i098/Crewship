@@ -3,7 +3,7 @@
 // the reseller's quotaMe call (DeepSeek plan quota), `gh api rate_limit` (GitHub API).
 // Accounts are labelled by position ("claude 2", "mercury key 1"), never by email, id or key text.
 import { Database } from "bun:sqlite"
-import { mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from "node:fs"
+import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 import { readProviders, type DetectedProvider, type QuotaSource } from "./detect.ts"
@@ -230,6 +230,7 @@ export type QuotaInput = {
   mercuryError?: string
   resellers?: Record<string, ResellerRead> // by ResellerConfig.id
   rtk?: RtkGain
+  rtkAt?: number // when rtk was read; a restart reuses a reading younger than RTK_MIN_MS
   rtkError?: string
   github?: GithubRate
   githubError?: string
@@ -405,10 +406,18 @@ export async function readGithub(call = () => run(["gh", "api", "rate_limit"]), 
 }
 
 const RESELLER_MIN_MS = 10 * 60_000
-// `rtk gain -f json` writes ~109 MB to rtk's history file per call (26,793 writes, issue #1553), so hold it.
-const RTK_MIN_MS = 10 * 60_000
+// `rtk gain -f json` sorts rtk's history database: ~109 MB of writes per call (issue #1553, #1637), so hold it.
+const RTK_MIN_MS = 15 * 60_000
 let rtkCache: { at: number; read: Promise<RtkGain> } | undefined
+// After a restart the last snapshot still holds a reading; reuse it while it is young.
+const rtkSaved = () => {
+  try {
+    const s = JSON.parse(readFileSync(SNAPSHOT_PATH(), "utf8")) as QuotaInput
+    if (s.rtk && finite(s.rtkAt) && s.rtkAt <= Date.now()) return { at: s.rtkAt, read: Promise.resolve(s.rtk) }
+  } catch {} // no or unreadable snapshot: read live
+}
 const rtkGain = () => {
+  rtkCache ??= rtkSaved()
   if (!rtkCache || Date.now() - rtkCache.at >= RTK_MIN_MS) rtkCache = { at: Date.now(), read: run(["rtk", "gain", "-f", "json"]).then(t => JSON.parse(t) as RtkGain) }
   return rtkCache.read
 }
@@ -546,6 +555,7 @@ export async function loadQuota(): Promise<QuotaInput> {
     ...(loaded.status === "fulfilled" ? loaded.value : {}),
     resellers: resellers.status === "fulfilled" ? resellers.value : undefined,
     rtk: rtk.status === "fulfilled" ? rtk.value : undefined,
+    rtkAt: rtk.status === "fulfilled" && rtk.value ? rtkCache?.at : undefined,
     rtkError: rtk.status === "rejected" ? msg(rtk.reason) : undefined,
     ...(gh.status === "fulfilled" ? gh.value : { githubError: msg(gh.reason) }),
   }
