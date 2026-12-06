@@ -2,7 +2,7 @@
 # Send iMessage to the owner from the Firstmate line (docs/imessage.md).
 # Usage: fm-imessage [--reply N | --reply-id ID] [--no-thread] [--key TOPIC] [--] 'text' | fm-imessage [--reply N | --reply-id ID] [--no-thread] --image PATH ['caption']
 #        fm-imessage --typing | fm-imessage --react '👍' | fm-imessage --card '<json>'|-|FILE
-#        fm-imessage --outcome [--reply N | --reply-id ID] [--no-thread] [--key TOPIC] [--] 'report'  (the front desk reviews the report and may send, rewrite or skip it; text only)
+#        fm-imessage --outcome [--reply N | --reply-id ID] [--no-thread] [--key TOPIC] [--] 'report'  (the front desk reviews the report; the answer is sent, held: <reason> or dropped: <reason>; text only)
 # Blank-line-separated paragraphs become separate bubbles; a list stays one bubble. Sends are plain by default.
 # --reply N threads the first bubble only; --no-thread forces plain even with --reply N.
 # --reply-id ID threads to that exact message id, so a newer text cannot move the target; an unknown id sends nothing.
