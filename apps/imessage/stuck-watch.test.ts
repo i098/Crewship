@@ -83,7 +83,46 @@ test("unread notes count from the oldest one, and the bump is not counted as a n
   expect(bump!.text).toContain("59 messages wait since 11-17 05:20 UTC");
   bump!.done(true);
   const [text] = w.poll([s], T0 + 5 * MIN);
-  expect(text!.text).toContain("ignoring its messages for 45 min. 59 messages waiting.");
+  expect(text!.text).toContain("has unread notes since 11-17 05:20 UTC");
+  expect(text!.text).toContain("59 messages waiting");
+});
+
+test("a fresh status file or a working pane means old notes do not make a mate stuck", () => {
+  const stale = mainSession({ notes: 2, oldest: T0 - 20 * MIN });
+  const freshFile = mainSession({ notes: 2, oldest: T0 - 20 * MIN, statusAt: T0 - MIN });
+  const working = mainSession({ notes: 2, oldest: T0 - 20 * MIN, working: true });
+  expect(watch().poll([freshFile], T0)).toEqual([]);
+  expect(watch().poll([working], T0)).toEqual([]);
+  expect(watch().poll([stale], T0).map((a) => a.kind)).toEqual(["bump"]);
+});
+
+test("the owner text says notes are unread since a time, not that the mate ignored them", () => {
+  const w = watch();
+  const s = mainSession({ notes: 2, oldest: T0 - 20 * MIN });
+  const [bump] = w.poll([s], T0);
+  bump!.done(true);
+  const [text] = w.poll([s], T0 + 5 * MIN);
+  expect(text!.kind).toBe("owner");
+  expect(text!.text).toContain("has unread notes since");
+  expect(text!.text).not.toContain("ignoring");
+});
+
+test("collectSessions carries the status file mtime and a working pane as signs of life", async () => {
+  const home = tmp();
+  mkdirSync(`${home}/state/inbox`, { recursive: true });
+  const status = `${home}/state/web-mate.status`;
+  writeFileSync(status, "working [at=100]: x\n");
+  utimesSync(status, (T0 - MIN) / 1000, (T0 - MIN) / 1000);
+  const sessions = await collectSessions({
+    home,
+    mates: [{ id: "web-mate", home: "/work/web", scope: "web" }],
+    agentsJson: agents(pane("p2", "/work/web", "working")),
+    readPane: async () => "",
+  });
+  expect(sessions[0]).toMatchObject({ id: "main", blocked: false, working: false, statusAt: undefined });
+  expect(sessions[1]).toMatchObject({ id: "web-mate", blocked: false, working: true });
+  expect(sessions[1].statusAt!).toBeGreaterThan(T0 - 2 * MIN);
+  expect(sessions[1].statusAt!).toBeLessThan(T0);
 });
 
 test("an incident already texted is not texted again after a restart", () => {

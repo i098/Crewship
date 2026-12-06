@@ -460,6 +460,7 @@ A session counts as stuck when either of these holds for `FM_IMESSAGE_STUCK_MS` 
 - **Prompt.** Every herdr pane in its home is `blocked`, which means it waits on an interactive prompt. If several panes share the home and one is not `blocked`, the session is not stuck by this test.
 - **Unread notes.** The oldest unread inbox note is older than the limit. The main inbox is `state/inbox/*.note`, and a mate's is `state/<id>.inbox/*.msg`. A note counts as read when it moves to `handled/`.
 
+The notes test does not count a session as stuck while it shows life: its status file (`state/<id>.status`) is newer than the limit, or a pane in its home is `working`.
 Each incident goes through these steps, once:
 
 1. **Bump (unread notes only).** The bridge files one inbox note marked `[desk stuck-check]`. For the main session it uses `fm-inbox.sh note`. For a mate it uses `fm-send.sh --fire-and-forget`, which rings the doorbell and arms no reply wait. The bump is not counted as an unread note. A bump that fails is tried again on each poll until one goes through or the grace period ends.
