@@ -122,8 +122,8 @@ const DESK_REASONING = env.FM_IMESSAGE_DESK_REASONING || "off";
 const DESK_V2 = env.FM_IMESSAGE_DESK_V2 === "true";
 // One long-lived omp session keeps the whole chat; false keeps the one-shot V2 loop.
 const DESK_SESSION = DESK_V2 && env.FM_IMESSAGE_DESK_SESSION === "true";
-// The desks vetted for direct answers; any other provider and model hands every request to Firstmate.
-const DESK_VETTED = ["omp claude-haiku-5-5", "inception mercury-3"].includes(`${DESK_PROVIDER} ${DESK_MODEL}`);
+// The desks vetted for direct answers; any other provider and model hands every request to Firstmate. The wafer desk is the owner's order of 2026-12-03.
+const DESK_VETTED = ["omp claude-haiku-5-5", "inception mercury-3", "wafer DeepSeek-V4.1-Flash-1017"].includes(`${DESK_PROVIDER} ${DESK_MODEL}`);
 const SUPERVISOR_MODEL = env.FM_IMESSAGE_SUPERVISOR_MODEL || "";
 const DIRECT_API = directApi(env, DESK_PROVIDER, DESK_MODEL);
 const DESK_PROMPT = deskPrompt(env.FM_IMESSAGE_OWNER_NAME || "the owner", DESK_MODEL, SUPERVISOR_MODEL);
