@@ -26,4 +26,51 @@ Without `FIRSTMATE_TEST_SOURCE`, these integration tests skip rather than fetch 
 The Herdr tests check that the complete patch layer stays unchanged on repeat apply.
 They also check that a missing pane under a running server is not relaunched, while a stopped server remains recoverable.
 
+## Fork homes
+
+A fork home is a Firstmate checkout that keeps commits of its own: a detached HEAD, or a branch ahead of `origin/main`.
+The default apply refuses it, because it moves `main` to `origin/main` plus the layer and would drop those commits.
+`--local` builds the layer on the checkout's own HEAD, so no commit under it moves.
+It keeps the safety of the default apply:
+
+- It stops at the first patch that does not apply, and leaves the checkout as it was.
+- It prints one `applied:` line per patch, and each layer commit carries a `Crewship-Patch` trailer.
+- A re-run rebuilds the layer under the same trailers: an unchanged home prints `unchanged`, an edited patch replaces its commit.
+- `undo` moves the checkout back under the layer commits at its tip. It drops nothing else.
+
+Run `check` in place of `apply` to see the result first, and `undo <home>` to take the layer off again.
+A patch is never forced.
+A fork often has its own copy of a feature that a patch adds, such as the decision queue.
+Then the patch conflicts, and the run stops with the patch name and a pointer to this section.
+The patch must be ported onto the fork first.
+
+### Main home (branch `main`, 94 local commits)
+
+The home has an older decision queue of its own, so `0006` and `0009` do not apply as shipped.
+The ported copies of both are in `blueprint/patches/firstmate-main-home/`.
+Apply them on the home's own HEAD:
+
+```bash
+bash scripts/firstmate-patch-layer.sh --local apply "$FM_MAIN_HOME" HEAD blueprint/patches/firstmate-main-home
+```
+
+`0010` is not ported.
+It needs two upstream changes the home lacks: `fm-pr-merge.sh --expected-head` and `FM_CHECK_CUT` in `fm-watch.sh`.
+Update the home from upstream first, then use the shipped `0010`.
+One test, `test_ask_await_close_round_trip` in `tests/fm-decision-queue.test.sh`, fails after `0009` here and on the unported layer.
+
+### Second mate home (detached HEAD)
+
+The home sits 261 commits behind `origin/main` and has no decision queue at all, so `0006` does not apply.
+Merge `origin/main` into the home first (the home owner resolves the conflicts), then layer the three patches:
+
+```bash
+git -C "$FM_SECONDMATE_HOME" merge origin/main
+d=$(mktemp -d) && cp blueprint/patches/firstmate/00{06,09,10}-*.patch "$d"
+bash scripts/firstmate-patch-layer.sh --local apply "$FM_SECONDMATE_HOME" HEAD "$d"
+```
+
+The other patches (`0001` to `0005`, `0007`, `0008`) do not all apply to that home after the merge either: `0003` stops the run.
+Do not pass the whole directory there.
+
 Upstream Firstmate is under the [MIT License](https://github.com/kunchenguid/firstmate/blob/main/LICENSE). These patches change Firstmate code and stay under that license, not the license of this repository.

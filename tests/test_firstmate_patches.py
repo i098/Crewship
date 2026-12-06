@@ -327,6 +327,7 @@ def test_an_unknown_local_commit_is_still_refused(host):
     result, _ = apply(host)
     assert result.returncode != 0
     assert "Crewship-Patch" in result.stdout
+    assert "--local apply" in result.stdout
     assert git(host["checkout"], "rev-parse", "HEAD") == before
     assert (host["checkout"] / "mine.txt").exists()
 
@@ -385,6 +386,83 @@ def test_a_dropped_patch_rebuilds_the_layer_on_a_host_that_has_the_old_one(host)
     )
     assert layer(host, 1) == ["fix: first"]
     assert verify(host).returncode == 0
+
+
+def fork(host, *, detached):
+    """A clone of upstream with a local commit of its own, the way a fork home looks."""
+    checkout = host["checkout"]
+    subprocess.run(["git", "clone", "-q", str(host["upstream"]), str(checkout)], check=True)
+    commit(checkout, "mine.txt", ["local work"], "local: unpushed")
+    if detached:
+        git(checkout, "checkout", "-q", "--detach")
+    return checkout
+
+
+def layer_cli(*args):
+    return subprocess.run(["bash", SCRIPT, *args], capture_output=True, text=True)
+
+
+@pytest.mark.parametrize("detached", [True, False])
+def test_a_fork_gets_the_layer_on_its_own_head_and_can_undo_it(host, detached):
+    checkout = fork(host, detached=detached)
+    base = git(checkout, "rev-parse", "HEAD")
+    cli = ["--local", "apply", checkout, "HEAD", host["patches"]]
+
+    result = layer_cli(*cli)
+    assert result.returncode == 0, result.stderr
+    assert git(checkout, "rev-parse", "HEAD~2") == base
+    assert git(checkout, "log", "--format=%s", "-3").splitlines() == ["fix: second", "fix: first", "local: unpushed"]
+    assert git(checkout, "rev-parse", "--abbrev-ref", "HEAD") == ("HEAD" if detached else "main")
+    assert layer_cli("--local", "verify", checkout, "HEAD", host["patches"]).returncode == 0
+    assert layer_cli(*cli).stdout.splitlines()[-1] == "unchanged"
+
+    undone = layer_cli("undo", checkout)
+    assert undone.returncode == 0, undone.stderr
+    assert git(checkout, "rev-parse", "HEAD") == base
+    assert (checkout / "mine.txt").exists()
+    assert layer_cli("undo", checkout).returncode != 0
+
+
+def test_a_fork_rebuilds_its_layer_when_a_patch_is_edited(host):
+    checkout = fork(host, detached=True)
+    cli = ["--local", "apply", checkout, "HEAD", host["patches"]]
+    assert layer_cli(*cli).returncode == 0
+    dev = host["dev"]
+    git(dev, "checkout", "-q", "-b", "edit")
+    lines = [f"line {n}" for n in range(1, 41)]
+    lines[4] = "line 5 edited"
+    commit(dev, "watch.sh", lines, "fix: first v2")
+    edited = Path(git(dev, "format-patch", "-1", "-o", str(host["tmp"] / "edit")))
+    host["first"].write_text(edited.read_text())
+
+    result = layer_cli(*cli)
+    assert result.returncode == 0, result.stderr
+    assert git(checkout, "log", "--format=%s", "-3").splitlines() == ["fix: second", "fix: first v2", "local: unpushed"]
+    assert layer_cli("--local", "verify", checkout, "HEAD", host["patches"]).returncode == 0
+
+
+def test_a_fork_commit_that_clashes_with_a_patch_stops_the_run_and_names_the_port(host):
+    checkout = fork(host, detached=True)
+    lines = [f"line {n}" for n in range(1, 41)]
+    lines[4] = "line 5 rewritten locally"
+    commit(checkout, "watch.sh", lines, "local: clashing edit")
+    before = git(checkout, "rev-parse", "HEAD")
+
+    result = layer_cli("--local", "apply", checkout, "HEAD", host["patches"])
+    assert result.returncode != 0
+    assert f"{host['first'].name} no longer applies" in result.stderr
+    assert "Fork homes" in result.stderr
+    assert git(checkout, "rev-parse", "HEAD") == before
+
+
+def test_the_upstream_mode_refuses_a_detached_fork_and_prints_the_local_command(host):
+    checkout = fork(host, detached=True)
+    before = git(checkout, "rev-parse", "HEAD")
+
+    result = layer_cli("apply", checkout, "origin/main", host["patches"])
+    assert result.returncode != 0
+    assert f"bash {SCRIPT} --local apply {checkout} HEAD {host['patches']}" in result.stderr
+    assert git(checkout, "rev-parse", "HEAD") == before
 
 
 def assert_default_socket(tmp_path, monkeypatch, env, render, enabled):

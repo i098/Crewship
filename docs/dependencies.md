@@ -322,7 +322,7 @@ How apply handles each case:
 - Upstream moved: apply builds the layer again on the new `origin/main`. It applies each patch three-way, so upstream edits near a patch do not break it.
 - Upstream already has a patch's change: apply prints `skipped, upstream already has it: <file>` and makes no commit for it.
 - A patch no longer applies: the play checks the layer on the live target first. When it refuses, it warns and installs the verified revision in `verified-revision` instead; with no verified revision or when it is not in the clone, the play still stops.
-- Local commits: every commit on `main` that is not upstream must carry the `Crewship-Patch` trailer. Apply replaces all of them with the rebuilt layer, so an edited, added, or dropped patch needs no manual step. Apply refuses any commit without the trailer, and a dirty tree or another branch, and never resets, stashes, or cleans.
+- Local commits: every commit on `main` that is not upstream must carry the `Crewship-Patch` trailer. Apply replaces all of them with the rebuilt layer, so an edited, added, or dropped patch needs no manual step. Apply refuses any commit without the trailer, and a dirty tree or another branch, and never resets, stashes, or cleans. A fork home keeps its own commits and layers on its own HEAD with `--local`; see [Fork homes](../blueprint/patches/firstmate/README.md#fork-homes).
 
 Verification requires `main` to be exactly the revision this run installed (`origin/main`, or the verified revision after a fallback) plus the patch layer.
 
