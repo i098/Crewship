@@ -56,3 +56,28 @@ def test_missing_file_patch_is_skipped(tmp_path):
     assert "applied: 0001-have.patch" in r.stdout
     assert (repo / "have.txt").read_text() == "two\n"
     assert run("verify", repo, patches).returncode == 0
+
+
+def test_create_only_patch_applies(tmp_path):
+    repo, patches = tmp_path / "repo", tmp_path / "patches"
+    repo.mkdir()
+    patches.mkdir()
+    git(repo, "init", "-q", "-b", "main")
+    (repo / "have.txt").write_text("one\n")
+    git(repo, "add", ".")
+    git(repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "init")
+    (repo / "new1.txt").write_text("a\n")
+    (repo / "new2.txt").write_text("b\n")
+    git(repo, "add", "new1.txt", "new2.txt")
+    out = git(repo, "diff", "--cached", "--binary")
+    git(repo, "reset", "-q", "--hard")
+    (patches / "0001-new.patch").write_text(
+        "From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001\n"
+        "From: T <t@t>\nDate: Mon, 1 Jan 2024 00:00:00 +0000\nSubject: [PATCH] new\n\n---\n" + out
+    )
+
+    r = run("apply", repo, patches)
+    assert r.returncode == 0, r.stderr
+    assert "skip" not in r.stdout
+    assert "applied: 0001-new.patch" in r.stdout
+    assert r.stdout.rstrip().endswith("changed")

@@ -81,8 +81,11 @@ for patch in "${patches[@]}"; do
   name=${patch##*/}
   # A patch for a file this checkout lacks (a second mate home) is skipped.
   made=$(git apply --summary "$patch" | sed -n 's/^ create mode [0-7]* //p')
-  gone=$(git apply --numstat "$patch" | cut -f3- | grep -vxF -e "$made" |
-    while IFS= read -r f; do g cat-file -e "$layer:$f" 2>/dev/null || { echo "$f"; break; }; done)
+  gone=
+  while IFS= read -r f; do
+    case $'\n'"$made"$'\n' in *$'\n'"$f"$'\n'*) continue ;; esac
+    g cat-file -e "$layer:$f" 2>/dev/null || { gone=$f; break; }
+  done < <(git apply --numstat "$patch" | cut -f3-)
   if [ -n "$gone" ]; then
     echo "skip $name: $gone is not in this checkout"
     continue
