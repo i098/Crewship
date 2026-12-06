@@ -1,20 +1,19 @@
 import { readdirSync, readFileSync } from "node:fs";
 import { cleanText } from "./clean.ts";
-import { approvalContext, guardedText, type Secondmate } from "./desk.ts";
+import type { Secondmate } from "./desk.ts";
 
 export type RelayRequest = Readonly<{
   requestId: string;
   text: string;
   authored?: string;
-  mateEligible?: boolean;
   firstmate: boolean;
+  replyToUs?: boolean; // a thread reply to a message that is not his own
   mutationPath?: string;
 }>;
 
-// Decisions, money, deploys, credentials, writes and unclear approvals stay with Firstmate.
+// Structural only: a text that is not his own direct text, or a write path, stays with Firstmate. No word of a text decides it.
 export function deskMayAct(requests: readonly RelayRequest[]): boolean {
-  return requests.length > 0 && !requests.some((request) => request.firstmate || !request.mateEligible || request.mutationPath
-    || approvalContext(request.authored ?? request.text));
+  return requests.length > 0 && !requests.some((request) => request.firstmate || request.mutationPath);
 }
 
 export function relayTarget(requests: readonly RelayRequest[], metadata: unknown, mates: Secondmate[]): Secondmate | undefined {
@@ -60,11 +59,11 @@ export function mayNotice(space: string, g: { safe: unknown; vetted: boolean; mu
 export const NOTICE_MAX = 80; // chars of the owner's text a relay notice shows
 
 // The owner's one-line notice of a relay: who got which text. Plain words, so the outbound filter keeps the mate's name (it strips ids like `x-mate-1`).
-// A text that asks for an approval is not echoed back; a secret value in the text is masked.
+// A secret value in the text is masked; no word holds it.
 export function relayNotice(to: Secondmate, texts: readonly string[], safe: (text: string) => string, verb = "Sent to"): string {
   const label = to.id.replace(/-/g, " ");
   const name = /\bmate\b/.test(label) ? label : `${label} mate`;
-  const what = guardedText(texts.join(" / ").replace(/\s+/g, " ").trim(), safe, "(held back, it may be sensitive)");
+  const what = safe(texts.join(" / ").replace(/\s+/g, " ").trim());
   const short = what.length > NOTICE_MAX ? `${what.slice(0, NOTICE_MAX - 1).trimEnd()}…` : what;
   return cleanText(`${verb} ${name}: ${short}`);
 }

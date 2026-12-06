@@ -18,7 +18,7 @@ async function sessionArgv(provider: string, model: string): Promise<string[]> {
   const wrapper = join(dir, "omp");
   writeFileSync(wrapper, `#!/bin/bash\nFAKE_DESK_LOG=${JSON.stringify(log)} exec ${JSON.stringify(process.execPath)} ${JSON.stringify(FAKE)} "$@"\n`);
   chmodSync(wrapper, 0o755);
-  const request: TurnRequest = { requestId: "r1", text: "hi", mateEligible: true, firstmate: false, memoryId: 0, route: "pending" };
+  const request: TurnRequest = { requestId: "r1", text: "hi", firstmate: false, memoryId: 0, route: "pending" };
   const turn = createSessionTurn<TurnRequest>({ sent: () => false, record: () => {}, message: async () => true,
     env: { PATH: `${dir}:${process.env.PATH}` }, provider, model, reasoning: "off", supervisorModel: "", vetted: true,
     stateDir: dir, memoryDir: join(dir, "memory"), fmHome: dir, memory: { msgs: [], render: () => "" } as never,
@@ -69,7 +69,7 @@ test("a background task's answer reaches the next turn as a missed line, the ses
   });
   const ask = (text: string, id: string) => {
     add("owner", text, id);
-    return turn([{ requestId: id, text, mateEligible: true, firstmate: false, memoryId: msgs.length - 1, route: "pending" }], new AbortController(), () => true);
+    return turn([{ requestId: id, text, firstmate: false, memoryId: msgs.length - 1, route: "pending" }], new AbortController(), () => true);
   };
   await ask("hi", "r1");
   add("desk", "On it.", "outbox-text-0b7f3c1e-0000-4000-8000-000000000001");
@@ -96,7 +96,7 @@ test("delegate_task answers with a queued ack that names no send, then the task 
     react: () => {}, relay: async () => {}, inbox: async () => ({ status: "", statusOk: true }), stopping: () => false, listed: () => true, held: () => false,
     send: async (target, _id, text) => { events.push(["send", target, text.split("\n")[0]]); return true; }, report: () => {}, notice: () => {}, roots: { write: [], read: [] }, claim: () => true, sendImage: async () => {}, canSend: () => true,
   });
-  const request: TurnRequest = { requestId: "r1", text: "DELEGATE firstmate", mateEligible: true, firstmate: false, memoryId: 0, route: "pending" };
+  const request: TurnRequest = { requestId: "r1", text: "DELEGATE firstmate", firstmate: false, memoryId: 0, route: "pending" };
   await turn([request], new AbortController(), () => true);
   for (let i = 0; i < 300 && events.length < 2; i++) await Bun.sleep(10);
   expect(events).toEqual([["answer", ["Your text is queued for Firstmate"], true], ["send", "firstmate", "DELEGATE firstmate"]]);
@@ -117,7 +117,7 @@ test("a delegated thread reply sends the quoted parent bubble, not only the auth
     react: () => {}, relay: async () => {}, inbox: async () => ({ status: "", statusOk: true }), stopping: () => false, listed: () => true, held: () => false,
     send: async (target, _id, text) => { events.push(["send", target, text]); return true; }, report: () => {}, notice: () => {}, roots: { write: [], read: [] }, claim: () => true, sendImage: async () => {}, canSend: () => true,
   });
-  const request: TurnRequest = { requestId: "r1", text: "DELEGATE firstmate\n(this message is a thread reply to the earlier message: \"five graded cards\")", authored: "DELEGATE firstmate", mateEligible: true, firstmate: false, memoryId: 0, route: "pending" };
+  const request: TurnRequest = { requestId: "r1", text: "DELEGATE firstmate\n(this message is a thread reply to the earlier message: \"five graded cards\")", authored: "DELEGATE firstmate", firstmate: false, memoryId: 0, route: "pending" };
   await turn([request], new AbortController(), () => true);
   for (let i = 0; i < 300 && events.length < 2; i++) await Bun.sleep(10);
   const sent = events.find((e) => e[0] === "send");
@@ -142,7 +142,7 @@ test("a mate delegation acks synchronously with its own text, before the send fi
     react: () => {}, relay: async () => {}, inbox: async () => ({ status: "", statusOk: true }), stopping: () => false, listed: () => true, held: () => false,
     send: async (target) => { await gate.promise; events.push(["send", typeof target === "string" ? target : target.id]); return true; }, report: () => {}, notice: () => {}, roots: { write: [], read: [] }, claim: () => true, sendImage: async () => {}, canSend: () => true,
   });
-  await turn([{ requestId: "r1", text: "DELEGATE mate1", mateEligible: true, firstmate: false, memoryId: 0, route: "pending" }], new AbortController(), () => true);
+  await turn([{ requestId: "r1", text: "DELEGATE mate1", firstmate: false, memoryId: 0, route: "pending" }], new AbortController(), () => true);
   expect(events).toEqual([["answer", ["Your text is queued for mate1 mate: DELEGATE mate1"]]]);
   gate.resolve();
   for (let i = 0; i < 300 && events.length < 2; i++) await Bun.sleep(10);
@@ -166,7 +166,7 @@ test("message_mate hands the owner notice to the host with the mate and the sent
     react: () => {}, relay: async () => {}, inbox: async () => ({ status: "", statusOk: true }), stopping: () => false, listed: () => true, held: () => false,
     send: async () => true, report: () => {}, notice: (_origin, mate, texts) => events.push(["notice", mate.id, texts]),
   });
-  await turn([{ requestId: "r1", text: "MESSAGE web-mate", mateEligible: true, firstmate: false, memoryId: 0, route: "pending" }], new AbortController(), () => true);
+  await turn([{ requestId: "r1", text: "MESSAGE web-mate", firstmate: false, memoryId: 0, route: "pending" }], new AbortController(), () => true);
   expect(events).toEqual([["message", "web-mate", "Please check the footer."], ["notice", "web-mate", ["Please check the footer."]], ["answer", ["Asked."]]]);
 });
 
@@ -185,7 +185,7 @@ async function ownerInstruction(report: (events: unknown[][], parts: string[], g
     react: () => {}, relay: async () => {}, inbox: async () => ({ status: "", statusOk: true }), stopping: () => false, listed: () => true,
     send: async () => { events.push(["send"]); return true; }, report: (parts, guid) => report(events, parts, guid), notice: () => {}, roots: { write: [], read: [] }, claim: () => true, sendImage: async () => {}, canSend: () => true,
   });
-  const request: TurnRequest = { requestId: "r1", text: "Never give time estimates, just do everything as soon as possible", mateEligible: true, firstmate: false, memoryId: 0, route: "pending" };
+  const request: TurnRequest = { requestId: "r1", text: "Never give time estimates, just do everything as soon as possible", firstmate: false, memoryId: 0, route: "pending" };
   await turn([request], new AbortController(), () => true);
   await Bun.sleep(100);
   return { events, dir };
@@ -203,7 +203,7 @@ test("an owner instruction is still handed to Firstmate when the ack cannot be q
 });
 
 test("a final text the claim guard refuses is reworded once; a second refusal acks and hands off", async () => {
-  const request: TurnRequest = { requestId: "r1", text: "update?", mateEligible: true, firstmate: false, memoryId: 0, route: "pending" };
+  const request: TurnRequest = { requestId: "r1", text: "update?", firstmate: false, memoryId: 0, route: "pending" };
   const run = async (refuse: number) => {
     const events: unknown[] = [];
     let tries = 0;

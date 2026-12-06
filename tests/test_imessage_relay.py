@@ -11,7 +11,7 @@ SOURCE = f"""
 import {{ relayTarget, relayTargetCurrent }} from {RELAY};
 const mate = {{ id: "web-mate", home: "/disposable/web", scope: "Website pages; exclude native applications" }};
 const request = {{ requestId: "photon-original", text: "Context: Fix the website menu", authored: "Fix the website menu",
-  firstmate: false, mateEligible: true }};
+  firstmate: false }};
 const work = {{ kind: "relay", category: "work", target: mate.id, domains: [mate.id] }};
 """
 
@@ -49,16 +49,12 @@ def test_missing_or_malformed_metadata_keeps_firstmate(metadata):
 
 @pytest.mark.parametrize("restriction", [
     {"firstmate": True},
-    {"mateEligible": False},
-    {"mateEligible": None},
     {"mutationPath": "/disposable/file"},
-    {"authored": "Approve the website release"},
-    {"authored": "Delete the website data"},
 ])
 def test_model_metadata_cannot_replace_authenticated_restrictions(restriction):
     result = bun(SOURCE + f"""
 const restricted = {{ ...request, ...{json.dumps(restriction)} }};
-const metadata = {{ ...work, firstmate: false, mateEligible: true, authored: request.authored }};
+const metadata = {{ ...work, firstmate: false, authored: request.authored }};
 console.log(JSON.stringify(relayTarget([restricted], metadata, [mate]) ?? null));
 """)
     assert result is None
@@ -67,7 +63,7 @@ console.log(JSON.stringify(relayTarget([restricted], metadata, [mate]) ?? null))
 def test_credential_word_in_a_mate_task_still_reaches_the_mate():
     result = bun(SOURCE + """
 const mentioning = { ...request, authored: "The website password is private" };
-const metadata = { ...work, firstmate: false, mateEligible: true, authored: mentioning.authored };
+const metadata = { ...work, firstmate: false, authored: mentioning.authored };
 console.log(JSON.stringify(relayTarget([mentioning], metadata, [mate]) === mate));
 """)
     assert result is True
@@ -75,17 +71,18 @@ console.log(JSON.stringify(relayTarget([mentioning], metadata, [mate]) === mate)
 
 def test_one_protected_request_keeps_the_whole_burst_with_firstmate():
     result = bun(SOURCE + """
-console.log(JSON.stringify(relayTarget([request, { ...request, requestId: "second", authored: "Approve the release" }], work, [mate]) ?? null));
+console.log(JSON.stringify(relayTarget([request, { ...request, requestId: "second", firstmate: true }], work, [mate]) ?? null));
 """)
     assert result is None
 
 
-def test_missing_authored_text_uses_the_original_text_for_protection():
-    result = bun(SOURCE + """
-const { authored, ...original } = request;
-console.log(JSON.stringify(relayTarget([{ ...original, text: "Approve the release" }], work, [mate]) ?? null));
+@pytest.mark.parametrize("words", ["Merge the website release", "Approve the website release", "Delete the old website data and deploy"])
+def test_words_alone_never_keep_a_task_from_its_mate(words):
+    result = bun(SOURCE + f"""
+const named = {{ ...request, authored: {json.dumps(words)} }};
+console.log(JSON.stringify(relayTarget([named], work, [mate]) === mate));
 """)
-    assert result is None
+    assert result is True
 
 
 def test_empty_requests_or_registry_keep_firstmate():

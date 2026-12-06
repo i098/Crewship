@@ -26,8 +26,9 @@ test("the outbound filter still applies to the summary", () => {
   expect(relayNotice(mate("web-mate"), ["see /home/me/work/notes.txt now"], same)).toBe("Sent to web mate: see now");
 });
 
-test("an approval text holds the summary back; a secret value is masked", () => {
-  expect(relayNotice(mate("web-mate"), ["approve the merge"], same)).toBe("Sent to web mate: (held back, it may be sensitive)");
+test("a text with the words approve or restart is shown whole; a secret value is masked", () => {
+  expect(relayNotice(mate("web-mate"), ["approve the merge"], same)).toBe("Sent to web mate: approve the merge");
+  expect(relayNotice(mate("engram-mate-e1"), ["A"], same)).toBe("Sent to engram mate e1: A");
   expect(relayNotice(mate("web-mate"), ["token abc123"], (t) => t.replace("abc123", "[REDACTED]"))).toBe("Sent to web mate: token [REDACTED]");
 });
 
