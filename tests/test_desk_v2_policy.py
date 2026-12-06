@@ -73,10 +73,10 @@ CATALOG = [
     {"provider": "openai", "id": "gpt-6-luna", "reasoning": ["low", "high"], "apiKeyEnv": None},
     {"provider": "anthropic", "id": "claude-fable-5-1", "reasoning": ["low"], "apiKeyEnv": None},
     {
-        "provider": "inception",
-        "id": "mercury-3",
+        "provider": "deepseek",
+        "id": "deepseek-flash",
         "reasoning": ["low", "high"],
-        "apiKeyEnv": "INCEPTION_API_KEY",
+        "apiKeyEnv": None,
     },
     {"provider": "other", "id": "thing", "reasoning": ["low"], "apiKeyEnv": None},
 ]
@@ -100,9 +100,10 @@ def test_general_dispatch_lists_only_permitted_models_with_policy_efforts():
     }
 
 
-def test_simple_coding_adds_only_the_high_effort_mercury():
+def test_simple_coding_adds_only_the_high_effort_deepseek_flash():
     listed = {m["id"]: m["reasoning"] for m in models("simple-coding")}
-    assert listed["inception/mercury-3"] == ["high"]
+    assert listed["deepseek/deepseek-flash"] == ["high"]
+    assert not any("inception" in m for m in listed)
 
 
 def selection(value, purpose="general"):
@@ -127,7 +128,7 @@ def test_selection_accepts_a_listed_model_and_effort():
     [
         {"model": "openai/gpt-6-luna", "reasoning": "low"},
         {"model": "anthropic/claude-fable-5-1", "reasoning": "low"},
-        {"model": "inception/mercury-3", "reasoning": "high"},
+        {"model": "deepseek/deepseek-flash", "reasoning": "high"},
         {"model": 1, "reasoning": "high"},
         "openai/gpt-6-luna",
     ],
@@ -223,14 +224,14 @@ def test_loader_lists_available_models_from_catalog_overlay_and_policy(tmp_path,
                     "openai/gpt-6-luna",
                     "anthropic/claude-opus-5-5",
                     "other/thing",
-                    "inception/mercury-3",
+                    "deepseek/deepseek-flash",
                 ]
             }
         )
     )
     (agent / "models.yml").write_text(
-        "providers:\n  inception:\n    baseUrl: https://example.invalid/v1\n    api: openai-completions\n"
-        '    apiKey: "!printenv MERCURY_KEY"\n    models:\n      - id: mercury-3\n        efforts: [low, high]\n'
+        "providers:\n  deepseek:\n    baseUrl: https://example.invalid/v1\n    api: openai-completions\n"
+        '    apiKey: "!printenv DEEPSEEK_KEY"\n    models:\n      - id: deepseek-flash\n        efforts: [low, high]\n'
     )
     (home / "config" / "crew-dispatch.json").write_text(
         json.dumps(
@@ -251,11 +252,11 @@ console.log(JSON.stringify({{
     assert general["openai/gpt-5"]["apiKeyEnv"] == "OPENAI_API_KEY"
     assert general["openai/gpt-6-luna"]["reasoning"] == ["low", "high"]
     assert set(general) == {"openai/gpt-5", "openai/gpt-6-luna"}
-    mercury = {m["id"]: m for m in result["coding"]}["inception/mercury-3"]
-    assert mercury == {
-        "id": "inception/mercury-3",
-        "provider": "inception",
-        "model": "mercury-3",
+    flash = {m["id"]: m for m in result["coding"]}["deepseek/deepseek-flash"]
+    assert flash == {
+        "id": "deepseek/deepseek-flash",
+        "provider": "omp",
+        "model": "deepseek/deepseek-flash",
         "reasoning": ["high"],
-        "apiKeyEnv": "MERCURY_KEY",
+        "apiKeyEnv": "DEEPSEEK_KEY",
     }

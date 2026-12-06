@@ -25,11 +25,11 @@ export async function steViolations(text: string, vale = process.env.FM_STE_VALE
 }
 
 // One rewrite from the model, or undefined when it fails or gives nothing.
-export async function steRewrite(text: string, issues: string[], opts: { apiKey: string; endpoint?: string; redact: (body: string) => string }): Promise<string | undefined> {
+export async function steRewrite(text: string, issues: string[], opts: { apiKey: string; endpoint?: string; model: string; redact: (body: string) => string }): Promise<string | undefined> {
   if (!opts.apiKey) return;
   try {
     const body = opts.redact(JSON.stringify({
-      model: "mercury-3", reasoning_effort: "low", max_tokens: 1024,
+      model: opts.model, reasoning_effort: "low", max_tokens: 1024,
       messages: [
         { role: "system", content: `Rewrite the text so it follows the style rules. Keep every fact, number, name, identifier and quoted text. Add no facts. Return only the rewritten text.\n${STE_STYLE}` },
         { role: "user", content: `Problems found:\n${[...new Set(issues)].join("\n")}\n\nText:\n${text}` }],
@@ -54,7 +54,7 @@ export async function steGate(text: string, rewrite: (text: string, issues: stri
 }
 
 // The outbox item with its bubbles checked once; `ste` marks it so a retry does not check again.
-export async function steChecked<T extends { kind?: string; done?: number; bubbles?: string[]; ste?: true }>(o: T, opts: { apiKey: string; endpoint?: string; redact?: (body: string) => string; split: (text: string) => string[] }): Promise<T> {
+export async function steChecked<T extends { kind?: string; done?: number; bubbles?: string[]; ste?: true }>(o: T, opts: { apiKey: string; endpoint?: string; model: string; redact?: (body: string) => string; split: (text: string) => string[] }): Promise<T> {
   if (o.kind !== "desk" || o.ste || o.done || !o.bubbles?.length) return o;
   const before = o.bubbles.join("\n\n");
   const text = await steGate(before, (t, issues) => opts.redact ? steRewrite(t, issues, { ...opts, redact: opts.redact }) : Promise.resolve(undefined));

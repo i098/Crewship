@@ -19,7 +19,7 @@ For each message from the owner, the service does these steps:
    The desk uses the latest status result after the wait without reading it again.
    Slow message persistence can make the status snapshot older than the batching wait.
    Attachments, unsupported content, group chats, and edits go to Firstmate without a model answer.
-   A desk other than `omp` with `claude-haiku-5-5` or `inception` with `mercury-3` also sends every request to Firstmate.
+   A desk other than `omp` with `claude-haiku-5-5` also sends every request to Firstmate.
 5. The desk model classifies the whole pending burst.
    The default is Claude Haiku 5.5 with thinking off, through the existing one-shot `omp -p` runner.
    Both providers use the existing `omp -p` tool runtime for classification.
@@ -27,7 +27,8 @@ For each message from the owner, the service does these steps:
    Inception needs an explicit `desk_reasoning` of `instant`, `low`, `medium`, or `high`; `instant` is valid only with Inception.
    A native provider hook preserves Inception's `instant` wire value; other reasoning levels pass through unchanged.
    A failed Inception call never falls back to another provider; requests follow the [second-mate handoff rules](#second-mate-handoffs).
-   The Inception voice pass still uses its tool-free chat-completions request and `instant` reasoning.
+   The voice pass of a dispatched subagent runs on the desk model with its provider, and writes one `voice` row to the token log.
+   A subagent call sends at most 32,768 bytes of memory view; the cut drops the oldest lines first and logs one line.
    The runtime has native `read`, `grep`, `glob`, `bash`, and `write` tools, plus the existing `zoom` extension.
    `desk-tools.yml` enables secret masking; a native extension checks every write against the current owner's authorized target.
    Before evidence validation and the voice call, the extension uses native filters to remove credentials from replies and tool results.
@@ -1193,7 +1194,7 @@ The CLI looks for bun with `command -v bun`, then beside the `fm-imessage` scrip
 ## STE check on desk replies
 
 Before the bridge sends a desk reply, it checks the text with [Vale](https://github.com/vale-cli/vale) and the style in `apps/imessage/ste-vale/`. The style flags dashes between clauses, contractions, semicolons, sentences over 25 words, and a short list of idioms.
-If the check fails, the bridge asks the front model (`mercury-3`) for one rewrite. It sends the rewrite when the rewrite has fewer violations. Otherwise it sends the original text.
+If the check fails, the bridge asks the desk model for one rewrite, when the desk provider has a JSON endpoint. It sends the rewrite when the rewrite has fewer violations. Otherwise it sends the original text.
 The check runs once for each reply, before the first bubble. Vale gets 3 s, the rewrite gets 12 s. A missing `vale` binary (`FM_STE_VALE` or `PATH`), a timeout, or an error sends the original text, so the check never blocks a send. Text with a code fence is not checked.
 
 ## Plain messages and the shared line
