@@ -75,6 +75,7 @@ Host paths, unit names, and the compose image name do not change in this step.
 Run `crewship schedules` in a terminal after installing Crewship.
 The viewer uses OpenTUI's native TypeScript API on Bun and a Python standard-library collector.
 It never runs a job, writes a schedule, starts a service, or sends a model request.
+Times show in the zone of the shared location, or the home zone, as [Time zone follow](imessage.md#time-zone-follow) describes.
 Press `r` to refresh; the viewer does not poll while open.
 
 With services enabled, `launch` creates a missing `schedules` tab in the Herdr `machine` workspace and starts the viewer there.

@@ -15,7 +15,7 @@ export class ZoneFollower {
   private shown: string;
   private other?: { zone: string; since: number };
 
-  constructor(private home: string, private read: () => Promise<Fix | undefined>, private lookup: ZoneLookup = tzLookup) {
+  constructor(private home: string, private read: () => Promise<Fix | undefined>, private lookup: ZoneLookup = tzLookup, private hysteresisMs = HYSTERESIS_MS) {
     this.shown = home;
   }
 
@@ -29,7 +29,7 @@ export class ZoneFollower {
       if (fix) seen = await this.lookup(fix.latitude, fix.longitude);
     } catch { /* an unreadable location or a missing library reads as unknown */ }
     if (seen === this.shown) this.other = undefined;
-    else if (this.other?.zone === seen && now - this.other.since >= HYSTERESIS_MS) { this.shown = seen; this.other = undefined; }
+    else if (this.other?.zone === seen && now - this.other.since >= this.hysteresisMs) { this.shown = seen; this.other = undefined; }
     else if (this.other?.zone !== seen) this.other = { zone: seen, since: now };
     return this.shown;
   }

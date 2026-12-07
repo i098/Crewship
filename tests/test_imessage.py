@@ -3966,6 +3966,11 @@ def test_location_stays_off_without_opt_in(tmp_path, monkeypatch, setting):
             capture_output=True, text=True, timeout=30, check=True,
         )
         assert got.stdout == "403"
+        zone = subprocess.run(
+            ["curl", "-s", "-H", "X-Firstmate: 1", f"http://127.0.0.1:{port}/location-zone"],
+            capture_output=True, text=True, timeout=30, check=True,
+        )
+        assert json.loads(zone.stdout) == {"zone": "America/Los_Angeles"}
         wait_for(lambda: "photon-normal " in text(notes), "the ordinary text routed")
         assert json.loads(text(state / "held.json")) == held
         wait_for(lambda: "location features are off; held texts stay" in text(err), "the held warning")
@@ -4063,6 +4068,71 @@ def test_quiet_place_sends_one_digest_after_leaving(tmp_path):
         assert "can you send the notes" in text(fake / "sent")
         wait_for(lambda: text(state / "held.json").strip() == "[]", "the hold clears")
         assert "photon-held " not in text(notes)
+    finally:
+        bridge.terminate()
+        bridge.wait(10)
+
+
+@pytest.mark.skipif(not (shutil.which("bun") and shutil.which("python3")), reason="needs bun and python3")
+def test_schedule_collector_follows_bridge_zone_without_moving_jobs(tmp_path):
+    """The schedules view shows the bridge's zone and the zone name; the job instants do not move."""
+    fake, _, _, _, start, _, _, text = fake_bridge(
+        tmp_path, env_overrides={"FM_IMESSAGE_COMMUTE_POLL_MS": "0",
+                                 "FM_IMESSAGE_LOCATION_FEATURES": "true",
+                                 "FM_IMESSAGE_TEST_ZONE_HYSTERESIS_MS": "0"})
+    # zone.test.ts checks the real lookup where tz-lookup is installed; this stub lets the collector test travel.
+    lookup = tmp_path / "app/node_modules/tz-lookup"
+    lookup.mkdir()
+    (lookup / "package.json").write_text(json.dumps({"name": "tz-lookup", "type": "module", "main": "index.js"}))
+    (lookup / "index.js").write_text('export default (lat, lon) => lon > 130 ? "Asia/Tokyo" : "America/New_York";\n')
+    systemctl = tmp_path / "bin" / "systemctl"
+    systemctl.write_text(
+        "#!/bin/sh\n"
+        "case \"$1\" in\n"
+        "  --user) echo '[]';;\n"
+        "  list-timers) echo '[{\"unit\":\"test.timer\"}]';;\n"
+        "  show) case \"$*\" in\n"
+        "    *test.service*) printf '%s\\n' Id=test.service ActiveState=active "
+        "'ExecMainStartTimestamp=Fri 2026-01-15 17:05:00 UTC' "
+        "'ExecMainExitTimestamp=Fri 2026-01-15 17:35:00 UTC';;\n"
+        "    *) printf '%s\\n' Id=test.timer Unit=test.service ActiveState=active "
+        "'NextElapseUSecRealtime=2026-01-15 17:05:00 UTC' "
+        "'LastTriggerUSec=Wed 2026-01-14 17:05:00 UTC';;\n"
+        "  esac;;\n"
+        "  *) exit 1;;\n"
+        "esac\n"
+    )
+    systemctl.chmod(0o755)
+    bridge = start(1)
+    try:
+        port = re.search(r"listening on 127\.0\.0\.1:(\d+)", text(tmp_path / "out"))[1]
+        env = {**os.environ, "PATH": str(systemctl.parent), "HOME": str(tmp_path),
+               "FM_HOME": str(tmp_path), "FM_IMESSAGE_PORT": port,
+               "FM_IMESSAGE_HOME_TZ": "America/Los_Angeles"}
+        collector = ROOT / "blueprint/maintenance/crewship-schedules.py"
+
+        def schedule(location):
+            publish_json(fake / "location.json", location)
+            output = subprocess.run([shutil.which("python3"), str(collector)], input="",
+                                    env=env, capture_output=True, text=True, timeout=10, check=True)
+            return next(row for row in json.loads(output.stdout)["rows"] if row["name"] == "test")
+
+        # The first read in a new zone keeps the home zone; the second read shows it.
+        assert schedule(fresh_location(35.7, 139.7))["display"]["next"] == "01-15 09:05 PST"
+        travel = schedule(fresh_location(35.7, 139.7))
+        assert travel["display"]["next"] == "01-16 02:05 JST"
+        assert travel["display"]["last"] == "01-15 02:05 JST"
+        assert "Next: 2026-01-16 02:05:00 JST | Last trigger: 2026-01-15 02:05:00 JST" in travel["summary"]
+        assert "Started: 2026-01-16 02:05:00 JST | Exited: 2026-01-16 02:35:00 JST" in travel["summary"]
+        # A stale fix reads as unknown, and the way back also needs two reads.
+        stale = {"locationTimestamp": "2020-01-01T00:00:00.000Z", "latitude": 35.7, "longitude": 139.7}
+        assert schedule(stale)["display"]["next"] == "01-16 02:05 JST"
+        home = schedule(stale)
+        assert home["display"]["next"] == "01-15 09:05 PST"
+        assert home["display"]["last"] == "01-14 09:05 PST"
+        assert "Started: 2026-01-15 09:05:00 PST | Exited: 2026-01-15 09:35:00 PST" in home["summary"]
+        assert travel["next"] == home["next"] == "2026-01-15 17:05:00 UTC"
+        assert travel["schedule"] == home["schedule"]
     finally:
         bridge.terminate()
         bridge.wait(10)

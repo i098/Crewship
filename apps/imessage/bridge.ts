@@ -140,7 +140,9 @@ const REACT_MAX_MS = Number(env.FM_IMESSAGE_REACT_MAX_MS || 120_000); // a tapba
 const HELD_CHECK_MS = env.FM_IMESSAGE_TEST === "1" && env.FM_IMESSAGE_TEST_HELD_CHECK_MS ? Number(env.FM_IMESSAGE_TEST_HELD_CHECK_MS) : 60_000; // how often a held set re-checks the location
 const LOCATION_ENABLED = env.FM_IMESSAGE_LOCATION_FEATURES === "true";
 // Every time sent to the owner is shown in the zone of his shared location, or the home zone (docs/imessage.md#time-zone-follow).
-const zoneFollower = new ZoneFollower(env.FM_IMESSAGE_HOME_TZ || DEFAULT_HOME_ZONE, () => locationNow());
+// A fresh read per refresh: the schedules view also asks for the zone, and a cached fix hides a travel or return.
+const ZONE_HYSTERESIS_MS = env.FM_IMESSAGE_TEST === "1" && env.FM_IMESSAGE_TEST_ZONE_HYSTERESIS_MS !== undefined ? Number(env.FM_IMESSAGE_TEST_ZONE_HYSTERESIS_MS) : undefined;
+const zoneFollower = new ZoneFollower(env.FM_IMESSAGE_HOME_TZ || DEFAULT_HOME_ZONE, () => locationNow(true), undefined, ZONE_HYSTERESIS_MS);
 const zoneNow = () => zoneFollower.refresh();
 if (LOCATION_ENABLED) setInterval(() => void zoneFollower.refresh(), 300_000).unref();
 const COMMUTE_POLL_MS = LOCATION_ENABLED ? Number(env.FM_IMESSAGE_COMMUTE_POLL_MS || 60_000) : 0;
@@ -557,6 +559,8 @@ Bun.serve({
     if (!localCommand(req.headers, PORT)) return new Response("forbidden\n", { status: 403 });
     const url = new URL(req.url);
     if (req.method === "GET" && url.pathname === "/health") return new Response("ok\n");
+    // The schedules collector shows times in the same zone as the bridge texts; the answer is only the zone name.
+    if (req.method === "GET" && url.pathname === "/location-zone") return Response.json({ zone: await zoneNow() });
     if (req.method === "GET" && url.pathname === "/location") {
       if (!LOCATION_ENABLED) return new Response("Location features are off. Set crewship.imessage.location_features to true to enable them.\n", { status: 403 });
       if (!raw) return new Response("no location: it needs the photon transport and a spectrum-ts whose location client the bridge can reach\n", { status: 503 });

@@ -46,9 +46,9 @@ function fit(value: string, width: number): string {
 }
 
 function layout(width: number): [Column, number][] {
-  if (width >= 120) return [
-    ["name", 22], ["schedule", 16], ["next", 11], ["last", 11],
-    ["result", 13], ["owner", 18], ["purpose", width - 110],
+  if (width >= 132) return [
+    ["name", 22], ["schedule", 16], ["next", 17], ["last", 17],
+    ["result", 13], ["owner", 18], ["purpose", width - 122],
   ];
   if (width >= 75) return [["name", 23], ["result", 14], ["owner", 17], ["purpose", width - 64]];
   return [["name", Math.max(1, width - 22)], ["result", 18]];

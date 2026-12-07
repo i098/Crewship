@@ -11,7 +11,10 @@ import subprocess
 import sys
 import time
 import unicodedata
+from datetime import datetime, timezone
+from http.client import HTTPConnection, HTTPException
 from pathlib import Path
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 UNKNOWN = "Unknown"
 PROPERTIES = (
@@ -70,9 +73,39 @@ def timestamp(value):
     return value
 
 
-def compact_time(value):
-    match = re.search(r"\d{4}-(\d\d-\d\d) (\d\d:\d\d)", value)
-    return " ".join(match.groups()) if match else value
+def schedule_zone():
+    # The bridge owns the shown zone, including the two-read rule; when it is off or away, use the home zone.
+    connection = None
+    try:
+        port = int(os.environ.get("FM_IMESSAGE_PORT", "8765"))
+        if 0 < port <= 65535:
+            connection = HTTPConnection("127.0.0.1", port, timeout=1)
+            connection.request("GET", "/location-zone", headers={"X-Firstmate": "1"})
+            response = connection.getresponse()
+            if response.status == 200:
+                zone = json.loads(response.read(1024))
+                if isinstance(zone, dict) and isinstance(zone.get("zone"), str):
+                    return ZoneInfo(zone["zone"])
+    except (OSError, ValueError, HTTPException, ZoneInfoNotFoundError):
+        pass
+    finally:
+        if connection is not None:
+            connection.close()
+    try:
+        return ZoneInfo(os.environ.get("FM_IMESSAGE_HOME_TZ") or "America/Los_Angeles")
+    except (ValueError, ZoneInfoNotFoundError):
+        return timezone.utc
+
+
+def display_time(value, zone, fmt="%Y-%m-%d %H:%M:%S %Z"):
+    match = re.fullmatch(r"(?:[A-Za-z]{3} )?(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d) UTC", value)
+    if not match:
+        return value
+    try:
+        instant = datetime.fromisoformat(match[1]).replace(tzinfo=timezone.utc)
+        return instant.astimezone(zone).strftime(fmt)
+    except (ValueError, OverflowError):
+        return value
 
 
 def compact_schedule(value):
@@ -398,19 +431,19 @@ class Inventory:
         return sorted(rows, key=row_order)
 
 
-def details(item):
+def details(item, zone):
     service = item.get("service", {})
     command = re.findall(r"argv\[\]=(.*?) ; ignore_errors=", item["command"])
     lines = [item["name"] + (" | STALE" if item["stale"] else ""),
              f"Purpose: {item['purpose']}", f"Owner: {item['owner']} | {item['evidence']}",
              f"Schedule: {item['schedule']}",
-             f"Next: {item['next']} | Last trigger: {item['last']}",
+             f"Next: {display_time(item['next'], zone)} | Last trigger: {display_time(item['last'], zone)}",
              f"Result: {item['result']}"]
     if service:
         lines.append(f"Service: {service.get('ActiveState', UNKNOWN)}/{service.get('SubState', UNKNOWN)}"
                      f" | Exit status: {service.get('ExecMainStatus', UNKNOWN)}")
-        lines.append(f"Started: {timestamp(service.get('ExecMainStartTimestamp'))}"
-                     f" | Exited: {timestamp(service.get('ExecMainExitTimestamp'))}")
+        lines.append(f"Started: {display_time(timestamp(service.get('ExecMainStartTimestamp')), zone)}"
+                     f" | Exited: {display_time(timestamp(service.get('ExecMainExitTimestamp')), zone)}")
     lines.extend([f"Command: {'; '.join(command) if command else item['command']}",
                   f"Source: {item['source'] if service else item['path']}"])
     return lines
@@ -424,10 +457,10 @@ def raw_details(item):
     return lines or ["No systemd properties for this source."]
 
 
-def cell_value(item, key):
+def cell_value(item, key, zone=timezone.utc):
     value = item[key]
     if key in ("next", "last"):
-        value = compact_time(value)
+        value = display_time(value, zone, "%m-%d %H:%M %Z")
     elif key == "schedule":
         value = compact_schedule(value)
     if key in ("next", "last", "result") and value in (UNKNOWN, "No record"):
@@ -435,16 +468,16 @@ def cell_value(item, key):
     return "STALE " + value if key == "result" and item["stale"] else value
 
 
-def collect_snapshot(home, registry, previous):
+def collect_snapshot(home, registry, previous, zone=timezone.utc):
     inventory = Inventory(home, registry)
     inventory.saved = previous.get("saved", {})
     inventory.owners = previous.get("owners", {})
     inventory.errors = previous.get("errors", {})
     rows = inventory.refresh()
     for item in rows:
-        item["display"] = {key: text(cell_value(item, key)) for key in
+        item["display"] = {key: text(cell_value(item, key, zone)) for key in
                            ("name", "schedule", "next", "last", "result", "owner", "purpose")}
-        item["summary"] = list(map(text, details(item)))
+        item["summary"] = list(map(text, details(item, zone)))
         item["properties"] = list(map(text, raw_details(item)))
         item["kind"] = result_kind(item["result"])
     return dict(rows=rows, saved=inventory.saved, owners=inventory.owners, errors=inventory.errors)
@@ -475,7 +508,7 @@ def main():
         previous = json.loads(sys.stdin.read(8 * 1024 * 1024) or "{}")
         if not isinstance(previous, dict):
             raise ValueError("The prior inventory must be an object")
-        result = collect_snapshot(home, args.registry, previous)
+        result = collect_snapshot(home, args.registry, previous, schedule_zone())
     print(json.dumps(result))
 
 
