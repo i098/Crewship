@@ -1218,7 +1218,7 @@ Every home on this host calls `fm-location` from `~/.local/bin`; no key or setup
 ## Time zone follow
 
 While you travel, the bridge shows its times in your local time zone, taken from your shared location. When you are back, it returns to the home zone.
-Each time has its zone name next to it, for example `4:51 PM PST`. This covers the quiet-place digest and the rate-limit text.
+Each time has its zone name next to it, for example `4:51 PM PST`. This covers the quiet-place digest, the rate-limit text, and the `crewship schedules` view.
 The home zone is `FM_IMESSAGE_HOME_TZ` (default `America/Los_Angeles`). It is also the zone while the location is unknown, too old, or when `tz-lookup` is missing.
 The zone changes only after two reads of the same new zone, at least 10 minutes apart, so a weak fix does not flip it.
 A zone change moves only the display: a stored time stays the same instant, so no scheduled job moves.
