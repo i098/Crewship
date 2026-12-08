@@ -20,7 +20,7 @@ let
   python = pkgs.python3.withPackages (p: [ p.jinja2 p.pyyaml ]);
 in
 {
-  imports = [ ./agents.nix ./ci.nix ./edge.nix ];
+  imports = [ ./agents.nix ./ci.nix ./edge.nix ./messaging.nix ./desktop.nix ./guards.nix ];
 
   options.crewship = {
     config = mkOption {
