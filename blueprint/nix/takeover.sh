@@ -28,13 +28,14 @@ backup=/var/lib/crewship/ansible-backup
 if [ -n "$dry" ]; then
   [ -d /nix/store ] || { echo "takeover: --dry-run needs Nix; run bootstrap.sh --flake $flake --user $user --nix-only first" >&2; exit 1; }
 else
-  install -d -m 700 "$backup"
   "$here/bootstrap.sh" --flake "$flake" --user "$user" --nix-only
 fi
 . /nix/var/nix/profiles/default/etc/profile.d/nix-daemon.sh
 out=$(nix build --max-jobs 0 --no-link --print-out-paths \
   "$ref#systemConfigs.$host" "$ref#homeConfigurations.\"$user@$host\".activationPackage")
 sys=$(echo "$out" | sed -n 1p) act=$(echo "$out" | sed -n 2p)
+# Made only after the fetch, so a cache miss leaves the host as it was and a rerun works.
+[ -n "$dry" ] || install -d -m 700 "$backup"
 
 # A path counts as Ansible's when it is there and is not already a link into the store or system-manager's /etc/static.
 ansible() {

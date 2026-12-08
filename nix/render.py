@@ -108,7 +108,8 @@ class Undefined(jinja2.StrictUndefined):
             raise AttributeError(name)
         return self
 
-    __getitem__ = __getattr__
+    def __getitem__(self, key):  # a slice too, as in `results[2:]`
+        return self
 
 
 def environment(cls, repo):
