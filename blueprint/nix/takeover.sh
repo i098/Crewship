@@ -31,8 +31,9 @@ else
   "$here/bootstrap.sh" --flake "$flake" --user "$user" --nix-only
 fi
 . /nix/var/nix/profiles/default/etc/profile.d/nix-daemon.sh
-out=$(nix build --max-jobs 0 --no-link --print-out-paths \
-  "$ref#systemConfigs.$host" "$ref#homeConfigurations.\"$user@$host\".activationPackage")
+# The switch tools too, so every `max-jobs 0` step after this one only reads the store.
+out=$(nix build --max-jobs 0 --no-link --print-out-paths "$ref#systemConfigs.$host" \
+  "$ref#homeConfigurations.\"$user@$host\".activationPackage" "$ref#system-manager" "$ref#home-manager")
 sys=$(echo "$out" | sed -n 1p) act=$(echo "$out" | sed -n 2p)
 # Made only after the fetch, so a cache miss leaves the host as it was and a rerun works.
 [ -n "$dry" ] || install -d -m 700 "$backup"
@@ -46,17 +47,33 @@ move() {
   if [ -n "$dry" ]; then echo "would move $1"; else mkdir -p "$(dirname "$2")" && mv "$1" "$2"; fi
 }
 
-for f in "$sys"/etc/systemd/system/*; do
-  u=$(basename "$f")
-  case $u in *.d | *.wants | *.requires) continue ;; esac
+# The /etc paths of the system config (system-manager's etcFiles.json, a directory entry file by file) and its units.
+# nix/ stays: system-manager backs up nix.conf itself, and the switch reads it.
+etc=$(python3 - "$sys" <<'EOF'
+import json, os, sys
+s = sys.argv[1]
+for v in json.load(open(f"{s}/etcFiles/etcFiles.json"))["entries"].values():
+    if not v["enable"] or v["target"].startswith("nix/"):
+        continue
+    if os.path.isdir(v["source"]):
+        for root, _, files in os.walk(v["source"], followlinks=True):
+            for f in files:
+                print(os.path.join(v["target"], os.path.relpath(os.path.join(root, f), v["source"])))
+    else:
+        print(v["target"])
+for u in json.load(open(f"{s}/services/services.json")):
+    print(f"systemd/system/{u}")
+EOF
+)
+
+echo "$etc" | sed -n 's|^systemd/system/\([^/]*\)$|\1|p' | while read -r u; do
   if ansible "/etc/systemd/system/$u"; then
     if [ -n "$dry" ]; then echo "would disable $u"; else systemctl disable --now "$u" || true; fi
   fi
 done
 
-# Ansible ran `systemctl disable`, so the moves below leave no unit enabled from a moved file.
-(cd "$sys/etc" && find -L . -type f) | while read -r p; do
-  p=${p#./}
+# The loop above disabled them, so the moves below leave no unit enabled from a moved file.
+echo "$etc" | sort -u | while read -r p; do
   if ansible "/etc/$p"; then move "/etc/$p" "$backup/etc/$p"; fi
 done
 (cd "$act/home-files" && find -L . -type f) | while read -r p; do

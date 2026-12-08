@@ -39,6 +39,8 @@ if [ ! -d /nix/store ]; then
 fi
 . /nix/var/nix/profiles/default/etc/profile.d/nix-daemon.sh
 [ -z "$nixonly" ] || exit 0
+# Copy the flake to the store once: the account cannot open root's clone or a private repository.
+ref=path:$(nix flake archive --json "$ref" | sed 's/.*"path":"\(\/nix\/store\/[^"]*\)"}$/\1/')
 
 # System then home. nix.enable in the flake owns /etc/nix/nix.conf; the installer's nix-daemon reads it after a restart.
 nix --option max-jobs "$maxjobs" run "$ref#system-manager" -- --nix-option max-jobs "$maxjobs" switch --flake "$ref#$host"
