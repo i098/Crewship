@@ -220,32 +220,40 @@ class Run:
         dest = self.path(v, args.get("dest") or args.get("path"))
         if dest is None:
             return
-        if kind == "file" and state == "directory":
-            return dest.mkdir(parents=True, exist_ok=True)
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        if kind == "file" and state == "link":
-            if dest.is_symlink():
-                dest.unlink()
-            return dest.symlink_to(v.render(self.text, args["src"]))
         if kind == "file":
-            return dest.touch()
-        if kind == "copy" and "content" not in args:
-            src = Path(v.render(self.text, args["src"]))
-            if src.is_dir():
-                shutil.copytree(src, dest, dirs_exist_ok=True)
-            else:
-                shutil.copy(src, dest)
-        else:
-            source = (
-                args["content"]
-                if kind == "copy"
-                else self.text.loader.get_source(self.text, v.render(self.text, args["src"]))[0]
-            )
-            dest.write_text(v.render(self.text, source))
+            return self.file(v, args, state, dest)
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        self.write(v, kind, args, dest)
         mode = str(v.resolve(args.get("mode", "0644")))
         # Octal or symbolic (`u=rwx,go=rx`); `X` and `preserve` keep the source bits.
         if (int(mode, 8) & 0o111) if mode.isdigit() else "x" in mode:
             dest.chmod(0o755)
+
+    def file(self, v, args, state, dest):
+        """The `file` module: a directory, a symlink or an empty file."""
+        if state == "directory":
+            return dest.mkdir(parents=True, exist_ok=True)
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        if state == "touch":
+            return dest.touch()
+        if dest.is_symlink():
+            dest.unlink()
+        dest.symlink_to(v.render(self.text, args["src"]))
+
+    def write(self, v, kind, args, dest):
+        """`copy` of a file or tree, or `copy content` / `template` rendered with the task variables."""
+        if kind == "copy" and "content" not in args:
+            src = Path(v.render(self.text, args["src"]))
+            return (
+                shutil.copytree(src, dest, dirs_exist_ok=True)
+                if src.is_dir()
+                else shutil.copy(src, dest)
+            )
+        if kind == "copy":
+            source = args["content"]
+        else:
+            source = self.text.loader.get_source(self.text, v.render(self.text, args["src"]))[0]
+        dest.write_text(v.render(self.text, source))
 
     def links(self):
         """`systemctl enable`: the [Install] WantedBy links of the units the tasks enable."""
