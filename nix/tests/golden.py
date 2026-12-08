@@ -18,7 +18,7 @@ def chain(path, home_root, live):
     while os.path.islink(path) and len(hops) < 40:
         target = os.readlink(path)
         if not live and target.startswith(HOME + "/"):
-            target = home_root + target[len(HOME):]
+            target = home_root + target[len(HOME) :]
         path = os.path.normpath(os.path.join(os.path.dirname(path), target))
         hops.append(path)
     return hops
@@ -37,7 +37,10 @@ def main():
     sys_root, home_root, live = sys.argv[1], sys.argv[2], "--live" in sys.argv
     units = os.path.join(sys_root, "etc/systemd/system")
     lines = [f"unit system {p}" for p, _ in entries(units, home_root, live)]
-    lines += [f"unit user {p}" for p, _ in entries(os.path.join(home_root, ".config/systemd/user"), home_root, live)]
+    lines += [
+        f"unit user {p}"
+        for p, _ in entries(os.path.join(home_root, ".config/systemd/user"), home_root, live)
+    ]
     for p, real in entries(os.path.join(sys_root, "etc"), home_root, live):
         if not p.startswith("systemd/system/"):
             lines.append(f"etc {p} {hashlib.sha256(open(real, 'rb').read()).hexdigest()}")
