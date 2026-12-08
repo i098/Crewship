@@ -37,6 +37,9 @@ if [ -n "$why" ] && [ "$waited" -lt "$max_wait" ]; then log "wait: ${why//$'\n'/
 
 home_dir=$(getent passwd "$user" | cut -d: -f6)
 old=$(readlink -f "$P") old_home=$(readlink -f "$home_dir/.local/state/nix/profiles/home-manager")
+old_conf=$(readlink -f /etc/nix/nix.conf)
+# The installer owns nix-daemon.service, so no switch restarts it: reload a changed nix.conf (caches, keys) here.
+daemon() { [ "$(readlink -f /etc/nix/nix.conf)" = "$old_conf" ] || systemctl restart nix-daemon; }
 log "switch: max-jobs 0, waited ${waited}s${why:+ (forced)}"
 # Handled from here on, healthy or not: a bad commit costs one rollback, never a loop.
 echo "$rev" >"$state/rev"
@@ -45,6 +48,7 @@ ok=1
 # `flake archive`, not `flake metadata`: with lazy trees, metadata names a store path it never writes.
 src=path:$(nix flake archive --json "git+file://$repo?rev=$rev" | jq -r .path)
 nix run "$src#system-manager" -- --nix-option max-jobs 0 switch --flake "$src#$host" || ok=0
+daemon
 if [ "$ok" = 1 ]; then
   runuser -u "$user" -- nix run "$src#home-manager" -- switch --flake "$src#$user@$host" --max-jobs 0 || ok=0
 fi
@@ -59,6 +63,7 @@ if [ "$ok" = 1 ]; then log "healthy"; exit 0; fi
 if [ "$(readlink -f "$P")" != "$old" ]; then nix-env -p "$P" --rollback; fi
 [ "$(readlink -f "$P")" = "$old" ] || { log "rollback did not reach $old"; exit 1; }
 "$old/bin/activate"
+daemon
 if [ "$(readlink -f "$home_dir/.local/state/nix/profiles/home-manager")" != "$old_home" ]; then
   runuser -u "$user" -- "$old_home/activate"
 fi
