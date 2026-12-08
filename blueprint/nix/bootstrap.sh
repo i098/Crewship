@@ -45,6 +45,9 @@ ref=path:$(nix flake archive --json "$ref" | sed 's/.*"path":"\(\/nix\/store\/[^
 # System then home. nix.enable in the flake owns /etc/nix/nix.conf; the installer's nix-daemon reads it after a restart.
 nix --option max-jobs "$maxjobs" run "$ref#system-manager" -- --nix-option max-jobs "$maxjobs" switch --flake "$ref#$host"
 systemctl restart nix-daemon
-# NIX_CONFIG reaches the home activation too: its first `nix-env` builds the user-environment.
+# Fetch the home under the same max-jobs first. The switch then builds one thing: nix-env's user-environment,
+# which never comes from a cache (allowSubstitutes = false), so it gets one local job.
+nix build --max-jobs "$maxjobs" --no-link "$ref#homeConfigurations.\"$user@$host\".activationPackage" "$ref#home-manager"
+hjobs=$maxjobs; [ "$hjobs" != 0 ] || hjobs=1
 sudo -u "$user" -H sh -c '. /nix/var/nix/profiles/default/etc/profile.d/nix-daemon.sh && NIX_CONFIG="max-jobs = $4" exec nix run "$1#home-manager" -- switch --flake "$1#$2@$3" --max-jobs "$4"' \
-  sh "$ref" "$user" "$host" "$maxjobs"
+  sh "$ref" "$user" "$host" "$hjobs"
