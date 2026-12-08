@@ -19,7 +19,7 @@ let
 in
 {
   home.file = lib.optionalAttrs (on "public_skills")
-    (lib.genAttrs (map (n: ".omp/agent/rules/${n}") ruleNames) (p: { source = "${rules}/${baseNameOf p}"; }))
+    (lib.listToAttrs (map (n: lib.nameValuePair ".omp/agent/rules/${n}" { source = "${rules}/${n}"; }) ruleNames))
   // lib.optionalAttrs (on "agent_instructions" && mode != "skip") {
     ".claude/CLAUDE.md".text = block (text + rtk);
     ".codex/AGENTS.md".text = block text;

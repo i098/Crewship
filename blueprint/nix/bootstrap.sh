@@ -31,7 +31,8 @@ esac
 
 # Multi-user Nix with flakes and the fleet cache (nix/cache.nix), so the first switch already substitutes.
 if [ ! -d /nix/store ]; then
-  curl -sSfL https://artifacts.nixos.org/nix-installer | sh -s -- install --no-confirm \
+  curl -sSfL https://artifacts.nixos.org/nix-installer -o /tmp/nix-installer
+  sh /tmp/nix-installer install --no-confirm \
     --extra-conf "experimental-features = nix-command flakes" \
     --extra-conf "extra-substituters = https://pub-e320d05b07bb4ef7a14eb2b68889e382.r2.dev" \
     --extra-conf "extra-trusted-public-keys = crewship-nix-cache-1:ouFNR1IKQcR4oZ4UeI32Xc52pjdikveKCm5hiVNaJvw= crewship-nix-cache-2:nTks//ri3Ztbj2SOOSTmuknZLAekDhu22RSkPcozDVM="

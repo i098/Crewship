@@ -22,6 +22,7 @@ home=$(getent passwd "$user" | cut -d: -f6)
 [ -n "$home" ] || { echo "takeover: no account $user" >&2; exit 1; }
 backup=/var/lib/crewship/ansible-backup
 [ ! -e "$backup" ] || { echo "takeover: $backup exists; this host was taken over before" >&2; exit 1; }
+install -d -m 700 "$backup"
 
 "$here/bootstrap.sh" --flake "$flake" --user "$user" --nix-only
 . /nix/var/nix/profiles/default/etc/profile.d/nix-daemon.sh
