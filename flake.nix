@@ -23,16 +23,21 @@
           name = nixpkgs.lib.removeSuffix ".nix" f;
           value = nixpkgs.lib.callPackageWith (pkgs // self) (./nix/pkgs + "/${f}") { };
         }) (builtins.readDir ./nix/pkgs));
+      golden = import ./nix/tests/golden.nix {
+        pkgs = nixpkgs.legacyPackages.x86_64-linux;
+        inherit system-manager home-manager;
+      };
     in {
       packages = forAll (pkgs: pkgsFor pkgs // {
         # The bootstrap runs these two with `nix run`, so the cache must hold them.
         system-manager = system-manager.packages.${pkgs.stdenv.hostPlatform.system}.default;
         home-manager = home-manager.packages.${pkgs.stdenv.hostPlatform.system}.default;
       });
-      checks = forAll pkgsFor;
+      checks = forAll (pkgs: pkgsFor pkgs // golden.checks);
+      inherit (golden) homeConfigurations;
       systemConfigs = {
         test-v1 = import ./nix/tests/smoke.nix { pkgs = nixpkgs.legacyPackages.x86_64-linux; inherit system-manager; } "v1" "";
         test-v2 = import ./nix/tests/smoke.nix { pkgs = nixpkgs.legacyPackages.x86_64-linux; inherit system-manager; } "v2" "added=in-v2\n";
-      };
+      } // golden.systemConfigs;
     };
 }
