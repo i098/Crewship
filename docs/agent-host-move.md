@@ -95,6 +95,8 @@ The fleet repository holds the host's config as `hosts/<name>/system.nix` and `h
 
 1. Wait until the host is idle: no runner-up job container, and no crew agent in a turn (`herdr agent list`).
 2. Record the state: `systemctl list-units 'crewship-*' --state=active --no-legend | awk '{print $1}' > /root/units.before`, and for a data disk, `find <data disk> -type f | sort | sha256sum`.
+   As root, run `blueprint/nix/bootstrap.sh --flake <fleet>#<name> --user <account> --nix-only` (it adds only Nix), then `blueprint/nix/takeover.sh --flake <fleet>#<name> --user <account> --dry-run > /root/takeover.plan`.
+   The dry run disables and moves nothing: it lists each unit it would disable and each file it would move. Give that list to the captain with the request for the host.
 3. As root, run `blueprint/nix/takeover.sh --flake <fleet>#<name> --user <account>`.
    It installs Nix with `blueprint/nix/bootstrap.sh --nix-only` and fetches both configs from the cache with `max-jobs 0`, so a cache miss stops it before it changes anything.
    Then it stops and disables each Ansible unit that the system config replaces, moves each Ansible file that a config replaces to `/var/lib/crewship/ansible-backup/` (`etc/` and `home/`), and switches system and home with `bootstrap.sh`.
