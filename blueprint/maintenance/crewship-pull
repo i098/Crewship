@@ -1,0 +1,71 @@
+#!/usr/bin/env bash
+# crewship-pull: switch this host to the fleet repo's `release` commit (plan step 6). One run per timer tick:
+#   1. Fetch `release` by git with the host's read-only deploy key. Stop when this host handled that commit already.
+#   2. Wait until idle: no container, no agent in a turn, io pressure at most 40. After MAX_WAIT seconds, go anyway.
+#   3. Switch system and home with max-jobs 0; after SETTLE seconds, check health.
+#   4. On failure, roll back to the old generations and exit 1, so the unit shows failed in the journal.
+# Hosts only read; the fleet workflows are the only writers. A host never retries a commit it handled.
+# nix/tests/model/Pull.tla models steps 1, 3 and 4; nix/tests/model/guard.smt2 models step 2.
+# Env: CREWSHIP_PULL_FLEET (owner/repo), CREWSHIP_PULL_HOST, GIT_SSH_COMMAND (selects the deploy key);
+# optional CREWSHIP_PULL_USER (crew), CREWSHIP_PULL_SETTLE (20 s), CREWSHIP_PULL_MAX_WAIT (21600 s), STATE_DIRECTORY.
+set -euo pipefail
+case "${1-}" in -h | --help) sed -n '2,10p' "${BASH_SOURCE[0]}"; exit 0 ;; esac
+fleet=${CREWSHIP_PULL_FLEET:?} host=${CREWSHIP_PULL_HOST:?} user=${CREWSHIP_PULL_USER:-crew}
+settle=${CREWSHIP_PULL_SETTLE:-20} max_wait=${CREWSHIP_PULL_MAX_WAIT:-21600}
+state=${STATE_DIRECTORY:-/var/lib/crewship-pull}
+P=/nix/var/nix/profiles/system-manager-profiles/system-manager
+log() { echo "crewship-pull: rev=$rev $*"; }
+busy() {
+  if [ -n "$(docker ps -q 2>/dev/null)" ]; then echo "a container runs"; fi
+  if runuser -u "$user" -- herdr agent list 2>/dev/null | jq -e 'any(.result.agents[]; .agent_status == "working")' >/dev/null; then
+    echo "an agent is in a turn"
+  fi
+  io=$(sed -n 's/^full .*avg60=\([0-9]*\).*/\1/p' /proc/pressure/io 2>/dev/null) || io=
+  if [ -n "$io" ] && [ "$io" -gt 40 ]; then echo "io full avg60 $io"; fi
+}
+
+repo=$state/fleet
+[ -d "$repo/.git" ] || git clone -q --no-checkout "git@github.com:$fleet.git" "$repo"
+git -C "$repo" fetch -q origin
+rev=$(git -C "$repo" rev-parse origin/release)
+[ "$rev" != "$(cat "$state/rev" 2>/dev/null)" ] || exit 0
+
+[ -f "$state/seen-$rev" ] || date +%s >"$state/seen-$rev"
+waited=$(($(date +%s) - $(cat "$state/seen-$rev")))
+why=$(busy)
+if [ -n "$why" ] && [ "$waited" -lt "$max_wait" ]; then log "wait: ${why//$'\n'/; }"; exit 0; fi
+
+home_dir=$(getent passwd "$user" | cut -d: -f6)
+old=$(readlink -f "$P") old_home=$(readlink -f "$home_dir/.local/state/nix/profiles/home-manager")
+old_conf=$(readlink -f /etc/nix/nix.conf)
+# The installer owns nix-daemon.service, so no switch restarts it: reload a changed nix.conf (caches, keys) here.
+daemon() { [ "$(readlink -f /etc/nix/nix.conf)" = "$old_conf" ] || systemctl restart nix-daemon; }
+log "switch: max-jobs 0, waited ${waited}s${why:+ (forced)}"
+# Handled from here on, healthy or not: a bad commit costs one rollback, never a loop.
+echo "$rev" >"$state/rev"
+ok=1
+# Copy the commit to the store once: crew cannot open root's clone, and both switches read the same copy.
+# `flake archive`, not `flake metadata`: with lazy trees, metadata names a store path it never writes.
+src=path:$(nix flake archive --json "git+file://$repo?rev=$rev" | jq -r .path)
+nix run "$src#system-manager" -- --nix-option max-jobs 0 switch --flake "$src#$host" || ok=0
+daemon
+if [ "$ok" = 1 ]; then
+  runuser -u "$user" -- nix run "$src#home-manager" -- switch --flake "$src#$user@$host" --max-jobs 0 || ok=0
+fi
+if [ "$ok" = 1 ]; then
+  sleep "$settle"
+  bad=$(systemctl list-dependencies --plain --no-legend system-manager.target | xargs systemctl is-failed 2>/dev/null | grep -c '^failed' || true)
+  if ! systemctl is-active --quiet system-manager.target || [ "$bad" != 0 ]; then log "health: $bad failed units"; ok=0; fi
+fi
+if [ "$ok" = 1 ]; then log "healthy"; exit 0; fi
+
+# Back to the generations from before this run; a switch that failed early made no new generation.
+if [ "$(readlink -f "$P")" != "$old" ]; then nix-env -p "$P" --rollback; fi
+[ "$(readlink -f "$P")" = "$old" ] || { log "rollback did not reach $old"; exit 1; }
+"$old/bin/activate"
+daemon
+if [ "$(readlink -f "$home_dir/.local/state/nix/profiles/home-manager")" != "$old_home" ]; then
+  runuser -u "$user" -- "$old_home/activate"
+fi
+log "rolled back to $old"
+exit 1
