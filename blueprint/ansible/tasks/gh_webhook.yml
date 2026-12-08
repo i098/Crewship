@@ -86,7 +86,9 @@
     dest: "{{ crewship_user_units }}/fm-gh-webhook.service"
     mode: "0644"
     content: |
-      {{ ansible_managed | comment }}
+      #
+      # Ansible managed
+      #
       # GitHub webhook receiver (docs/github-webhook.md) on 127.0.0.1:8788 only.
       # GH_WEBHOOK_SECRET comes from ~/super.env; exit 78 means it is not set yet.
 
