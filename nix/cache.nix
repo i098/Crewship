@@ -4,7 +4,11 @@
 {
   nix.settings = {
     substituters = [ "https://pub-e320d05b07bb4ef7a14eb2b68889e382.r2.dev" ];
-    trusted-public-keys = [ "crewship-nix-cache-1:ouFNR1IKQcR4oZ4UeI32Xc52pjdikveKCm5hiVNaJvw=" ];
+    # crewship-nix-cache-2 signs the fleet repo's build.yml pushes; its private key is that repo's NIX_CACHE_KEY.
+    trusted-public-keys = [
+      "crewship-nix-cache-1:ouFNR1IKQcR4oZ4UeI32Xc52pjdikveKCm5hiVNaJvw="
+      "crewship-nix-cache-2:nTks//ri3Ztbj2SOOSTmuknZLAekDhu22RSkPcozDVM="
+    ];
     # A cache miss fails the run: a host never builds its own config.
     max-jobs = 0;
   };
