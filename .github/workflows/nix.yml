@@ -28,3 +28,29 @@ jobs:
             out=$(nix build ".#$p" --no-link --print-out-paths --print-build-logs)
             "$out/bin/$p" --help | head -n 3
           done
+
+  cache:
+    # Only main writes the cache; pull requests and forks never see the secrets.
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: DeterminateSystems/nix-installer-action@3138316df39ed29be04236d7ffc686fa525866aa # v23
+      - name: Build, sign and copy to the cache
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.NIX_CACHE_R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.NIX_CACHE_R2_SECRET_ACCESS_KEY }}
+          AWS_REQUEST_CHECKSUM_CALCULATION: when_required
+          AWS_RESPONSE_CHECKSUM_VALIDATION: when_required
+          NIX_CACHE_KEY: ${{ secrets.NIX_CACHE_KEY }}
+          NIX_CACHE_ENDPOINT: ${{ secrets.NIX_CACHE_R2_ENDPOINT }}
+        run: |
+          umask 077
+          printf '%s\n' "$NIX_CACHE_KEY" > "$RUNNER_TEMP/cache.sec"
+          # The bootstrap runs system-manager and home-manager with `nix run`, so push them too.
+          outs=$(nix build .#systemConfigs.test-v1 .#systemConfigs.test-v2 .#system-manager .#home-manager \
+            --no-link --print-out-paths --print-build-logs)
+          nix copy --to "s3://crewship-nix-cache?endpoint=$NIX_CACHE_ENDPOINT&region=auto&compression=zstd&secret-key=$RUNNER_TEMP/cache.sec" $outs
+          rm -f "$RUNNER_TEMP/cache.sec"
