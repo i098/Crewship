@@ -106,4 +106,4 @@ The fleet repository holds the host's config as `hosts/<name>/system.nix` and `h
 The Nix home writes the rules and the global instructions only when `public_skills` and `agent_instructions` are `true` in the host's config.
 With `instructions_mode: append`, it writes the Crewship block only: text that you added outside the block stays in the backup, so put it in a rule file.
 
-Undo: `system-manager deactivate`, copy the backup back with `cp -a /var/lib/crewship/ansible-backup/etc/. /etc/` and `cp -a /var/lib/crewship/ansible-backup/home/. <home>/`, then run `systemctl daemon-reload` and enable the units again with `./ship.sh launch`.
+Undo: as root, run `blueprint/nix/takeover.sh --flake <fleet>#<name> --user <account> --undo`. It runs `system-manager deactivate` and moves each file in `/var/lib/crewship/ansible-backup/` back to its path, so the directories keep their owner. Then enable the Ansible units again with `./ship.sh launch`.
