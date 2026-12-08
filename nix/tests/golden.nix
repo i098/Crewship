@@ -47,6 +47,8 @@ in
     ${pkgs.python3}/bin/python3 ${./golden.py} ${systemConfigs.${role}.config.crewship.rendered} \
       ${homeConfigurations.${role}.config.crewship.rendered} > listing
     diff -u ${./golden + "/${role}"} listing
+    # Every rendered JSON config parses (a template header once leaked into the runner-up config, #1727).
+    find ${homeConfigurations.${role}.config.crewship.rendered} -name '*.json' -exec ${pkgs.jq}/bin/jq empty {} +
     touch $out
   '')) roles;
 }
