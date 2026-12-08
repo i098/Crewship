@@ -42,7 +42,8 @@ log "switch: max-jobs 0, waited ${waited}s${why:+ (forced)}"
 echo "$rev" >"$state/rev"
 ok=1
 # Copy the commit to the store once: crew cannot open root's clone, and both switches read the same copy.
-src=path:$(nix flake metadata --json "git+file://$repo?rev=$rev" | jq -r .path)
+# `flake archive`, not `flake metadata`: with lazy trees, metadata names a store path it never writes.
+src=path:$(nix flake archive --json "git+file://$repo?rev=$rev" | jq -r .path)
 nix run "$src#system-manager" -- --nix-option max-jobs 0 switch --flake "$src#$host" || ok=0
 if [ "$ok" = 1 ]; then
   runuser -u "$user" -- nix run "$src#home-manager" -- switch --flake "$src#$user@$host" --max-jobs 0 || ok=0
