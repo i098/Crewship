@@ -1,0 +1,47 @@
+#!/bin/sh
+# Bootstrap a systemd host onto a fleet flake (docs/agent-host-move.md#take-over-an-ansible-host-with-nix):
+# base tools, multi-user Nix with the fleet cache, then the system-manager and home-manager switches.
+# Usage (as root): bootstrap.sh --flake <ref>#<host> --user <name> [--allow-build] [--nix-only]
+# --allow-build drops `max-jobs 0` (a host without the cache builds its own config).
+# --nix-only stops after the Nix install; takeover.sh moves the Ansible files aside before the switches.
+set -eu
+flake='' user='' maxjobs=0 nixonly=''
+while [ $# -gt 0 ]; do
+  case $1 in
+    --flake) flake=$2; shift 2 ;;
+    --user) user=$2; shift 2 ;;
+    --allow-build) maxjobs=auto; shift ;;
+    --nix-only) nixonly=1; shift ;;
+    *) echo "bootstrap: unknown argument $1" >&2; exit 2 ;;
+  esac
+done
+[ -n "$flake" ] && [ -n "$user" ] || { echo "usage: bootstrap.sh --flake <ref>#<host> --user <name> [--allow-build] [--nix-only]" >&2; exit 2; }
+[ "$(id -u)" = 0 ] || { echo "bootstrap: run as root" >&2; exit 1; }
+command -v systemctl >/dev/null || { echo "bootstrap: no systemctl, not a systemd host" >&2; exit 1; }
+ref=${flake%#*} host=${flake##*#}
+
+# Base tools from the distro package manager.
+. /etc/os-release
+case " ${ID:-} ${ID_LIKE:-} " in
+  *" debian "* | *" ubuntu "*) apt-get update -q && DEBIAN_FRONTEND=noninteractive apt-get install -y -q curl ca-certificates xz-utils sudo ;;
+  *" fedora "* | *" rhel "*) dnf install -y -q curl ca-certificates xz sudo ;;
+  *" arch "*) pacman -Sy --noconfirm --needed curl ca-certificates xz sudo ;;
+  *) echo "bootstrap: no package manager for ID=${ID:-} ID_LIKE=${ID_LIKE:-}" >&2; exit 1 ;;
+esac
+
+# Multi-user Nix with flakes and the fleet cache (nix/cache.nix), so the first switch already substitutes.
+if [ ! -d /nix/store ]; then
+  curl -sSfL https://artifacts.nixos.org/nix-installer | sh -s -- install --no-confirm \
+    --extra-conf "experimental-features = nix-command flakes" \
+    --extra-conf "extra-substituters = https://pub-e320d05b07bb4ef7a14eb2b68889e382.r2.dev" \
+    --extra-conf "extra-trusted-public-keys = crewship-nix-cache-1:ouFNR1IKQcR4oZ4UeI32Xc52pjdikveKCm5hiVNaJvw= crewship-nix-cache-2:nTks//ri3Ztbj2SOOSTmuknZLAekDhu22RSkPcozDVM="
+fi
+. /nix/var/nix/profiles/default/etc/profile.d/nix-daemon.sh
+[ -z "$nixonly" ] || exit 0
+
+# System then home. nix.enable in the flake owns /etc/nix/nix.conf; the installer's nix-daemon reads it after a restart.
+nix --option max-jobs "$maxjobs" run "$ref#system-manager" -- --nix-option max-jobs "$maxjobs" switch --flake "$ref#$host"
+systemctl restart nix-daemon
+# NIX_CONFIG reaches the home activation too: its first `nix-env` builds the user-environment.
+sudo -u "$user" -H sh -c '. /nix/var/nix/profiles/default/etc/profile.d/nix-daemon.sh && NIX_CONFIG="max-jobs = $4" exec nix run "$1#home-manager" -- switch --flake "$1#$2@$3" --max-jobs "$4"' \
+  sh "$ref" "$user" "$host" "$maxjobs"
