@@ -43,7 +43,10 @@ fi
 ref=path:$(nix flake archive --json "$ref" | sed 's/.*"path":"\(\/nix\/store\/[^"]*\)"}$/\1/')
 
 # System then home. nix.enable in the flake owns /etc/nix/nix.conf; the installer's nix-daemon reads it after a restart.
-nix --option max-jobs "$maxjobs" run "$ref#system-manager" -- --nix-option max-jobs "$maxjobs" switch --flake "$ref#$host"
+switch() { nix --option max-jobs "$maxjobs" run "$ref#system-manager" -- --nix-option max-jobs "$maxjobs" switch --flake "$ref#$host"; }
+# system-manager waits 30 s for systemd jobs; a slow restart (journald on a loaded host) outlasts that.
+# Wait up to 10 min for the job queue to empty, then switch once more: the second switch reuses the generation.
+switch || { timeout 600 sh -c 'while [ -n "$(systemctl list-jobs --no-legend)" ]; do sleep 5; done'; switch; }
 systemctl restart nix-daemon
 # Fetch the home under the same max-jobs first. The switch then builds one thing: nix-env's user-environment,
 # which never comes from a cache (allowSubstitutes = false), so it gets one local job.

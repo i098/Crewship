@@ -61,7 +61,7 @@ move() {
   if [ -n "$dry" ]; then echo "would move $1"; else mkdir -p "$(dirname "$2")" && mv "$1" "$2"; fi
 }
 
-# The /etc paths of the system config (system-manager's etcFiles.json, a directory entry file by file) and its units.
+# The /etc paths of the system config (system-manager's etcFiles.json; a source directory holds the full /etc path) and its units.
 # nix/ stays: system-manager backs up nix.conf itself, and the switch reads it.
 etc=$(python3 - "$sys" <<'EOF'
 import json, os, sys
@@ -72,7 +72,7 @@ for v in json.load(open(f"{s}/etcFiles/etcFiles.json"))["entries"].values():
     if os.path.isdir(v["source"]):
         for root, _, files in os.walk(v["source"], followlinks=True):
             for f in files:
-                print(os.path.join(v["target"], os.path.relpath(os.path.join(root, f), v["source"])))
+                print(os.path.relpath(os.path.join(root, f), v["source"]))
     else:
         print(v["target"])
 for u in json.load(open(f"{s}/services/services.json")):
