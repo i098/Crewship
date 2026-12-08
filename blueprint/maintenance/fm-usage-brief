@@ -94,6 +94,8 @@ h2:first-child{{margin-top:0}} .row{{display:flex;align-items:center;margin:14px
 
 
 if __name__ == "__main__":
+    if sys.argv[1:2] in (["-h"], ["--help"]):
+        sys.exit(print("".join(l[2:] for l in open(__file__).readlines()[1:8]), end=""))
     if len(sys.argv) == 3 and sys.argv[1] == "--png":
         png(sys.argv[2])
     else:

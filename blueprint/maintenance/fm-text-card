@@ -80,6 +80,8 @@ def send(text, card=False):
 
 
 if __name__ == "__main__":
+    if sys.argv[1:2] in (["-h"], ["--help"]):
+        sys.exit(print("".join(l[2:] for l in open(__file__).readlines()[1:8]), end=""))
     if sys.argv[1:2] == ["--send"] and set(sys.argv[2:]) <= {"--card"}:
         send(sys.stdin.read(), "--card" in sys.argv)
     else:
