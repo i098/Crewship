@@ -1,4 +1,4 @@
-{ lib, stdenvNoCC, makeWrapper, gh, jq, coreutils, gnused, gnugrep, findutils }:
+{ lib, stdenvNoCC, makeWrapper, git, openssh, jq, coreutils, gnused, gnugrep, findutils }:
 stdenvNoCC.mkDerivation {
   pname = "crewship-pull";
   version = "1";
@@ -10,7 +10,7 @@ stdenvNoCC.mkDerivation {
     install -D $src $out/libexec/crewship-pull
     patchShebangs $out/libexec/crewship-pull
     makeWrapper $out/libexec/crewship-pull $out/bin/crewship-pull \
-      --prefix PATH : ${lib.makeBinPath [ gh jq coreutils gnused gnugrep findutils ]}
+      --prefix PATH : ${lib.makeBinPath [ git openssh jq coreutils gnused gnugrep findutils ]}
   '';
   meta.mainProgram = "crewship-pull";
 }
