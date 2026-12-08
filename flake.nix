@@ -33,7 +33,15 @@
         system-manager = system-manager.packages.${pkgs.stdenv.hostPlatform.system}.default;
         home-manager = home-manager.packages.${pkgs.stdenv.hostPlatform.system}.default;
       });
-      checks = forAll (pkgs: pkgsFor pkgs // golden.checks);
+      checks = forAll (pkgs: pkgsFor pkgs // golden.checks // {
+        # TLC on the pull model and Z3 on its idle guard (nix/tests/model).
+        pull-model = pkgs.runCommand "crewship-pull-model" { nativeBuildInputs = [ pkgs.tlaplus pkgs.z3 ]; } ''
+          cp ${./nix/tests/model}/* .
+          tlc -workers auto -config Pull.cfg Pull.tla
+          [ "$(z3 guard.smt2 | tr '\n' ' ')" = "unsat unsat sat " ]
+          touch $out
+        '';
+      });
       inherit (golden) homeConfigurations;
       systemConfigs = {
         test-v1 = import ./nix/tests/smoke.nix { pkgs = nixpkgs.legacyPackages.x86_64-linux; inherit system-manager; } "v1" "";

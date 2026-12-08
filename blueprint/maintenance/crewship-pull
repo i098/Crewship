@@ -1,0 +1,78 @@
+#!/usr/bin/env bash
+# crewship-pull: switch this host to the fleet repo's `release` commit (plan step 6). One run per timer tick:
+#   1. Read `release`. Stop when this host runs it already, or when a host set a failure status on it.
+#   2. Wait until idle: no container, no agent in a turn, io pressure at most 40. After MAX_WAIT seconds, go anyway.
+#   3. Take the fleet lock (branch crewship-pull-lock; creating a ref is atomic), so one host switches at a time.
+#      The first host to switch a commit is its canary: the others see its status before they switch.
+#   4. Switch system and home with max-jobs 0; after SETTLE seconds, check health; roll back on failure.
+#   5. Post success or failure on the commit, then drop the lock.
+# nix/tests/model/Pull.tla models steps 1, 3, 4 and 5; nix/tests/model/guard.smt2 models step 2.
+# Env: CREWSHIP_PULL_FLEET (owner/repo), CREWSHIP_PULL_HOST, GH_TOKEN (reads the fleet, writes statuses and the lock);
+# optional CREWSHIP_PULL_USER (crew), CREWSHIP_PULL_SETTLE (20 s), CREWSHIP_PULL_MAX_WAIT (21600 s), STATE_DIRECTORY.
+set -euo pipefail
+case "${1-}" in -h | --help) sed -n '2,11p' "${BASH_SOURCE[0]}"; exit 0 ;; esac
+fleet=${CREWSHIP_PULL_FLEET:?} host=${CREWSHIP_PULL_HOST:?} user=${CREWSHIP_PULL_USER:-crew}
+settle=${CREWSHIP_PULL_SETTLE:-20} max_wait=${CREWSHIP_PULL_MAX_WAIT:-21600}
+state=${STATE_DIRECTORY:-/var/lib/crewship-pull}
+P=/nix/var/nix/profiles/system-manager-profiles/system-manager
+log() { echo "crewship-pull: rev=$rev $*"; }
+status() { gh api -X POST "repos/$fleet/statuses/$rev" -f state="$1" -f context="crewship-pull/$host" -f description="$2" >/dev/null; }
+failed() { [ -n "$(gh api --paginate "repos/$fleet/commits/$rev/statuses" --jq '.[] | select(.state == "failure" or .state == "error") | .context')" ]; }
+busy() {
+  if [ -n "$(docker ps -q 2>/dev/null)" ]; then echo "a container runs"; fi
+  if runuser -u "$user" -- herdr agent list 2>/dev/null | jq -e 'any(.result.agents[]; .agent_status == "working")' >/dev/null; then
+    echo "an agent is in a turn"
+  fi
+  io=$(sed -n 's/^full .*avg60=\([0-9]*\).*/\1/p' /proc/pressure/io 2>/dev/null) || io=
+  if [ -n "$io" ] && [ "$io" -gt 40 ]; then echo "io full avg60 $io"; fi
+}
+
+rev=$(gh api "repos/$fleet/commits/release" --jq .sha)
+[ "$rev" != "$(cat "$state/rev" 2>/dev/null)" ] || exit 0
+if failed; then log "skip: a host failed this commit"; exit 0; fi
+
+[ -f "$state/seen-$rev" ] || date +%s >"$state/seen-$rev"
+waited=$(($(date +%s) - $(cat "$state/seen-$rev")))
+why=$(busy)
+if [ -n "$why" ] && [ "$waited" -lt "$max_wait" ]; then log "wait: ${why//$'\n'/; }"; exit 0; fi
+
+if ! gh api -X POST "repos/$fleet/git/refs" -f ref=refs/heads/crewship-pull-lock -f sha="$rev" >/dev/null 2>&1; then
+  log "wait: another host holds crewship-pull-lock"; exit 0
+fi
+trap 'gh api -X DELETE "repos/$fleet/git/refs/heads/crewship-pull-lock" >/dev/null' EXIT
+# Only the lock holder posts a failure, so this read is final for this commit until the lock drops.
+if failed; then log "skip: a host failed this commit"; exit 0; fi
+
+# The fleet repo is private: fetch it once with the token, then both switches read the store copy.
+src=$(NIX_CONFIG="access-tokens = github.com=$GH_TOKEN" nix flake metadata --json "github:$fleet/$rev" | jq -r .path)
+home_dir=$(getent passwd "$user" | cut -d: -f6)
+old=$(readlink -f "$P") old_home=$(readlink -f "$home_dir/.local/state/nix/profiles/home-manager")
+log "switch: max-jobs 0, waited ${waited}s${why:+ (forced)}"
+status pending switching
+ok=1
+nix run "path:$src#system-manager" -- --nix-option max-jobs 0 switch --flake "path:$src#$host" || ok=0
+if [ "$ok" = 1 ]; then
+  runuser -u "$user" -- nix run "path:$src#home-manager" -- switch --flake "path:$src#$user@$host" --max-jobs 0 || ok=0
+fi
+if [ "$ok" = 1 ]; then
+  sleep "$settle"
+  bad=$(systemctl list-dependencies --plain --no-legend system-manager.target | xargs systemctl is-failed 2>/dev/null | grep -c '^failed' || true)
+  if ! systemctl is-active --quiet system-manager.target || [ "$bad" != 0 ]; then log "health: $bad failed units"; ok=0; fi
+fi
+if [ "$ok" = 1 ]; then
+  echo "$rev" >"$state/rev"
+  status success healthy
+  log "healthy"
+  exit 0
+fi
+
+# Back to the generations from before this run; a switch that failed early made no new generation.
+if [ "$(readlink -f "$P")" != "$old" ]; then nix-env -p "$P" --rollback; fi
+[ "$(readlink -f "$P")" = "$old" ] || { status failure "rollback did not reach the old generation"; exit 1; }
+"$old/bin/activate"
+if [ "$(readlink -f "$home_dir/.local/state/nix/profiles/home-manager")" != "$old_home" ]; then
+  runuser -u "$user" -- "$old_home/activate"
+fi
+status failure "rolled back"
+log "rolled back to $old"
+exit 1
