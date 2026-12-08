@@ -1861,7 +1861,7 @@ function watchStale(id: string) {
 }
 
 function ensureRemembered(item: Received) {
-  if (memoryByRequest.has(item.requestId)) return;
+  if (memoryByRequest.has(item.requestId) || item.text === undefined) return;
   try { memoryByRequest.set(item.requestId, memory.append("owner", item.text, item.requestId)); }
   catch (e) {
     log("memory")(e);
@@ -2262,6 +2262,7 @@ async function handle(line: Line, message: LineMessage) {
   const { text, failed } = await noteText(message);
   if (stopping) return;
   console.log(`fm-imessage: inbound ${line.name} ${message.content.type} -> ${text === undefined ? "ignored" : "note"}`);
+  if (text === undefined) return;
   const ref = refOn(line.name, message.space.id, message.id);
   if (await quietGate(ref, text)) {
     heard(message.id, text);

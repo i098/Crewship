@@ -11,7 +11,7 @@ process.on("exit", () => rmSync(stateDir, { recursive: true, force: true }));
 const cleanup: (() => void)[] = [];
 afterEach(() => { for (const done of cleanup.splice(0)) done(); });
 
-async function sessionArgv(provider: string, model: string): Promise<string[]> {
+async function sessionStart(provider: string, model: string, extraEnv: Record<string, string> = {}): Promise<{ argv: string[]; keys: string[] }> {
   const dir = mkdtempSync(join(process.env.TMPDIR || "/tmp", "desk-turn-"));
   cleanup.push(() => rmSync(dir, { recursive: true, force: true }));
   const log = join(dir, "fake.jsonl");
@@ -20,7 +20,7 @@ async function sessionArgv(provider: string, model: string): Promise<string[]> {
   chmodSync(wrapper, 0o755);
   const request: TurnRequest = { requestId: "r1", text: "hi", firstmate: false, memoryId: 0, route: "pending" };
   const turn = createSessionTurn<TurnRequest>({ sent: () => false, record: () => {}, message: async () => true,
-    env: { PATH: `${dir}:${process.env.PATH}` }, provider, model, reasoning: "off", supervisorModel: "", vetted: true,
+    env: { PATH: `${dir}:${process.env.PATH}`, ...extraEnv }, provider, model, reasoning: "off", supervisorModel: "", vetted: true,
     stateDir: dir, memoryDir: join(dir, "memory"), fmHome: dir, memory: { msgs: [], render: () => "" } as never,
     memoryIndex: () => 0, safe: (text) => text, muted: () => false, track: (proc) => { cleanup.push(() => proc.kill()); return proc; },
     log: () => () => {}, handoff: () => {}, answer: () => {}, react: () => {}, relay: async () => {}, inbox: async () => ({ status: "", statusOk: true }),
@@ -28,13 +28,33 @@ async function sessionArgv(provider: string, model: string): Promise<string[]> {
   });
   await turn([request], new AbortController(), () => true);
   const start = readFileSync(log, "utf8").trim().split("\n").map((line) => JSON.parse(line)).find((row) => row.argv);
-  return start.argv;
+  return start;
 }
+const sessionArgv = async (provider: string, model: string) => (await sessionStart(provider, model)).argv;
 
 test.each([["omp", "claude-haiku-5-5", "claude-haiku-5-5"], ["inception", "mercury-3", "inception/mercury-3"]])("the %s session starts omp with the model argument %s -> %s", async (provider, model, expected) => {
   const argv = await sessionArgv(provider, model);
   expect(argv[argv.indexOf("--model") + 1]).toBe(expected);
   expect(readFileSync(join(stateDir, "tokens.jsonl"), "utf8")).toContain('"kind":"desk-session"');
+});
+
+test("a session child gets the key of its own provider and no other", async () => {
+  const all = { WAFER_API_KEY: "w", INCEPTION_API_KEY: "i", ANTHROPIC_API_KEY: "a", ANTHROPIC_OAUTH_TOKEN: "o" };
+  const names = async (provider: string) => (await sessionStart(provider, "m", all)).keys.sort();
+  expect(await names("wafer")).toEqual(["WAFER_API_KEY"]);
+  expect(await names("inception")).toEqual(["INCEPTION_API_KEY"]);
+  expect(await names("omp")).toEqual(["ANTHROPIC_API_KEY", "ANTHROPIC_OAUTH_TOKEN"]);
+});
+
+test("a 401 from the session logs one loud line each time and texts the owner once", async () => {
+  const request: TurnRequest = { requestId: "r1", text: "hi", firstmate: false, memoryId: 0, route: "pending" };
+  const logs: string[] = [];
+  const reports: string[] = [];
+  const host = { provider: "wafer", log: () => (m: unknown) => logs.push(String(m)), handoff: () => {}, report: (parts: string[]) => reports.push(parts[0]!) } as never;
+  const parts = { pending: [request], current: () => true, actions: { acted: () => false } } as never;
+  for (let i = 0; i < 2; i++) await noAction(host, parts, { status: "error", error: "HTTP 401 unauthorized" } as never, async () => ({ status: "error" }) as never);
+  expect(logs.filter((l) => l.includes("LOUD") && l.includes("WAFER_API_KEY")).length).toBe(2);
+  expect(reports.filter((r) => r.includes("401")).length).toBe(1);
 });
 
 test("the system prompt the child starts with tells the desk to ack an owner instruction and hand it to Firstmate", async () => {

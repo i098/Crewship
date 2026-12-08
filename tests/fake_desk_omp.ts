@@ -127,7 +127,7 @@ async function prompt(id: string, message: string) {
   send({ type: "prompt_result", id, status, sessionSettled: true });
 }
 
-record({ argv: process.argv.slice(2), instant: process.env.FM_DESK_INCEPTION_INSTANT });
+record({ argv: process.argv.slice(2), instant: process.env.FM_DESK_INCEPTION_INSTANT, keys: Object.keys(process.env).filter((k) => /API_KEY|ANTHROPIC_/.test(k)) }); // names only, never values
 send({ type: "ready", protocolVersion: 1 });
 for await (const line of console) {
   let frame: Frame;
