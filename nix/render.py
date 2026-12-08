@@ -111,9 +111,13 @@ class Undefined(jinja2.StrictUndefined):
 
 
 def environment(cls, repo):
-    env = cls(undefined=Undefined, keep_trailing_newline=True, trim_blocks=True,
-              extensions=["jinja2.ext.loopcontrols"],
-              loader=jinja2.FileSystemLoader(repo / "blueprint/ansible/templates"))
+    env = cls(
+        undefined=Undefined,
+        keep_trailing_newline=True,
+        trim_blocks=True,
+        extensions=["jinja2.ext.loopcontrols"],
+        loader=jinja2.FileSystemLoader(repo / "blueprint/ansible/templates"),
+    )
     env.filters.update(FILTERS)
     env.tests.update(TESTS)
     env.globals["lookup"] = lambda kind, path: Path(path).read_text().rstrip("\n")
@@ -140,7 +144,10 @@ def module(t):
 class Run:
     def __init__(self, repo, spec, out):
         self.repo, self.out = repo, out / "files"
-        self.text, self.native = environment(jinja2.Environment, repo), environment(jinja2.nativetypes.NativeEnvironment, repo)
+        self.text, self.native = (
+            environment(jinja2.Environment, repo),
+            environment(jinja2.nativetypes.NativeEnvironment, repo),
+        )
         self.raw = {"ansible_check_mode": False}
         for f in sorted((repo / "blueprint/ansible/group_vars/all").glob("*.yml")):
             self.raw.update(yaml.safe_load(f.read_text()) or {})
@@ -195,7 +202,7 @@ class Run:
         full = v.render(self.text, dest)
         if not full.startswith(self.root) or (self.exclude and full.startswith(self.exclude)):
             return None
-        return self.out / full[len(self.root):]
+        return self.out / full[len(self.root) :]
 
     def apply(self, v, kind, args, t, file):
         if kind == "set_fact":
@@ -229,7 +236,11 @@ class Run:
             else:
                 shutil.copy(src, dest)
         else:
-            source = args["content"] if kind == "copy" else self.text.loader.get_source(self.text, v.render(self.text, args["src"]))[0]
+            source = (
+                args["content"]
+                if kind == "copy"
+                else self.text.loader.get_source(self.text, v.render(self.text, args["src"]))[0]
+            )
             dest.write_text(v.render(self.text, source))
         mode = str(v.resolve(args.get("mode", "0644")))
         # Octal or symbolic (`u=rwx,go=rx`); `X` and `preserve` keep the source bits.
@@ -251,10 +262,16 @@ class Run:
 
 
 def main():
-    repo, spec, out = Path(sys.argv[1]), json.loads(Path(sys.argv[2]).read_text()), Path(sys.argv[3])
+    repo, spec, out = (
+        Path(sys.argv[1]),
+        json.loads(Path(sys.argv[2]).read_text()),
+        Path(sys.argv[3]),
+    )
     run = Run(repo, spec, out)
     defaults = run.vars({})["crewship_defaults"]["profiles"]
-    assert defaults == spec["profileDefaults"], f"nix/system/host.nix profile defaults differ from default.yml: {defaults}"
+    assert defaults == spec["profileDefaults"], (
+        f"nix/system/host.nix profile defaults differ from default.yml: {defaults}"
+    )
     run.out.mkdir(parents=True)
     wanted = set(spec["tasks"])
     for play in yaml.safe_load((repo / "blueprint/ansible/site.yml").read_text()):
