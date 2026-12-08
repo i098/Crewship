@@ -6,6 +6,7 @@
 # On failure it prints one line to stderr and exits non-zero; it never prints the server's error page.
 case "${1:-}" in
   ""|--check) ;;
+  -h|--help) sed -n '2,5p' "$0" | cut -c3-; exit 0 ;;
   *) echo "usage: fm-location [--check]" >&2; exit 2 ;;
 esac
 body=$(mktemp) || exit 1
