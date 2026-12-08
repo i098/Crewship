@@ -10,6 +10,7 @@ Every task that only acts at run time (commands, downloads, package installs, se
 needs a run-time result, is listed in <out>/unported with the reason, so the golden files show it.
 """
 
+import ast
 import itertools
 import json
 import os
@@ -126,6 +127,15 @@ def environment(cls, repo):
 
 def as_list(x):
     return [] if x is None else x if isinstance(x, list) else [x]
+
+
+def template_header(env, source):
+    """Ansible's `#jinja2:key: value, ...` first line: environment overrides for that template, not output."""
+    head, _, rest = source.partition("\n")
+    if not head.startswith("#jinja2:"):
+        return env, source
+    opts = (o.split(":", 1) for o in head.removeprefix("#jinja2:").split(","))
+    return env.overlay(**{k.strip(): ast.literal_eval(v.strip()) for k, v in opts}), rest
 
 
 def target(t):
@@ -250,10 +260,11 @@ class Run:
                 else shutil.copy(src, dest)
             )
         if kind == "copy":
-            source = args["content"]
+            source, env = args["content"], self.text
         else:
             source = self.text.loader.get_source(self.text, v.render(self.text, args["src"]))[0]
-        dest.write_text(v.render(self.text, source))
+            env, source = template_header(self.text, source)
+        dest.write_text(v.render(env, source))
 
     def links(self):
         """`systemctl enable`: the [Install] WantedBy links of the units the tasks enable."""
