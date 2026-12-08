@@ -11,5 +11,7 @@
     ];
     # A cache miss fails the run: a host never builds its own config.
     max-jobs = 0;
+    # Trivial builders (etc links, restart triggers) set allowSubstitutes = false; fetch them anyway.
+    always-allow-substitutes = true;
   };
 }
