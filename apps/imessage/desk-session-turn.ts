@@ -81,8 +81,12 @@ const RETRY_MESSAGE = "You ended your turn without an action tool. Send your ans
 const seenInTurn = (m: { kind: string; requestId?: string }, ids: Set<string>) =>
   (m.kind === "desk" && !m.requestId?.startsWith(`outbox-text-${TASK_GUID_PREFIX}`)) || (!!m.requestId && ids.has(m.requestId));
 
-function childEnv(env: SessionEnv, inception: boolean): SessionEnv {
-  const keys = inception ? ["INCEPTION_API_KEY"] : ["ANTHROPIC_API_KEY", "ANTHROPIC_OAUTH_TOKEN", "ANTHROPIC_BASE_URL"];
+// The key name a provider reads: omp and anthropic share the Anthropic trio, any other provider reads <PROVIDER>_API_KEY.
+const keysOf = (provider: string) => provider === "omp" || provider === "anthropic" ? ["ANTHROPIC_API_KEY", "ANTHROPIC_OAUTH_TOKEN", "ANTHROPIC_BASE_URL"]
+  : [`${provider.toUpperCase().replace(/[^A-Z0-9]/g, "_")}_API_KEY`];
+
+function childEnv(env: SessionEnv, provider: string): SessionEnv {
+  const keys = keysOf(provider);
   return Object.fromEntries(["HOME", "USER", "LANG", "TMPDIR", "XDG_CONFIG_HOME", "XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS", "PI_CODING_AGENT_DIR", "OMP_PROFILE", "FM_HOME", "FAKE_DIR", "PATH", ...keys]
     .map((key) => [key, env[key]]));
 }
@@ -103,7 +107,7 @@ function startSession<R extends TurnRequest>(host: SessionHost<R>): DeskSession 
     "--tools=read,grep,glob,bash,zoom", "--config", `${import.meta.dir}/desk-tools.yml`, "--config", config, "--approval-mode=write",
     "--no-skills", "--no-rules", "--no-context-files", "--no-title", `--thinking=${instant ? "off" : host.reasoning}`, "--model", model,
     "--session-dir", `${dir}/sessions`, "--continue", "--system-prompt", sessionPrompt(env.FM_IMESSAGE_OWNER_NAME || "the owner", host.model, host.supervisorModel)],
-    { ...childEnv(env, inception), FM_DESK_MEMORY: host.memoryDir, FM_DESK_SESSION: "1", FM_DESK_INCEPTION_INSTANT: instant ? "1" : undefined, OMP_SKIP_SETUP: "1" }, { cwd });
+    { ...childEnv(env, host.provider), FM_DESK_MEMORY: host.memoryDir, FM_DESK_SESSION: "1", FM_DESK_INCEPTION_INSTANT: instant ? "1" : undefined, OMP_SKIP_SETUP: "1" }, { cwd });
   return new DeskSession({ argv: run.argv, cwd, sessionDir: `${dir}/sessions`, model, tools: HOST_TOOLS, track: host.track, log: host.log("desk session"), env: run.env });
 }
 
@@ -115,7 +119,7 @@ function createDeskHelper<R extends TurnRequest>(host: SessionHost<R>) {
   const helper = createHelper((task, kind) => spawnHelper({
     model: modelArg(host.provider, host.model), reasoning: instant ? "off" : host.reasoning, thresholdKey: thresholdKeyOf(host.provider, host.model),
     owner: host.env.FM_IMESSAGE_OWNER_NAME || "the owner", dir: `${host.stateDir}/desk-helper`, track: host.track,
-    env: { ...childEnv(host.env, inception), FM_DESK_INCEPTION_INSTANT: instant ? "1" : undefined }, bridgeEnv: host.env, kind,
+    env: { ...childEnv(host.env, host.provider), FM_DESK_INCEPTION_INSTANT: instant ? "1" : undefined }, bridgeEnv: host.env, kind,
   }, task));
   return {
     busy: helper.busy,
@@ -238,9 +242,21 @@ export function createSessionTurn<R extends TurnRequest>(host: SessionHost<R>) {
   };
 }
 
+// A 401 means the session child has no working key: say so loudly in the log, and text the owner once per process.
+let unauthorizedTold = false;
+function warnUnauthorized<R extends TurnRequest>(host: SessionHost<R>, pending: R[]) {
+  const key = keysOf(host.provider).join(" or ");
+  host.log("desk session")(`LOUD: the desk model answered 401; provider ${host.provider} needs ${key} in the bridge environment`);
+  if (unauthorizedTold) return;
+  unauthorizedTold = true;
+  try { host.report([`The desk model rejected its key (401). Provider ${host.provider} needs ${key}.`], `${ACK_GUID_PREFIX}${crypto.randomUUID()}`, pending[0]!); }
+  catch (err) { host.log("desk ack")(`401 notice not queued: ${err instanceof Error ? err.message : err}`); }
+}
+
 // omp RPC cannot force a tool call, so a model that answered in words gets one reminder, then the words of the last prompt go out as the reply.
 export async function noAction<R extends TurnRequest>(host: SessionHost<R>, t: TurnParts<R>, first: PromptResult, remind: (note?: string) => Promise<PromptResult>) {
   const log = host.log("desk session");
+  if (/\b401\b/.test(first.error ?? "")) warnUnauthorized(host, t.pending);
   log(new Error(`turn ended with no action (${[first.status, first.error].filter(Boolean).join(": ")}); asking once more`));
   const result = first.status === "completed" ? await remind() : first;
   if (!t.current() || t.actions.acted()) return;
