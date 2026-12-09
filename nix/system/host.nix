@@ -12,7 +12,10 @@ let
     desktop = false; fleet_guards = false; project_databases = false; jj = false; fdu = false; vphone = false;
     fleet_browsers = false; chat = false; gateway = false; forgejo = false;
   };
-  doc = { user = "crew"; home = "/home/crew"; workspace = "/home/crew/Dev"; data_dir = ""; } // cfg.config;
+  # `auto` is resolved by Ansible at run time (tasks/data_dir.yml); Nix cannot look at disks, so the doc names the path.
+  doc =
+    let d = { user = "crew"; home = "/home/crew"; workspace = "/home/crew/Dev"; data_dir = ""; } // cfg.config;
+    in if d.data_dir == "auto" then throw "crewship.config.data_dir: set the path Ansible resolved (\"\" for none), not auto" else d;
   repo = lib.fileset.toSource {
     root = ../..;
     fileset = lib.fileset.unions [ ../../blueprint ../../apps ../../tools ../../scripts ../../docs/validation-postmortems.md ];
