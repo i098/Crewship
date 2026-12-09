@@ -99,7 +99,7 @@ The fleet repository holds the host's config as `hosts/<name>/system.nix` and `h
    The dry run disables and moves nothing: it lists each unit it would disable and each file it would move. Give that list to the captain with the request for the host.
 3. As root, run `blueprint/nix/takeover.sh --flake <fleet>#<name> --user <account>`.
    It installs Nix with `blueprint/nix/bootstrap.sh --nix-only` and fetches both configs from the cache with `max-jobs 0`, so a cache miss stops it before it changes anything.
-   Then it stops and disables each Ansible unit that the system config replaces, moves each Ansible file that a config replaces to `/var/lib/crewship/ansible-backup/` (`etc/` and `home/`), and switches system and home with `bootstrap.sh`.
+   Then it stops and disables each Ansible unit that the system config replaces (a slice such as `runnerup.slice` is only disabled, so its running jobs keep going and get the Nix limits at the reload), moves each Ansible file that a config replaces to `/var/lib/crewship/ansible-backup/` (`etc/` and `home/`), and switches system and home with `bootstrap.sh`.
 4. Check the host: the same names as in `/root/units.before` are active, the data disk hash is unchanged, and `herdr agent list` shows one copy of each home.
    A new agent session reads its rules (`~/.omp/agent/rules/`) and global instructions (`~/.claude/CLAUDE.md`) from links into `/nix/store`.
 

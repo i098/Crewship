@@ -4,7 +4,7 @@
 # --dry-run installs, disables and moves nothing: it prints the units it would disable and the files it would move.
 # It needs Nix on the host already (bootstrap.sh --nix-only adds only Nix) to fetch the configs it compares.
 # 1. Install Nix (bootstrap.sh --nix-only) and fetch the host's system and home configs from the cache (max-jobs 0).
-# 2. Stop and disable each Ansible unit that the system config replaces.
+# 2. Stop and disable each Ansible unit that the system config replaces (a slice is only disabled).
 # 3. Move each Ansible file the configs replace (/etc and the home) to /var/lib/crewship/ansible-backup/.
 # 4. Switch system and home with bootstrap.sh (max-jobs 0).
 # --undo: system-manager deactivate, then each backed-up file goes back to its path (directories keep their owner);
@@ -80,9 +80,12 @@ for u in json.load(open(f"{s}/services/services.json")):
 EOF
 )
 
+# A slice is disabled but not stopped: a stop kills every process in it (runner-up jobs in runnerup.slice).
+# The daemon-reload below gives the live slice the limits of the Nix unit file.
 echo "$etc" | sed -n 's|^systemd/system/\([^/]*\)$|\1|p' | while read -r u; do
   if ansible "/etc/systemd/system/$u"; then
-    if [ -n "$dry" ]; then echo "would disable $u"; else systemctl disable --now "$u" || true; fi
+    case $u in *.slice) now='' ;; *) now=--now ;; esac
+    if [ -n "$dry" ]; then echo "would disable${now:+ $now} $u"; else systemctl disable $now "$u" || true; fi
   fi
 done
 
