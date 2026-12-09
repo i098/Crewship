@@ -1,10 +1,22 @@
 # The crew account: home-manager links the home half of the rendered tasks (user units, scripts, configs).
 # No sd-switch: its first run stopped every active user unit while the account's login sessions closed (the cause is inferred from the journal).
 # The activation entry below reloads the user manager and starts the enabled timers on every activation; running services keep running.
-{ lib, cs, config, ... }:
+{ lib, cs, config, pkgs, ... }:
 let
   inherit (cs.doc) user home;
-  files = "${cs.render "home" home null}/files";
+  rendered = "${cs.render "home" home null}/files";
+  # Firstmate runs only regular-file checks: its watcher and fm-check-register.sh refuse a symlink.
+  # So state/*.check.sh is split out of the linked tree and installed by the activation entry below.
+  files = pkgs.runCommand "crewship-home-links" { } ''
+    cp -a ${rendered} $out
+    chmod -R u+w $out
+    find $out -name '*.check.sh' -delete
+  '';
+  checks = pkgs.runCommand "crewship-home-checks" { } ''
+    mkdir $out
+    cd ${rendered}
+    find . -name '*.check.sh' -exec cp --parents {} $out \;
+  '';
 in
 {
   imports = [ ../system/host.nix ./agents.nix ];
@@ -14,7 +26,7 @@ in
     homeDirectory = home;
     stateVersion = "26.11";
   };
-  crewship.rendered = files;
+  crewship.rendered = rendered;
   systemd.user.startServices = false;
   home.activation.startUserTimers = lib.hm.dag.entryAfter [ "linkGeneration" ] ''
     xdg_runtime="''${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
@@ -24,6 +36,15 @@ in
       ${config.systemd.user.systemctlPath} --user list-unit-files --type=timer --state=enabled --no-legend | cut -d" " -f1 | grep -v "@" | xargs -r ${config.systemd.user.systemctlPath} --user start --no-block || true
     fi
   '';
+  home.activation.installChecks = lib.hm.dag.entryAfter [ "writeBoundary" ] ''
+    cd ${checks}
+    find . -name '*.check.sh' | while read -r f; do
+      dest="$HOME/''${f#./}"
+      run mkdir -p "$(dirname "$dest")"
+      run install -m 0755 "$f" "$dest.new"
+      run mv -f "$dest.new" "$dest"
+    done
+  '';
   home.file = lib.mapAttrs (name: _: { source = "${files}/${name}"; recursive = true; })
-    (builtins.readDir files);
+    (builtins.readDir rendered);
 }
