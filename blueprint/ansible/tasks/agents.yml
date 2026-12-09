@@ -371,8 +371,8 @@
   become: true
 
 # compact-adviser (installed by --npm) in automatic mode: TypeSafe Jev picks the checkpoint and omp
-# compacts. A template: the file imports the package by an absolute path under the home, which also
-# resolves when the Nix home links it from /nix/store. Managed: every apply rewrites it.
+# compacts. A template: the file imports the package by a relative path that climbs to / and then
+# names the home, so it also resolves when the Nix home links it from /nix/store. Managed: every apply rewrites it.
 - name: Install the compact-adviser omp extension
   ansible.builtin.template:
     src: "{{ crewship_blueprint }}/config/omp-compact-adviser.ts"
