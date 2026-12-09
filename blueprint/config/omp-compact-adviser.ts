@@ -23,11 +23,13 @@ import { mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { getAgentDir, VERSION } from "@earendil-works/pi-coding-agent";
-// Static imports only: omp rewrites the package's own @earendil-works imports for the static graph of an
-// extension, not for a dynamic import(). Relative to ~/.omp/agent/extensions, where Crewship installs this file.
-import { installAdviser } from "../../../.local/share/crewship/compact-adviser/current/node_modules/compact-adviser/src/adviser.ts";
-import { parseDotenvKey } from "../../../.local/share/crewship/compact-adviser/current/node_modules/compact-adviser/src/env.ts";
-import { disabledByEnv } from "../../../.local/share/crewship/compact-adviser/current/node_modules/compact-adviser/src/disable.ts";
+// Static relative imports only: omp follows a specifier that starts with "." to rewrite the package's own
+// @earendil-works imports, and skips a dynamic import() or an absolute path. Each path climbs to / first
+// (extra ".." stop there), so it resolves the same from ~/.omp/agent/extensions and from the /nix/store
+// copy that the Nix home links; Crewship renders this file as a template for the home.
+import { installAdviser } from "../../../../../../../../../../../..{{ crewship_cfg.home }}/.local/share/crewship/compact-adviser/current/node_modules/compact-adviser/src/adviser.ts";
+import { parseDotenvKey } from "../../../../../../../../../../../..{{ crewship_cfg.home }}/.local/share/crewship/compact-adviser/current/node_modules/compact-adviser/src/env.ts";
+import { disabledByEnv } from "../../../../../../../../../../../..{{ crewship_cfg.home }}/.local/share/crewship/compact-adviser/current/node_modules/compact-adviser/src/disable.ts";
 
 const SETTINGS = { version: 1, mode: "auto", minContextTokens: 40000, contextBudgetTokens: 150000, autoAcknowledged: true, logRequests: false };
 // Directories a Firstmate-spawned session carries in its environment, besides its cwd.

@@ -108,7 +108,8 @@ class Undefined(jinja2.StrictUndefined):
             raise AttributeError(name)
         return self
 
-    __getitem__ = __getattr__
+    def __getitem__(self, key):  # a slice too, as in `results[2:]`
+        return self
 
 
 def environment(cls, repo):
@@ -224,6 +225,9 @@ class Run:
             self.enable.append((v.render(self.text, args["name"]), args.get("scope", "system")))
         if kind not in ("template", "copy", "file"):
             return self.skip(file, t, f"{kind} acts at run time")
+        if str(args.get("force", True)).lower() in ("false", "no"):
+            # A seed (cookie jar, koncreet.conf, chat configs): the host owns it after the first write.
+            return self.skip(file, t, "a seed (force: false) stays the host's file")
         state = args.get("state", "file")
         if kind == "file" and state not in ("directory", "link", "touch"):
             return

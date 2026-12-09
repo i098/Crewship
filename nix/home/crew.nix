@@ -6,7 +6,7 @@ let
   files = "${cs.render "home" home null}/files";
 in
 {
-  imports = [ ../system/host.nix ];
+  imports = [ ../system/host.nix ./agents.nix ];
 
   home = {
     username = user;

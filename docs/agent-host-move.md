@@ -87,3 +87,23 @@ CI runs the `agent-gate` check in `tests/container-smoke.sh` for the gate agent,
 8. Only then stop the old homes' agents on the old host and delete the commented crontab entries. Services that stay on the old host keep running.
 
 Rollback: first quiesce the new host's homes as in step 2, stop their agents and remove the new host's crontab entries. Before step 8, uncomment the old host's crontab entries and unpause its homes; nothing else on the old host changed. After step 8, sync `data/`, `config/` and the untracked `.omp/` files back from the new host, the same way in reverse (without `data/secondmates.md`, each secondmate home into its old path for the same id, and the home paths rewritten), then restart the old main home and its `running` secondmates as in step 6, and re-add the crontab entries with the old paths.
+
+## Take over an Ansible host with Nix
+
+This keeps the host and its homes in place: Nix takes over the units and files that Ansible wrote, so no home moves and no second copy of a home starts.
+The fleet repository holds the host's config as `hosts/<name>/system.nix` and `hosts/<name>/home.nix`, and its build workflow puts both in the fleet cache.
+
+1. Wait until the host is idle: no runner-up job container, and no crew agent in a turn (`herdr agent list`).
+2. Record the state: `systemctl list-units 'crewship-*' --state=active --no-legend | awk '{print $1}' > /root/units.before`, and for a data disk, `find <data disk> -type f | sort | sha256sum`.
+   As root, run `blueprint/nix/bootstrap.sh --flake <fleet>#<name> --user <account> --nix-only` (it adds only Nix), then `blueprint/nix/takeover.sh --flake <fleet>#<name> --user <account> --dry-run > /root/takeover.plan`.
+   The dry run disables and moves nothing: it lists each unit it would disable and each file it would move. Give that list to the captain with the request for the host.
+3. As root, run `blueprint/nix/takeover.sh --flake <fleet>#<name> --user <account>`.
+   It installs Nix with `blueprint/nix/bootstrap.sh --nix-only` and fetches both configs from the cache with `max-jobs 0`, so a cache miss stops it before it changes anything.
+   Then it stops and disables each Ansible unit that the system config replaces (a slice such as `runnerup.slice` is only disabled, so its running jobs keep going and get the Nix limits at the reload), moves each Ansible file that a config replaces to `/var/lib/crewship/ansible-backup/` (`etc/` and `home/`), and switches system and home with `bootstrap.sh`.
+4. Check the host: the same names as in `/root/units.before` are active, the data disk hash is unchanged, and `herdr agent list` shows one copy of each home.
+   A new agent session reads its rules (`~/.omp/agent/rules/`) and global instructions (`~/.claude/CLAUDE.md`) from links into `/nix/store`.
+
+The Nix home writes the rules and the global instructions only when `public_skills` and `agent_instructions` are `true` in the host's config.
+With `instructions_mode: append`, it writes the Crewship block only: text that you added outside the block stays in the backup, so put it in a rule file.
+
+Undo: as root, run `blueprint/nix/takeover.sh --flake <fleet>#<name> --user <account> --undo`. It runs `system-manager deactivate` and moves each file in `/var/lib/crewship/ansible-backup/` back to its path, so the directories keep their owner. Then enable the Ansible units again with `./ship.sh launch`.

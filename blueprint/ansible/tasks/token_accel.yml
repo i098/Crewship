@@ -49,7 +49,9 @@
     dest: "{{ crewship_user_units }}/fm-token-accel.service"
     mode: "0644"
     content: |
-      {{ ansible_managed | comment }}
+      #
+      # Ansible managed
+      #
       # Texts a usage card when the fleet's token use accelerates fast (docs/architecture.md#token-acceleration-notice).
 
       [Unit]
