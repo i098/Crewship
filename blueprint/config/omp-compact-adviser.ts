@@ -24,10 +24,11 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { getAgentDir, VERSION } from "@earendil-works/pi-coding-agent";
 // Static imports only: omp rewrites the package's own @earendil-works imports for the static graph of an
-// extension, not for a dynamic import(). Relative to ~/.omp/agent/extensions, where Crewship installs this file.
-import { installAdviser } from "../../../.local/share/crewship/compact-adviser/current/node_modules/compact-adviser/src/adviser.ts";
-import { parseDotenvKey } from "../../../.local/share/crewship/compact-adviser/current/node_modules/compact-adviser/src/env.ts";
-import { disabledByEnv } from "../../../.local/share/crewship/compact-adviser/current/node_modules/compact-adviser/src/disable.ts";
+// extension, not for a dynamic import(). Absolute paths (Crewship renders this file as a template): the
+// Nix home links the file from /nix/store, where a path relative to the extensions directory breaks.
+import { installAdviser } from "{{ crewship_cfg.home }}/.local/share/crewship/compact-adviser/current/node_modules/compact-adviser/src/adviser.ts";
+import { parseDotenvKey } from "{{ crewship_cfg.home }}/.local/share/crewship/compact-adviser/current/node_modules/compact-adviser/src/env.ts";
+import { disabledByEnv } from "{{ crewship_cfg.home }}/.local/share/crewship/compact-adviser/current/node_modules/compact-adviser/src/disable.ts";
 
 const SETTINGS = { version: 1, mode: "auto", minContextTokens: 40000, contextBudgetTokens: 150000, autoAcknowledged: true, logRequests: false };
 // Directories a Firstmate-spawned session carries in its environment, besides its cwd.
