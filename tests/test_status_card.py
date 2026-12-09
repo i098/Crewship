@@ -124,6 +124,7 @@ def test_screenshot_timeout_grows_with_load_per_core(card, monkeypatch, load, ti
     monkeypatch.setattr(text_card, "chrome", lambda: "chrome")
     seen = []
     monkeypatch.setattr(text_card.subprocess, "run", lambda argv, **kw: seen.append(kw["timeout"]))
+    monkeypatch.setattr(text_card, "crop", lambda out: None)
     text_card.shoot("<p>x</p>", 100, "out.png")
     assert seen == [timeout]
 

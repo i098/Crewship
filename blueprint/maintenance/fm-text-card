@@ -1,16 +1,17 @@
 #!/usr/bin/env python3
-# Render a short update as an image card (CARD_WIDTH x at least CARD_MIN_HEIGHT) for the iMessage line.
+# Render a short update as a transparent image card for the iMessage line, cropped to the content with PAD px on each side.
 # Usage: fm-text-card OUT.png < text   (first line = title; "- x" = bullet;
 #        "k: v" = row; "# x" = section; blank line = gap)
 #        fm-text-card --send [--card] < text    sends this PNG with fm-imessage --image, rendered to a temp file that
 #        is deleted after the send; --card first tries an iMessage text card (fm-imessage --card), the PNG is the fallback.
 # Needs headless Chrome: CHROME, else google-chrome, google-chrome-stable or chromium on PATH, else omp's puppeteer Chrome
 # under ~/.omp/puppeteer (the desktop profile installs google-chrome; crewship_chrome_install: true installs it without a desktop).
-import glob, html, json, os, shutil, subprocess, sys, tempfile
+import glob, html, json, os, shutil, struct, subprocess, sys, tempfile, zlib
 
-# iMessage crops a card narrower or flatter than about 4:3; keep these two values.
 CARD_WIDTH = 840
-CARD_MIN_HEIGHT = 630
+PAD = 32  # card padding; the crop keeps this much clear space on every side
+FG = "#6e7781"  # 4.5:1 contrast on both a white and a black iMessage background
+TRACK = "rgba(128,128,128,.25)"
 
 
 def chrome():
@@ -38,14 +39,14 @@ def render(text):
             parts.append(f'<div class="kv"><span class="k">{html.escape(k)}</span><span>{html.escape(v)}</span></div>')
         else:
             parts.append(f"<p>{html.escape(s)}</p>")
-    page = f"""<html><head><style>
-body{{margin:0;background:#0d1117;color:#e6edf3;font:30px/1.4 DejaVu Sans,sans-serif}}
-.card{{padding:40px 44px;width:752px}} h1{{font-size:40px;margin:0 0 22px}}
-h2{{font-size:24px;color:#8b949e;letter-spacing:2px;margin:26px 0 10px;font-weight:normal;text-transform:uppercase}}
-p{{margin:10px 0}} .b{{margin:10px 0;padding-left:34px;text-indent:-34px}} .dot{{display:inline-block;width:34px;text-indent:0;color:#57ab5a}}
-.kv{{display:flex;gap:24px;margin:10px 0}} .k{{width:300px;flex:none;color:#8b949e}} .gap{{height:14px}}
-</style></head><body><div class="card" id="c"><h1>{html.escape(title)}</h1>{''.join(parts)}</div></body></html>"""
-    # ponytail: height estimated from line count and length; switch to a CDP full-page capture if cards get cut off.
+    page = f"""<html><head><meta charset="utf-8"><style>
+body{{margin:0;color:{FG};font:30px/1.3 DejaVu Sans,sans-serif}}
+.card{{box-sizing:border-box;width:{CARD_WIDTH}px;padding:{PAD}px;display:flex;flex-direction:column;gap:14px}}
+h1{{font-size:40px;margin:0 0 8px}} h2{{font-size:24px;letter-spacing:2px;margin:12px 0 0;text-transform:uppercase}}
+p{{margin:0}} .b{{padding-left:34px;text-indent:-34px}} .dot{{display:inline-block;width:34px;text-indent:0;color:#57ab5a}}
+.kv{{display:flex;gap:24px}} .k{{width:240px;flex:none;font-weight:bold}} .kv span,p,.b{{overflow-wrap:anywhere;min-width:0}}
+</style></head><body><div class="card"><h1>{html.escape(title)}</h1>{''.join(parts)}</div></body></html>"""
+    # ponytail: height is an upper-bound guess (the crop trims the rest); switch to a CDP full-page capture if cards get cut off.
     height = 150 + sum(52 * max(1, len(l) // 40 + 1) for l in body)
     return page, height
 
@@ -55,13 +56,59 @@ def chrome_timeout():
     return min(300, max(60, 120 * os.getloadavg()[0] / (os.cpu_count() or 1)))
 
 
+def crop(path, pad=PAD):
+    """Cut the transparent margin of Chrome's 8-bit RGBA PNG down to `pad` px around the drawn pixels."""
+    data, i, idat = open(path, "rb").read(), 8, []
+    while i < len(data):
+        n, kind = struct.unpack(">I4s", data[i:i + 8])
+        if kind == b"IHDR":
+            w, h, depth, ctype, _, _, interlace = struct.unpack(">IIBBBBB", data[i + 8:i + 21])
+        elif kind == b"IDAT":
+            idat.append(data[i + 8:i + 8 + n])
+        i += 12 + n
+    if (depth, ctype, interlace) != (8, 6, 0):
+        return
+    raw, s, prev, rows = zlib.decompress(b"".join(idat)), w * 4, bytes(w * 4), []
+    lo, hi = int.from_bytes(b"\x7f" * s, "big"), int.from_bytes(b"\x80" * s, "big")
+    for y in range(h):
+        ft, cur = raw[y * (s + 1)], bytearray(raw[y * (s + 1) + 1:(y + 1) * (s + 1)])
+        if ft == 2:  # Up, nearly every row Chrome writes: add the row above bytewise without carries, in one big int
+            a, b = int.from_bytes(cur, "big"), int.from_bytes(prev, "big")
+            cur = bytearray((((a & lo) + (b & lo)) ^ ((a ^ b) & hi)).to_bytes(s, "big"))
+        elif ft:
+            for x in range(s):
+                left, up, ul = (cur[x - 4], prev[x], prev[x - 4]) if x >= 4 else (0, prev[x], 0)
+                if ft == 1:
+                    cur[x] = (cur[x] + left) & 255
+                elif ft == 3:
+                    cur[x] = (cur[x] + ((left + up) >> 1)) & 255
+                else:
+                    pa, pb, pc = abs(up - ul), abs(left - ul), abs(left + up - 2 * ul)
+                    cur[x] = (cur[x] + (left if pa <= pb and pa <= pc else up if pb <= pc else ul)) & 255
+        rows.append(prev := bytes(cur))
+    ys = [y for y, r in enumerate(rows) if any(r[3::4])]
+    if not ys:
+        return
+    xs = [x for x in range(w) if any(r[4 * x + 3] for r in rows[ys[0]:ys[-1] + 1])]
+    x0, x1, y0, y1 = max(0, xs[0] - pad), min(w, xs[-1] + 1 + pad), max(0, ys[0] - pad), min(h, ys[-1] + 1 + pad)
+    if (x0, x1, y0, y1) == (0, w, 0, h):
+        return
+    body = zlib.compress(b"".join(b"\0" + r[4 * x0:4 * x1] for r in rows[y0:y1]))
+
+    def chunk(kind, payload):
+        return struct.pack(">I", len(payload)) + kind + payload + struct.pack(">I", zlib.crc32(kind + payload))
+    open(path, "wb").write(data[:8] + chunk(b"IHDR", struct.pack(">IIBBBBB", x1 - x0, y1 - y0, 8, 6, 0, 0, 0))
+                           + chunk(b"IDAT", body) + chunk(b"IEND", b""))
+
+
 def shoot(page, height, out, width=CARD_WIDTH):
     with tempfile.TemporaryDirectory() as d:
         f = os.path.join(d, "card.html")
         open(f, "w").write(page)
-        subprocess.run([chrome(), "--headless=new", "--no-sandbox", "--hide-scrollbars", f"--screenshot={out}",
-                        f"--window-size={width},{max(height, width * CARD_MIN_HEIGHT // CARD_WIDTH)}", f"file://{f}"],
+        subprocess.run([chrome(), "--headless=new", "--no-sandbox", "--hide-scrollbars", "--default-background-color=00000000",
+                        f"--screenshot={out}", f"--window-size={width},{height}", f"file://{f}"],
                        capture_output=True, timeout=chrome_timeout(), check=True)
+    crop(out)
 
 
 def send(text, card=False):
