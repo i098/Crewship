@@ -7,7 +7,7 @@ description: Use when the operator asks about usage, quota, resources, server lo
 
 A list of numbers is hard to read on a phone. When the operator asks about usage, quota, resources, server load or disk, send the card. Do not answer with a list.
 
-The card is an 840 px wide image (630 px minimum tall). It shows the 5 h and 7 d use of Claude and Codex, averaged across accounts, each with its soonest reset. It also shows server load, RAM and the mounted disks.
+The card is a transparent image, at most 840 px wide and cropped to its content. It shows the 5 h and 7 d use of Claude and Codex, averaged across accounts, each with its soonest reset. It also shows server load, RAM and the mounted disks.
 
 ## Steps
 
