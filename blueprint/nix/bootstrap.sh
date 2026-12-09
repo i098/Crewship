@@ -54,12 +54,4 @@ nix build --max-jobs "$maxjobs" --no-link "$ref#homeConfigurations.\"$user@$host
 hjobs=$maxjobs; [ "$hjobs" != 0 ] || hjobs=1
 sudo -u "$user" -H sh -c '. /nix/var/nix/profiles/default/etc/profile.d/nix-daemon.sh && NIX_CONFIG="max-jobs = $4" exec nix run "$1#home-manager" -- switch --flake "$1#$2@$3" --max-jobs "$4"' \
   sh "$ref" "$user" "$host" "$hjobs"
-# The home switch stops no user unit (nix/home/crew.nix); load the new unit files, then start every enabled timer and
-# service (not instance templates). Starting an active unit changes nothing, so a rerun is a no-op.
-# No user manager (no linger yet) means nothing to start.
-uid=$(id -u "$user")
-if [ -S "/run/user/$uid/bus" ]; then
-  sudo -u "$user" -H env XDG_RUNTIME_DIR="/run/user/$uid" sh -c '
-    systemctl --user daemon-reload
-    systemctl --user list-unit-files --type=timer,service --state=enabled --no-legend | cut -d" " -f1 | grep -v "@" | xargs -r systemctl --user start --no-block'
-fi
+# The home switch's activation reloads the user manager and starts the enabled timers (nix/home/crew.nix).
