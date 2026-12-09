@@ -54,3 +54,4 @@ nix build --max-jobs "$maxjobs" --no-link "$ref#homeConfigurations.\"$user@$host
 hjobs=$maxjobs; [ "$hjobs" != 0 ] || hjobs=1
 sudo -u "$user" -H sh -c '. /nix/var/nix/profiles/default/etc/profile.d/nix-daemon.sh && NIX_CONFIG="max-jobs = $4" exec nix run "$1#home-manager" -- switch --flake "$1#$2@$3" --max-jobs "$4"' \
   sh "$ref" "$user" "$host" "$hjobs"
+# The home switch's activation reloads the user manager and starts the enabled timers (nix/home/crew.nix).
