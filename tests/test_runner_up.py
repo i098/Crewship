@@ -943,14 +943,25 @@ def test_clean_uses_the_shorter_prune_timeout(stubs, override, expected):
 
 
 def guard(
-    stubs, tmp_path, used, *, paused="", active=True, failed=False, env=None, free=9999, places=0
+    stubs,
+    tmp_path,
+    used,
+    *,
+    paused="",
+    active=True,
+    failed=False,
+    env=None,
+    free=9999,
+    places=0,
+    ps_fails=False,
 ):
-    """Run `guard` with a stub `df` that reports `used` percent and `free` GB, `places` running place containers, and a `systemctl` that logs."""
+    """Run `guard` with a stub `df` that reports `used` percent and `free` GB, `places` running place containers (`docker ps` fails when `ps_fails`), and a `systemctl` that logs."""
     bin_dir, log = stubs
     (bin_dir / "df").write_text(f'#!/bin/sh\necho "Use% Avail"\necho " {used}% {free}G"\n')
-    if places:
+    if places or ps_fails:
+        ps = "exit 1" if ps_fails else f"yes x | head -n {places}"
         (bin_dir / "docker").write_text(
-            f'#!/bin/sh\necho "docker $*" >> {log}\n[ "$1" != ps ] || yes x | head -n {places}\n'
+            f'#!/bin/sh\necho "docker $*" >> {log}\n[ "$1" != ps ] || {ps}\n'
         )
         (bin_dir / "docker").chmod(0o755)
     (bin_dir / "systemctl").write_text(
@@ -997,8 +1008,10 @@ def test_guard_pauses_even_when_the_prune_hangs(stubs, tmp_path):
     assert time.monotonic() - started < 10
 
 
-def test_guard_stops_the_coordinators_at_80_percent_and_remembers_them(stubs, tmp_path):
-    calls, state = guard(stubs, tmp_path, 80)
+def test_guard_stops_the_coordinators_at_80_percent_when_the_places_cannot_be_counted(
+    stubs, tmp_path
+):
+    calls, state = guard(stubs, tmp_path, 80, ps_fails=True)
     assert calls == [
         "systemctl --user is-active runner-up@a-b.service",
         "systemctl --user stop runner-up@a-b.service",
@@ -1009,20 +1022,25 @@ def test_guard_stops_the_coordinators_at_80_percent_and_remembers_them(stubs, tm
 
 
 def test_guard_does_not_stop_at_79_percent_or_remember_a_unit_that_was_not_running(stubs, tmp_path):
-    assert not any(" stop " in c for c in guard(stubs, tmp_path, 79)[0])
-    calls, state = guard(stubs, tmp_path, 95, active=False)
+    assert not any(" stop " in c for c in guard(stubs, tmp_path, 79, ps_fails=True)[0])
+    calls, state = guard(stubs, tmp_path, 95, active=False, ps_fails=True)
     assert not any(" stop " in c for c in calls) and not state.exists()
 
 
 def test_guard_starts_only_the_coordinators_it_stopped_below_75_percent(stubs, tmp_path):
-    calls, state = guard(stubs, tmp_path, 74, paused="a-b\nc-d\n", active=False)
+    calls, state = guard(stubs, tmp_path, 74, paused="a-b\nc-d\n", active=False, ps_fails=True)
     assert [c for c in calls if " start " in c] == [
         "systemctl --user --no-block start runner-up@a-b.service runner-up@c-d.service",
     ]
     assert state.read_text() == "a-b\nc-d\n"
     stubs[1].write_text("")
     calls, state = guard(
-        stubs, tmp_path, 74, active=False, env={"ACTIVE_UNITS": "runner-up@c-d.service"}
+        stubs,
+        tmp_path,
+        74,
+        active=False,
+        env={"ACTIVE_UNITS": "runner-up@c-d.service"},
+        ps_fails=True,
     )
     assert [c for c in calls if " start " in c] == [
         "systemctl --user --no-block start runner-up@a-b.service",
@@ -1031,8 +1049,22 @@ def test_guard_starts_only_the_coordinators_it_stopped_below_75_percent(stubs, t
 
 
 def test_guard_keeps_the_pause_between_75_and_79_percent(stubs, tmp_path):
-    calls, state = guard(stubs, tmp_path, 78, paused="a-b\n")
+    calls, state = guard(stubs, tmp_path, 78, paused="a-b\n", ps_fails=True)
     assert not any(" start " in c or " stop " in c for c in calls) and state.exists()
+
+
+def test_guard_ignores_the_percent_levels_while_the_free_space_holds_the_places(stubs, tmp_path):
+    # With no running place, the free space must still hold one job.
+    calls, _ = guard(stubs, tmp_path, 10, free=29)
+    assert "systemctl --user stop runner-up@a-b.service" in calls
+    # A disk that rests at 88% (above resume and pause) with room for jobs: no stop, and a stopped unit starts.
+    stubs[1].write_text("")
+    assert not any(" stop " in c for c in guard(stubs, tmp_path, 95, free=250, places=4)[0])
+    stubs[1].write_text("")
+    calls, _ = guard(stubs, tmp_path, 88, paused="a-b\n", active=False, free=234, places=4)
+    assert [c for c in calls if " start " in c] == [
+        "systemctl --user --no-block start runner-up@a-b.service"
+    ]
 
 
 def test_guard_stops_below_the_pause_level_when_the_running_places_could_fill_the_free_space(
@@ -1059,7 +1091,17 @@ def test_guard_resumes_only_with_room_for_one_more_job_beyond_the_running_places
 
 
 def io_guard(
-    stubs, tmp_path, avg60, *, now, used=10, io=None, disk_paused="", calm=None, active_units=""
+    stubs,
+    tmp_path,
+    avg60,
+    *,
+    now,
+    used=10,
+    io=None,
+    disk_paused="",
+    calm=None,
+    active_units="",
+    ps_fails=False,
 ):
     """Run `guard` at time `now` with a stub pressure file; state lives in tmp_path between runs."""
     pressure = tmp_path / "io"
@@ -1080,7 +1122,9 @@ def io_guard(
         "ACTIVE_UNITS": active_units,
     }
     stubs[1].write_text("")
-    calls, _ = guard(stubs, tmp_path, used, paused=disk_paused, active=False, env=env)
+    calls, _ = guard(
+        stubs, tmp_path, used, paused=disk_paused, active=False, env=env, ps_fails=ps_fails
+    )
     left = io_state.read_text().split() if io_state.exists() else []
     return [c for c in calls if " start " in c], left
 
@@ -1110,7 +1154,9 @@ def test_an_io_spike_resets_the_calm_window(stubs, tmp_path):
 
 
 def test_io_resume_leaves_disk_paused_units_to_the_disk_rule(stubs, tmp_path):
-    calls, left = io_guard(stubs, tmp_path, "1.00", now=5000, calm=0, used=78, disk_paused="a-b\n")
+    calls, left = io_guard(
+        stubs, tmp_path, "1.00", now=5000, calm=0, used=78, disk_paused="a-b\n", ps_fails=True
+    )
     assert calls == [] and left == ["runner-up@a-b.service", "runner-up@c-d.service"]
 
 
@@ -1148,7 +1194,9 @@ def test_guard_discards_removed_coordinators_from_both_pause_records(stubs, tmp_
     assert not (tmp_path / "paused").exists()
 
 
-def heal(stubs, tmp_path, used, *, disk_paused="", io_paused="", failed=True, env=None):
+def heal(
+    stubs, tmp_path, used, *, disk_paused="", io_paused="", failed=True, env=None, ps_fails=False
+):
     """Run `guard` with both coordinators down and return the `start` calls."""
     (tmp_path / "io.paused").write_text(io_paused)
     stubs[1].write_text("")
@@ -1159,7 +1207,14 @@ def heal(stubs, tmp_path, used, *, disk_paused="", io_paused="", failed=True, en
         **(env or {}),
     }
     calls, _ = guard(
-        stubs, tmp_path, used, paused=disk_paused, active=False, failed=failed, env=env
+        stubs,
+        tmp_path,
+        used,
+        paused=disk_paused,
+        active=False,
+        failed=failed,
+        env=env,
+        ps_fails=ps_fails,
     )
     return [c for c in calls if " start " in c]
 
@@ -1175,8 +1230,8 @@ def test_guard_leaves_a_coordinator_stopped_by_hand_alone(stubs, tmp_path):
 
 
 def test_guard_leaves_a_coordinator_alone_while_a_pause_holds_it(stubs, tmp_path):
-    assert heal(stubs, tmp_path, 95) == []
-    assert heal(stubs, tmp_path, 78, disk_paused="a-b\n") == [
+    assert heal(stubs, tmp_path, 95, ps_fails=True) == []
+    assert heal(stubs, tmp_path, 78, disk_paused="a-b\n", ps_fails=True) == [
         "systemctl --user --no-block start runner-up@c-d.service"
     ]
     (tmp_path / "paused").unlink()
