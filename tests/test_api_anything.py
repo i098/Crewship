@@ -53,6 +53,7 @@ def test_other_mcp_servers_stay_and_skills_carry_the_addendum(host):
     (home / ".omp/agent").mkdir(parents=True)
     (home / ".omp/agent/mcp.json").write_text('{"mcpServers": {"other": {"command": "x"}}}')
     api_anything.install(home, state)
+    assert "subliminal" in json.loads((home / ".omp/agent/mcp.json").read_text())["disabledServers"]
     assert set(json.loads((home / ".omp/agent/mcp.json").read_text())["mcpServers"]) == {
         "other",
         "api-anything",

@@ -50,6 +50,10 @@ def install(home, state):
         "env": {"API_ANYTHING_HOME": str(state), **ENV},
     }
     servers.setdefault("mcpServers", {})["api-anything"] = entry
+    # subliminal needs an interactive login; enabled, every `omp -p` start waits on it.
+    disabled = servers.setdefault("disabledServers", [])
+    if "subliminal" not in disabled:
+        disabled.append("subliminal")
     changed.append(write(config, json.dumps(servers, indent=2) + "\n", 0o600))
     return {"changed": any(changed)}
 
