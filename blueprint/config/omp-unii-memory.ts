@@ -48,7 +48,8 @@ export default function (pi: any) {
 
   // memory.ts is the one writer of a directory, so each session gets its own; /new and resume rebind it.
   const bind = (_e: any, ctx: any) => {
-    if (ctx.agent?.kind === "sub") return;
+    // Print mode (`omp -p`) has no UI: the background compaction child would outlive the parent.
+    if (ctx.agent?.kind === "sub" || ctx.hasUI !== true) return;
     const next = `${ROOT_DIR}/${ctx.sessionManager.getSessionId()}`;
     if (next !== dir) {
       dir = next;
