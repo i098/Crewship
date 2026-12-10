@@ -327,7 +327,7 @@ The include is a template: its stow step names the `.agents/skills/stow/SKILL.md
 One user unit, `lavish-axi-server.service` on port 4387 (`LAVISH_AXI_PORT`), is the only Lavish server on a host.
 `lavish-axi` starts a detached server of its own when none answers and replaces one that is older than itself.
 That server has no `LAVISH_AXI_ALLOWED_HOSTS`, so tailnet links return 403, and it holds the port so the unit fails with `EADDRINUSE`.
-`~/.local/bin/lavish-board <lavish-axi arguments>` (the `agents` role) first makes the unit the port owner: it starts the unit when nothing answers, stops a server the unit does not own, and restarts the unit when it is older than the CLI.
+`~/.local/bin/lavish-board <lavish-axi arguments>` (the `agents` role) first makes the unit the port owner: it stops a server the unit does not own, and restarts the unit when nothing answers or it is older than the CLI.
 It then runs `lavish-axi`.
 When the unit cannot serve, it exits 1 and never lets `lavish-axi` start a server.
 `server`, `stop` and `--version` pass through.

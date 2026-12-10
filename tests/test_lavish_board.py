@@ -11,13 +11,13 @@ import pytest
 
 SCRIPT = Path(__file__).parents[1] / "blueprint/maintenance/lavish-board"
 
-# The fake unit: `systemctl start|restart` brings the server up (file `up`), `lavish-axi stop` takes it down.
+# The fake unit: `systemctl restart` brings the server up (file `up`), `lavish-axi stop` takes it down.
 FAKE_SYSTEMCTL = """#!/bin/sh
 shift  # --user
 echo "systemctl $*" >> "$FAKE/log"
 case "$1" in
   is-active) cat "$FAKE/active" 2>/dev/null || echo inactive ;;
-  start|restart)
+  restart)
     [ -e "$FAKE/unit-broken" ] && { echo "unit failed" >&2; exit 1; }
     echo active > "$FAKE/active"; echo "$CLI_VERSION" > "$FAKE/server-version"; touch "$FAKE/up" ;;
 esac
@@ -87,12 +87,12 @@ def serving(fake, version="0.1.95", active="active"):
     (fake / "active").write_text(active)
 
 
-def test_stopped_unit_is_started_before_the_cli_runs(host):
+def test_stopped_unit_is_restarted_before_the_cli_runs(host):
     fake, env = host
     assert run(env, "poll", "b.html").returncode == 0
     assert log(fake) == [
         "systemctl reset-failed lavish-axi-server.service",
-        "systemctl start lavish-axi-server.service",
+        "systemctl restart lavish-axi-server.service",
         "cli poll b.html (server up)",
     ]
 
@@ -114,7 +114,7 @@ def test_server_the_unit_does_not_own_is_replaced_by_the_unit(host):
     assert log(fake)[1:] == [
         "cli stop",
         "systemctl reset-failed lavish-axi-server.service",
-        "systemctl start lavish-axi-server.service",
+        "systemctl restart lavish-axi-server.service",
         "cli b.html (server up)",
     ]
 
@@ -127,13 +127,19 @@ def test_server_older_than_the_cli_is_restarted_through_the_unit(host):
     assert log(fake)[-1] == "cli b.html (server up)"
 
 
+def test_server_with_stale_network_is_restarted_through_the_unit(host):
+    fake, env = host
+    serving(fake)
+    (fake / "stale").touch()
+    assert run(env, "b.html").returncode == 0
+    assert "systemctl restart lavish-axi-server.service" in log(fake)
+
+
 def test_newer_server_is_kept(host):
     fake, env = host
     serving(fake, version="0.1.96")
     assert run(env, "b.html").returncode == 0
-    assert not [
-        line for line in log(fake) if line.startswith(("systemctl start", "systemctl restart"))
-    ]
+    assert not [line for line in log(fake) if line.startswith("systemctl restart")]
 
 
 def test_unit_that_cannot_start_stops_the_run_before_the_cli(host):

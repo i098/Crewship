@@ -7,8 +7,8 @@ lavish-axi starts a detached server of its own when none answers on its port, an
 is older than itself. That server has no LAVISH_AXI_ALLOWED_HOSTS (tailnet links return 403), is not
 supervised, and holds the port so the unit fails with EADDRINUSE. Before it runs lavish-axi, this
 wrapper makes the user unit (LAVISH_UNIT, default lavish-axi-server.service) the owner of the port:
-it stops a server the unit does not own, starts the unit when nothing answers, and restarts it when
-it is older than the CLI. When the unit cannot serve, it exits 1 and never lets lavish-axi start one.
+it stops a server the unit does not own and restarts the unit when nothing answers (a wedged unit
+counts) or when it is older than the CLI. When the unit cannot serve, it exits 1 and never lets lavish-axi start one.
 Install it as `lavish-axi` ahead of the real CLI on PATH to cover every caller; LAVISH_AXI_BIN names
 the real CLI, else the next `lavish-axi` on PATH is used.
 """
@@ -89,7 +89,7 @@ def ensure(real):
         return
     if not body:
         systemctl("reset-failed", UNIT)
-    result = systemctl("restart" if body else "start", UNIT)
+    result = systemctl("restart", UNIT)
     if result.returncode or not wait(True, 20):
         die(
             f"{UNIT} did not come up on port {PORT}: {result.stderr.strip() or 'no /health answer'}"
