@@ -49,6 +49,8 @@ in
     diff -u ${./golden + "/${role}"} listing
     # Every rendered JSON config parses (a template header once leaked into the runner-up config, #1727).
     find ${homeConfigurations.${role}.config.crewship.rendered} -name '*.json' -exec ${pkgs.jq}/bin/jq empty {} +
+    # No firstmate/state file is a home.file link: the Firstmate watcher refuses a symlink check (#1738).
+    [ -z "$(find ${homeConfigurations.${role}.config.home-files} -path '*/firstmate/state/*')" ]
     touch $out
   '')) roles;
 }

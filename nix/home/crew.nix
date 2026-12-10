@@ -6,16 +6,17 @@ let
   inherit (cs.doc) user home;
   rendered = "${cs.render "home" home null}/files";
   # Firstmate runs only regular-file checks: its watcher and fm-check-register.sh refuse a symlink.
-  # So state/*.check.sh is split out of the linked tree and installed by the activation entry below.
+  # So every file under firstmate/state is split out of the linked tree and installed by the activation entry below.
+  stateFiles = "\\( -name '*.check.sh' -o -path '*/firstmate/state/*' \\) ! -type d";
   files = pkgs.runCommand "crewship-home-links" { } ''
     cp -a ${rendered} $out
     chmod -R u+w $out
-    find $out -name '*.check.sh' -delete
+    find $out ${stateFiles} -delete
   '';
   checks = pkgs.runCommand "crewship-home-checks" { } ''
     mkdir $out
     cd ${rendered}
-    find . -name '*.check.sh' -exec cp --parents {} $out \;
+    find . ${stateFiles} -exec cp --parents {} $out \;
   '';
 in
 {
@@ -38,10 +39,10 @@ in
   '';
   home.activation.installChecks = lib.hm.dag.entryAfter [ "writeBoundary" ] ''
     cd ${checks}
-    find . -name '*.check.sh' | while read -r f; do
+    find . ${stateFiles} | while read -r f; do
       dest="$HOME/''${f#./}"
       run mkdir -p "$(dirname "$dest")"
-      run install -m 0755 "$f" "$dest.new"
+      run install -m 0700 "$f" "$dest.new"
       run mv -f "$dest.new" "$dest"
     done
   '';
