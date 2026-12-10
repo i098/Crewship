@@ -1,0 +1,55 @@
+#!/usr/bin/env python3
+"""One owner for the Herdr server (docs/herdr.md#one-service-owner).
+
+Run by herdr.service as ExecCondition. Exit 0 when no server runs, so the unit starts its own.
+Exit 75 when a server already runs outside the unit (for example one a login scope started):
+systemd then skips the start. That is no failure and no restart, so nothing loops. The guard
+never kills that server, because the panes in it would die. A refusal is the failed handoff:
+it sends one alert (an inbox note, deduped per hour) and prints the same text to the journal.
+
+HERDR_BIN picks the herdr binary. Only the default session counts.
+"""
+import json
+import os
+import subprocess
+import sys
+import time
+
+REFUSED = 75  # EX_TEMPFAIL: someone else owns the server
+
+
+def running_server():
+    cmd = [os.environ.get("HERDR_BIN", "herdr"), "session", "list", "--json"]
+    try:
+        out = subprocess.run(cmd, capture_output=True, text=True, timeout=10, check=True).stdout
+        sessions = json.loads(out).get("sessions", [])
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return None  # unreadable list: start anyway; the unit's start limit bounds a real conflict
+    for s in sessions:
+        if s.get("default") and s.get("running"):
+            return s
+    return None
+
+
+def check():
+    found = running_server()
+    if not found:
+        return 0
+    msg = (
+        f"herdr.service could not take over the Herdr server: another server already runs outside the unit "
+        f"(socket {found.get('socket_path')}). Panes stay alive. Close that server from its login scope, then run "
+        "`systemctl --user start herdr.service`."
+    )
+    print(msg, file=sys.stderr)
+    fm = os.environ.get("FM_HOME", "").rstrip("/")
+    inbox = f"{fm}/bin/fm-inbox.sh"
+    if fm and os.access(inbox, os.X_OK):
+        subprocess.run(
+            [inbox, "note", "--request-id", f"herdr-handoff-{int(time.time()) // 3600}", "--json", "--", msg],
+            capture_output=True, timeout=10, check=False,
+        )
+    return REFUSED
+
+
+if __name__ == "__main__":
+    sys.exit(check())

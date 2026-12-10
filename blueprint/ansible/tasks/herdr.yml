@@ -24,6 +24,17 @@
   become: true
   notify: restart herdr
 
+# The unit's start guard: it refuses a server started outside the unit and sends the failed-handoff alert.
+- name: Install the Herdr owner guard
+  ansible.builtin.copy:
+    src: "{{ crewship_blueprint }}/maintenance/herdr-owner-guard"
+    dest: "{{ crewship_local_bin }}/herdr-owner-guard"
+    owner: "{{ crewship_cfg.user }}"
+    group: "{{ crewship_group }}"
+    mode: "0755"
+    remote_src: true
+  become: true
+
 - name: Read the installed Herdr user unit
   ansible.builtin.slurp:
     src: "{{ crewship_user_units }}/herdr.service"

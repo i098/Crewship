@@ -38,6 +38,7 @@
               crewship_herdr_spaces_script,
               crewship_local_bin ~ '/herdr-sidebar-to-client.py',
               crewship_local_bin ~ '/herdr-patch',
+              crewship_local_bin ~ '/herdr-owner-guard',
               crewship_local_bin ~ '/btop',
               crewship_local_bin ~ '/btop-bin',
               crewship_btop_config,
