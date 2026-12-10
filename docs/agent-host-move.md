@@ -107,3 +107,33 @@ The Nix home writes the rules and the global instructions only when `public_skil
 With `instructions_mode: append`, it writes the Crewship block only: text that you added outside the block stays in the backup, so put it in a rule file.
 
 Undo: as root, run `blueprint/nix/takeover.sh --flake <fleet>#<name> --user <account> --undo`. It runs `system-manager deactivate` and moves each file in `/var/lib/crewship/ansible-backup/` back to its path, so the directories keep their owner. Then enable the Ansible units again with `./ship.sh launch`.
+
+### What a Nix switch keeps running
+
+The home switch has no `sd-switch`: its first run stopped every active user unit while the account's login sessions closed.
+Instead, each home activation reloads the user manager (`systemctl --user daemon-reload`) and starts every enabled user timer without waiting (`nix/home/crew.nix`).
+Running services and login sessions stay up.
+The step is skipped when the account has no user bus, and in a dry run.
+The account has lingering on, so its user units run without a login.
+
+### Automatic pull
+
+`crewship-pull` switches a host to the `release` commit of the fleet repository. The fleet config runs it from a timer; each tick does this:
+
+1. Fetch `release` with the host's read-only deploy key. Stop when the host already handled that commit, healthy or not: a bad commit costs one rollback, never a loop.
+2. Wait until the host is idle: no container, no crew agent in a turn, and io pressure (`full avg60`) at most 40. After `CREWSHIP_PULL_MAX_WAIT` seconds (default 21600) it switches anyway.
+3. Switch system with `max-jobs 0` (a cache miss fails the switch) and the home with `max-jobs 1`, because home-manager builds some files that no cache serves.
+   A changed `/etc/nix/nix.conf` restarts `nix-daemon`.
+4. After `CREWSHIP_PULL_SETTLE` seconds (default 20), check `system-manager.target` and its units. Any failed unit counts as a failure.
+
+Hosts only read the fleet repository; its workflows are the only writers.
+Set the fleet with `CREWSHIP_PULL_FLEET` and `CREWSHIP_PULL_HOST`, and the deploy key with `GIT_SSH_COMMAND`.
+The unit keeps its state in `/var/lib/crewship-pull` (the handled commit in `rev`).
+Read the result with `journalctl -u crewship-pull`: `healthy`, `wait: <reason>`, or `rolled back`.
+
+### Roll back
+
+A failed pull rolls back by itself. It returns the system profile and the home to the generations from before the run, activates them, and exits 1, so the unit shows failed.
+To go back by hand after a good switch, as root run `nix-env -p /nix/var/nix/profiles/system-manager-profiles/system-manager --rollback` and then `/nix/var/nix/profiles/system-manager-profiles/system-manager/bin/activate`. Run the home generation's `activate` as the account.
+The pull does not retry a commit it handled, so push a fixed commit to `release` to move on.
+To leave Nix and go back to Ansible, use the undo step above.
