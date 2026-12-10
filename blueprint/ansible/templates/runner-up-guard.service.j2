@@ -1,7 +1,7 @@
 {{ ansible_managed | comment }}
-# Triggered by runner-up-guard.timer. At or above {{ crewship_runner_up_pause_pct }}% on the disk of the build data it stops the
-# coordinators, so no new job starts; below {{ crewship_runner_up_resume_pct }}% it starts the ones it stopped. A running job is never stopped.
-# It also stops them while less than {{ crewship_runner_up_job_gb }} GB per running place is free.
+# Triggered by runner-up-guard.timer. It stops the coordinators, so no new job starts, while less than {{ crewship_runner_up_job_gb }} GB per running place
+# is free; it starts the ones it stopped when there is room for one more job. A running job is never stopped.
+# Only when the running places or the free space cannot be read: at or above {{ crewship_runner_up_pause_pct }}% on the disk of the build data it stops them, below {{ crewship_runner_up_resume_pct }}% it starts them.
 [Unit]
 Description=runner-up disk guard (Crewship managed)
 
