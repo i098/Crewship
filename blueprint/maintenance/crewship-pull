@@ -2,7 +2,7 @@
 # crewship-pull: switch this host to the fleet repo's `release` commit (plan step 6). One run per timer tick:
 #   1. Fetch `release` by git with the host's read-only deploy key. Stop when this host handled that commit already.
 #   2. Wait until idle: no container, no agent in a turn, io pressure at most 40. After MAX_WAIT seconds, go anyway.
-#   3. Switch system and home with max-jobs 0; after SETTLE seconds, check health.
+#   3. Switch system with max-jobs 0 and home with max-jobs 1 (local-only files such as hm-news.json build here); after SETTLE seconds, check health.
 #   4. On failure, roll back to the old generations and exit 1, so the unit shows failed in the journal.
 # Hosts only read; the fleet workflows are the only writers. A host never retries a commit it handled.
 # nix/tests/model/Pull.tla models steps 1, 3 and 4; nix/tests/model/guard.smt2 models step 2.
@@ -40,7 +40,7 @@ old=$(readlink -f "$P") old_home=$(readlink -f "$home_dir/.local/state/nix/profi
 old_conf=$(readlink -f /etc/nix/nix.conf)
 # The installer owns nix-daemon.service, so no switch restarts it: reload a changed nix.conf (caches, keys) here.
 daemon() { [ "$(readlink -f /etc/nix/nix.conf)" = "$old_conf" ] || systemctl restart nix-daemon; }
-log "switch: max-jobs 0, waited ${waited}s${why:+ (forced)}"
+log "switch: max-jobs 0 (home 1), waited ${waited}s${why:+ (forced)}"
 # Handled from here on, healthy or not: a bad commit costs one rollback, never a loop.
 echo "$rev" >"$state/rev"
 ok=1
@@ -50,7 +50,8 @@ src=path:$(nix flake archive --json "git+file://$repo?rev=$rev" | jq -r .path)
 nix run "$src#system-manager" -- --nix-option max-jobs 0 switch --flake "$src#$host" || ok=0
 daemon
 if [ "$ok" = 1 ]; then
-  runuser -u "$user" -- nix run "$src#home-manager" -- switch --flake "$src#$user@$host" --max-jobs 0 || ok=0
+  # Home needs one local job: home-manager builds files that no cache serves (hm-news.json, allowSubstitutes = false).
+  runuser -u "$user" -- nix run "$src#home-manager" -- switch --flake "$src#$user@$host" --max-jobs 1 || ok=0
 fi
 if [ "$ok" = 1 ]; then
   sleep "$settle"
