@@ -322,6 +322,18 @@ For a hard run, use `no-mistakes axi run --intent "..." --model anthropic/claude
 Firstmate appends [`blueprint/config/brief-include.md`](../blueprint/config/brief-include.md) to each crewmate and scout brief through `config/brief-include.md`.
 The include is a template: its stow step names the `.agents/skills/stow/SKILL.md` path in the installed Firstmate checkout, which workers can read. The brief includes the batching rule: a feature branch built from several slices gets one validation run. It also tells agents in the Crewship repo to query past runs with `bun tools/runs-tui/runs-tui.ts --json --all`, and tells every agent to run [`board-phone-fit`](#board-phone-fit) before it sends a board link.
 
+## Lavish board server
+
+One user unit, `lavish-axi-server.service` on port 4387 (`LAVISH_AXI_PORT`), is the only Lavish server on a host.
+`lavish-axi` starts a detached server of its own when none answers and replaces one that is older than itself.
+That server has no `LAVISH_AXI_ALLOWED_HOSTS`, so tailnet links return 403, and it holds the port so the unit fails with `EADDRINUSE`.
+`~/.local/bin/lavish-board <lavish-axi arguments>` (the `agents` role) first makes the unit the port owner: it stops a server the unit does not own, and restarts the unit when nothing answers or it is older than the CLI.
+It then runs `lavish-axi`.
+When the unit cannot serve, it exits 1 and never lets `lavish-axi` start a server.
+`server`, `stop` and `--version` pass through.
+Put it ahead of the real CLI on `PATH` under the name `lavish-axi` to cover every caller (set `LAVISH_AXI_BIN` to the real CLI, else the next `lavish-axi` on `PATH` is used).
+The unit itself is not installed by Crewship; `LAVISH_UNIT` names it if it differs.
+
 ## Board phone fit
 
 `~/.local/bin/board-phone-fit BOARD.html` (the `agents` role) loads the board in a 390x844 frame in headless Chrome.
@@ -332,7 +344,7 @@ It does not stack a grid or flex row in `nav`, or a row with a `button`, `a`, `.
 CSS cannot tell an `inline-flex` row from a `flex` row, so give a row that must stay side by side the class `no-stack`.
 It does not raise small text: the check fails text under 14 px, and the board author sets that text to 14 px or larger.
 Paste it at the end of the board's `<style>`, and make a wide diagram fit with a narrower `viewBox` or stacked parts.
-The `board-phone-fit` rule (it fires when an agent opens a board with `lavish-axi`), the `tooling-conventions` and `pr-preview` skills, and the brief include tell agents to run it before they send a link.
+The `board-phone-fit` rule (it fires when an agent opens a board with `lavish-axi` or `lavish-board`), the `tooling-conventions` and `pr-preview` skills, and the brief include tell agents to run it before they send a link.
 
 ## Chat archive
 

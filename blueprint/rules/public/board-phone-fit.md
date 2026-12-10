@@ -1,7 +1,7 @@
 ---
 name: board-phone-fit
 description: "Check that a Lavish, diagram or PR-preview board fits a phone before you open or send it"
-condition: ["lavish-axi\\s+(?:open\\s+)?[^\\s|;&]+\\.html?\\b"]
+condition: ["lavish-(?:axi|board)\\s+(?:open\\s+)?[^\\s|;&]+\\.html?\\b"]
 scope: "tool:bash"
 ---
 ## Fit the board to a phone before you send it
