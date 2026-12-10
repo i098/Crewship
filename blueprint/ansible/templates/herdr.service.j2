@@ -7,9 +7,16 @@
 [Unit]
 Description=Herdr agent multiplexer server (Crewship managed)
 Documentation=https://herdr.dev/docs/
+# At most 3 starts in 5 minutes: a loop ends in the failed state instead of 16,000 restarts.
+StartLimitIntervalSec=300
+StartLimitBurst=3
 
 [Service]
 Type=simple
+# A server already running outside this unit skips the start (exit 75, one alert); no second `herdr server`.
+Environment=HERDR_BIN={{ crewship_herdr_bin }}
+Environment="FM_HOME={{ crewship_firstmate_dir }}"
+ExecCondition={{ crewship_local_bin }}/herdr-owner-guard
 ExecStart={{ crewship_herdr_bin }} server
 WorkingDirectory={{ crewship_cfg.workspace }}
 Environment=PATH={{ (crewship_fleet_browsers_dir ~ ':') if (crewship_fleet_browsers_enabled | bool) else '' }}%h/.local/bin:%h/.bun/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
@@ -28,7 +35,7 @@ Environment="{{ key }}={{ value }}"
 Environment="{{ key }}={{ value }}"
 {% endfor %}
 Restart=on-failure
-RestartSec=2
+RestartSec=5
 
 [Install]
 WantedBy=default.target

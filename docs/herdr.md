@@ -159,6 +159,12 @@ The result carries `terminal_title` and `tokens.who`, `tokens.pr`, and so on.
 
 Herdr learns whether an omp agent is working, blocked or idle from its own omp extension, `~/.omp/agent/extensions/herdr-omp-agent-state.ts`. With the `agents` profile on, every `./ship.sh launch` runs `herdr integration install omp` with the herdr it installed, so a herdr upgrade refreshes the extension; apply reports a change only when herdr rewrote the file, and verification fails unless `herdr integration status` reports `omp: current`. Without the extension Herdr shows every omp agent as idle. Apply installs no integration for other agents.
 
+## One service owner
+
+`herdr.service` is the only owner of the Herdr server. Before each start, its `ExecCondition=` runs [`herdr-owner-guard`](../blueprint/maintenance/herdr-owner-guard), which asks `herdr session list --json`. When the default session already runs a server outside the unit (for example one a login scope started), the guard exits 75 and systemd skips the start: no failure, no restart, no second `herdr server`. The guard never kills that server, because its panes would die.
+
+That refusal is the failed handoff, and the only thing that alerts: the guard sends one Firstmate inbox note (the same text goes to the journal). A restart alone sends nothing. The unit also allows at most 3 starts in 5 minutes, so any other start loop ends in the `failed` state. To recover, close the server in the login scope, then run `systemctl --user start herdr.service`.
+
 ## Override the layouts or turn parts off
 
 Set these keys under `crewship.herdr` in `.local/host.yml`, then run `./ship.sh launch`:
