@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- The unii memory extension skips print mode (`omp -p`), and the api-anything step keeps `subliminal` in `disabledServers` of the omp `mcp.json`, so a Nix switch no longer reverts both host fixes.
+- The unii memory extension skips print mode (`omp -p`), and the api-anything step keeps `subliminal` in `disabledServers` of the omp `mcp.json`, so a Nix switch no longer reverts both host fixes ([#1740](https://github.com/i098/Crewship/issues/1740)).
 
 ## [0.4.11] - 2026-12-05
 
