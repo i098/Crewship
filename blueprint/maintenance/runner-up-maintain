@@ -3,8 +3,8 @@
 #   runner-up-maintain image [--ensure]   build the job image from the latest official
 #                                         runner image; with --ensure, only when it is missing
 #   runner-up-maintain clean              remove what the jobs left on the disk
-#   runner-up-maintain guard              stop the coordinators at the pause level of the disk or above, or when less than
-#                                         RUNNER_UP_JOB_GB (30) per running place is free,
+#   runner-up-maintain guard              stop the coordinators when less than RUNNER_UP_JOB_GB (30) per running place is
+#                                         free (the pause level of the disk instead when the place count or the free space is unknown),
 #                                         start them again below the resume level; also start the units
 #                                         recorded by io-pause, one per run, after 2 min of calm IO
 #                                         and start a failed coordinator that no pause holds
@@ -129,13 +129,25 @@ guard)
   used=$(echo "$df_line" | awk '{print $1}' | tr -dc 0-9)
   free=$(echo "$df_line" | awk '{print $2}' | tr -dc 0-9)
   # Place rule: each running place may still write RUNNER_UP_JOB_GB (a large test job builds ~26 GB in its layer).
-  # Pause when the free space is below that for every running place; resume only with room for one more job.
-  # A failed or slow count reads as 0 places, so the percent rule alone decides; a df without avail skips the place rule.
-  places=$(timeout --kill-after=1s "${RUNNER_UP_GUARD_PS_TIMEOUT:-10}" docker ps --quiet --filter label=runner-up.place 2>/dev/null | wc -l)
+  # Pause when the free space is below that for every running place (for at least one); resume only with room for one more job.
+  # With a known place count and free space this rule alone decides: one percent point of a large data disk is tens of GB,
+  # and a disk that rests between resume and pause kept every coordinator stopped for hours with room for several jobs.
+  # A failed or slow `docker ps`, or a df without avail, leaves the percent rule as the fallback.
+  places=
+  if ps=$(timeout --kill-after=1s "${RUNNER_UP_GUARD_PS_TIMEOUT:-10}" docker ps --quiet --filter label=runner-up.place 2>/dev/null); then
+    places=$(printf '%s' "$ps" | grep -c . || :)
+  fi
   job_gb=${RUNNER_UP_JOB_GB:-30}
   full=0 roomy=0
-  if [ "$used" -ge "$pause" ] || { [ -n "$free" ] && [ "$free" -lt $((places * job_gb)) ]; }; then full=1; fi
-  if [ "$used" -lt "$resume" ] && { [ -z "$free" ] || [ "$free" -ge $(((places + 1) * job_gb)) ]; }; then roomy=1; fi
+  if [ -n "$places" ] && [ -n "$free" ]; then
+    held=$places
+    [ "$held" -gt 0 ] || held=1
+    [ "$free" -ge $((held * job_gb)) ] || full=1
+    [ "$free" -lt $(((places + 1) * job_gb)) ] || roomy=1
+  else
+    [ "$used" -lt "$pause" ] || full=1
+    [ "$used" -ge "$resume" ] || roomy=1
+  fi
   queue_start() { timeout --kill-after=1s 2s systemctl --user --no-block start "$@"; }
   if [ "$full" = 1 ]; then
     for i in ${RUNNER_UP_INSTANCES-}; do
