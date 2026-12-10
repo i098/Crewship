@@ -332,6 +332,7 @@ ships its unit, so to bring the old tier back, revert the voxl pull request and 
 
 [api-anything](https://github.com/goodnight000/api-anything) turns a site into plain HTTP calls: open the site once, call it later with the saved login and no browser.
 The `agents` profile installs it (`api-anything` on `PATH`), the MCP server in `~/.omp/agent/mcp.json`, and the skill for omp and Claude Code.
+It also keeps `subliminal` in `disabledServers` of that file: that server needs an interactive login, and enabled, every `omp -p` start waits on it.
 Its catalog and sessions live in `~/.local/state/crewship/api-anything` (`API_ANYTHING_HOME`).
 Sharing is off: `settings.json` is written once with `share: false` and never rewritten, so only reading the public catalog goes off the host.
 `API_ANYTHING_BROWSER_ROOTS=[]` stops it from reading any browser profile.

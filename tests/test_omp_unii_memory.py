@@ -30,11 +30,19 @@ h.session_compact();
 const after = await h.before_agent_start({{}}, ctx);
 console.log(JSON.stringify({{ before: before ?? null, view: after?.message?.content ?? "" }}));
 """
-    out = subprocess.run(["bun", "-e", code], capture_output=True, text=True, check=True, env={"PATH": str(Path(shutil.which("bun")).parent), "FM_HOME": str(tmp_path / "home")})
+    out = subprocess.run(
+        ["bun", "-e", code],
+        capture_output=True,
+        text=True,
+        check=True,
+        env={"PATH": str(Path(shutil.which("bun")).parent), "FM_HOME": str(tmp_path / "home")},
+    )
     got = json.loads(out.stdout)
     assert got["before"] is None
     assert "PLUM-4471" in got["view"]
-    assert any((tmp_path / "home/state/unii/s1").glob("**/*.jsonl")), "the log must sit in a per-session directory"
+    assert any((tmp_path / "home/state/unii/s1").glob("**/*.jsonl")), (
+        "the log must sit in a per-session directory"
+    )
 
 
 def test_print_mode_logs_nothing(tmp_path):
@@ -51,5 +59,11 @@ const ctx = {{ hasUI: false, agent: {{ kind: "main" }}, sessionManager: {{ getBr
 h.session_start({{}}, ctx);
 h.message_end({{ message: {{ role: "user", content: "hello" }} }}, ctx);
 """
-    subprocess.run(["bun", "-e", code], capture_output=True, text=True, check=True, env={"PATH": str(Path(shutil.which("bun")).parent), "FM_HOME": str(tmp_path / "home")})
+    subprocess.run(
+        ["bun", "-e", code],
+        capture_output=True,
+        text=True,
+        check=True,
+        env={"PATH": str(Path(shutil.which("bun")).parent), "FM_HOME": str(tmp_path / "home")},
+    )
     assert not list((tmp_path / "home").glob("**/*.jsonl"))
