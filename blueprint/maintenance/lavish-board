@@ -1,0 +1,107 @@
+#!/usr/bin/env python3
+"""Run lavish-axi with the managed systemd unit as the only board server.
+
+    lavish-board <lavish-axi arguments>
+
+lavish-axi starts a detached server of its own when none answers on its port, and replaces one that
+is older than itself. That server has no LAVISH_AXI_ALLOWED_HOSTS (tailnet links return 403), is not
+supervised, and holds the port so the unit fails with EADDRINUSE. Before it runs lavish-axi, this
+wrapper makes the user unit (LAVISH_UNIT, default lavish-axi-server.service) the owner of the port:
+it stops a server the unit does not own, starts the unit when nothing answers, and restarts it when
+it is older than the CLI. When the unit cannot serve, it exits 1 and never lets lavish-axi start one.
+Install it as `lavish-axi` ahead of the real CLI on PATH to cover every caller; LAVISH_AXI_BIN names
+the real CLI, else the next `lavish-axi` on PATH is used.
+"""
+
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import time
+from urllib.request import urlopen
+
+UNIT = os.environ.get("LAVISH_UNIT", "lavish-axi-server.service")
+PORT = os.environ.get("LAVISH_AXI_PORT") or "4387"
+HOST = os.environ.get("LAVISH_AXI_HOST") or "127.0.0.1"
+# These never start a server (`server` is the unit's own ExecStart, so guarding it would recurse).
+PASS_THROUGH = {"server", "stop", "--version", "-v", "-V", "--help", "-h", "help"}
+
+
+def die(message):
+    sys.exit(f"lavish-board: {message}")
+
+
+def real_cli():
+    """The lavish-axi that is not this script."""
+    if os.environ.get("LAVISH_AXI_BIN"):
+        return os.environ["LAVISH_AXI_BIN"]
+    me = os.path.realpath(__file__)
+    for directory in os.environ.get("PATH", "").split(os.pathsep):
+        found = shutil.which("lavish-axi", path=directory)
+        if found and os.path.realpath(found) != me:
+            return found
+    die("no lavish-axi on PATH")
+
+
+def health():
+    """The server's /health body, or None when no lavish-axi server answers."""
+    try:
+        with urlopen(f"http://{HOST}:{PORT}/health?reconcile_network=1", timeout=3) as response:
+            body = json.load(response)
+    except (OSError, ValueError):
+        return None
+    return body if isinstance(body, dict) and body.get("app") == "lavish-axi" else None
+
+
+def wait(want_up, seconds):
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        if (health() is not None) == want_up:
+            return True
+        time.sleep(0.2)
+    return False
+
+
+def older(server, cli):
+    """The CLI's own rule: an unparseable version counts as older unless equal."""
+    parsed = [re.fullmatch(r"(\d+)\.(\d+)\.(\d+)", v) for v in (server, cli)]
+    if not all(parsed):
+        return server != cli
+    return [int(n) for n in parsed[0].groups()] < [int(n) for n in parsed[1].groups()]
+
+
+def systemctl(*args):
+    return subprocess.run(["systemctl", "--user", *args], capture_output=True, text=True)
+
+
+def ensure(real):
+    body = health()
+    if body and systemctl("is-active", UNIT).stdout.strip() != "active":
+        subprocess.run([real, "stop"], capture_output=True)
+        if not wait(False, 10):
+            die(f"a server that {UNIT} does not own holds port {PORT} and did not stop")
+        body = None
+    cli_version = subprocess.run([real, "--version"], capture_output=True, text=True).stdout.strip()
+    stale = body and (body.get("network_stale") or older(str(body.get("version")), cli_version))
+    if body and not stale:
+        return
+    if not body:
+        systemctl("reset-failed", UNIT)
+    result = systemctl("restart" if body else "start", UNIT)
+    if result.returncode or not wait(True, 20):
+        die(
+            f"{UNIT} did not come up on port {PORT}: {result.stderr.strip() or 'no /health answer'}"
+        )
+
+
+def main(argv):
+    real = real_cli()
+    if argv and argv[0] not in PASS_THROUGH:
+        ensure(real)
+    os.execv(real, [real, *argv])
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])

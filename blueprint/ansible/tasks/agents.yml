@@ -119,6 +119,17 @@
     remote_src: true
   become: true
 
+# Runs lavish-axi only after the managed lavish-axi-server unit owns the board port (docs/omp.md#lavish-board-server).
+- name: Install lavish-board
+  ansible.builtin.copy:
+    src: "{{ crewship_blueprint }}/maintenance/lavish-board"
+    dest: "{{ crewship_local_bin }}/lavish-board"
+    owner: "{{ crewship_cfg.user }}"
+    group: "{{ crewship_group }}"
+    mode: "0755"
+    remote_src: true
+  become: true
+
 # Checks that a board fits a 390x844 phone before its link is sent (docs/omp.md#board-phone-fit).
 - name: Install board-phone-fit
   ansible.builtin.copy:
