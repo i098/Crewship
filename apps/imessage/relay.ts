@@ -34,6 +34,16 @@ export function relayTargetCurrent(mate: Secondmate, mates: readonly Secondmate[
 
 export const deskRequestMarker = (requestId: string) => `[desk request ${requestId}]`;
 
+// fm-send --fire-and-forget takes a 16-hex delivery id; the same id with the same body lands on one inbox record, however often it runs.
+export const deliveryId = (key: string) => new Bun.CryptoHasher("sha256").update(key).digest("hex").slice(0, 16);
+
+// A desk task to a mate. A slow or killed fm-send gives no receipt, and the record may or may not exist. The send is
+// idempotent (stable delivery id, same body), so one more try after a lost receipt cannot deliver the task twice.
+export async function sendMateTask(spawn: (text: string, deliveryId: string) => { exited: Promise<number> }, id: string, text: string): Promise<boolean> {
+  for (let attempt = 0; attempt < 2; attempt++) if (await spawn(text, deliveryId(id)).exited === 0) return true;
+  return false;
+}
+
 // A text to a mate counts as sent only when the sender put it in the mate's inbox: the sender script can exit 0 and drop a refused text.
 export async function messageMate(fmHome: string, mate: Secondmate, text: string, send: (mate: Secondmate, text: string) => Promise<number>): Promise<boolean> {
   const id = crypto.randomUUID();
