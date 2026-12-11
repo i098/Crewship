@@ -44,7 +44,7 @@ import { type DispatchModel, dispatchSelection, loadDispatchModels } from "./dis
 import { answerStatus, type FrontInput, type FrontIntent, type FrontResult, loadFrontRedactor, runFront } from "./front.ts";
 import { readingEvent } from "./desk-actions.ts";
 import { confirmedOffer, reviewOffer, type Confirmed, type Proposal } from "./proposal.ts";
-import { deskMayAct, deskRequestMarker, directChat, mateInboxHas, mayNotice, messageMate, relayNotice, relayTarget, relayTargetCurrent } from "./relay.ts";
+import { deliveryId, deskMayAct, deskRequestMarker, directChat, mateInboxHas, mayNotice, messageMate, relayNotice, relayTarget, relayTargetCurrent, sendMateTask } from "./relay.ts";
 import { ACK_GUID_PREFIX, createSessionTurn, sessionMayAct, TASK_GUID_PREFIX } from "./desk-session-turn.ts";
 import { runSubagent } from "./subagent.ts";
 import { ImageError, type Picture, type PreparedImage, prepareImage } from "./image.ts";
@@ -802,8 +802,7 @@ async function runStuckAction(a: Action, mates: Secondmate[]): Promise<boolean> 
     if (a.id === "main") return await noteMain(`stuck-${a.key}`, a.text, "desk");
     const mate = mates.find((m) => m.id === a.id);
     // A bump to a mate is fire-and-forget (a stable id per incident): the desk text is the escalation, not a reply wait.
-    const id = new Bun.CryptoHasher("sha256").update(a.key).digest("hex").slice(0, 16);
-    return !!mate && await spawnSender(mate, `[from desk] ${a.text}`, id).exited === 0;
+    return !!mate && await spawnSender(mate, `[from desk] ${a.text}`, deliveryId(a.key)).exited === 0;
   } catch (e) {
     log("stuck check action")(e);
     return false;
@@ -1397,7 +1396,7 @@ async function sendDeskTask(target: string | Secondmate, id: string, text: strin
     return await noteMain(`desk-task-${id}`, text);
   }
   if (typeof target === "string") return false; // a helper has no inbox
-  return await spawnSender(target, `[from captain via desk] ${text}`).exited === 0;
+  return await sendMateTask((body, delivery) => spawnSender(target, body, delivery), id, `[from captain via desk] ${text}`);
 }
 
 // The desk's pane tools reuse the herdr binary the status alerts poll; its scripts come from one fixed directory (desk-scripts.ts).
@@ -1723,9 +1722,9 @@ async function draftHandoff(pending: Routing[], mates: Secondmate[], current: ()
   return handoffTarget(ok, drafted, mates);
 }
 
-function spawnSender(mate: Secondmate, text: string, deliveryId?: string) {
+function spawnSender(mate: Secondmate, text: string, delivery?: string) {
   const sender = join(dirname(realpathSync(Bun.which(INBOX) ?? INBOX)), "fm-send.sh");
-  return track(Bun.spawn([sender, mate.id, ...(deliveryId ? ["--fire-and-forget", deliveryId] : []), text], { cwd: FM_HOME, env: { ...env, FM_HOME }, stdout: "ignore", stderr: "ignore", timeout: 5000 }));
+  return track(Bun.spawn([sender, mate.id, ...(delivery ? ["--fire-and-forget", delivery] : []), text], { cwd: FM_HOME, env: { ...env, FM_HOME }, stdout: "ignore", stderr: "ignore", timeout: delivery ? 30_000 : 5000 })); // fm-send bounds its own remote legs at 30 s
 }
 
 // True when this call sent the text; false when the mate's inbox already held it or the send failed.
