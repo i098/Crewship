@@ -24,6 +24,18 @@ rn=
 rid=
 here=$(dirname "$(readlink -f "$0")")
 fail() { echo "fm-imessage: $1 (nothing sent)" >&2; exit 2; }
+# Bash 3 on macOS cannot parse a case statement inside this command substitution.
+encode_reply_id() {
+  local LC_ALL=C v=$1 e= c i
+  for ((i=0; i<${#v}; i++)); do
+    c=${v:i:1}
+    case "$c" in
+      [A-Za-z0-9._~-]) e+=$c ;;
+      *) e+=$(printf '%%%02X' "'$c") ;;
+    esac
+  done
+  printf %s "$e"
+}
 post() { # post CURL_ARGS...: stdin is kept in a file, so a retry sends the same bytes
   local body out err code start=$SECONDS end=$((SECONDS + ${FM_IMESSAGE_WAIT_S:-150})) said=0 warn=0
   body=$(mktemp) out=$(mktemp) err=$(mktemp); cat > "$body"
@@ -52,7 +64,7 @@ while [ $# -gt 0 ]; do
              q="${q:+$q&}reply=$2"; rn=1; shift 2 ;;
     --reply-id) [ -n "${2:-}" ] || fail "--reply-id needs a message id"
                 [ -z "$rn" ] || fail "use either --reply or --reply-id, not both"
-                rid=$(LC_ALL=C; e=; v=$2; for ((i=0; i<${#v}; i++)); do c=${v:i:1}; case $c in [A-Za-z0-9._~-]) e+=$c ;; *) e+=$(printf '%%%02X' "'$c") ;; esac; done; printf %s "$e")
+                rid=$(encode_reply_id "$2")
                 q="${q:+$q&}reply-id=$rid"; shift 2 ;;
     --key) [ -n "${2:-}" ] || fail "--key needs a topic key"; B+=(-H "X-Fm-Key: $2"); shift 2 ;;
     --outcome) endpoint=outcome; shift ;;
@@ -82,8 +94,9 @@ clean() { # filter stdin; send it unchanged with a warning when bun or clean.ts 
 if [ -n "$image" ]; then
   # The bridge checks the content and the size again; these checks only give the quick answer.
   [ -f "$image" ] && [ -r "$image" ] || fail "$image is not a readable file"
-  case "${image,,}" in *.png|*.jpg|*.jpeg|*.webp) ;; *) fail "$image is not a png, jpg or webp file" ;; esac
-  [ "$(stat -c %s -- "$image")" -le 26214400 ] || fail "$image is over 25 MB"
+  case "$image" in *.[pP][nN][gG]|*.[jJ][pP][gG]|*.[jJ][pP][eE][gG]|*.[wW][eE][bB][pP]) ;; *) fail "$image is not a png, jpg or webp file" ;; esac
+  size=$(wc -c < "$image") || fail "cannot determine image size"
+  [ "$size" -le 26214400 ] || fail "$image is over 25 MB"
   p=${image//\\/\\\\}
   p=${p//\"/\\\"}
   cap=$*
