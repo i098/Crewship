@@ -6,6 +6,13 @@
 set -euo pipefail
 umask 077
 
+admin=$HOME/super.env
+if [[ ! -f $admin || -L $admin || ! -O $admin ]] ||
+  [[ $(stat -c %a "$admin" 2>/dev/null || stat -f %Lp "$admin") != 600 ]]; then
+  echo "Expected a private operator file (mode 600)." >&2
+  exit 1
+fi
+
 src=$HOME/.config/crewship/credentials/fleet-export.env
 if [[ ! -s $src || ! -f $src || -L $src || ! -O $src || $src -ef $HOME/super.env ]] ||
   [[ $(stat -c %a "$src" 2>/dev/null || stat -f %Lp "$src") != 600 ]]; then
@@ -29,7 +36,7 @@ jq -Rse '
       (test("[0-9]([ -]?[0-9]){12,18}|[`$]") | not))
 ' "$src" >/dev/null || { echo "Unsafe fleet export. See docs/secrets.md." >&2; exit 1; }
 jq -Rs -f "$dir/split.jq" "$src" >"$tmp/export.json"
-jq -Rs -f "$dir/split.jq" "$HOME/super.env" >"$tmp/split.json"
+jq -Rs -f "$dir/split.jq" "$admin" >"$tmp/split.json"
 # Chunk names carry the file's hash, so a push never changes a chunk a running Worker reads:
 # it adds the new set, redeploys, then deletes the old set.
 # The Worker checks the Access JWT's client id against FLEET_SECRETS_ACCESS_CLIENT_ID.

@@ -7,6 +7,13 @@
 set -euo pipefail
 umask 077
 
+admin=$HOME/super.env
+if [[ ! -f $admin || -L $admin || ! -O $admin ]] ||
+  [[ $(stat -c %a "$admin" 2>/dev/null || stat -f %Lp "$admin") != 600 ]]; then
+  echo "Expected a private operator file (mode 600)." >&2
+  exit 1
+fi
+
 if [[ $# != 1 || ! $1 =~ ^[A-Za-z0-9_]+$ ]]; then
   echo "usage: scripts/put-secret.sh NAME <file   (NAME: letters, digits, _)" >&2
   exit 2
@@ -28,7 +35,7 @@ jq -Rs '{value: (if endswith("\n") then .[:-1] else . end)}
   | if .value == "" then error("empty value on stdin")
     elif .value | test("[0-9]([ -]?[0-9]){12,18}") then error("Possible payment data")
     else . end' >"$tmp/value.json"
-jq -Rs -f "$dir/split.jq" "$HOME/super.env" >"$tmp/split.json"
+jq -Rs -f "$dir/split.jq" "$admin" >"$tmp/split.json"
 account=$(jq -er .vars.CLOUDFLARE_ACCOUNT_ID "$tmp/split.json")
 jq -j '"Authorization: Bearer \(.vars.CF_API_TOKEN_GLOBAL // error("no CF_API_TOKEN_GLOBAL"))\n"' \
   "$tmp/split.json" >"$tmp/auth"

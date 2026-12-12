@@ -55,7 +55,7 @@ def test_services_use_only_their_own_credentials(tmp_path, unit, binary, args, b
     private = home / ".config/crewship/credentials" / f"{scope}.env"
     private.parent.mkdir(parents=True)
     private.write_text(
-        "export PHOTON_PROJECT_ID='fixture'\nCARD_TOKEN=unrelated\n"
+        "export PHOTON_PROJECT_ID='fixture'\nPHOTON_PROJECT_SECRET=demo\nCARD_TOKEN=unrelated\n"
         if binary == "bun" else "CARD_TOKEN=fixture\nPHOTON_PROJECT_ID=unrelated\n"
     )
     shutil.copyfile(ROOT / "apps/imessage/service-env.py", local_bin / "service-env.py")
@@ -4417,7 +4417,7 @@ def test_fm_location_check_never_prints_coordinates(tmp_path, status, payload, o
         assert re.fullmatch(r"ok, age \d+ s, accuracy 6 m\n", run.stdout)
 
 
-@pytest.mark.parametrize("bad", ["malformed private-data", "PHOTON_PROJECT_ID='private-data"])
+@pytest.mark.parametrize("bad", ["malformed private-data", "PHOTON_PROJECT_ID='private-data", "PHOTON_PROJECT_ID=private-data"])
 def test_bridge_does_not_log_invalid_assignments(tmp_path, bad):
     directory = tmp_path / ".config/crewship/credentials"
     directory.mkdir(parents=True)

@@ -320,7 +320,7 @@ const lines: Line[] = [];
 async function startLine(name: string): Promise<Line> {
   if (name === "bluebubbles") {
     // FM_BLUEBUBBLES_RELAYS: "url,VARIABLE" items, space-separated, in failover order. VARIABLE names the environment
-    // variable (from ~/super.env) that holds that relay's password.
+    // variable (from imessage.env) that holds that relay's password.
     const relays = need("FM_BLUEBUBBLES_RELAYS").split(/\s+/).filter(Boolean).map((item) => {
       const [url = "", variable = ""] = item.split(",");
       return { url, password: need(variable) };

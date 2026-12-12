@@ -338,6 +338,7 @@ def run_script(tmp_path: Path, args: list, store: dict, env_text: str, stdin: st
     (tmp_path / "super.env").write_text(
         f"CLOUDFLARE_ACCOUNT_ID=acct\nCF_API_TOKEN_GLOBAL={TOKEN}\n{env_text}"
     )
+    (tmp_path / "super.env").chmod(0o600)
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir(exist_ok=True)
     (bin_dir / "sleep").write_text("#!/bin/sh\n")
@@ -539,3 +540,14 @@ def test_put_refuses_payment_data_without_contacting_store(tmp_path, name, value
     assert result.returncode != 0
     assert not (tmp_path / "argv").exists()
     assert value not in result.stderr + result.stdout
+
+
+@needs_jq_curl
+def test_stow_rejects_link_to_local_secrets(tmp_path):
+    export = write_export(tmp_path, "PUBLIC_SETTING=value")
+    export.rename(export.with_suffix(".safe"))
+    export.symlink_to(tmp_path / "super.env")
+    result = run_script(tmp_path, ["stow-secrets.sh"], stow_store(1),
+                        "FLEET_SECRETS_ACCESS_CLIENT_ID=client-1")
+    assert result.returncode != 0
+    assert not (tmp_path / "argv").exists()

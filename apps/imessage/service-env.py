@@ -25,7 +25,7 @@ def credentials(name: str) -> dict[str, str]:
             if len(fields) != 1:
                 raise ValueError
             key, sep, value = fields[0].partition("=")
-            if not sep or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", key) or "\\0" in value:
+            if not sep or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", key) or "\0" in value:
                 raise ValueError
             values[key] = value
         return values
@@ -57,8 +57,6 @@ def main() -> None:
     elif service == "imessage":
         keep.update(k for k in os.environ if k.startswith(("FM_", "INSTAGRAM_")))
         keys = {
-            "PHOTON_PROJECT_ID",
-            "PHOTON_PROJECT_SECRET",
             "IMESSAGE_DIRECT_SEND_TOKEN",
             "WEB_ACCESS_PASSWORD",
             "ANTHROPIC_API_KEY",
@@ -68,8 +66,18 @@ def main() -> None:
         }
         provider = os.getenv("FM_IMESSAGE_DESK_PROVIDER", "omp")
         keys.add(re.sub("[^A-Z0-9]", "_", provider.upper()) + "_API_KEY")
-        for relay in os.getenv("FM_BLUEBUBBLES_RELAYS", "").split():
-            keys.add(relay.rsplit(",", 1)[-1])
+        transports = os.getenv("FM_IMESSAGE_TRANSPORTS", "photon").split()
+        required = (
+            {"PHOTON_PROJECT_ID", "PHOTON_PROJECT_SECRET"} if "photon" in transports else set()
+        )
+        if "bluebubbles" in transports:
+            relays = os.getenv("FM_BLUEBUBBLES_RELAYS", "").split()
+            if not relays:
+                raise ValueError
+            required.update(relay.rsplit(",", 1)[-1] for relay in relays)
+        if not all(values.get(k) for k in required):
+            raise ValueError
+        keys.update(required)
         selected = {k: values[k] for k in keys if k in values}
     else:
         raise ValueError
