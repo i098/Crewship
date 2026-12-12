@@ -3,11 +3,11 @@
 The Worker runs under Node with a stubbed Access certs endpoint and an RSA key made per run.
 """
 
+import base64
 import email
 import http.server
 import json
 import os
-import re
 import shutil
 import subprocess
 import threading
@@ -60,7 +60,7 @@ async function jwt(claims, key = good.privateKey) {
 const env = { team_domain: "team.example", aud: "aud-1",
   FLEET_SECRETS_ACCESS_CLIENT_ID: { get: async () => vars.FLEET_SECRETS_ACCESS_CLIENT_ID },
   read_EXAMPLE_SECRET: { get: async () => "example value \u00e9\\n" } };
-chunks.forEach((c, i) => { env[`super_env_${i}`] = { get: async () => c }; });
+chunks.forEach((c, i) => { env[`fleet_export_${i}`] = { get: async () => c }; });
 const now = Date.now() / 1000;
 const ok = { iss: "https://team.example", aud: ["aud-1"], exp: now + 60, nbf: now - 1,
   common_name: "client-1" };
@@ -68,6 +68,8 @@ const cases = {
   valid: await jwt(ok),
   none: null,
   garbage: "a.b.c",
+  missing_exp: await jwt({ ...ok, exp: undefined }),
+  string_exp: await jwt({ ...ok, exp: String(now + 60) }),
   wrong_aud: await jwt({ ...ok, aud: ["other"] }),
   wrong_client: await jwt({ ...ok, common_name: "other" }),
   email_identity: await jwt({ ...ok, common_name: undefined, email: "x@example.com" }),
@@ -189,6 +191,10 @@ def fetch(tmp_path: Path, url: str, *args: str) -> subprocess.CompletedProcess:
     )
 
 
+def test_fetch_rejects_plain_http_before_reading_credentials(tmp_path):
+    assert fetch(tmp_path, "http://example.invalid").returncode == 2
+
+
 def test_fetch_writes_mode_600_from_credentials_file(tmp_path, server):
     creds = tmp_path / ".config/fleet-secrets.env"
     creds.parent.mkdir()
@@ -202,11 +208,11 @@ def test_fetch_writes_mode_600_from_credentials_file(tmp_path, server):
     creds.chmod(0o600)
     result = fetch(tmp_path, server)
     assert result.returncode == 0, result.stderr
-    dest = tmp_path / "super.env"
+    dest = tmp_path / ".config/crewship/credentials/fleet.env"
     assert dest.read_text() == FAKE_ENV
     assert dest.stat().st_mode & 0o777 == 0o600
     assert "fake-secret" not in result.stdout + result.stderr
-    assert sorted(p.name for p in tmp_path.iterdir()) == [".config", "super.env"]
+    assert sorted(p.name for p in tmp_path.iterdir()) == [".config"]
 
 
 def test_fetch_failure_leaves_existing_file(tmp_path, server):
@@ -382,13 +388,16 @@ def test_stow_makes_room_in_a_full_store_before_creating_chunks(
     monkeypatch.setattr(
         FakeCloudflare, "stores", [{"id": "store-0", "name": "other_store"}, *FakeCloudflare.stores]
     )
-    env_text = f"FLEET_SECRETS_READABLE=KEEP\n{BIG_ENV}"
+    exported = BIG_ENV.split("FLEET_SECRETS_ACCESS_CLIENT_ID=")[0]
+    write_export(tmp_path, exported)
+    env_text = "FLEET_SECRETS_READABLE=KEEP\nFLEET_SECRETS_ACCESS_CLIENT_ID=client-1\nPRIVATE=never-upload"
     result = run_script(tmp_path, ["stow-secrets.sh"], stow_store(old_secrets), env_text)
     assert result.returncode == 0, result.stderr
 
     store = FakeCloudflare.store
     chunks = sorted(n for n in store if n.startswith("super_env_"))
     assert len(chunks) > 1
+    assert base64.b64decode("".join(store[k]["value"] for k in chunks)) == exported.encode()
     assert sorted(store) == sorted(["KEEP", "FLEET_SECRETS_ACCESS_CLIENT_ID", *chunks])
     assert store["KEEP"]["value"] == "x"
     assert store["FLEET_SECRETS_ACCESS_CLIENT_ID"]["value"] == "client-1"
@@ -400,7 +409,7 @@ def test_stow_makes_room_in_a_full_store_before_creating_chunks(
     assert secret_bindings == {
         "read_KEEP": "KEEP",
         "FLEET_SECRETS_ACCESS_CLIENT_ID": "FLEET_SECRETS_ACCESS_CLIENT_ID",
-        **{re.sub("_[0-9a-f]{12}_", "_", n): n for n in chunks},
+        **{f"fleet_export_{i}": n for i, n in enumerate(chunks)},
     }
     assert {
         b["store_id"]
@@ -428,6 +437,7 @@ def test_stow_makes_room_in_a_full_store_before_creating_chunks(
 @needs_jq_curl
 @pytest.mark.parametrize("readable", ["FLEET_SECRETS_ACCESS_CLIENT_ID", "MISSING", "KEEP,KEEP"])
 def test_stow_refuses_readable_names_it_must_not_bind_before_any_change(tmp_path, readable):
+    write_export(tmp_path, "SAFE=value\n")
     env_text = f"FLEET_SECRETS_READABLE={readable}\n{BIG_ENV}"
     result = run_script(tmp_path, ["stow-secrets.sh"], stow_store(3), env_text)
     assert result.returncode != 0
@@ -491,3 +501,41 @@ def test_put_secret_refuses_without_writing(tmp_path, args, stdin):
     assert result.returncode != 0
     assert all(c[0] == "GET" for c in FakeCloudflare.calls)
     assert FakeCloudflare.store == put_store()
+
+
+def write_export(tmp_path, text):
+    file = tmp_path / ".config/crewship/credentials/fleet-export.env"
+    file.parent.mkdir(parents=True)
+    file.write_text(text)
+    file.chmod(0o600)
+    return file
+
+
+@needs_jq_curl
+@pytest.mark.parametrize("bad", [
+    None, "", "CF_API_TOKEN_GLOBAL=secret", "CARD_NUMBER=secret",
+    "FLEET_SECRETS_ACCESS_CLIENT_SECRET=secret", "# SECRET=hidden",
+    "export PAYMENT_CVC=abc", "CUSTOM=4242 4242 4242 4242",
+])
+def test_stow_blocks_unsafe_exports_before_network(tmp_path, bad):
+    if bad is not None:
+        write_export(tmp_path, bad)
+    result = run_script(tmp_path, ["stow-secrets.sh"], stow_store(3),
+                        "FLEET_SECRETS_ACCESS_CLIENT_ID=client-1\n")
+    assert result.returncode != 0
+    assert not (tmp_path / "argv").exists()
+    assert "hidden" not in result.stderr
+    assert TOKEN not in result.stderr
+
+
+@needs_jq_curl
+@pytest.mark.parametrize("name,value", [
+    ("CARD_NUMBER", "not-a-payment-field"),
+    ("PROFILE_CVV", "123"),
+    ("EXAMPLE_SECRET", "4242-4242-4242-4242"),
+])
+def test_put_refuses_payment_data_without_contacting_store(tmp_path, name, value):
+    result = run_script(tmp_path, ["put-secret.sh", name], put_store(), "", value)
+    assert result.returncode != 0
+    assert not (tmp_path / "argv").exists()
+    assert value not in result.stderr + result.stdout

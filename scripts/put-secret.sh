@@ -16,12 +16,18 @@ if [[ -t 0 ]]; then
   exit 2
 fi
 name=$1
+if [[ $(printf %s "$name" | tr "[:lower:]" "[:upper:]") =~ (^|_)(CARD_(NUMBER|EXP|CVV|CVC)|PAN|CVV|CVC)$ ]]; then
+  echo "Payment credentials are not supported." >&2
+  exit 2
+fi
 dir=$(cd "$(dirname "$0")/../apps/fleet-secrets" && pwd)
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 
 jq -Rs '{value: (if endswith("\n") then .[:-1] else . end)}
-  | if .value == "" then error("empty value on stdin") else . end' >"$tmp/value.json"
+  | if .value == "" then error("empty value on stdin")
+    elif .value | test("[0-9]([ -]?[0-9]){12,18}") then error("Possible payment data")
+    else . end' >"$tmp/value.json"
 jq -Rs -f "$dir/split.jq" "$HOME/super.env" >"$tmp/split.json"
 account=$(jq -er .vars.CLOUDFLARE_ACCOUNT_ID "$tmp/split.json")
 jq -j '"Authorization: Bearer \(.vars.CF_API_TOKEN_GLOBAL // error("no CF_API_TOKEN_GLOBAL"))\n"' \
@@ -31,10 +37,10 @@ api_base=${CF_API_BASE:-https://api.cloudflare.com/client/v4}
 api() { # METHOD PATH [curl args...]; prints the response, fails on success=false
   local method=$1 path=$2 out
   shift 2
-  out=$(curl -sS -X "$method" -H @"$tmp/auth" "$@" \
+  out=$(curl -q -sS -X "$method" -H @"$tmp/auth" "$@" \
     "$api_base/accounts/$account$path")
   jq -e .success <<<"$out" >/dev/null || {
-    jq -c .errors <<<"$out" >&2
+    echo "Cloudflare rejected the request. Response body withheld." >&2
     return 1
   }
   printf '%s\n' "$out"

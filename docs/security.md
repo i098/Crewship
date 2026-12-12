@@ -18,7 +18,7 @@ Authenticate each CLI interactively under the account that will run it. Do not c
 
 Two exceptions move state between the operator's own hosts:
 
-- Shared fleet credentials in `super.env`: a new host fetches them from Cloudflare Secrets Store with `scripts/fetch-secrets.sh`. See [Shared credentials](secrets.md).
+- Reviewed fleet export in `fleet-export.env`: a new host fetches them from Cloudflare Secrets Store with `scripts/fetch-secrets.sh`. See [Shared credentials](secrets.md).
 - Each Firstmate home's `data/` and `config/`: they move host to host over SSH (`rsync -a`, owner-only), never through Git, a registry, or an image, and only for the cutover and rollback syncs of [Moving the agents to a new host](agent-host-move.md).
 
 Keep local credential files outside the checkout, in owner-only directories with mode `0700`; files should have mode `0600`.
@@ -26,6 +26,19 @@ Services should use `EnvironmentFile=` or Docker secrets, except for [iMessage c
 Do not put tokens into shell command arguments or public URLs.
 
 The persistent desktop browser uses exactly one profile, `~/.vnc-chrome-profile`. Never clone, trim, archive into Git, or replace it. Log in on the destination device. The browser pruner excludes persistent profiles, attached browsers, and headed browsers.
+
+## Agent and service boundaries
+
+Keep payment entry outside the agent account. Never grant that account a card number, security code or a live payment form.
+Keep browser profiles and cookie sync off credential-bearing desktops.
+Use a distinct unprivileged account for untrusted work and restrict its mounts and network.
+The OMP guard can reduce accidental disclosure. It cannot isolate processes running as the same user or protect screenshots and existing logs.
+Review old session stores, backup files and public artifacts before migrating.
+Keep network publication and automatic dispatch off during recovery.
+An operator can create `/etc/crewship/recovery-hold` to stop new `ship.sh launch` and `crewship-pull` activations once both entry points have been updated.
+A `recovery-hold` file in the pull service state directory pauses that service alone.
+These markers do not stop an existing process, isolate the network or block a manual Nix command.
+Do not clear a hold until the intended release and its service credentials have been reviewed.
 
 ## Remote access
 

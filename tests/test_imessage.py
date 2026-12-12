@@ -37,22 +37,34 @@ SEND = ROOT / "apps/imessage/fm-imessage"
 @pytest.mark.parametrize("desk_session", [None, False, True])
 @pytest.mark.parametrize("herdr_alerts", [None, False, True])
 @pytest.mark.parametrize("unit,binary,args", [
-    ("fm-imessage@", "bun", ["bridge.ts"]),
+    ("fm-imessage@", "bun", ["--no-env-file", "bridge.ts"]),
     ("fm-cards-tunnel", "cloudflared", [
         "tunnel", "--config", "/dev/null", "--no-autoupdate", "--metrics", "127.0.0.1:20242", "run",
     ]),
 ])
-def test_service_loads_shell_secrets_without_systemd_parsing(tmp_path, unit, binary, args, backend, desk_v2, desk_session,
+def test_services_use_only_their_own_credentials(tmp_path, unit, binary, args, backend, desk_v2, desk_session,
                                                              herdr_alerts):
     home = tmp_path / "home with spaces"
     local_bin = home / ".local/bin"
     local_bin.mkdir(parents=True)
     (home / "super.env").write_text("export EXPORTED_SECRET='fake export value'\nCARD_TOKEN='fake token value'\n")
+    # A shared shell file must never run, even when it has valid shell statements.
+    with (home / "super.env").open("a") as shared:
+        shared.write('touch "$HOME/executed"\n')
+    scope = "imessage" if binary == "bun" else "cards-tunnel"
+    private = home / ".config/crewship/credentials" / f"{scope}.env"
+    private.parent.mkdir(parents=True)
+    private.write_text(
+        "export PHOTON_PROJECT_ID='fixture'\nCARD_TOKEN=unrelated\n"
+        if binary == "bun" else "CARD_TOKEN=fixture\nPHOTON_PROJECT_ID=unrelated\n"
+    )
+    shutil.copyfile(ROOT / "apps/imessage/service-env.py", local_bin / "service-env.py")
+    private.chmod(0o600)
     executable = local_bin / binary
     executable.write_text(
         "#!/usr/bin/env python3\n"
         "import json, os, sys\n"
-        "print(json.dumps([os.environ.get('EXPORTED_SECRET'), os.environ.get('CARD_TOKEN'), "
+        "print(json.dumps([os.environ.get('EXPORTED_SECRET'), os.environ.get('PHOTON_PROJECT_ID'), "
         "os.environ.get('TUNNEL_TOKEN'), sys.argv[1:]]))\n"
     )
     executable.chmod(0o755)
@@ -94,14 +106,17 @@ def test_service_loads_shell_secrets_without_systemd_parsing(tmp_path, unit, bin
     )
     command = next(line.removeprefix("ExecStart=") for line in rendered.splitlines()
                    if line.startswith("ExecStart="))
+    service_env = {"HOME": str(home), "PATH": os.environ["PATH"], "EXPORTED_SECRET": "inherited"}
     result = subprocess.run(
-        shlex.split(command.replace("$$", "$")), env={**os.environ, "HOME": str(home)},
+        shlex.split(command.replace("$$", "$")), env=service_env,
         capture_output=True, text=True, check=True,
     )
     assert json.loads(result.stdout) == [
-        "fake export value", "fake token value",
-        "fake token value" if binary == "cloudflared" else None, args,
+        None, "fixture" if binary == "bun" else None,
+        "fixture" if binary == "cloudflared" else None, args,
     ]
+    assert not (home / "executed").exists()
+    assert "fixture" not in command
     assert result.stderr == ""
     if unit == "fm-imessage@":
         assert f'Environment="FM_IMESSAGE_DESK_V2={str(bool(desk_v2)).lower()}"' in rendered
@@ -4400,3 +4415,19 @@ def test_fm_location_check_never_prints_coordinates(tmp_path, status, payload, o
     assert "1.5" not in out and "2.5" not in out
     if ok:
         assert re.fullmatch(r"ok, age \d+ s, accuracy 6 m\n", run.stdout)
+
+
+@pytest.mark.parametrize("bad", ["malformed private-data", "PHOTON_PROJECT_ID='private-data"])
+def test_bridge_does_not_log_invalid_assignments(tmp_path, bad):
+    directory = tmp_path / ".config/crewship/credentials"
+    directory.mkdir(parents=True)
+    source = directory / "imessage.env"
+    source.write_text(bad)
+    source.chmod(0o600)
+    result = subprocess.run(
+        ["python3", "-I", ROOT / "apps/imessage/service-env.py", "imessage", "/bin/echo", "started"],
+        env={"HOME": str(tmp_path), "PATH": os.environ["PATH"]}, capture_output=True, text=True,
+    )
+    assert result.returncode != 0
+    assert "private-data" not in result.stderr
+    assert "started" not in result.stdout

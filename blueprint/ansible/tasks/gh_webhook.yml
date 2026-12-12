@@ -1,7 +1,7 @@
 ---
 # GitHub webhook receiver (docs/github-webhook.md): builds apps/fm-gh-webhook/ with
 # cargo and runs it as a user service on 127.0.0.1:8788. It stays down (exit 78,
-# not restarted) until GH_WEBHOOK_SECRET is in ~/super.env. The playbook never
+# not restarted) until GH_WEBHOOK_SECRET is in the dedicated gh-webhook.env. The playbook never
 # registers a webhook, opens the funnel or writes the secret.
 # The build runs only when the source checksum differs from the last good build.
 
@@ -90,14 +90,14 @@
       # Ansible managed
       #
       # GitHub webhook receiver (docs/github-webhook.md) on 127.0.0.1:8788 only.
-      # GH_WEBHOOK_SECRET comes from ~/super.env; exit 78 means it is not set yet.
+      # GH_WEBHOOK_SECRET comes from the dedicated gh-webhook.env; exit 78 means it is not set yet.
 
       [Unit]
       Description=GitHub webhook receiver for the Firstmate watcher (Crewship managed)
 
       [Service]
       Type=simple
-      EnvironmentFile=-%h/super.env
+      EnvironmentFile=-%h/.config/crewship/credentials/gh-webhook.env
       ExecStart={{ crewship_local_bin }}/fm-gh-webhook
       Restart=on-failure
       RestartPreventExitStatus=78

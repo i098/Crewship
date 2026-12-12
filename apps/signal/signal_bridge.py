@@ -37,7 +37,13 @@ def describe(error: BaseException) -> str:
 
 def parse_note(text: str) -> tuple[str, str] | None:
     match = NOTE_FORM.fullmatch(text)
-    return (match[1], match[2]) if match else None
+    if not match:
+        return None
+    if re.search(r"(?:^|_)(?:CARD_(?:NUMBER|EXP|CVV|CVC)|PAN|CVV|CVC)$", match[1]):
+        return None
+    if re.search(r"(?<![0-9])[0-9](?:[ -]?[0-9]){12,18}(?![0-9])", match[2]):
+        return None
+    return match[1], match[2]
 
 
 def note_to_self(envelope: dict[str, Any], account: str) -> str | None:

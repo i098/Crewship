@@ -4,7 +4,7 @@
 # owns the line, any other one stays standby. Two-way iMessage between the owner and Firstmate over a Photon Spectrum line or
 # self-hosted BlueBubbles relays (docs/imessage.md). The Photon project id and
 # secret, or each relay's password, come from the host's secret store,
-# ~/super.env, at start; no credential is in this unit.
+# the service-specific imessage.env, at start; no credential is in this unit.
 
 [Unit]
 Description=iMessage bridge slot %i between the owner and Firstmate (Crewship managed)
@@ -43,7 +43,7 @@ Environment="FM_IMESSAGE_OWNER_NAME={{ crewship_imessage_owner_name }}"
 # The transports in order: the first one sends, the next ones are fallbacks.
 Environment="FM_IMESSAGE_TRANSPORTS={{ imessage_transports | join(' ') }}"
 {% if 'bluebubbles' in imessage_transports %}
-# Each relay is "url,VARIABLE": VARIABLE names its password in ~/super.env.
+# Each relay is "url,VARIABLE": VARIABLE names its password in imessage.env.
 Environment="FM_BLUEBUBBLES_RELAYS={% for relay in crewship_cfg.imessage.bluebubbles.relays %}{{ relay.url }},{{ relay.password_env | default('BLUEBUBBLES_PASSWORD') }}{{ '' if loop.last else ' ' }}{% endfor %}"
 Environment="FM_BLUEBUBBLES_WEBHOOK={{ crewship_cfg.imessage.bluebubbles.webhook_listen }}"
 {% endif %}
@@ -71,7 +71,7 @@ EnvironmentFile=-{{ crewship_instagram_dm_session | dirname }}/dm.env
 StateDirectory=fm-imessage
 StateDirectoryMode=0700
 UMask=0077
-ExecStart=/bin/sh -c 'set -a; . "$$HOME/super.env"; set +a; exec "{{ crewship_local_bin }}/bun" bridge.ts'
+ExecStart=/usr/bin/python3 -I "{{ crewship_local_bin }}/service-env.py" imessage "{{ crewship_local_bin }}/bun" --no-env-file bridge.ts
 # The bridge sends WATCHDOG=1 only while its port answers, no desk turn is stuck and the pi-natives .node loads.
 # systemd-notify runs as a child of the bridge, so any process of the unit may notify.
 WatchdogSec=300

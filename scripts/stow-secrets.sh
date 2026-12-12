@@ -1,24 +1,40 @@
 #!/usr/bin/env bash
-# Sync ~/super.env into Cloudflare Secrets Store and redeploy the fleet-secrets Worker.
+# Publish the dedicated fleet export. Never put the operator environment in a Worker.
 # Usage: scripts/stow-secrets.sh      See docs/secrets.md.
-# Uses CLOUDFLARE_ACCOUNT_ID and CF_API_TOKEN_GLOBAL from the file itself. Secret values only
+# Uses CLOUDFLARE_ACCOUNT_ID and CF_API_TOKEN_GLOBAL from ~/super.env. Secret values only
 # travel through mode-600 temp files, never argv, and nothing prints them.
 set -euo pipefail
 umask 077
 
-src=$HOME/super.env
+src=$HOME/.config/crewship/credentials/fleet-export.env
+if [[ ! -s $src || ! -f $src || -L $src || ! -O $src || $src -ef $HOME/super.env ]] ||
+  [[ $(stat -c %a "$src" 2>/dev/null || stat -f %Lp "$src") != 600 ]]; then
+  echo "Expected an owner-only fleet-export.env (mode 600). See docs/secrets.md." >&2
+  exit 1
+fi
 worker=fleet-secrets
 host=fleet-secrets.iterative.sh
 dir=$(cd "$(dirname "$0")/../apps/$worker" && pwd)
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 
-jq -Rs -f "$dir/split.jq" "$src" >"$tmp/split.json"
+# Validate the same private snapshot we hash and upload. No comments or shell expressions.
+cp "$src" "$tmp/export"
+src=$tmp/export
+jq -Rse '
+  split("\n") | map(rtrimstr("\r") | select(length > 0))
+  | length > 0 and all(.[];
+      test("^[A-Za-z_][A-Za-z0-9_]*=") and
+      (test("^(CF_API_TOKEN_GLOBAL|CLOUDFLARE_API_TOKEN|FLEET_SECRETS_[A-Z0-9_]+|(?:[A-Z0-9_]+_)?(?:CARD_(?:NUMBER|EXP|CVV|CVC)|PAN|CVV|CVC))="; "i") | not) and
+      (test("[0-9]([ -]?[0-9]){12,18}|[`$]") | not))
+' "$src" >/dev/null || { echo "Unsafe fleet export. See docs/secrets.md." >&2; exit 1; }
+jq -Rs -f "$dir/split.jq" "$src" >"$tmp/export.json"
+jq -Rs -f "$dir/split.jq" "$HOME/super.env" >"$tmp/split.json"
 # Chunk names carry the file's hash, so a push never changes a chunk a running Worker reads:
 # it adds the new set, redeploys, then deletes the old set.
 # The Worker checks the Access JWT's client id against FLEET_SECRETS_ACCESS_CLIENT_ID.
-jq --arg v "$(sha256sum <"$src" | cut -c1-12)" '
-    [(.chunks | to_entries[] | {name: "super_env_\($v)_\(.key)", value}),
+jq --slurpfile exported "$tmp/export.json" --arg v "$(sha256sum <"$src" | cut -c1-12)" '
+    [($exported[0].chunks | to_entries[] | {name: "super_env_\($v)_\(.key)", value}),
      {name: "FLEET_SECRETS_ACCESS_CLIENT_ID",
       value: (.vars.FLEET_SECRETS_ACCESS_CLIENT_ID // error("no FLEET_SECRETS_ACCESS_CLIENT_ID"))}]
     | map(. + {scopes: ["workers"], comment: "super.env"})' "$tmp/split.json" >"$tmp/entries.json"
@@ -31,10 +47,10 @@ cap=100
 api() { # METHOD PATH [curl args...]; prints the response, fails on success=false
   local method=$1 path=$2 out
   shift 2
-  out=$(curl -sS -X "$method" -H @"$tmp/auth" "$@" \
+  out=$(curl -q -sS -X "$method" -H @"$tmp/auth" "$@" \
     "$api_base/accounts/$account$path")
   jq -e .success <<<"$out" >/dev/null || {
-    jq -c .errors <<<"$out" >&2
+    echo "Cloudflare rejected the request. Response body withheld." >&2
     return 1
   }
   printf '%s\n' "$out"
@@ -77,7 +93,7 @@ jq -r --slurpfile want "$tmp/entries.json" \
 room=$((cap - $(jq length "$tmp/existing.json")))
 early=$(($(jq length "$tmp/create.json") - room))
 ((early > 0)) || early=0
-head -n "$early" "$tmp/stale" >"$tmp/early"
+awk -v n="$early" 'NR <= n' "$tmp/stale" >"$tmp/early"
 tail -n +$((early + 1)) "$tmp/stale" >"$tmp/late"
 while read -r id; do api DELETE "$secrets/$id" >/dev/null; done <"$tmp/early"
 [[ $(jq length "$tmp/create.json") == 0 ]] || send POST "$secrets" "$tmp/create.json"
@@ -95,7 +111,7 @@ jq --arg store "$store" --arg team "$team" --arg aud "$aud" \
     observability: {enabled: false},
     logpush: false,
     bindings: (map({type: "secrets_store_secret", store_id: $store, secret_name: .name,
-                    name: (.name | sub("^super_env_[0-9a-f]{12}_"; "super_env_"))})
+                    name: (.name | sub("^super_env_[0-9a-f]{12}_"; "fleet_export_"))})
       + [{type: "plain_text", name: "team_domain", text: $team},
          {type: "plain_text", name: "aud", text: $aud}]
       + ($readable[0] | map({type: "secrets_store_secret", store_id: $store, secret_name: .,
