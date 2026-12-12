@@ -1,6 +1,20 @@
-# Shared credentials: super.env in Cloudflare Secrets Store
+# Sharing a scoped export with Cloudflare Secrets Store
 
-`~/super.env` on the primary VPS holds every shared fleet credential. That VPS stays the one place the file is edited. Cloudflare Secrets Store keeps a copy, and a new agent host fetches it through a private Worker. The fetched file carries its own usage notes as comments.
+Create `~/.config/crewship/credentials/fleet-export.env` on the trusted publishing host.
+Use a private directory (0700) and an owner-only regular file (0600).
+Include one literal `NAME=value` per line, only for values every authorized host needs.
+Keep comments, historical values, payment data, administrative tokens and fetch credentials out of the export.
+Treat downloaded values as data. Never source an export as shell code.
+
+## Migration
+
+1. Provision each service with its own credentials. Keep the publisher’s local `~/super.env` outside agent workspaces.
+2. Create the export from scratch. Deploy the updated Worker with `scripts/stow-secrets.sh` before using the new fetch script.
+   The Worker requires separate export bindings and refuses legacy administrative chunks.
+3. Fetch into `~/.config/crewship/credentials/fleet.env` and check its hash against the export.
+   Update consumers explicitly. An existing `~/super.env` is left alone.
+4. Retire old credentials and copies according to your retention and incident-response procedures.
+   Changing a binding cannot revoke a secret already downloaded.
 
 Never paste a value from this file into a repository, issue, PR, log, or chat. Compare copies by `sha256sum` only.
 
@@ -8,7 +22,7 @@ Never paste a value from this file into a repository, issue, PR, log, or chat. C
 
 | Piece | Where | Notes |
 | --- | --- | --- |
-| Source of truth | `~/super.env` on the primary VPS, mode `600` | Edit here, then push. |
+| Source of truth | `~/.config/crewship/credentials/fleet-export.env` on the primary VPS, mode `600` | Edit here, then push. |
 | The whole file | Account Secrets Store (`default_secrets_store`), secrets `super_env_<hash>_0`, `super_env_<hash>_1`, …, comment `super.env`, scope `workers` | The file's base64, cut into chunks of at most 65,536 characters. `<hash>` is the first 12 hex digits of the file's sha256. The comments hold retired credentials, so they stay a secret too. |
 | Client id for the Worker's own check | Secret `FLEET_SECRETS_ACCESS_CLIENT_ID`, comment `super.env`, scope `workers` | A copy of that variable's last assignment, without one surrounding pair of matching quotes. |
 | Single secrets | Secrets in `default_secrets_store` that `scripts/put-secret.sh` stored, comment `put-secret.sh`, scope `workers` | Not part of `super.env`. The Worker serves one only when `FLEET_SECRETS_READABLE` is its name. |
@@ -16,11 +30,11 @@ Never paste a value from this file into a repository, issue, PR, log, or chat. C
 | Gate | Cloudflare Access app `fleet-secrets`, one policy: Service Auth for service token `fleet-secrets-fetch` | The Worker also verifies the Access JWT: issuer, audience, expiry, signature, and the token's client id. Anything else gets `403`. |
 | Fetch credential | `FLEET_SECRETS_ACCESS_CLIENT_ID`, `FLEET_SECRETS_ACCESS_CLIENT_SECRET` at the end of `~/super.env` | Expires one year after creation. |
 
-`apps/fleet-secrets/split.jq` defines the split. The Worker joins its bindings `super_env_0`, `super_env_1`, … in order and decodes them, which gives the file byte for byte.
+`apps/fleet-secrets/split.jq` defines the split. The Worker joins its bindings `fleet_export_0`, `fleet_export_1`, … in order and decodes them, which gives the file byte for byte.
 
 Limits: a secret holds at most 65,536 bytes, and an account holds at most 100 secrets during the Secrets Store beta. One chunk holds 49,152 bytes of the file, so the secret count grows by one per 48 KiB of file, not per variable. A push needs room for the old and the new chunks together, and makes that room itself when the store is full (see below).
 
-## Push after editing super.env
+## Publish the reviewed export
 
 On the VPS, from this repository:
 
@@ -28,7 +42,7 @@ On the VPS, from this repository:
 scripts/stow-secrets.sh
 ```
 
-It reads `CLOUDFLARE_ACCOUNT_ID` and the account token `CF_API_TOKEN_GLOBAL` from the file itself. It creates the chunks for the current file and updates `FLEET_SECRETS_ACCESS_CLIENT_ID`, then redeploys the Worker bound to them, then turns `workers.dev` and preview URLs off. It refuses to overwrite a same-named secret whose comment is not `super.env`. Running it twice leaves the same state.
+It reads `CLOUDFLARE_ACCOUNT_ID` and the account token `CF_API_TOKEN_GLOBAL` from the publisher’s local `~/super.env`. It creates the chunks for the current file and updates `FLEET_SECRETS_ACCESS_CLIENT_ID`, then redeploys the Worker bound to them, then turns `workers.dev` and preview URLs off. It refuses to overwrite a same-named secret whose comment is not `super.env`. Running it twice leaves the same state.
 
 A changed file gets new chunk names, so a push never changes a chunk that a running Worker reads. After the redeploy, the script waits 30 seconds for every edge to run the new Worker, then deletes every secret with comment `super.env` that the new Worker does not bind: older chunks and the secrets of the earlier one-secret-per-variable layout. It never deletes a secret with another comment.
 
@@ -101,9 +115,9 @@ To stop serving the secret, remove `FLEET_SECRETS_READABLE` and run `scripts/sto
    scripts/fetch-secrets.sh
    ```
 
-   It writes `~/super.env` at mode `600` through a temp file and an atomic rename, then prints its sha256. It must equal `sha256sum ~/super.env` on the VPS.
+   It writes `~/.config/crewship/credentials/fleet.env` at mode `600` through a temp file and an atomic rename, then prints its sha256. It must equal `sha256sum ~/.config/crewship/credentials/fleet-export.env` on the VPS.
 
-The script reads the two values only from `~/.config/fleet-secrets.env`. It refuses that file unless it is mode `600`, and it never takes the values as arguments or environment variables. On any HTTP status other than `200`, the existing `~/super.env` stays unchanged. `FLEET_SECRETS_URL` overrides the URL.
+The script reads the two values only from `~/.config/fleet-secrets.env`. It refuses that file unless it is mode `600`, and it never takes the values as arguments or environment variables. On any HTTP status other than `200`, the existing export stays unchanged. `FLEET_SECRETS_URL` overrides the URL.
 
 A fetched copy is read-only in practice: edits made on it are overwritten by the next fetch. Make edits on the VPS and push.
 

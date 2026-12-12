@@ -3,7 +3,7 @@
 //! Listens on 127.0.0.1:GH_WEBHOOK_PORT (default 8788); the host's public Tailscale
 //! funnel forwards POST /gh-webhook here. A post counts only when its
 //! X-Hub-Signature-256 is the HMAC-SHA256 of the raw body under GH_WEBHOOK_SECRET.
-//! The secret comes from the environment (the unit reads ~/super.env) and is never
+//! The secret comes from the environment (the unit reads ~/.config/crewship/credentials/gh-webhook.env) and is never
 //! logged. Without it the program exits 78 and the unit stays down.
 //!
 //! Events land under GH_WEBHOOK_DIR (default $XDG_STATE_HOME or ~/.local/state, plus crewship/gh-webhook),
@@ -234,7 +234,7 @@ fn serve(stream: &mut TcpStream, secret: &[u8], root: &Path) -> u16 {
 fn main() {
     let secret = env::var("GH_WEBHOOK_SECRET").unwrap_or_default();
     if secret.is_empty() {
-        eprintln!("fm-gh-webhook: GH_WEBHOOK_SECRET is not set; add it to ~/super.env");
+        eprintln!("fm-gh-webhook: GH_WEBHOOK_SECRET is not set; add it to ~/.config/crewship/credentials/gh-webhook.env");
         process::exit(78);
     }
     let set = |k: &str| env::var_os(k).filter(|v| !v.is_empty()).map(PathBuf::from);

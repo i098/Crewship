@@ -18,6 +18,7 @@ import jsonschema
 import yaml
 
 ROOT = Path(__file__).resolve().parent.parent
+RECOVERY_HOLD = Path("/etc/crewship/recovery-hold")
 STALE_FIRSTMATE_URL = "https://github.com/i098/firstmate.git"
 LEGACY_BROWSER_KEYS = ("obscura_version", "obscura_sha256")
 REMOVED_PROFILE = "shared_supabase"
@@ -894,6 +895,8 @@ def main():
         command = commands.add_parser(name, help=text)
         command.add_argument("--config", type=Path, default=None)
     args = parser.parse_args()
+    if args.command == "launch" and RECOVERY_HOLD.exists():
+        raise ValueError("Host recovery hold is active. Launch is disabled.")
     if args.command == "dock":
         initialize(args)
         return 0

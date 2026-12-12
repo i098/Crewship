@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { spawnDesk } from "./desk.ts";
 import { spawnHelper } from "./desk-helper.ts";
 import { DeskSession } from "./desk-session.ts";
-import { sandboxed, sandboxProperties } from "./desk-sandbox.ts";
+import { controlEnv, sandboxed, sandboxProperties } from "./desk-sandbox.ts";
 
 const bridge = {
   FM_IMESSAGE_DESK_SANDBOX: "1", FM_IMESSAGE_DIR: "/srv/bridge", FM_IMESSAGE_DEPLOY_TOOL: "/srv/bin/imessage-deploy.ts",
@@ -14,18 +14,22 @@ const bridge = {
 test("the properties come from the bridge environment", () => {
   expect(sandboxProperties(bridge, 44.2)).toEqual([
     "NoNewPrivileges=yes",
+    "PrivateTmp=yes",
     "ReadOnlyPaths=/srv/bridge -/cfg/systemd/user",
     "ReadWritePaths=/var/state/fm",
     "InaccessiblePaths=-/srv/bin/imessage-deploy.ts -/run/user/7/systemd -/run/user/7/bus",
+    "InaccessiblePaths=-/home/x/super.env -/home/x/.config/crewship/credentials -/home/x/.config/fleet-secrets.env -/home/x/.ssh",
     "BindsTo=fm-imessage@blue.service",
     "RuntimeMaxSec=45",
   ]);
   const { FM_IMESSAGE_SLOT, STATE_DIRECTORY, XDG_CONFIG_HOME, ...bare } = bridge;
   expect(sandboxProperties(bare)).toEqual([
     "NoNewPrivileges=yes",
+    "PrivateTmp=yes",
     "ReadOnlyPaths=/srv/bridge -/home/x/.config/systemd/user",
     "ReadWritePaths=/home/x/.local/state/fm-imessage",
     "InaccessiblePaths=-/srv/bin/imessage-deploy.ts -/run/user/7/systemd -/run/user/7/bus",
+    "InaccessiblePaths=-/home/x/super.env -/home/x/.config/crewship/credentials -/home/x/.config/fleet-secrets.env -/home/x/.ssh",
   ]);
 });
 
@@ -51,6 +55,9 @@ test("the desk state stays writable; each slot, stage/ and the deploy tool are n
   expect(access("/srv/bridge/stage/desk.ts", properties)).toBe("read");
   expect(access("/cfg/systemd/user/fm-imessage@.service", properties)).toBe("read");
   expect(access("/srv/bin/imessage-deploy.ts", properties)).toBe("none");
+  for (const path of ["/home/x/super.env", "/home/x/.config/fleet-secrets.env", "/home/x/.config/crewship/credentials/imessage.env", "/home/x/.ssh/id_ed25519"]) {
+    expect(access(path, properties)).toBe("none");
+  }
   expect(access("/run/user/7/bus", properties)).toBe("none");
   expect(access("/run/user/7/systemd/private", properties)).toBe("none");
 });
@@ -77,7 +84,7 @@ test("without the switch the argv and the environment are untouched", () => {
 
 // A cancelled turn kills the process the bridge tracks, which is the systemd-run client, not omp. These run real transient units on
 // the user manager and skip without one (a bare CI runner, a sandbox with no user bus).
-const hasManager = Bun.spawnSync(["systemd-run", "--user", "--quiet", "--pipe", "--wait", "--collect", "true"], { stdout: "ignore", stderr: "ignore" }).exitCode === 0;
+const hasManager = !!Bun.which("systemd-run") && Bun.spawnSync(["systemd-run", "--user", "--quiet", "--pipe", "--wait", "--collect", "true"], { stdout: "ignore", stderr: "ignore" }).exitCode === 0;
 const units = () => Bun.spawnSync(["systemctl", "--user", "list-units", "fm-desk-*", "--plain", "--no-legend", "--state=active,activating"]).stdout.toString().split("\n").map((line) => line.split(" ")[0]).filter(Boolean);
 const alive = (pid: number) => { try { return process.kill(pid, 0); } catch { return false; } };
 async function waitFor(check: () => boolean, ms: number) {
@@ -129,3 +136,9 @@ for (const signal of ["SIGTERM", "SIGKILL"] as const) {
       return { kill: (sig) => (session as unknown as { proc: { kill: (s?: NodeJS.Signals) => void } }).proc.kill(sig) };
     }), 30000);
 }
+
+test("control programs do not inherit the bridge credentials or other environment entries", () => {
+  const env = controlEnv({ HOME: "/home/demo", FM_HOME: "/fleet", PATH: "/bin",
+    PHOTON_PROJECT_SECRET: "synthetic", CUSTOM_RELAY_PASSWORD: "synthetic", UNUSED: "other" });
+  expect(env).toEqual({ HOME: "/home/demo", FM_HOME: "/fleet", PATH: "/bin" });
+});

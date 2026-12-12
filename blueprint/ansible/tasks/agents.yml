@@ -316,6 +316,16 @@
     remote_src: true
   become: true
 
+- name: Install the credential guard for OMP tool calls and results
+  ansible.builtin.copy:
+    src: "{{ crewship_blueprint }}/config/omp-secrets.ts"
+    dest: "{{ crewship_cfg.home }}/.omp/agent/extensions/aa-crewship-secrets.ts"
+    owner: "{{ crewship_cfg.user }}"
+    group: "{{ crewship_group }}"
+    mode: "0644"
+    remote_src: true
+  become: true
+
 # The omp extension that texts the owner when omp's own browser tools start a
 # session, like the chrome-devtools-axi wrapper does (docs/omp.md). Managed.
 - name: Install the browser notice omp extension
