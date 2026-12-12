@@ -22,7 +22,7 @@ Follow [Project databases](project-databases.md) for optional per-project databa
 1. Follow the [Working on Crewship itself](../CONTRIBUTING.md#working-on-crewship-itself): `onboard.sh`, then `ship.sh` `dock`, `inspect`, `chart`, `launch`, `survey`. In `.local/host.yml`, enable the same profiles as the old host, plus `fleet_browsers` and `desktop`: the fleet-browser sign-in in [What git does not carry](#2-what-git-does-not-carry) needs the browser ladder, and with `desktop` on the default installs `/usr/bin/google-chrome`, which the fleet-browser finds first.
 2. Sign in to omp ([Sign in](omp.md#sign-in)), then rerun `./ship.sh launch` in an interactive terminal.
    Follow [New-host questions](configuration.md#new-host-questions) for the setup requirements and instructions to repeat the questions.
-3. Fetch `~/super.env` as described in [Fetch on a new host](secrets.md#fetch-on-a-new-host). Compare its `sha256sum` with the old host's copy.
+3. Fetch only the reviewed `fleet.env` export as described in [Fetch on a new host](secrets.md#fetch-on-a-new-host). Compare its hash with the publisher’s `fleet-export.env`.
 4. Join the tailnet as a new device ([Remote access](security.md#remote-access)).
 
 ## 2. What git does not carry

@@ -12,7 +12,7 @@ Three parts, all on the Firstmate profile with `development` on:
 
 The playbook installs and starts the service. It never registers a webhook, opens the funnel or writes the secret.
 
-1. Add `GH_WEBHOOK_SECRET=<long random string>` to `~/super.env`, then run `systemctl --user restart fm-gh-webhook`.
+1. Add `GH_WEBHOOK_SECRET=<long random string>` to `~/.config/crewship/credentials/gh-webhook.env` (mode 0600, one literal assignment without `export`), then run `systemctl --user restart fm-gh-webhook`.
 2. Publish the port on the host's Tailscale funnel: `tailscale funnel --bg --set-path /gh-webhook http://127.0.0.1:8788/gh-webhook`. The payload URL is `https://<host>.<tailnet>.ts.net/gh-webhook`.
 3. In each repository, open Settings, Webhooks, Add webhook:
    - Payload URL: the URL from step 2.

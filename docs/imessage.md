@@ -749,14 +749,14 @@ Skip this section when `transports` is `[bluebubbles]`.
 
 1. Sign in to the [Photon dashboard](https://app.photon.codes) and create a project with the iMessage provider. The free plan gives a shared line.
 2. In the project settings, copy the project ID and the project secret.
-3. Add them to the host's secret store, `~/super.env`, as these two lines:
+3. Add them to `~/.config/crewship/credentials/imessage.env`, as these two lines:
 
    ```bash
    PHOTON_PROJECT_ID=...
    PHOTON_PROJECT_SECRET=...
    ```
 
-   Edit `super.env` on the primary VPS, push it, and fetch it on the host, as [Shared credentials](secrets.md) describes. On a host without the shared store, add the lines to `~/super.env` directly and keep the file at mode `600`. A later fetch replaces that file.
+   Keep this file at mode `600` on the bridge host.
 
 See [Enable it](#enable-it) for credential loading and shell requirements.
 
@@ -809,7 +809,7 @@ A relay is a Mac that runs [BlueBubbles server](https://bluebubbles.app) and is 
 8. Make sure that the Mac does not sleep.
    Enable automatic start only after the safety check passes.
 
-Add each password to `~/super.env` as [Shared credentials](secrets.md) describes, for example `BLUEBUBBLES_PASSWORD=...`. The host config names the variable, never the password.
+Add each password to `~/.config/crewship/credentials/imessage.env`, for example `BLUEBUBBLES_PASSWORD=...`. The host config names the variable, never the password.
 
 ### Choose the transports
 
@@ -940,11 +940,14 @@ One card per trip: a card goes out once, and the next card waits until that trip
 
 ## Enable it
 
-The iMessage bridge and optional card tunnel use `/bin/sh` to source `~/super.env` and export its assignments before starting.
-Use POSIX shell assignments, including `export KEY=value`, and quote values that contain spaces.
-Neither service passes this file to systemd's `EnvironmentFile` parser.
-Only source trusted content: shell commands in this file run as the service user.
-The credentials never go into the repository, the unit, or `.local/host.yml`.
+Create `~/.config/crewship/credentials` with mode `700` before upgrading.
+Place bridge credentials in `imessage.env` and the optional named tunnel token in `cards-tunnel.env`, each owned by the service user at mode `600`.
+The bridge accepts Photon credentials, configured relay passwords, model credentials for the selected desk, the direct-send token and web access password.
+The tunnel receives only its configured token.
+Use one assignment per line, with optional `export` and quotes for spaces.
+The launcher parses literal values without executing shell code. It never falls back to the shared file.
+Provision these files before deploying the new units. Existing installations need a controlled restart or slot handover to drop inherited values.
+The desk sandbox also hides the credentials directory, the old shared file, the fetch credential and SSH keys.
 
 Add this block to `.local/host.yml`, then run `./ship.sh launch`. The `firstmate` profile must be on.
 
@@ -1118,7 +1121,7 @@ The bubble opens on his phone, so the page listener needs a public HTTPS address
 
 1. In the Cloudflare account that holds the domain, make a remotely managed tunnel (for example, `crewship-cards`). Give it one public hostname, for example `cards.example.com`, to `http://127.0.0.1:8767`. The catch-all rule stays `http_status:404`.
 2. Make sure that the DNS record of that hostname is a proxied `CNAME` to `<tunnel id>.cfargotunnel.com`.
-3. Add the tunnel token to `~/super.env` as `CARDS_TUNNEL_TOKEN=...`, as [Shared credentials](secrets.md) describes.
+3. Add the tunnel token to `~/.config/crewship/credentials/cards-tunnel.env` as `CARDS_TUNNEL_TOKEN=...`, as [Shared credentials](secrets.md) describes.
 4. Add the `cards` block to the `imessage` block in `.local/host.yml`, then run `./ship.sh launch`:
 
    ```yaml
@@ -1128,7 +1131,7 @@ The bubble opens on his phone, so the page listener needs a public HTTPS address
          tunnel_token_env: CARDS_TUNNEL_TOKEN   # optional; this is the default
    ```
 
-Apply then installs `cloudflared` and the unit `fm-cards-tunnel.service`, which runs the tunnel with the token from `~/super.env`, and sets the card variables in the bridge unit. The tunnel reaches only the page listener. To turn cards off, remove the block, run `./ship.sh launch`, then run `systemctl --user disable --now fm-cards-tunnel` and delete its unit.
+Apply then installs `cloudflared` and the unit `fm-cards-tunnel.service`, which runs the tunnel with the token from `cards-tunnel.env`, and sets the card variables in the bridge unit. The tunnel reaches only the page listener. To turn cards off, remove the block, run `./ship.sh launch`, then run `systemctl --user disable --now fm-cards-tunnel` and delete its unit.
 
 ## Web chat
 

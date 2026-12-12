@@ -16,9 +16,9 @@
 | `crewship schedules` | | Opens a read-only terminal view of local cron entries, systemd timers, and registered Firstmate checks. |
 | `scripts/ship.py` | | The Python program behind `ship.sh`. |
 | `scripts/provisions.py` | `scripts/install_tools.py` | Installs the public tools into the user-owned Crewship prefix. |
-| `scripts/stow-secrets.sh` | `scripts/push-super-env.sh` | Pushes `~/super.env` to Cloudflare Secrets Store and redeploys the fleet-secrets Worker. |
+| `scripts/stow-secrets.sh` | `scripts/push-super-env.sh` | Pushes only `fleet-export.env` to Cloudflare Secrets Store and redeploys the fleet-secrets Worker. |
 | `scripts/put-secret.sh NAME` | | Creates or updates one secret in Cloudflare Secrets Store from stdin. Deletes nothing and deploys nothing. |
-| `scripts/fetch-secrets.sh` | `scripts/fetch-super-env.sh` | Pulls `super.env` from the fleet-secrets Worker into `~/super.env`. With `NAME`, prints that one readable secret instead. |
+| `scripts/fetch-secrets.sh` | `scripts/fetch-super-env.sh` | Pulls the reviewed export into `~/.config/crewship/credentials/fleet.env`. With `NAME`, prints that one readable secret instead. |
 
 The home layout includes the Crewship CLI and schedule directories.
 For an existing target account, `chart` creates these directories when missing and previews the command link without writing its target files.
@@ -225,12 +225,12 @@ crewship:
   #   bluebubbles:
   #     relays:                      # in failover order
   #       - url: http://<relay>:1234
-  #         password_env: BLUEBUBBLES_PASSWORD   # the default; a variable name in ~/super.env
+  #         password_env: BLUEBUBBLES_PASSWORD   # the default; a variable name in imessage.env
   #     webhook_listen: <agent host address>:8766
   #   cards:                         # Optional: app cards; see imessage.md#cards
   #     url: https://cards.example.com   # the public hostname of the named card tunnel
   #     port: 8767                       # the default; the card-only loopback port
-  #     tunnel_token_env: CARDS_TUNNEL_TOKEN   # the default; a variable name in ~/super.env
+  #     tunnel_token_env: CARDS_TUNNEL_TOKEN   # the default; a variable name in cards-tunnel.env
   #   web:                           # Optional: the web chat; see imessage.md#web-chat
   #     host: <hostname>   # the hostname that `tailscale serve` or the access gateway publishes the page under
   #     port: 8768                       # the default; the web chat loopback port
@@ -253,7 +253,7 @@ crewship:
   #   secrets_file: /home/you/super.env    # the default is ~/super.env
 ```
 
-See [iMessage credential loading](imessage.md#enable-it) for the shell format and security requirements of `~/super.env`.
+See [iMessage credential loading](imessage.md#enable-it) for the service-specific credential files.
 Keep iMessage off by omitting `imessage`; omit `imessage.cards` to keep only the card tunnel off.
 
 `inspect` also enforces these rules:

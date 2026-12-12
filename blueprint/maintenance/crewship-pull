@@ -24,6 +24,14 @@ busy() {
   if [ -n "$io" ] && [ "$io" -gt 40 ]; then echo "io full avg60 $io"; fi
 }
 
+check_hold() {
+  if [ -e /etc/crewship/recovery-hold ] || [ -e "$state/recovery-hold" ]; then
+    echo "crewship-pull: recovery hold active, skipping release"
+    exit 0
+  fi
+}
+
+check_hold
 repo=$state/fleet
 [ -d "$repo/.git" ] || git clone -q --no-checkout "git@github.com:$fleet.git" "$repo"
 git -C "$repo" fetch -q origin
@@ -35,6 +43,7 @@ waited=$(($(date +%s) - $(cat "$state/seen-$rev")))
 why=$(busy)
 if [ -n "$why" ] && [ "$waited" -lt "$max_wait" ]; then log "wait: ${why//$'\n'/; }"; exit 0; fi
 
+check_hold
 home_dir=$(getent passwd "$user" | cut -d: -f6)
 old=$(readlink -f "$P") old_home=$(readlink -f "$home_dir/.local/state/nix/profiles/home-manager")
 old_conf=$(readlink -f /etc/nix/nix.conf)

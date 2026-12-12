@@ -1951,3 +1951,24 @@ def test_both_blaze_stores_are_capped_with_or_without_a_data_disk(tmp_path, data
             check=True,
         )
         assert json.loads(shell.stdout) == expected, path
+
+
+def test_recovery_hold_prevents_local_and_scheduled_activation(tmp_path, monkeypatch):
+    marker = tmp_path / "recovery-hold"
+    marker.touch()
+    monkeypatch.setattr(ship, "RECOVERY_HOLD", marker, raising=False)
+    monkeypatch.setattr(sys, "argv", ["ship.py", "launch", "--config", str(tmp_path / "missing")])
+    with pytest.raises(ValueError, match="recovery hold"):
+        ship.main()
+
+    git = tmp_path / "git"
+    git.write_text('#!/bin/sh\ntouch "$STATE_DIRECTORY/fetched"\nexit 1\n')
+    git.chmod(0o755)
+    result = subprocess.run(
+        [ROOT / "blueprint/maintenance/crewship-pull"],
+        env=dict(os.environ, STATE_DIRECTORY=str(tmp_path), CREWSHIP_PULL_HOST="test",
+                 CREWSHIP_PULL_FLEET="example/test", PATH=f"{tmp_path}:{os.environ['PATH']}"),
+        capture_output=True, text=True,
+    )
+    assert result.returncode == 0 and "recovery hold" in result.stdout
+    assert not (tmp_path / "fetched").exists()

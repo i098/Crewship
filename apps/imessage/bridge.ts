@@ -22,6 +22,7 @@
 // Instagram: with INSTAGRAM_DM_BACKEND=graph, that listener also takes Meta's DM webhook on /instagram/webhook
 //   (instagram-webhook.ts).
 // Runs as the systemd --user service fm-imessage (docs/imessage.md). Docs: https://photon.codes/docs/spectrum-ts
+import { controlEnv } from "./desk-sandbox.ts";
 import { cleanText, statusLine } from "./clean.ts";
 import { directSend, type DirectSender } from "./direct-send.ts";
 import { AsyncLocalStorage } from "node:async_hooks";
@@ -102,6 +103,7 @@ function persistLatest(path: string, text: string) {
   }
 }
 const env = process.env;
+const control = controlEnv(env);
 const need = (name: string) => env[name] || (() => { throw new Error(`fm-imessage: ${name} is not set`); })();
 // Spectrum has no request-timeout option. Scope this wrapper to startup so token renewals keep their own deadlines.
 const photonRequests = new AsyncLocalStorage<{ active: boolean }>();
@@ -318,7 +320,7 @@ const lines: Line[] = [];
 async function startLine(name: string): Promise<Line> {
   if (name === "bluebubbles") {
     // FM_BLUEBUBBLES_RELAYS: "url,VARIABLE" items, space-separated, in failover order. VARIABLE names the environment
-    // variable (from ~/super.env) that holds that relay's password.
+    // variable (from imessage.env) that holds that relay's password.
     const relays = need("FM_BLUEBUBBLES_RELAYS").split(/\s+/).filter(Boolean).map((item) => {
       const [url = "", variable = ""] = item.split(",");
       return { url, password: need(variable) };
@@ -751,7 +753,7 @@ if (env.FM_IMESSAGE_HERDR_ALERTS === "true") {
     if (polling || stopping) return;
     polling = true;
     try {
-      const run = Bun.spawn([env.FM_IMESSAGE_HERDR_BIN || "herdr", "agent", "list"], { stdout: "pipe", stderr: "ignore", timeout: 10_000 });
+      const run = Bun.spawn([env.FM_IMESSAGE_HERDR_BIN || "herdr", "agent", "list"], { env: control, stdout: "pipe", stderr: "ignore", timeout: 10_000 });
       const text = watch.poll(await new Response(run.stdout).text(), Date.now());
       const to = proactiveRef;
       if (text && to) put({ ...to, bubbles: [text], requests: [] });
@@ -771,7 +773,7 @@ if (stuckMs > 0 && !Bun.which(env.FM_IMESSAGE_HERDR_BIN || "herdr")) console.log
 else if (stuckMs > 0) {
   const watch = new StuckWatch({ zone: () => zoneFollower.zone, stuckMs, graceMs: Number(env.FM_IMESSAGE_STUCK_GRACE_MS || 300_000), file: `${STATE}/stuck-watch.json` });
   const herdr = async (...args: string[]) => {
-    const proc = track(Bun.spawn([env.FM_IMESSAGE_HERDR_BIN || "herdr", ...args], { stdout: "pipe", stderr: "ignore", timeout: 10_000 }));
+    const proc = track(Bun.spawn([env.FM_IMESSAGE_HERDR_BIN || "herdr", ...args], { env: control, stdout: "pipe", stderr: "ignore", timeout: 10_000 }));
     const out = await new Response(proc.stdout).text();
     if (await proc.exited !== 0) throw new Error(`herdr ${args[0]} failed`);
     return out;
@@ -1401,7 +1403,7 @@ async function sendDeskTask(target: string | Secondmate, id: string, text: strin
 
 // The desk's pane tools reuse the herdr binary the status alerts poll; its scripts come from one fixed directory (desk-scripts.ts).
 async function runHerdr(cmd: string[]): Promise<string> {
-  const proc = track(Bun.spawn(cmd, { stdout: "pipe", stderr: "pipe", timeout: 10_000 }));
+  const proc = track(Bun.spawn(cmd, { env: control, stdout: "pipe", stderr: "pipe", timeout: 10_000 }));
   const [out, err, code] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited]);
   if (code !== 0) throw new Error(`${cmd.slice(1, 3).join(" ")} failed: ${err.trim().slice(0, 200) || `exit ${code}`}`);
   return out;
@@ -1446,7 +1448,7 @@ const runSessionTurn = createSessionTurn<Routing>({
     return deskSafe ? deskSafe(summary) : summary;
   },
   pane: deskPanes.read, press: deskPanes.press,
-  scripts: () => listScripts(SCRIPTS_DIR), script: (name) => runScript(SCRIPTS_DIR, name, { ...env, FM_HOME }),
+  scripts: () => listScripts(SCRIPTS_DIR), script: (name) => runScript(SCRIPTS_DIR, name, control),
   remember: (text) => void remember("desk", text),
   decided: (origin, reading) => trace(origin.requestId, readingEvent(reading)),
   roots: FILE_ROOTS, claim: (kind, key, actor) => claim(CLAIMS, kind, key, actor),
@@ -1560,7 +1562,7 @@ function prefetchInboxStatus() {
 }
 
 async function readInboxStatus() {
-  const inbox = track(Bun.spawn([INBOX, "status"], { cwd: FM_HOME, env: { ...env, FM_HOME }, stdout: "pipe", stderr: "ignore", timeout: 5000 }));
+  const inbox = track(Bun.spawn([INBOX, "status"], { cwd: FM_HOME, env: control, stdout: "pipe", stderr: "ignore", timeout: 5000 }));
   const status = await new Response(inbox.stdout).text();
   return { status, statusOk: await inbox.exited === 0 };
 }
@@ -1724,7 +1726,7 @@ async function draftHandoff(pending: Routing[], mates: Secondmate[], current: ()
 
 function spawnSender(mate: Secondmate, text: string, delivery?: string) {
   const sender = join(dirname(realpathSync(Bun.which(INBOX) ?? INBOX)), "fm-send.sh");
-  return track(Bun.spawn([sender, mate.id, ...(delivery ? ["--fire-and-forget", delivery] : []), text], { cwd: FM_HOME, env: { ...env, FM_HOME }, stdout: "ignore", stderr: "ignore", timeout: delivery ? 30_000 : 5000 })); // fm-send bounds its own remote legs at 30 s
+  return track(Bun.spawn([sender, mate.id, ...(delivery ? ["--fire-and-forget", delivery] : []), text], { cwd: FM_HOME, env: control, stdout: "ignore", stderr: "ignore", timeout: delivery ? 30_000 : 5000 })); // fm-send bounds its own remote legs at 30 s
 }
 
 // True when this call sent the text; false when the mate's inbox already held it or the send failed.
@@ -1955,7 +1957,7 @@ function claimLine(ids: readonly string[]): string {
 async function noteMain(requestId: string, text: string, from = "captain via desk"): Promise<boolean> {
   if (stopping) return false;
   const proc = track(Bun.spawn([INBOX, "note", "--request-id", requestId, "--", `[from ${from}] ${text}`],
-    { cwd: FM_HOME, env: { ...env, FM_HOME }, stdout: "ignore", stderr: "ignore", timeout: 5000 }));
+    { cwd: FM_HOME, env: control, stdout: "ignore", stderr: "ignore", timeout: 5000 }));
   return await proc.exited === 0;
 }
 
@@ -1966,7 +1968,7 @@ function fileNote(requestId: string, text: string, claim = ""): boolean {
   const head = `[iMessage from the owner; answer with fm-imessage${claim ? `; ${claim.replace(/\s*\n\s*/g, " ")}` : ""}]`;
   return Bun.spawnSync(
     [INBOX, "note", "--request-id", requestId, "--", `${head} ${text}`],
-    { cwd: FM_HOME, env: { ...env, FM_HOME }, timeout: 5000 },
+    { cwd: FM_HOME, env: control, timeout: 5000 },
   ).exitCode === 0;
 }
 

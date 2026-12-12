@@ -8,7 +8,7 @@
 #   * the copy lands in <dir>/stage/; imessage-deploy starts it as a standby slot beside the running bridge and hands
 #     the line over only after a health gate (docs/imessage.md#rolling-deploys). Nothing here restarts the bridge
 #   * the Photon project id and secret, or the relay passwords, are read from
-#     ~/super.env when the unit starts; they are never written by this playbook
+#     the service credential file when the unit starts; they are never written by this playbook
 #   * the unit holds the owner's phone number, so it is mode 0600
 
 - name: Ensure the iMessage bridge directories
@@ -48,6 +48,7 @@
     remote_src: true
   loop:
     - { src: deploy.ts, dest: imessage-deploy.ts }
+    - { src: service-env.py, dest: service-env.py }
     - { src: ownership.ts, dest: ownership.ts }
   notify: deploy fm-imessage
 
@@ -169,7 +170,7 @@
   when: crewship_manage_services | bool
 
 # App cards (docs/imessage.md#cards): a named Cloudflare tunnel carries crewship.imessage.cards.url to the
-# bridge's card-only port. Its token stays in ~/super.env.
+# bridge's card-only port. Its token stays in cards-tunnel.env.
 - name: Install the tunnel to the iMessage card pages
   when: crewship_cfg.imessage.cards is defined
   block:

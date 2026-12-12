@@ -419,3 +419,10 @@ Because the seed is first-write-only, an edit to `blueprint/config/omp.yml` neve
 2. Merge the changes you want into `~/.omp/agent/config.yml` by hand, or use `/settings` and `/model` in a session.
 
 To upgrade omp itself, run `./ship.sh launch`: it installs the newest published omp and relinks `~/.local/bin/omp`.
+
+## Credential guard
+
+The managed `aa-crewship-secrets.ts` extension blocks common attempts to load shared credentials or dump the shell environment.
+It removes shell trace metadata from tool results and withholds results containing recognizable credential assignments or likely card numbers.
+This covers sessions that load the extension. Explicitly load it for custom launches that disable extension discovery.
+Use an isolated runtime with no sensitive mounts. The guard does not retroactively remove stored data or inspect images.

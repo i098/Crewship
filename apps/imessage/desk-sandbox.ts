@@ -6,6 +6,13 @@
 type Env = Record<string, string | undefined>;
 export type Run = { argv: string[]; env: Env };
 
+// Control commands only need local process and user-session settings.
+export function controlEnv(env: Env): Env {
+  const names = ["PATH", "HOME", "USER", "LANG", "TMPDIR", "FM_HOME", "XDG_CONFIG_HOME",
+    "XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS", "XDG_STATE_HOME", "FAKE_DIR"];
+  return Object.fromEntries(names.filter(name => env[name] !== undefined).map(name => [name, env[name]]));
+}
+
 function need(env: Env, name: string): string {
   const value = env[name];
   if (!value) throw new Error(`desk sandbox: ${name} is not set`);
@@ -17,14 +24,17 @@ function need(env: Env, name: string): string {
 export function sandboxProperties(env: Env, maxSec?: number): string[] {
   const root = need(env, "FM_IMESSAGE_DIR");
   const runtime = need(env, "XDG_RUNTIME_DIR");
-  const state = env.STATE_DIRECTORY || `${need(env, "HOME")}/.local/state/fm-imessage`;
-  const units = `${env.XDG_CONFIG_HOME || `${need(env, "HOME")}/.config`}/systemd/user`;
+  const home = need(env, "HOME");
+  const state = env.STATE_DIRECTORY || `${home}/.local/state/fm-imessage`;
+  const units = `${env.XDG_CONFIG_HOME || `${home}/.config`}/systemd/user`;
   return [
-    "NoNewPrivileges=yes", // sudo cannot lift the limits below
+    "NoNewPrivileges=yes",
+    "PrivateTmp=yes",
     `ReadOnlyPaths=${root} -${units}`,
     `ReadWritePaths=${state}`,
     // The user manager answers on its private socket and on the user bus; without both, systemctl --user and systemd-run --user fail.
     `InaccessiblePaths=-${need(env, "FM_IMESSAGE_DEPLOY_TOOL")} -${runtime}/systemd -${runtime}/bus`,
+    `InaccessiblePaths=-${home}/super.env -${home}/.config/crewship/credentials -${home}/.config/fleet-secrets.env -${home}/.ssh`,
     ...(env.FM_IMESSAGE_SLOT ? [`BindsTo=fm-imessage@${env.FM_IMESSAGE_SLOT}.service`] : []), // the desk stops with its slot, as it did in the slot's cgroup
     ...(maxSec ? [`RuntimeMaxSec=${Math.ceil(maxSec)}`] : []),
   ];
