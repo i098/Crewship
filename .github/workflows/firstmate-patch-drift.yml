@@ -20,6 +20,22 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  upstream:
+    name: Crewship contract with unmodified Firstmate
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Verify inbox behavior before adding any Crewship changes
+        run: |
+          git clone --quiet --depth 1 --branch main https://github.com/kunchenguid/firstmate.git "$RUNNER_TEMP/upstream"
+          git -C "$RUNNER_TEMP/upstream" rev-parse HEAD
+          scripts/check-firstmate-upstream "$RUNNER_TEMP/upstream"
+          git -C "$RUNNER_TEMP/upstream" diff --exit-code HEAD
   check:
     name: check the patch layer against live upstream main
     runs-on: ubuntu-24.04

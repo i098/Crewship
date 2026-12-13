@@ -121,7 +121,10 @@ The account has lingering on, so its user units run without a login.
 `crewship-pull` switches a host to the `release` commit of the fleet repository. The fleet config runs it from a timer; each tick does this:
 
 1. Fetch `release` with the host's read-only deploy key. Stop when the host already handled that commit, healthy or not: a bad commit costs one rollback, never a loop.
-2. Wait until the host is idle: no container, no crew agent in a turn, and io pressure (`full avg60`) at most 40. After `CREWSHIP_PULL_MAX_WAIT` seconds (default 21600) it switches anyway.
+2. Wait for no running container, a valid Herdr response with every agent idle or done, and I/O pressure (`full avg60`) at most 40.
+   Check again after staging the release.
+   A long turn or an unreadable agent list defers the switch to another tick without consuming the release.
+   `CREWSHIP_PULL_MAX_WAIT` no longer forces an update during work.
 3. Switch system with `max-jobs 0` (a cache miss fails the switch) and the home with `max-jobs 1`, because home-manager builds some files that no cache serves.
    A changed `/etc/nix/nix.conf` restarts `nix-daemon`.
 4. After `CREWSHIP_PULL_SETTLE` seconds (default 20), check `system-manager.target` and its units. Any failed unit counts as a failure.

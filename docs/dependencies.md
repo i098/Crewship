@@ -276,6 +276,31 @@ See the [`koncreet` profile](configuration.md#profiles) for selection and existi
 
 - `git clone` of `crewship.firstmate.url` (upstream `https://github.com/kunchenguid/firstmate.git` by default), tracking `origin/main`, never pinned. Every apply fetches `origin/main` and puts `main` at that revision plus the patch layer below; when the layer no longer applies to it, apply puts `main` at the verified revision instead (`blueprint/ansible/tasks/firstmate.yml`).
 
+### Checking a new Firstmate release
+
+Use Kun's unmodified `main` as the interface reference.
+The daily workflow checks that a clean Firstmate can accept the same owner request twice and save it once.
+It runs independently of the patch check and has read-only repository access.
+
+For a running installation with local integration code, stage an update in a disposable clone that contains the last upstream revision, the deployed runtime commit and the new upstream revision.
+
+```bash
+scripts/check-firstmate-upstream "$clean_checkout"
+scripts/stage-firstmate "$build_clone" "$last_upstream" "$runtime" "$new_upstream"
+```
+
+The second command prints JSON with the candidate commit and changed paths.
+It uses a temporary index and leaves branches, checkouts and agent state untouched.
+Every changed upstream file must match the new upstream version exactly.
+If upstream and Crewship both changed a file, identical results are accepted.
+Different results stop the update for a Crewship adapter change.
+The command never rolls a host back to an older upstream version.
+
+Staging alone does not switch a running home.
+The deployer must verify the upstream revision and candidate, test the affected commands in isolation and recheck that agents are idle before switching.
+Keep user settings, worktrees, memory and credentials outside the replacement set.
+Preserve the previous build for rollback.
+
 ### Firstmate patch layer
 
 `blueprint/patches/firstmate/` holds fixes that upstream Firstmate does not have yet. Apply builds one local commit per patch on top of `origin/main` (or the verified revision, when the layer no longer applies to it), in file-name order. Each commit takes its author, date, and message from the patch file, plus a `Crewship-Patch: <file name>` trailer, so an unchanged host gets the same commits again and the apply changes nothing.

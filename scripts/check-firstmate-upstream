@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+# Run against a disposable checkout in CI or a sandbox. Never use the live agent home.
+set -euo pipefail
+root=$(cd "$1" && pwd -P)
+for cmd in fm-inbox fm-send fm-control fm-wake-drain fm-spawn fm-session-start; do
+  [[ -x "$root/bin/$cmd.sh" ]] || { echo "missing Firstmate command: $cmd" >&2; exit 1; }
+  bash -n "$root/bin/$cmd.sh"
+done
+scratch=$(mktemp -d)
+trap 'rm -rf "$scratch"' EXIT
+cd "$scratch"
+mkdir -p home/{config,data,projects,state}
+# Do not inherit a real HOME, an FM_* override, a named session or login credentials.
+inbox() {
+  env -i HOME="$scratch" FM_HOME="$scratch/home" FM_ROOT_OVERRIDE="$root" \
+    PATH=/usr/bin:/bin LANG=C.UTF-8 "$root/bin/fm-inbox.sh" "$@"
+}
+inbox ready | jq -e '.can_receive == false and (.lock | type == "object")' >/dev/null
+capture() {
+  printf '%s\n' "synthetic request" | inbox note --json --request-id crewship-compatibility - |
+    jq -er 'select(.saved == true and .announced == true) | .id | select(type == "string" and length > 0)'
+}
+first=$(capture)
+second=$(capture)
+[[ "$first" == "$second" ]] || { echo "a retry created a second inbox id" >&2; exit 1; }
+[[ $(find home/state/inbox -name '*.note' -type f | wc -l) -eq 1 ]]
+echo "Firstmate accepts one durable note across two deliveries"
