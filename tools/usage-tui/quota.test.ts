@@ -425,3 +425,29 @@ test("mercuryTokens continues from stored state: new bytes only, no re-read of o
     rmSync(dir, { recursive: true, force: true })
   }
 })
+
+test("named profile loads its GLM quota and keeps the shared OMP activity index", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "usage-profile-"))
+  const agent = join(dir, "custom")
+  mkdirSync(agent)
+  mkdirSync(join(dir, ".omp"))
+  writeFileSync(join(agent, "models.yml"), "providers:\n  zai-glm:\n    apiKey: fixture-key\n")
+  const code = `
+    import { Database } from "bun:sqlite"
+    const db = new Database(process.env.HOME + "/.omp/stats.db")
+    db.run("create table messages(provider text, timestamp integer)")
+    db.run("insert into messages values ('zai', ?)", [Date.now()])
+    db.close()
+    globalThis.fetch = async (_, opts) => Response.json({ correct: opts.headers.Authorization === "Bearer fixture-key" })
+    const { loadQuota } = await import(${JSON.stringify(join(import.meta.dir, "quota.ts"))})
+    const q = await loadQuota()
+    console.log(JSON.stringify([q.zai?.correct, q.active]))
+  `
+  try {
+    const p = Bun.spawn([process.execPath, "-e", code], { env: { HOME: dir, PATH: "/nonexistent", PI_CODING_AGENT_DIR: agent }, stdout: "pipe" })
+    expect(await p.exited).toBe(0)
+    expect(await new Response(p.stdout).json()).toEqual([true, ["zai"]])
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})

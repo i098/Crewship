@@ -4,7 +4,7 @@
 // Exit output: "changed" or "unchanged" on stdout, which Ansible reads for changed_when.
 import { Database } from "bun:sqlite"
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs"
-import { dirname } from "node:path"
+import { dirname, resolve } from "node:path"
 import { onSite, RESELLERS, type ResellerConfig } from "./resellers.ts"
 
 export type QuotaSource = "omp-usage" | "zai" | "mercury-tokens" | "rtk-gain" | "none" | (string & {}) // a string is a ResellerConfig.id
@@ -29,12 +29,22 @@ const ENV_KEYS: Record<string, string[]> = {
 
 export type Env = { home: string; env: Record<string, string | undefined> }
 
+export function profileDir(e: Env): string | undefined {
+  const custom = e.env.PI_CODING_AGENT_DIR
+  return custom && resolve(custom) !== resolve(e.home, ".omp/agent") ? resolve(custom) : undefined
+}
+
+export function agentDir(e: Env): string {
+  return profileDir(e) ?? `${e.home}/.omp/agent`
+}
+
 export function configPath(e: Env): string {
-  return e.env.USAGE_TUI_PROVIDERS ?? `${e.home}/.config/crewship/usage-providers.json`
+  const dir = profileDir(e)
+  return e.env.USAGE_TUI_PROVIDERS ?? (dir ? `${dir}/usage-providers.json` : `${e.home}/.config/crewship/usage-providers.json`)
 }
 
 function ompAccounts(e: Env): Record<string, number> {
-  const path = e.env.OMP_AGENT_DB ?? `${e.home}/.omp/agent/agent.db`
+  const path = e.env.OMP_AGENT_DB ?? `${agentDir(e)}/agent.db`
   if (!existsSync(path)) return {}
   try {
     const db = new Database(path, { readonly: true })
@@ -83,7 +93,7 @@ export function detect(e: Env, probeRtk = true): ProviderList {
   if (existsSync(`${e.home}/.codex/auth.json`)) add("openai-codex", 1, "codex-cli", found.has("openai-codex") ? undefined : "none")
   for (const [id, names] of Object.entries(ENV_KEYS)) if (names.some(n => e.env[n])) add(id, 1, "env", id === "zai" ? "zai" : undefined)
   // The GLM quota call reads its key from the zai-glm provider in models.yml; only the block's presence counts here.
-  const models = `${e.home}/.omp/agent/models.yml`
+  const models = `${agentDir(e)}/models.yml`
   if (existsSync(models) && /^\s*zai-glm:/m.test(readFileSync(models, "utf8"))) add("zai", 1, "models.yml", "zai")
   for (const r of RESELLERS) if (resellerSession(e, r)) add(r.providerId, 1, "fleet-cookies", r.id)
   if (probeRtk && rtkWorks(e)) add("rtk", 1, "rtk-cli", "rtk-gain")

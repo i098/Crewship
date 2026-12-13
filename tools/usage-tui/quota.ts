@@ -6,7 +6,7 @@ import { Database } from "bun:sqlite"
 import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
-import { readProviders, type DetectedProvider, type QuotaSource } from "./detect.ts"
+import { agentDir, profileDir, readProviders, type DetectedProvider, type QuotaSource } from "./detect.ts"
 import { onSite, RESELLERS, type ResellerConfig } from "./resellers.ts"
 import { theme } from "../tui-theme/theme.ts"
 
@@ -324,8 +324,11 @@ export function quotaText(rows: QuotaRow[], now: number, tz: string): string {
 
 // ---- loaders ------------------------------------------------------------------
 const HOME = process.env.HOME ?? ""
-const SESSIONS = `${HOME}/.omp/agent/sessions`
-const AGENT_DB = `${HOME}/.omp/agent/agent.db`
+const profile = { home: HOME, env: process.env }
+const AGENT_DIR = agentDir(profile)
+const SESSIONS = `${AGENT_DIR}/sessions`
+const AGENT_DB = process.env.OMP_AGENT_DB ?? `${AGENT_DIR}/agent.db`
+// PI_CODING_AGENT_DIR relocates agent data. OMP keeps the activity index at its config root.
 const STATS_DB = `${HOME}/.omp/stats.db`
 // Optional: a GitHub App helper may write the top API caller here as one line of text.
 const GH_TOP = `${HOME}/.local/state/crewship/github-top-caller.txt`
@@ -341,7 +344,7 @@ async function run(cmd: string[]): Promise<string> {
 
 // The key is read at call time, held in a local, and never logged; errors carry only an HTTP status.
 async function fetchZai(): Promise<ZaiQuota> {
-  const yml = await Bun.file(`${HOME}/.omp/agent/models.yml`).text().catch(() => "")
+  const yml = await Bun.file(`${AGENT_DIR}/models.yml`).text().catch(() => "")
   const key = yml.match(/zai-glm:[\s\S]*?apiKey:\s*(\S+)/)?.[1] ?? process.env.ZAI_API_KEY ?? process.env.GLM_API_KEY
   if (!key) throw new Error("no key")
   const res = await fetch("https://api.z.ai/api/monitor/usage/quota/limit", { headers: { Authorization: `Bearer ${key}`, Accept: "application/json" }, signal: AbortSignal.timeout(15_000) })
@@ -351,7 +354,7 @@ async function fetchZai(): Promise<ZaiQuota> {
 
 // omp session files are append-only JSONL. The byte offsets and token sums persist in a state file next to the
 // snapshot, so a restart reads only new bytes of known files and files modified since the last scan.
-const MERCURY_STATE = () => join(dirname(SNAPSHOT_PATH()), "mercury-state.json")
+const MERCURY_STATE = () => join(profileDir(profile) ?? dirname(SNAPSHOT_PATH()), "mercury-state.json")
 type MercuryState = { scannedAt: number; files: Record<string, number>; tokens: Record<string, number> }
 export async function mercuryTokens(sessions = SESSIONS, statePath = MERCURY_STATE()): Promise<Record<string, number>> {
   const st: MercuryState = await Bun.file(statePath).json().catch(() => ({ scannedAt: 0, files: {}, tokens: {} }))

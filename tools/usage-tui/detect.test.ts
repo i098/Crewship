@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { chmodSync } from "node:fs"
-import { apply, detect, readProviders, type ProviderList } from "./detect.ts"
+import { apply, configPath, detect, readProviders, type ProviderList } from "./detect.ts"
 
 function home(creds: [string, string | null][], codex = false) {
   const h = mkdtempSync(join(tmpdir(), "detect-"))
@@ -107,4 +107,29 @@ test("codex CLI login alone has no quota source, a corrupt agent.db is ignored, 
   expect(readProviders(e).providers).toEqual([expect.objectContaining({ id: "openai-codex", source: "none" })])
   writeFileSync(join(h, ".omp/agent/agent.db"), "not a database")
   expect(detect(e).providers.map(p => p.id)).toEqual(["openai-codex", "rtk"])
+})
+
+test("a named OMP profile uses its own accounts, models and provider list across restarts", () => {
+  const h = home([["openai-codex", null]])
+  const normal = { home: h, env: { PATH: "/nonexistent" } }
+  apply(normal)
+  const dir = join(home([["anthropic", null]]), ".omp/agent")
+  writeFileSync(join(dir, "models.yml"), "providers:\n  zai-glm:\n    apiKey: PRIVATE-FIXTURE\n")
+  const named = { home: h, env: { ...normal.env, PI_CODING_AGENT_DIR: dir } }
+  expect(readProviders(named).providers.map(p => p.id)).toEqual(["anthropic", "zai"])
+  expect(apply(named).changed).toBe(true)
+  expect(apply(named).changed).toBe(false)
+  expect(readProviders(normal).providers.map(p => p.id)).toEqual(["openai-codex"])
+  expect(JSON.stringify(readProviders(named))).not.toContain("PRIVATE-FIXTURE")
+})
+
+test("explicit overrides win and the default directory tolerates a trailing slash", () => {
+  const h = home([["anthropic", null]])
+  const dir = join(h, ".omp/agent")
+  const e = { home: h, env: { PI_CODING_AGENT_DIR: dir + "/" } }
+  expect(configPath(e)).toBe(join(h, ".config/crewship/usage-providers.json"))
+  const db = join(home([["deepseek", null]]), ".omp/agent/agent.db")
+  const env = { PI_CODING_AGENT_DIR: join(h, "other"), OMP_AGENT_DB: db, USAGE_TUI_PROVIDERS: join(h, "custom.json") }
+  expect(configPath({ home: h, env })).toBe(env.USAGE_TUI_PROVIDERS)
+  expect(detect({ home: h, env }, false).providers.map(p => p.id)).toEqual(["deepseek"])
 })
