@@ -1,5 +1,13 @@
 # Migration and recovery
 
+## Restarting an existing host
+
+Keep the same operator account, OMP profile directory and Firstmate home for each agent.
+Record those paths before restarting, including `PI_CODING_AGENT_DIR` when set.
+Check for drafts and save unfinished work before closing any agent.
+After restart, verify the same paths, model choices, theme and project notes before accepting new work.
+If settings appear empty, check the mounted disks and [profile selection](omp.md#keep-preferences-across-restarts) before running setup again.
+
 ## New-device sequence
 
 1. Start with a supported Ubuntu installation and working SSH/sudo access. `blueprint/cloud-init/user-data.yaml` installs initial OS prerequisites; it does not create credentials, log in to services, or clone this private repository.

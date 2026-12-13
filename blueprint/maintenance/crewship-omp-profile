@@ -1,0 +1,74 @@
+#!/usr/bin/env python3
+"""Print a persistent OMP profile directory after seeding only missing preferences."""
+
+import argparse
+import os
+import re
+import shutil
+import stat
+import tempfile
+from pathlib import Path
+
+
+def seed(target, source):
+    # Publish complete, private files even when two first launches race.
+    with tempfile.NamedTemporaryFile(dir=target.parent) as temp:
+        with source.open("rb") as stream:
+            shutil.copyfileobj(stream, temp)
+        temp.flush()
+        os.fsync(temp.fileno())
+        try:
+            os.link(temp.name, target)
+        except FileExistsError:
+            if not target.is_file() or target.is_symlink():
+                raise
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("root", type=Path)
+    parser.add_argument("identity", help="stable profile or agent name, independent of the pane")
+    parser.add_argument("--config", type=Path, required=True)
+    parser.add_argument("--models", type=Path, required=True)
+    parser.add_argument("--lsp", type=Path)
+    parser.add_argument(
+        "--require-existing", action="store_true",
+        help="refuse to start an established profile when its preferences are missing",
+    )
+    args = parser.parse_args()
+    if not args.root.is_absolute() or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*", args.identity):
+        parser.error("expected an absolute root and a single profile name")
+    os.umask(0o077)
+    profile = args.root / args.identity
+    if args.root.is_symlink() or profile.is_symlink():
+        parser.error("refusing a linked profile directory")
+
+    files = {"config.yml": args.config, "models.yml": args.models}
+    if args.lsp:
+        files["lsp.json"] = args.lsp
+    # Keep OMP's lookup order. Only inspect a fallback when the previous name is absent.
+    for name in list(files):
+        candidates = ("models.yml", "models.yaml", "models.json") if name == "models.yml" else (name,)
+        for candidate in candidates:
+            path = profile / candidate
+            try:
+                info = path.lstat()
+            except FileNotFoundError:
+                continue
+            if not (stat.S_ISREG(info.st_mode) or (stat.S_ISLNK(info.st_mode) and path.is_file())):
+                parser.error(f"expected a regular file at {path}")
+            del files[name]
+            break
+    if args.require_existing and files:
+        parser.error(f"incomplete profile {profile}: missing {', '.join(files)}")
+    profile.mkdir(parents=True, exist_ok=True)
+    for name, source in files.items():
+        seed(profile / name, source)
+    print(profile)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except OSError as error:
+        raise SystemExit(f"crewship-omp-profile: {error}") from None

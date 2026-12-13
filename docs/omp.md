@@ -2,6 +2,45 @@
 
 omp (`@oh-my-pi/pi-coding-agent`) is the agent harness Crewship installs. This guide covers what the recipe sets up, how to sign in, and how to change models and settings. For every omp setting, run `omp config list` or read omp's own docs.
 
+## Keep preferences across restarts
+
+The standard profile lives at `~/.omp/agent`.
+With the agents profile enabled, Home Manager creates missing `config.yml`, `models.yml` and `lsp.json` as writable user files before starting timers.
+An existing `models.yaml` or `models.json` takes precedence over seeding a new `models.yml`.
+Later activations leave existing preferences alone.
+Home Manager skips profile seeding when `~/.omp` or `~/.omp/agent` is a symlink.
+For a relocated profile, pass its actual directory to the helper.
+The helper refuses linked profile directories and broken preference links.
+It leaves existing preferences linked to regular files untouched.
+Ansible keeps its explicit model merge on apply.
+The Nix renderer uses the Ansible copy task in `agents.yml` to install the helper in `~/.local/bin`.
+Both Nix test roles verify that the installed command is executable.
+
+For a launcher that uses separate profiles, pick a permanent name from the registered agent home.
+A pane ID changes when a pane is recreated and can be reused by another agent.
+Keep the same root and name on every launch.
+If a profile already exists, keep pointing to its directory even when the pane changes.
+
+Run this example from the Crewship checkout as the operator.
+Use trusted seed files and an absolute profile root.
+
+```bash
+set -eu
+repo=$PWD
+profile=$("$HOME/.local/bin/crewship-omp-profile" "$HOME/.local/share/crewship/omp" project-a \
+  --config "$repo/blueprint/config/omp.yml" --models "$repo/blueprint/config/omp-models.yml")
+export PI_CODING_AGENT_DIR="$profile"
+exec omp
+```
+
+After initial setup, add `--require-existing` to the helper invocation to stop if the profile or a required file is missing.
+This catches a missing mount or a wrong path before a launcher can seed defaults over evidence of a problem.
+The helper prints only the directory and never copies a login database, transcript, task queue or extension.
+A hard shutdown during first setup may leave a private temporary file in the profile.
+OMP ignores it and the next run fills only missing files.
+The helper cannot restore settings that were already erased.
+For recovery, check the actual profile path and the provider list after restarting, then confirm the agent can read its own project handoff.
+
 ## What the recipe sets up
 
 With the `agents` profile on, `./ship.sh launch`:
