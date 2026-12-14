@@ -68,13 +68,13 @@ export function titleFor(topic: string): string {
 // A secondmate launches in its own home without FM_TASK_ID. Its workers
 // inherit the same home and have their own task IDs.
 function rexRole(cwd: string) {
+  if (taskId) return { id: taskId, prefix: "└─ " };
   const home = process.env.FM_HOME || cwd;
   let mate = "";
   try {
     mate = readFileSync(path.join(home, ".fm-secondmate-home"), "utf8").trim();
   } catch {}
-  if (taskId) return { id: taskId, prefix: mate ? BLANK + "   └─ " : "└─ " };
-  if (mate) return { id: mate, prefix: "├─ ", name: shortName("2ndmate-" + mate) };
+  if (mate) return { id: mate, name: shortName("2ndmate-" + mate) };
   if (existsSync(path.join(home, "bin/fm-spawn.sh"))) return { name: "Firstmate" };
   return {};
 }

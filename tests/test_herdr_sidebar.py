@@ -84,8 +84,8 @@ def test_rex_tree_keeps_a_single_reference_and_only_shows_unlinked_diff_sizes():
 @needs_bun
 @pytest.mark.parametrize("label, task, scenario, expected", [
     ("fm-login", "login", "normal", ["└─ Fix login · #62", "fm-login"]),
-    ("fm-login", "login", "child", [f"{BLANK}   └─ Fix login · #62", "fm-login"]),
-    ("fm-api-mate-s4", "", "mate", ["├─ api · 2/5 active · 1 waiting", "fm-api-mate-s4"]),
+    ("fm-login", "login", "child", ["└─ Fix login · #62", "fm-login"]),
+    ("fm-api-mate-s4", "", "mate", ["api · 2/5 active · 1 waiting", "fm-api-mate-s4"]),
     ("Window abcd1234", "", "primary", ["Firstmate", ""]),
     ("Window abcd1234", "", "normal", ["firstmate · 2/5 active · 1 waiting", ""]),
     ("Personal", "login", "custom", []),

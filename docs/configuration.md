@@ -307,10 +307,10 @@ Crewship updates the first line of single-pane tabs.
 - Launch Firstmate in Rex from its home to get the `Firstmate` root tab.
   [Firstmate](https://github.com/kunchenguid/firstmate/blob/main/docs/rex-backend.md) places each local secondmate in its own Rex session, with its workers below it.
   Rex displays a separate session heading for each home.
-- A secondmate such as `├─ api · 2/4 active · 1 waiting` counts other omp terminals reporting status in its session.
+- Firstmate and secondmates have unprefixed titles. Only workers get branch lines.
+  A secondmate such as `api · 2/4 active · 1 waiting` counts other omp terminals reporting status in its session.
   Waiting means a task needs input.
-- Workers get an extra level of indentation under a secondmate.
-  A worker shows its topic, reported progress and one PR or issue number, for example `└─ Fix login · #1759`.
+- A worker shows its topic, reported progress and one PR or issue number, for example `└─ Fix login · #1759`.
   Until a worker has a reference, the label can show its diff totals instead.
   Status refreshes every five seconds and Git data follows the [Herdr sidebar refresh](herdr.md#agents-one-entry-per-agent).
 
