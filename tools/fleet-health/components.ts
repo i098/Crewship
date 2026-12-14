@@ -12,6 +12,7 @@ const PATH = `${BIN}:${HOME}/.cargo/bin:${HOME}/.bun/bin:${process.env.PATH}:/us
 export type Source =
   | { kind: "github"; repo: string; prefix?: string; prerelease?: boolean; asset?: string } // asset: text an asset name must contain; {arch} is the host CPU, x86_64 or aarch64
   | { kind: "npm"; pkg: string }
+  | { kind: "rex" }
   | { kind: "node" }
   | { kind: "rustup" }
   | { kind: "pypi"; pkg: string }
@@ -165,7 +166,7 @@ const newestDir = (dir: string): string | null => {
 }
 
 export const components: Component[] = [
-  github("herdr", "herdrdev/herdr"),
+  { name: "rex", group: "runtime", source: { kind: "rex" }, installed: cmd("rex", "version"), bin: "rex" },
   github("bun", "oven-sh/bun", "bun-v"),
   github("gh", "cli/cli"),
   github("nvim", "neovim/neovim"),
@@ -177,7 +178,7 @@ export const components: Component[] = [
   github("sentrux", "sentrux/sentrux"),
   github("fallow", "fallow-rs/fallow"),
   github("cloudflared", "cloudflare/cloudflared", ""),
-  github("pyrefly", "facebook/pyrefly", ""),
+  github("pyrefly", "pyrefly-org/pyrefly", ""),
   github("slk", "gammons/slk"),
   github("obscura", "h4ckf0r0day/obscura"),
   github("voxl", "tembo/voxl"),

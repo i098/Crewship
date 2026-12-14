@@ -417,7 +417,7 @@ The smoke command stays the same: run it with `FM_DESK_SMOKE_STRICT=1`.
 
 The desk can unblock a supervisor session that waits on a selection prompt, it can run an operator script, and it can write or send one file. The code is `apps/imessage/desk-pane.ts`, `desk-scripts.ts`, `desk-deny.ts`, `desk-files.ts`, `desk-claim.ts` and the `opsTools` function in `desk-actions.ts`.
 
-- `pane_prompt` reads the visible text of the pane of `main` (the pane with the `who` token `firstmate`) or of a listed second mate (the pane with that mate id as `who` token). It uses `herdr agent list` and `herdr pane read`, with `FM_IMESSAGE_HERDR_BIN`. It finds an omp selector by its hint line ("navigate", "select", "cancel") and returns the prompt id, the title and the numbered options. A prompt with a custom hint line is not found.
+- `pane_prompt` reads the visible text of the pane of `main` (the pane with the `who` token `firstmate`) or of a listed second mate (the pane with that mate id as `who` token). It uses `rex-crew --agents` and `herdr pane read`, with `FM_IMESSAGE_REX_BIN`. It finds an omp selector by its hint line ("navigate", "select", "cancel") and returns the prompt id, the title and the numbered options. A prompt with a custom hint line is not found.
 - `pane_choose` takes the pane, the prompt id and an option number. The bridge reads the pane again and refuses an id that changed. It sends the arrow keys, reads the pane again to check that the cursor is on the option, and only then sends `enter`. If the cursor is wrong, it does not press `enter`.
 - Hard deny, in code: the bridge never answers a prompt whose text concerns credentials or logins, payments or purchases, or public posts (`desk-deny.ts`; the title, the options and their descriptions count). It also never answers a prompt it cannot read exactly: a scrolled list, no visible cursor, one option, or a multiple choice. For such a prompt `pane_choose` sends the owner the prompt text and the options, and ends the turn. If the text holds protected content, the owner gets a short text that says the prompt waits, with no prompt text.
 - The desk answers only for a turn that the normal checks let through. Tell the desk to "unblock main" or to "answer the prompt on main with 2". Neither tool ends the turn: the desk replies with what it did.
@@ -435,9 +435,9 @@ The desk can unblock a supervisor session that waits on a selection prompt, it c
 ## Herdr status alerts
 
 The bridge can text the owner when a worker agent changes status, so the agents do not need to report it themselves.
-It is off by default. Set `crewship.imessage.herdr_alerts: true` in `.local/host.yml` to turn it on.
-The service renders this setting as `FM_IMESSAGE_HERDR_ALERTS=true` or `false`.
-The code is `apps/imessage/herdr-watch.ts`. It runs only `herdr agent list`, which only reads status.
+It is off by default. Set `crewship.imessage.rex_alerts: true` in `.local/host.yml` to turn it on.
+The service renders this setting as `FM_IMESSAGE_REX_ALERTS=true` or `false`.
+The code is `apps/imessage/rex-watch.ts`. It runs only `rex-crew --agents`, which only reads status.
 
 Every poll compares each worker pane with its last confirmed status. A new status counts only when it holds for the debounce time, so a status that flips back is ignored.
 One poll sends one text, with one sentence for each confirmed change. The sentence names the project and the task and has no pane id.
@@ -446,18 +446,18 @@ When a pane closes while a new status is held but not yet confirmed, the bridge 
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
-| `FM_IMESSAGE_HERDR_ALERTS` | `false` | `true` turns the alerts on; `crewship.imessage.herdr_alerts` sets it. |
-| `FM_IMESSAGE_HERDR_STATUSES` | `done,blocked,idle` | The new statuses that send an alert. `blocked` means the agent needs input. |
-| `FM_IMESSAGE_HERDR_POLL_MS` | `15000` | Time between polls. |
-| `FM_IMESSAGE_HERDR_DEBOUNCE_MS` | `20000` | A new status must hold this long. |
-| `FM_IMESSAGE_HERDR_SKIP` | `firstmate` | Project folders that are not workers. |
-| `FM_IMESSAGE_HERDR_BIN` | `herdr` | The herdr executable. |
+| `FM_IMESSAGE_REX_ALERTS` | `false` | `true` turns the alerts on; `crewship.imessage.rex_alerts` sets it. |
+| `FM_IMESSAGE_REX_STATUSES` | `done,blocked,idle` | The new statuses that send an alert. `blocked` means the agent needs input. |
+| `FM_IMESSAGE_REX_POLL_MS` | `15000` | Time between polls. |
+| `FM_IMESSAGE_REX_DEBOUNCE_MS` | `20000` | A new status must hold this long. |
+| `FM_IMESSAGE_REX_SKIP` | `firstmate` | Project folders that are not workers. |
+| `FM_IMESSAGE_REX_BIN` | `rex` | The Rex executable. |
 
 ## Stuck supervisors
 
 The bridge watches the sessions it feeds: the main session and each second mate. The code is `apps/imessage/stuck-watch.ts`.
 It is on by default and runs inside the bridge, beside the [self-healing](#self-healing) watchdog. Set `FM_IMESSAGE_STUCK_MS=0` to turn it off.
-It runs `herdr agent list` and `herdr pane read`, which only read, and it needs the same herdr as the status alerts above.
+It runs `rex-crew --agents` and `herdr pane read`, which only read, and it needs the same herdr as the status alerts above.
 
 A session counts as stuck when either of these holds for `FM_IMESSAGE_STUCK_MS` (default 15 minutes):
 
@@ -476,7 +476,7 @@ Each incident goes through these steps, once:
 
 The bridge never bumps a session that sits on a prompt, and it never types an answer to any prompt. The doorbell line goes into the pane, and a prompt can take it as its answer, so a keyword list for credentials, payments or public posts would not be safe enough. For a prompt the owner gets the text at once, after the limit, with the last lines of the prompt, and no bump goes out.
 
-The check turns itself off with one log line when the herdr executable is not found.
+The check turns itself off with one log line when the Rex executable is not found.
 
 The bridge keeps the incident state in `stuck-watch.json` in its state directory, so a restart does not repeat a text.
 
@@ -486,7 +486,7 @@ The bridge keeps the incident state in `stuck-watch.json` in its state directory
 | `FM_IMESSAGE_STUCK_BUSY_MS` | `3600000` | Time unread notes may wait in one live turn before the owner is texted. No bump goes out. |
 | `FM_IMESSAGE_STUCK_GRACE_MS` | `300000` | Time after the bump before the owner is texted. |
 | `FM_IMESSAGE_STUCK_POLL_MS` | `60000` | Time between polls. |
-| `FM_IMESSAGE_HERDR_BIN` | `herdr` | The herdr executable, shared with the status alerts. |
+| `FM_IMESSAGE_REX_BIN` | `rex` | The Rex executable, shared with the status alerts. |
 
 ## Guarded front modules
 
@@ -959,7 +959,7 @@ crewship:
     desk_reasoning: "off"           # optional; this is the default; the omp thinking level or Inception reasoning effort
     desk_v2: false                  # optional; select the V2 loop with true
     desk_session: true              # optional; this is the default; with desk_v2, false keeps the one-shot V2 loop
-    herdr_alerts: false             # optional; true alerts you from herdr agent status
+    rex_alerts: false             # optional; true alerts you from Rex agent status
     supervisor_model: ""            # optional; the model that runs Firstmate
 ```
 

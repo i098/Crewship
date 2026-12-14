@@ -8,7 +8,7 @@ crewship_herdr_update_channel: stable
 crewship_herdr_show_agent_labels: true
 crewship_herdr_theme_auto_switch: false
 crewship_herdr_status_indicators: symbols
-crewship_omp_sidebar_extension: "{{ crewship_cfg.home }}/.omp/agent/extensions/crewship-herdr-sidebar.ts"
+crewship_omp_sidebar_extension: "{{ crewship_cfg.home }}/.omp/agent/extensions/crewship-rex-sidebar.ts"
 # The "aa-" name loads it before the plugins whose status it takes over (docs/omp.md).
 crewship_omp_status_icons_extension: "{{ crewship_cfg.home }}/.omp/agent/extensions/aa-mode-icons.ts"
 # Blocks pkill/killall/kill-by-pgrep in every omp session (docs/omp.md).

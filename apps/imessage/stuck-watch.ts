@@ -1,5 +1,5 @@
 // Stuck supervisors (docs/imessage.md#stuck-supervisors). A supervisor session (the main one or a second mate) is stuck
-// when its herdr pane sits on an interactive prompt (status "blocked") or its oldest inbox note stays unread, for
+// when its Rex pane sits on an interactive prompt (status "blocked") or its oldest inbox note stays unread, for
 // `stuckMs` of idle time (a live turn does not count), unless it has shown life recently: a status file newer than `stuckMs`.
 // A session in one live turn (pane "working") is stuck only when the oldest unread note has waited `busyMs` in that turn
 // and its status file is older than `stuckMs`.
@@ -206,10 +206,10 @@ export function promptOf(screen: string): string | undefined {
 
 const dirs = (home: string) => new Set([home.replace(/\/+$/, ""), (() => { try { return realpathSync(home); } catch { return home; } })()]);
 
-// Joins the inboxes with `herdr agent list`: the sessions of the main home and each second mate's home.
+// Joins the inboxes with `rex-crew --agents`: the sessions of the main home and each second mate's home.
 export async function collectSessions(o: { home: string; mates: readonly Secondmate[]; agentsJson: string; limit?: Limit; readPane(pane: string): Promise<string | undefined> }): Promise<Session[]> {
   const list: unknown = JSON.parse(o.agentsJson)?.result?.agents;
-  if (!Array.isArray(list)) throw new Error("herdr agent list: no agents array");
+  if (!Array.isArray(list)) throw new Error("rex-crew --agents: no agents array");
   const targets = [
     { id: "main", label: "Firstmate", home: o.home, inbox: pendingNotes(`${o.home}/state/inbox`, ".note") },
     ...o.mates.map((m) => ({ id: m.id, label: person(m.id), home: m.home, inbox: pendingNotes(`${o.home}/state/${m.id}.inbox`, ".msg") })),

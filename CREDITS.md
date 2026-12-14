@@ -3,7 +3,6 @@
 Crewship installs or builds on these third-party projects. Each license comes from the project's own repository or package metadata. The full install list is in [Dependencies](docs/dependencies.md).
 
 - [Rex](https://www.superlogical.com/rex) (`rex`) provides the default terminal sessions for new Firstmate checkouts.
-- [Herdr](https://github.com/herdrdev/herdr) (`herdr`): the terminal workspace for host dashboards and optional agent panes. License: Apache-2.0.
 - [Firstmate](https://github.com/kunchenguid/firstmate): the orchestrator of the agent fleet, patched by Crewship. Watch: [how Firstmate's author uses it](https://www.youtube.com/watch?v=MSbacZ99E14). License: MIT.
 - [omp](https://github.com/can1357/oh-my-pi) (`omp`): the coding agent. License: MIT.
 - [ponytail](https://github.com/DietrichGebert/ponytail) (`ponytail`): omp marketplace plugin, least-code rules for agents. License: MIT.
@@ -34,7 +33,7 @@ Crewship installs or builds on these third-party projects. Each license comes fr
 - [Sentrux](https://github.com/sentrux/sentrux) (`sentrux`, `sentrux-grammars`): the structural quality gate. License: MIT.
 - [Fallow](https://github.com/fallow-rs/fallow) (`fallow`): JavaScript and TypeScript changed-code checks. License: MIT.
 - [rtk](https://github.com/rtk-ai/rtk) (`rtk`): Filters command output to save agent tokens. License: Apache-2.0 and BUSL-1.1.
-- [Pyrefly](https://github.com/facebook/pyrefly) (`pyrefly`): Python type checks and language server. License: MIT.
+- [Pyrefly](https://github.com/pyrefly-org/pyrefly) (`pyrefly`): Python type checks and language server. License: MIT.
 - [Concord](https://github.com/chojs23/concord) (`concord`): the Discord terminal client. License: GPL-3.0-only.
 - [slk](https://github.com/gammons/slk) (`slk`): the Slack terminal client. License: MIT.
 - [runner-up](https://github.com/kunchenguid/runner-up) (`runner-up`): the coordinator of just-in-time GitHub Actions jobs, one container per job, with the `runner_up` block. License: MIT.

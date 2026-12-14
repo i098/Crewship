@@ -20,7 +20,6 @@
       - crewship_cfg.workspace is match('^/')
       - crewship_cfg.home not in ['/', '/root', '/home']
       - crewship_cfg.profiles is mapping
-      - crewship_cfg.herdr is mapping
       - crewship_cfg.browser_prune is mapping
       - crewship_cfg.firstmate is mapping
       - crewship_cfg.desktop is mapping
@@ -56,7 +55,6 @@
   ansible.builtin.set_fact:
     crewship_required_inputs: >-
       {{ [crewship_installer, crewship_koncreet_patch]
-         + ([] if (crewship_rex_enabled | bool) else [crewship_herdr_spaces_source])
          + (crewship_agent_config_files
             | map(attribute='src')
             | map('regex_replace', '^', crewship_repo ~ '/')
@@ -187,7 +185,7 @@
     msg:
       - "account            : {{ crewship_cfg.user }} (home {{ crewship_cfg.home }}, workspace {{ crewship_cfg.workspace }})"
       - "platform           : {{ ansible_facts['distribution'] }} {{ ansible_facts['distribution_version'] }} {{ ansible_facts['architecture'] }} -> {{ crewship_platform }} / {{ crewship_deb_arch }}"
-      - "terminal           : {{ crewship_terminal }} at {{ crewship_terminal_bin }}"
+      - "terminal           : Rex at {{ crewship_rex_bin }}"
       - "omp                : {{ crewship_omp_version if (crewship_cfg.profiles.agents | bool) else 'not installed' }} (latest release)"
       - "profiles           : {{ crewship_cfg.profiles | dict2items | selectattr('value') | map(attribute='key') | list | join(', ') | default('none', true) }}"
       - "services           : start_services={{ crewship_cfg.start_services }} linger={{ crewship_manage_linger }}"

@@ -90,7 +90,7 @@ export type ActionHost = {
   log(key: string | undefined, text: string): void; // records a text that reached the owner
   safe(text: string): string; // the bridge's redacting filter: a reply it would change is refused
   pane(who: string): Promise<string>; // the visible text of the pane of `main` or a mate; throws when there is no such pane
-  press(who: string, keys: string[]): Promise<void>; // sends herdr key names to that pane, then waits for the redraw
+  press(who: string, keys: string[]): Promise<void>; // sends Rex key names to that pane, then waits for the redraw
   scripts(): string[]; // "name: about" for each script the desk may run
   script(name: string): Promise<ScriptRun>; // runs it; throws "refused: ..." when it may not run
   remember(text: string): void; // writes a line to the desk memory log

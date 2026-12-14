@@ -1,7 +1,6 @@
 import getpass
 import grp
 import hashlib
-import importlib.util
 import json
 import os
 import shlex
@@ -544,7 +543,6 @@ def test_profile_selection_and_tags_preserve_chat_configuration(tmp_path, enable
     ("herdr.yml", "herdr-spaces.timer", False),
     ("browser_prune.yml", "chrome-autoprune.timer", False),
     ("stall_nudge.yml", "fm-main-stall-nudge.timer", False),
-    ("herdr.yml", "herdr.service", True),
     ("browser_prune.yml", "chrome-autoprune.timer", True),
 ])
 @pytest.mark.parametrize("check_mode,installed", [(True, False), (True, True), (False, False)])
@@ -750,140 +748,16 @@ def test_voxl_release_preview_verify_build_and_install(tmp_path, check_mode, rel
         assert sorted(path.name for path in release.iterdir()) == ["voxl"]
 
 
-@pytest.mark.parametrize("mode", ["fresh", "existing", "disabled", "deferred", "check", "preexisting", "all", "update"])
-def test_default_schedules_tab_preserves_existing_layout(tmp_path, mode):
-    home = tmp_path / "home with spaces"
-    local_bin = home / ".local/bin"
-    local_bin.mkdir(parents=True)
-    (home / ".local/share/crewship/cli").mkdir(parents=True)
-    state = tmp_path / "herdr.json"
-    initial = {"workspaces": [{"workspace_id": "w9", "label": "other"}],
-               "tabs": [], "runs": []}
-    if mode == "existing":
-        initial["workspaces"].append({"workspace_id": "w1", "label": "machine"})
-        initial["tabs"].append({"tab_id": "w1:t1", "label": "custom"})
-    if mode in ("preexisting", "update"):
-        initial["workspaces"].append({"workspace_id": "w1", "label": "machine"})
-        initial["tabs"].append({"tab_id": "w1:t2", "label": "schedules"})
-    if mode == "update":
-        initial["tabs"].insert(0, {"tab_id": "w1:t1", "label": "custom"})
-    state.write_text(json.dumps(initial))
-    herdr = tmp_path / "herdr"
-    herdr.write_text(f"""#!{sys.executable}
-import json, os, subprocess, sys
-from pathlib import Path
-p = Path({str(state)!r})
-s = json.loads(p.read_text())
-a = sys.argv[1:]
-if a[:2] == ["workspace", "list"]:
-    result = {{"workspaces": s["workspaces"]}}
-elif a[:2] == ["workspace", "create"]:
-    assert "--no-focus" in a
-    workspace = {{"workspace_id": "w1", "label": a[a.index("--label") + 1]}}
-    s["workspaces"].append(workspace)
-    result = {{"workspace": workspace}}
-elif a[:2] == ["tab", "list"]:
-    assert a[a.index("--workspace") + 1] == "w1"
-    result = {{"tabs": s["tabs"]}}
-elif a[:2] == ["tab", "create"]:
-    assert "--no-focus" in a
-    tab = {{"tab_id": "w1:t2", "label": a[a.index("--label") + 1]}}
-    s["tabs"].append(tab)
-    result = {{"tab": tab, "root_pane": {{"pane_id": "w1:p2"}}}}
-elif a[:2] == ["pane", "run"]:
-    assert a[2] == "w1:p2"
-    subprocess.run(a[3], shell=True, check=True)
-    s["runs"].append(a[3])
-    result = {{}}
-else:
-    raise AssertionError(a)
-p.write_text(json.dumps(s))
-print(json.dumps({{"result": result}}))
-""")
-    herdr.chmod(0o755)
-    viewer_call = tmp_path / "viewer.json"
-    pane_commands = ["usage-tui", "crewboard-tui", "browser-tui", "fleet-health-tui", "runs-tui", "lavish-tui"]
-    pane_runs = ["usage-tui", "crewboard-tui", "browser-tui", "fleet-health-tui", "runs-tui", "lavish-tui", "crewboard-tui --queue", "crewboard-tui --desk"]  # the decision-queue and frontdesk tabs add a flag
-    pane_labels = ["usage-tui", "crewboard-tui", "browsers", "fleet-health-tui", "runs-tui", "lavish-tui"]
-    pane_log = tmp_path / "panes.log"
-    for name in pane_commands:
-        stub = local_bin / name
-        stub.write_text(f'#!/bin/sh\necho "{name}${{1:+ $*}}" >> {pane_log}\n')
-        stub.chmod(0o755)
-    bun = local_bin / "bun"
-    bun.write_text(f"#!{sys.executable}\nimport json, sys\n"
-                   f"from pathlib import Path\nPath({str(viewer_call)!r}).write_text(json.dumps(sys.argv[1:]))\n")
-    bun.chmod(0o755)
-    tool_tasks = yaml.safe_load((ROOT / "blueprint/ansible/tasks/tools.yml").read_text())
-    start = next(i for i, task in enumerate(tool_tasks) if task["name"] == "Ensure the Crewship command directory")
-    end = next(i for i, task in enumerate(tool_tasks) if task["name"] == "Ensure the OpenTUI schedule directory")
+def test_rex_provisioning_leaves_tab_creation_to_firstmate():
     site = yaml.safe_load((ROOT / "blueprint/ansible/site.yml").read_text())[0]
-    # Run the real post-task sequence: the viewer must start after notified restarts.
-    post_tasks = [task for task in site["post_tasks"]
-                  if task.get("ansible.builtin.import_tasks") != "tasks/verify.yml"]
-    for task in post_tasks:
-        if path := task.get("ansible.builtin.import_tasks"):
-            task["ansible.builtin.import_tasks"] = str(ROOT / "blueprint/ansible" / path)
-    playbook = tmp_path / "schedules.yml"
-    playbook.write_text(yaml.safe_dump([{
-        "hosts": "localhost", "connection": "local", "gather_facts": False,
-        "environment": {"HOME": str(home), "PATH": f"{local_bin}:{os.environ['PATH']}"},
-        "tasks": tool_tasks[start:end],
-        "post_tasks": post_tasks,
-    }]))
-    base = yaml.safe_load((ROOT / "blueprint/ansible/group_vars/all/base.yml").read_text())
-    variables = {
-        **{k: base[k] for k in ("crewship_tuis", "crewship_herdr_tabs", "crewship_herdr_open_tabs")},
-        "crewship_cfg": {"user": getpass.getuser(), "home": str(home),
-                         "herdr": {"schedules_tab": mode != "disabled",
-                                  **({} if mode in ("all", "update") else {k: False for k in (
-                                      "usage_tab", "crewboard_tab", "browsers_tab", "fleet_health_tab", "runs_tab", "lavish_tab")})}},
-        "crewship_group": grp.getgrgid(os.getgid()).gr_name,
-        "crewship_repo": str(ROOT), "crewship_local_bin": str(local_bin),
-        "crewship_share_dir": str(home / ".local/share/crewship"),
-        "crewship_herdr_bin": str(herdr), "crewship_manage_services": mode != "deferred",
-        "crewship_account_ready": True, "crewship_become_target": False,
-        "crewship_user_env": {"HOME": str(home), "PATH": f"{local_bin}:{os.environ['PATH']}"},
-    }
-    command = [str(Path(sys.executable).parent / "ansible-playbook"), "-i", "localhost,",
-               str(playbook), "-e", json.dumps(variables), *(["--check"] if mode == "check" else [])]
-    if mode == "all":
-        spec = importlib.util.spec_from_file_location("ship_chart", ROOT / "scripts/ship.py")
-        ship = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(ship)
-        document = yaml.safe_load((ROOT / "blueprint/config/default.yml").read_text())
-        document["crewship"]["herdr"].update(variables["crewship_cfg"]["herdr"])
-        ship.validate_document(document, "crewship.schema.json")
-    for attempt in range(2):
-        before = json.loads(state.read_text())
-        result = subprocess.run(command, capture_output=True, text=True)
-        output = result.stdout + result.stderr
-        assert result.returncode == 0, output
-        if mode == "preexisting" or (attempt == 1 and mode not in ("disabled", "deferred", "check")):
-            assert "run crewship schedules in the schedules tab" in output
-            assert json.loads(state.read_text()) == before
-    actual = json.loads(state.read_text())
-    if mode in ("disabled", "deferred", "check", "preexisting"):
-        assert actual == initial
-        assert not viewer_call.exists()
-    elif mode == "update":
-        # An installed host that only has the schedules tab gains each new pane once.
-        assert [t["label"] for t in actual["tabs"]] == ["custom", "schedules", *pane_labels, "decision-queue", "frontdesk"]
-        assert len(actual["runs"]) == 8
-        assert pane_log.read_text().splitlines() == pane_runs
-    elif mode == "all":
-        assert [t["label"] for t in actual["tabs"]] == ["schedules", *pane_labels, "decision-queue", "frontdesk"]
-        assert len(actual["runs"]) == 9
-        assert pane_log.read_text().splitlines() == pane_runs
-        assert "changed=0" in result.stdout
-    else:
-        assert actual["workspaces"] == [
-            {"workspace_id": "w9", "label": "other"}, {"workspace_id": "w1", "label": "machine"},
-        ]
-        assert actual["tabs"] == initial["tabs"] + [{"tab_id": "w1:t2", "label": "schedules"}]
-        assert len(actual["runs"]) == 1
-        assert json.loads(viewer_call.read_text()) == [str(home / ".local/share/crewship/schedules/main.ts")]
-        assert "changed=0" in result.stdout
+    imports = [task.get("ansible.builtin.import_tasks", "") for task in site["tasks"] + site["post_tasks"]]
+    assert "tasks/rex.yml" in imports
+    assert not any("herdr" in path for path in imports)
+    assert "tasks/stall_nudge.yml" not in imports
+    assert "tasks/stuck_composer.yml" not in imports
+    assert not any(h.get("listen") == "restart herdr" for h in site["handlers"])
+    tools = yaml.safe_load((ROOT / "blueprint/ansible/tasks/tools.yml").read_text())
+    assert any(t["name"] == "Install the read-only schedule collector" for t in tools)
 
 
 @pytest.mark.parametrize("location", ["default", "relative", "absolute"])

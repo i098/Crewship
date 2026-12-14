@@ -1,13 +1,6 @@
 ---
 # --- Tool installer ---------------------------------------------------------
-# The CLI supplies the effective choice on an existing host. The standalone
-# playbook uses the recipe on fresh hosts. Worker images have no Firstmate.
-crewship_rex_enabled: >-
-  {{ (crewship_cfg.profiles.firstmate | bool) and
-     (crewship_cfg.firstmate.backend | default('rex')) == 'rex' }}
-crewship_terminal: "{{ 'rex' if (crewship_rex_enabled | bool) else 'herdr' }}"
-crewship_terminal_bin: "{{ crewship_tools_root }}/{{ crewship_terminal }}/{{ crewship_latest[crewship_terminal].version }}/{{ crewship_platform }}/{{ crewship_terminal }}"
-crewship_core_tools: [node, bun, uv, btop, tuios, sentrux, fallow, pyrefly, nvim]
+crewship_core_tools: [rex, node, bun, uv, btop, tuios, sentrux, fallow, pyrefly, nvim]
 # Pinned by issue #1495; the tag ships the Linux x86-64 archive and its `.sha256` file.
 crewship_blaze_version: v0.20261105.4
 # The terminal chat clients of the chat profile (docs/chat.md).
@@ -17,7 +10,7 @@ crewship_chat_tools: [concord, slk]
 # tasks/tools.yml installs it, so a host never resolves, and never fails on, a
 # release it does not install.
 crewship_installer_selection: >-
-  {{ ['--tools', ([crewship_terminal] + crewship_core_tools
+  {{ ['--tools', (crewship_core_tools
                   + (crewship_chat_tools if (crewship_cfg.profiles.chat | bool) else [])
                   + (['jj'] if (crewship_cfg.profiles.jj | default(false) | bool) else [])
                   + (['runner-up'] if (crewship_cfg.runner_up is defined) else [])

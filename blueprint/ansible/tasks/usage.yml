@@ -1,4 +1,13 @@
 ---
+- name: Install the usage card scripts
+  ansible.builtin.copy:
+    src: "{{ crewship_blueprint }}/maintenance/{{ item }}"
+    dest: "{{ crewship_local_bin }}/{{ item }}"
+    mode: "0755"
+    remote_src: true
+  loop: "{{ crewship_usage_scripts }}"
+  when: crewship_cfg.profiles.firstmate | bool
+
 - name: Stop disabled usage export
   when: not (crewship_usage_enabled | bool)
   block:

@@ -5,7 +5,7 @@ stdenvNoCC.mkDerivation {
   src = ../../blueprint/maintenance/crewship-pull;
   dontUnpack = true;
   nativeBuildInputs = [ makeWrapper ];
-  # nix, systemctl, runuser, getent, docker and herdr stay host tools: the unit's PATH has them.
+  # nix, systemctl, runuser, getent, docker and rex-crew stay host tools: the unit's PATH has them.
   installPhase = ''
     install -D $src $out/libexec/crewship-pull
     patchShebangs $out/libexec/crewship-pull

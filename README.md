@@ -73,19 +73,13 @@ Crewship is **source-available under FSL-1.1**, not OSI open source.
 Each version becomes Apache-2.0 after two years.
 See [LICENSE](LICENSE).
 
-<div align="center">
-
-<img src="docs/images/crewship.png" alt="Herdr with a sidebar of workspaces and omp agents working on demo repositories in parallel">
-
-*With the Herdr backend selected, Herdr lists workspaces and agents on the left, and omp agents work side by side.*
-
-</div>
+[Connect your laptop](docs/rex.md) · [Upgrade an existing server](docs/upgrade-rex.md)
 
 ## Features
 
 - **[Firstmate orchestration](docs/architecture.md#agent-fleet-and-supervision):** one supervisor agent runs many coding agents.
 - **[Web pages from anywhere](docs/gateway.md):** one password opens agent pages and previews (opt-in).
-- **[Rex crew view](docs/configuration.md#rex-sidebar)** shows the current step and progress for each agent.
+- **[Rex crew view](docs/rex.md):** see the current step and progress for each agent.
 - **[In-memory message board](docs/board.md):** agents on one host talk over topics, not disk (opt-in).
 - **[Guards](docs/fleet-guards.md):** block `pkill`, gate quality, and clean up stray containers and dev servers.
 - **[Schedule viewer](docs/configuration.md#schedule-viewer):** view local jobs, owners, and results without changing schedules.
@@ -109,7 +103,7 @@ For how a host gets set up, see the [setup flow](SETUP.md#setup-flow). This is w
 
 - [`blueprint/`](blueprint/): what provisions a host: the Ansible playbook, seeds, skills, and guards.
 - [`apps/`](apps/): services Crewship runs: crew board, iMessage bridge, and secrets Worker.
-- [`tools/`](tools/): stand-alone helpers: the `crewship` launcher and schedule viewer, `herdr-patch`, `dia-debug`, and the `lavish-tui` board view with `lavish-keep`.
+- [`tools/`](tools/): stand-alone helpers: the `crewship` launcher and schedule viewer, `rex-crew`, `dia-debug`, and the `lavish-tui` board view with `lavish-keep`.
 - [`scripts/`](scripts/): the `ship.sh` CLI code, the release artifact build, and secrets helpers.
 - [`site/`](site/): the crewship.si landing page.
 - [`docs/`](docs/): the guides.

@@ -158,7 +158,7 @@ def test_fresh_clone_gets_the_layer_and_a_second_apply_changes_nothing(host):
     assert git(checkout, "rev-parse", "HEAD") == head
 
 
-@pytest.mark.parametrize("backend", [None, "herdr", "tmux", "zellij", "orca", "cmux", "paseo", "rex"])
+@pytest.mark.parametrize("backend", [None, "tmux", "zellij", "orca", "cmux", "paseo", "rex"])
 def test_new_checkout_seeds_the_selected_backend_once(host, backend):
     selected = {} if backend is None else {"backend": backend}
     result, _ = apply(host, **selected)

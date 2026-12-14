@@ -161,7 +161,7 @@ def test_firstmate_revision_pin_is_rejected(configuration):
         ship.validate_config(configuration)
 
 
-@pytest.mark.parametrize("backend", ["herdr", "tmux", "zellij", "orca", "cmux", "paseo", "rex"])
+@pytest.mark.parametrize("backend", ["tmux", "zellij", "orca", "cmux", "paseo", "rex"])
 def test_firstmate_accepts_supported_backend_choices(configuration, backend):
     configuration["crewship"]["firstmate"]["backend"] = backend
     assert ship.validate_config(configuration)["crewship"]["firstmate"]["backend"] == backend
@@ -546,13 +546,13 @@ def test_another_accounts_apply_skips_questions_without_reading_the_unreadable_h
         (0, '{"models":"invalid"}', True, 0, 8000, "Sign-ins: pending"),
         (0, '{"models":[{}]}', False, 0, 8000, "new-host questions"),
         (0, '{"models":[{}]}', False, 1, 8000, "new-host questions"),
-        (0, '{"models":[{}]}', True, 1, 8000, "Herdr service"),
+        (0, '{"models":[{}]}', True, 1, 8000, "Rex socket"),
         (0, '{"models":[{}]}', True, 0, 8000, "Fleet ready: setup checks passed"),
         (0, '{"models":[{}]}', True, 0, 7999, "Fleet ready: no (memory floor)"),
         (0, '{"models":[{}]}', True, 0, None, "Fleet ready: no (memory floor)"),
         (0, '{"models":[{}]}', False, 0, 7999, "new-host questions"),
         (0, '{"models":[{}]}', False, 1, 7999, "new-host questions"),
-        (0, '{"models":[{}]}', True, 1, 7999, "Herdr service"),
+        (0, '{"models":[{}]}', True, 1, 7999, "Rex socket"),
     ],
 )
 def test_setup_resumes_without_claiming_readiness_before_sign_in(
@@ -560,8 +560,7 @@ def test_setup_resumes_without_claiming_readiness_before_sign_in(
     available, start_services,
 ):
     real_run = subprocess.run
-    configuration["crewship"]["firstmate"]["backend"] = "herdr"
-    started = tmp_path / "herdr-started"
+    started = tmp_path / "rex-started"
     configuration["crewship"].update(
         user=ship.pwd.getpwuid(ship.os.getuid()).pw_name,
         home=str(tmp_path), workspace=str(tmp_path / "Dev"),
@@ -606,10 +605,9 @@ def test_setup_resumes_without_claiming_readiness_before_sign_in(
 
     monkeypatch.setattr(ship.subprocess, "run", run)
     monkeypatch.setattr(ship.sys, "argv", ["ship.sh", "setup", "--config", str(host)])
-    ready = (
-        github == 0 and models == '{"models":[{}]}' and questions_done
-        and service == 0 and available == 8000
-    )
+    if not start_services and expected == "Rex socket":
+        expected = "Fleet ready: setup checks passed" if available == 8000 else "Fleet ready: no (memory floor)"
+    ready = expected == "Fleet ready: setup checks passed"
     assert ship.main() == (0 if ready else 1)
     output = capsys.readouterr().out
     assert output.startswith("Software: ready\n")
@@ -617,18 +615,18 @@ def test_setup_resumes_without_claiming_readiness_before_sign_in(
     if not ready:
         assert "Fleet ready: no" in output
         assert "setup checks passed" not in output
-        if expected != "Herdr service":
+        if expected != "Rex socket":
             assert shlex.quote(str(host)) in output
-    if expected == "Herdr service":
+    if expected == "Rex socket":
         recovery = output.splitlines()[-1].split("; run: ", 1)[1]
-        assert shlex.split(recovery)[2:] == ["systemctl", "--user", "start", "herdr.service"]
+        assert shlex.split(recovery)[2:] == ["systemctl", "--user", "start", "rex.socket"]
         systemctl = tmp_path / "systemctl"
         runtime = f"/run/user/{os.getuid()}"
         systemctl.write_text(
             "#!/bin/sh\n"
             f'test "$XDG_RUNTIME_DIR" = "{runtime}" || exit 1\n'
             f'test "$DBUS_SESSION_BUS_ADDRESS" = "unix:path={runtime}/bus" || exit 1\n'
-            'test "$*" = "--user start herdr.service" || exit 1\n'
+            'test "$*" = "--user start rex.socket" || exit 1\n'
             ': > "$RECOVERY_STATE"\n'
         )
         systemctl.chmod(0o755)
@@ -1255,7 +1253,7 @@ def _ansible(tmp_path, *argv, wrapper=()):
 
 
 @pytest.mark.parametrize("enabled, backend, expected", [
-    (True, "rex", True), (True, None, True), (True, "herdr", False), (False, "rex", False),
+    (True, "rex", True), (True, None, True), (True, "tmux", True), (False, "rex", True),
 ])
 def test_rex_install_and_survey_follow_firstmate_backend(tmp_path, configuration, enabled, backend, expected):
     config = configuration["crewship"]
@@ -1295,22 +1293,6 @@ def test_rex_setup_requires_the_user_socket_not_herdr(configuration, tmp_path, m
     assert calls == [["systemctl", "--user", "is-active", "--quiet", "rex.socket"]]
     assert "Rex socket" in pending
     assert "rex.socket" in ship.firstmate_recovery_command(pending, "launch")
-
-
-def test_existing_checkout_drives_runtime_without_rewriting_config(configuration, tmp_path):
-    cfg = configuration["crewship"]
-    cfg["workspace"] = str(tmp_path)
-    assert ship.uses_rex(cfg)
-    checkout = tmp_path / "firstmate"
-    (checkout / ".git").mkdir(parents=True)
-    (checkout / "config").mkdir()
-    assert not ship.uses_rex(cfg)
-    backend = checkout / "config/backend"
-    backend.write_text("herdr\n")
-    assert not ship.uses_rex(cfg)
-    assert cfg["firstmate"]["backend"] == "rex"
-    backend.write_text("rex\n")
-    assert ship.uses_rex(cfg)
 
 
 def test_fresh_rex_host_checks_only_its_own_runtime(tmp_path, configuration):
@@ -1935,6 +1917,7 @@ def test_herdr_start_uses_reloaded_manager_and_unit_without_bulk_restart(
         for handler in play.get("handlers", [])
         if handler.get("listen") in ("reload user systemd", "restart herdr")
     ]
+    handlers.append({"name": "restart herdr", "ansible.builtin.debug": {"msg": "legacy unit change"}})
     try:
         _account_play(
             tmp_path,

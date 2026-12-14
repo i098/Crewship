@@ -244,10 +244,10 @@ Run these commands on the Mac:
 
 ```bash
 ssh <alias>
-mosh <alias> -- herdr-patch
+rex -S ssh://<alias> ls
 ```
 
-[Over mosh](herdr.md#over-mosh) explains `herdr-patch`. Keep the alias, the host's address and the account name out of this repository.
+[Rex](rex.md) explains connecting a laptop. Keep the alias, the host's address and the account name out of this repository.
 
 ## Test sandbox
 

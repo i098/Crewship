@@ -647,7 +647,6 @@ def test_invalid_npm_metadata_reports_context_without_retry(monkeypatch, fallbac
 
 # What each fake GitHub release publishes for linux-x86_64: tag and asset name.
 RELEASES = {
-    "herdrdev/herdr": ("v9.9.9", "herdr-linux-x86_64"),
     "oven-sh/bun": ("bun-v9.9.9", "bun-linux-x64-baseline.zip"),
     "cli/cli": ("v9.9.9", "gh_9.9.9_linux_amd64.tar.gz"),
     "neovim/neovim": ("v9.9.9", "nvim-linux-x86_64.tar.gz", "nvim-linux-arm64.tar.gz"),
@@ -659,7 +658,7 @@ RELEASES = {
     "sentrux/sentrux": ("v9.9.9", "sentrux-linux-x86_64", "grammars-linux-x86_64.tar.gz"),
     "fallow-rs/fallow": ("v9.9.9", "fallow-linux-x64-musl"),
     "cloudflare/cloudflared": ("9.9.9", "cloudflared-linux-amd64"),
-    "facebook/pyrefly": (
+    "pyrefly-org/pyrefly": (
         "9.9.9",
         "pyrefly-linux-x86_64-musl.tar.gz",
         "pyrefly-linux-x86_64-musl.tar.gz.sha256",
@@ -713,7 +712,7 @@ def codeberg(url, unverified):
 
 
 SHA256_FILE_ASSETS = {
-    "https://github.com/pyrefly-": "facebook/pyrefly",
+    "https://github.com/pyrefly-": "pyrefly-org/pyrefly",
     "https://github.com/sccache-": "mozilla/sccache",
     "https://github.com/blaze-": "indexable-inc/blaze",
 }
@@ -764,6 +763,10 @@ def upstream(monkeypatch, unverified=None, seen=None):
                 assert listing == "/latest", url
                 assert repo != "kunchenguid/no-mistakes", "no-mistakes is on the prerelease channel"
                 body = release(*RELEASES[repo])
+        elif url == "https://blob.superlogical.com/api/releases/rex/stable":
+            body = {"version": "1.0.1", "artifacts": [
+                {"filename": "rex-linux-amd64.tar.gz", "downloadUrl": "https://example.org/rex", "sha256": "b" * 64}
+            ]}
         elif url == "https://nodejs.org/dist/index.json":
             body = [{"version": "v9.99.0"}, {"version": "v30.1.0"}, {"version": "v27.0.0-alpha.0.0.0"}, {"version": "v99.0.0-alpha.0.0.0"}]
         elif url == "https://nodejs.org/dist/v30.1.0/SHASUMS256.txt":
@@ -866,7 +869,6 @@ def test_latest_releases_are_pinned_to_the_digests_their_publishers_list(monkeyp
     upstream(monkeypatch)
     latest = installer.resolve_latest("linux-x86_64", EVERYTHING)
     for tool in (
-        "herdr",
         "bun",
         "gh",
         "no-mistakes",
@@ -886,7 +888,6 @@ def test_latest_releases_are_pinned_to_the_digests_their_publishers_list(monkeyp
     ):
         assert latest[tool]["assets"]["linux-x86_64"]["sha256"] == "a" * 64
     for tool in (
-        "herdr",
         "bun",
         "gh",
         "treehouse",
@@ -1067,7 +1068,7 @@ def test_pyrefly_musl_release_installs_verified_tar_and_is_idempotent(
     monkeypatch, tmp_path, key, arch
 ):
     name = f"pyrefly-linux-{arch}-musl.tar.gz"
-    monkeypatch.setitem(RELEASES, "facebook/pyrefly", ("9.9.9", name, name + ".sha256"))
+    monkeypatch.setitem(RELEASES, "pyrefly-org/pyrefly", ("9.9.9", name, name + ".sha256"))
     upstream(monkeypatch)
     payload = b"#!/bin/sh\nprintf 'pyrefly 9.9.9\\n'\n"
     packed = io.BytesIO()
@@ -1098,11 +1099,11 @@ def test_pyrefly_musl_release_installs_verified_tar_and_is_idempotent(
 
 def test_pyrefly_release_without_sha256_file_uses_the_github_digest(monkeypatch):
     name = "pyrefly-linux-x86_64-musl.tar.gz"
-    monkeypatch.setitem(RELEASES, "facebook/pyrefly", ("9.9.9", name))
+    monkeypatch.setitem(RELEASES, "pyrefly-org/pyrefly", ("9.9.9", name))
     upstream(monkeypatch)
     spec = installer.resolve_latest("linux-x86_64", {"pyrefly"})["pyrefly"]
     assert spec["assets"]["linux-x86_64"]["sha256"] == "a" * 64
-    upstream(monkeypatch, unverified="facebook/pyrefly")
+    upstream(monkeypatch, unverified="pyrefly-org/pyrefly")
     with pytest.raises(Exception, match="SHA-256"):
         installer.resolve_latest("linux-x86_64", {"pyrefly"})
 
@@ -1181,7 +1182,7 @@ UNSAFE_TAGS = ["v1.0$(id)", "v1;id", 'v1"x', "v1`id`", "v1|id", "v1 2", "v/1"]
 
 @pytest.mark.parametrize("tag", UNSAFE_TAGS)
 def test_release_tag_that_is_not_a_plain_version_is_refused(monkeypatch, tag):
-    monkeypatch.setitem(RELEASES, "herdrdev/herdr", (tag, "herdr-linux-x86_64"))
+    monkeypatch.setitem(RELEASES, "astral-sh/uv", (tag, "uv-x86_64-unknown-linux-gnu.tar.gz"))
     upstream(monkeypatch)
     with pytest.raises(ValueError, match="not a safe version"):
         installer.resolve_latest("linux-x86_64", EVERYTHING)
@@ -1190,7 +1191,7 @@ def test_release_tag_that_is_not_a_plain_version_is_refused(monkeypatch, tag):
 def resolve_without_koncreet(capsys):
     latest = installer.resolve_latest("linux-x86_64", EVERYTHING)
     assert "koncreet" not in latest
-    assert {"herdr", "uv", "obscura", "node", "psutil"} <= latest.keys()
+    assert {"bun", "uv", "obscura", "node", "psutil"} <= latest.keys()
     return capsys.readouterr().err
 
 
@@ -1284,7 +1285,7 @@ def test_resolve_covers_only_the_requested_tools(monkeypatch, capsys, tmp_path):
 @pytest.mark.parametrize(
     ("argv", "expected"),
     [
-        (["--tools", "herdr,node"], {"herdr", "node"}),
+        (["--tools", "bun,node"], {"bun", "node"}),
         (["--tools", "uv", "--development"], {"uv", "rustup-init", "sccache"}),
         (["--tools", "uv", "--sgrep"], {"uv", "rustup-init", "sccache"}),
         (["--tools", "uv", "--rust"], {"uv", "rustup-init", "sccache"}),

@@ -84,6 +84,16 @@ function draw() {
   last = screen;
 }
 
+if (process.argv.includes("--agents")) {
+  const agents = readRows().filter(r => /^block:[a-f0-9-]+$/i.test(r.block)).map(r => ({
+    pane_id: r.block, agent_status: r.state, cwd: r.cwd,
+    terminal_title_stripped: r.name,
+    tokens: { who: r.kind === "worker" ? "" : r.kind === "firstmate" ? "firstmate" : r.name },
+  }));
+  console.log(JSON.stringify({result:{agents}}));
+  process.exit(0);
+}
+
 if (!plain) {
   process.stdout.write("\x1b[?1049h\x1b[?25l");
   process.on("exit", () => process.stdout.write("\x1b[0m\x1b[?25h\x1b[?1049l"));

@@ -53,7 +53,7 @@
 
   // Version probes only: no agent login, no first-run profile creation, no
   // service start. Run tests/container-smoke.sh for the full behavior smoke.
-  "postCreateCommand": "herdr --version && node --version && bun --version && uv --version",
+  "postCreateCommand": "rex version && node --version && bun --version && uv --version",
 
   "features": {}
 }

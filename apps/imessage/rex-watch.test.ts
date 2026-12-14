@@ -1,13 +1,13 @@
 import { expect, test } from "bun:test";
 import { appendFileSync, mkdtempSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { HerdrWatch, wakeNotice, watchStrandedWake } from "./herdr-watch.ts";
+import { RexWatch, wakeNotice, watchStrandedWake } from "./rex-watch.ts";
 
 const agent = (pane: string, status: string, over: object = {}) => ({
   pane_id: pane, agent_status: status, foreground_cwd: "/work/pool/3/code-factory", terminal_title_stripped: "\u{f0213} CREW: Fix the login page", ...over,
 });
 const list = (...agents: object[]) => JSON.stringify({ id: "cli:agent:list", result: { agents } });
-const watch = () => new HerdrWatch({ alertOn: ["done", "blocked", "idle"], debounceMs: 20_000, skip: ["firstmate"] });
+const watch = () => new RexWatch({ alertOn: ["done", "blocked", "idle"], debounceMs: 20_000, skip: ["firstmate"] });
 
 test("a change that holds past the debounce sends one plain sentence", () => {
   const w = watch();

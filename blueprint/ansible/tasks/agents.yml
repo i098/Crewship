@@ -261,9 +261,7 @@
   changed_when: "'kun installed at' in crewship_kun_run.stdout"
   when: not ansible_check_mode
 
-# The omp extension that feeds the Herdr agent sidebar layout ($who, the pull
-# request parts and the bare topic title; docs/herdr.md). Managed: every apply
-# rewrites it.
+# Rex activity and two-line crew view.
 - name: Inspect the omp extensions directory
   ansible.builtin.stat:
     path: "{{ crewship_omp_sidebar_extension | dirname }}"
@@ -281,9 +279,9 @@
   become: true
   check_mode: "{{ ansible_check_mode and crewship_omp_extensions_stat.stat.exists }}"
 
-- name: Install the Herdr and Rex sidebar omp extension
+- name: Install the Rex sidebar omp extension
   ansible.builtin.copy:
-    src: "{{ crewship_blueprint }}/config/herdr-sidebar.ts"
+    src: "{{ crewship_blueprint }}/config/rex-sidebar.ts"
     dest: "{{ crewship_omp_sidebar_extension }}"
     owner: "{{ crewship_cfg.user }}"
     group: "{{ crewship_group }}"

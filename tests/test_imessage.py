@@ -35,7 +35,7 @@ SEND = ROOT / "apps/imessage/fm-imessage"
 @pytest.mark.parametrize("backend", ["instagrapi", "graph"])
 @pytest.mark.parametrize("desk_v2", [None, False, True])
 @pytest.mark.parametrize("desk_session", [None, False, True])
-@pytest.mark.parametrize("herdr_alerts", [None, False, True])
+@pytest.mark.parametrize("rex_alerts", [None, False, True])
 @pytest.mark.parametrize("unit,binary,args", [
     ("fm-imessage@", "bun", ["bridge.ts"]),
     ("fm-cards-tunnel", "cloudflared", [
@@ -43,7 +43,7 @@ SEND = ROOT / "apps/imessage/fm-imessage"
     ]),
 ])
 def test_service_loads_shell_secrets_without_systemd_parsing(tmp_path, unit, binary, args, backend, desk_v2, desk_session,
-                                                             herdr_alerts):
+                                                             rex_alerts):
     home = tmp_path / "home with spaces"
     local_bin = home / ".local/bin"
     local_bin.mkdir(parents=True)
@@ -67,7 +67,7 @@ def test_service_loads_shell_secrets_without_systemd_parsing(tmp_path, unit, bin
         crewship_cfg={"imessage": {"owner": "", "cards": {"url": "https://cards.example.com"},
                                    **({} if desk_v2 is None else {"desk_v2": desk_v2}),
                                    **({} if desk_session is None else {"desk_session": desk_session}),
-                                   **({} if herdr_alerts is None else {"herdr_alerts": herdr_alerts})}},
+                                   **({} if rex_alerts is None else {"rex_alerts": rex_alerts})}},
         crewship_local_bin=str(local_bin), crewship_imessage_dir=str(home),
         crewship_firstmate_dir=str(home), crewship_imessage_desk_provider="omp",
         crewship_imessage_desk_model="test", crewship_imessage_desk_reasoning="off",
@@ -107,7 +107,7 @@ def test_service_loads_shell_secrets_without_systemd_parsing(tmp_path, unit, bin
         assert f'Environment="FM_IMESSAGE_DESK_V2={str(bool(desk_v2)).lower()}"' in rendered
         expected_session = "true" if desk_session is None else str(desk_session).lower()
         assert f'Environment="FM_IMESSAGE_DESK_SESSION={expected_session}"' in rendered
-        assert f'Environment="FM_IMESSAGE_HERDR_ALERTS={str(bool(herdr_alerts)).lower()}"' in rendered
+        assert f'Environment="FM_IMESSAGE_REX_ALERTS={str(bool(rex_alerts)).lower()}"' in rendered
         assert 'Environment="FM_IMESSAGE_LOCATION_FEATURES=false"' in rendered
         assert "Environment=FM_IMESSAGE_DESK_SANDBOX=1" in rendered
         assert f'Environment="FM_IMESSAGE_DIR={home}"' in rendered

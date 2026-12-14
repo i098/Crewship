@@ -70,7 +70,6 @@ ARCH = {
 # Native tools on their latest GitHub release: repository, tag prefix, asset
 # name, and where each command sits inside the asset.
 GITHUB_LATEST = {
-    "herdr": ("herdrdev/herdr", "v", "herdr-{key}", {"herdr": "herdr"}),
     "bun": ("oven-sh/bun", "bun-v", "bun-linux-{bun}.zip", {"bun": "bun-linux-*/bun"}),
     "gh": ("cli/cli", "v", "gh_{v}_linux_{go}.tar.gz", {"gh": "gh_*/bin/gh"}),
     "nvim": (
@@ -98,7 +97,7 @@ GITHUB_LATEST = {
         {"uv": "uv-*/uv", "uvx": "uv-*/uvx"},
     ),
     # Linked as btop-bin: ~/.local/bin/btop is the launcher that fits it to the
-    # pane (blueprint/maintenance/btop.sh, installed by blueprint/ansible/tasks/herdr.yml).
+    # pane (blueprint/maintenance/btop.sh, installed by blueprint/ansible/tasks/btop.yml).
     "btop": (
         "aristocratos/btop",
         "v",
@@ -128,7 +127,7 @@ GITHUB_LATEST = {
     ),
     # Python type checker and language server for every host.
     "pyrefly": (
-        "facebook/pyrefly",
+        "pyrefly-org/pyrefly",
         "",
         "pyrefly-linux-{goreleaser}-musl.tar.gz",
         {"pyrefly": "pyrefly"},
@@ -246,7 +245,7 @@ def platform_key():
     )
     if platform.system() != "Linux" or machine is None:
         raise ValueError(
-            "native provisioning supports Linux x86_64/aarch64; other devices can use SSH Herdr clients"
+            "native provisioning supports Linux x86_64/aarch64; connect to the server with Rex over SSH"
         )
     return "linux-" + machine
 
@@ -1150,7 +1149,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--home", type=Path, required=True)
     parser.add_argument(
-        "--tools", default="herdr,node,bun,uv,btop,tuios,sentrux,fallow,pyrefly,nvim"
+        "--tools", default="rex,node,bun,uv,btop,tuios,sentrux,fallow,pyrefly,nvim"
     )
     parser.add_argument("--npm", action="store_true")
     parser.add_argument("--blaze-version", help="install Blaze from this release tag")

@@ -24,7 +24,7 @@ These features turn one server into a self-hosted AI coding agent server where y
 - [Crew board GitHub sink](board.md#copy-messages-to-github): copy selected message topics to an existing GitHub issue (opt-in)
 - [Host-move checklist](configuration.md#new-host-questions): new-host questions that follow your own checklist (opt-in)
 - [Google Workspace CLI](google-workspace.md): `gws` with several Google accounts on a headless host
-- [herdr-patch](../tools/herdr-patch/README.md): Herdr over mosh with real images
+- [Upgrade to Rex](upgrade-rex.md): migrate a running fleet safely
 - [Checksum-verified toolchain](dependencies.md): every tool, package, and image the recipe installs
 - [Neovim with LazyVim](dependencies.md#neovim-and-lazyvim): a terminal editor on every host, with Pyrefly for Python
 - [Install, update and migrate](install.md): release artifact, updates, moving a git install

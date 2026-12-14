@@ -34,13 +34,17 @@ LABELS = {
 }
 
 
-def ts(expr: str):
+def ts(expr: str, file="herdr-sidebar.ts"):
     """Evaluate an expression against the extension's exports with bun."""
-    code = f"import * as m from {json.dumps(str(ROOT / 'blueprint/config/herdr-sidebar.ts'))};"
+    code = f"import * as m from {json.dumps(str(ROOT / 'blueprint/config' / file))};"
     code += f"console.log(JSON.stringify({expr}));"
     env = {k: v for k, v in os.environ.items() if k != "FM_TASK_ID"}
     out = subprocess.run(["bun", "-e", code], capture_output=True, text=True, check=True, env=env)
     return json.loads(out.stdout)
+
+
+def rex_eval(expr):
+    return ts(expr, "rex-sidebar.ts")
 
 
 needs_bun = pytest.mark.skipif(not shutil.which("bun"), reason="needs bun")
@@ -60,6 +64,7 @@ def test_extension_short_names_match_the_reporter():
 
 @needs_bun
 def test_rex_progress_tracks_omp_todos_across_phases():
+    ts = rex_eval
     phases = [{"tasks": [{"status": "completed"}, {"status": "abandoned"}]},
               {"tasks": [{"content": "Run regression tests", "status": "in_progress"},
                          {"status": "blocked"}, {"status": "pending"}]}]
@@ -74,6 +79,7 @@ def test_rex_progress_tracks_omp_todos_across_phases():
 
 @needs_bun
 def test_rex_worker_shows_work_and_steps_without_change_references():
+    ts = rex_eval
     work = '{id:"login", worker:true}'
     value = '{state:"working", done:2, total:5, step:"Run regression tests", tool:"test"}'
     row = ts(f'm.rexRow("Fix login · #1759, #1760", {value}, {work})')
@@ -92,6 +98,7 @@ def test_rex_worker_shows_work_and_steps_without_change_references():
 
 @needs_bun
 def test_rex_native_tab_state_follows_progress_without_moving_the_title():
+    ts = rex_eval
     titles = ts("""["done","working","blocked","error"].map(state =>
       m.rexTitle(m.rexRow("Auth", {state, tool:"test", done:3,total:3}, {worker:true})))""")
     base = f"{BLANK}\uf0c3 Auth · 3/3"
@@ -110,7 +117,7 @@ esac
     env.update(XDG_RUNTIME_DIR=str(tmp_path), TERM_PROGRAM="rex", REX_BLOCK="block:demo",
                REX_BIN_DIR=str(tmp_path), FM_TASK_ID="test", FM_HOME=str(tmp_path))
     code = f"""
-import ext from {json.dumps(str(ROOT / "blueprint/config/herdr-sidebar.ts"))};
+import ext from {json.dumps(str(ROOT / "blueprint/config/rex-sidebar.ts"))};
 import fs from "node:fs";
 const on = {{}};
 ext({{on:(key,handler) => on[key] = handler}});
@@ -185,7 +192,7 @@ esac
     if scenario == "primary":
         write(tmp_path / "bin/fm-spawn.sh", "")
     code = f"""
-import ext from {json.dumps(str(ROOT / "blueprint/config/herdr-sidebar.ts"))};
+import ext from {json.dumps(str(ROOT / "blueprint/config/rex-sidebar.ts"))};
 import fs from "node:fs";
 const on = {{}};
 ext({{on: (key, handler) => on[key] = handler}});

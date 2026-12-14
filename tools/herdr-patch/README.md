@@ -1,3 +1,5 @@
+> Legacy reference only. Crewship now uses Rex. See [Upgrade to Rex](https://github.com/i098/Crewship/blob/main/docs/upgrade-rex.md) before updating an existing server.
+
 # herdr-patch
 
 `herdr-patch` makes [Herdr](https://github.com/herdrdev/herdr) work over mosh: it removes the opaque background fill, and it shows the images in the panes. It is one Python 3 script that uses only the standard library (Python 3.9 or later). You install the same file on the server and on your computer.

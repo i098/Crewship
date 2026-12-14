@@ -77,6 +77,8 @@ async function fetchVersion(source: Source): Promise<string | null> {
       return (await getJson(`https://registry.npmjs.org/${source.pkg}/latest`)).version
     case "pypi":
       return (await getJson(`https://pypi.org/pypi/${source.pkg}/json`)).info.version
+    case "rex":
+      return (await getJson("https://blob.superlogical.com/api/releases/rex/stable")).version
     case "node":
       return newest((await getJson("https://nodejs.org/dist/index.json")).map((r: any) => r.version)).replace(/^v/, "")
     case "rustup": {
