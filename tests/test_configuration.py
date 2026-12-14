@@ -712,7 +712,8 @@ def test_survey_fails_below_memory_floor_even_when_software_passes(
         lambda path, *a, **kw: f"MemAvailable: {available * 1024} kB\n"
         if str(path) == "/proc/meminfo" else original_read(path, *a, **kw),
     )
-    monkeypatch.setattr(ship.shutil, "which", lambda *a, **kw: "/bin/true")
+    true = shutil.which("true")
+    monkeypatch.setattr(ship.shutil, "which", lambda *a, **kw: true)
     assert ship.doctor(configuration) == status
     assert "Software checks: passed" in capsys.readouterr().out
 

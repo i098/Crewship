@@ -1505,6 +1505,7 @@ def test_package_installs_overlap_and_failures_prevent_success(
         (home / tool).write_text(version)
         return True
 
+    monkeypatch.setattr(installer, "platform_key", lambda: "linux-x86_64")
     monkeypatch.setattr(installer, "NPM_LATEST", packages)
     monkeypatch.setattr(installer, "AGENT_TOOLS", [])
     monkeypatch.setattr(installer, "install_asset", lambda *args: False)
