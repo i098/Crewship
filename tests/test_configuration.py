@@ -560,6 +560,7 @@ def test_setup_resumes_without_claiming_readiness_before_sign_in(
     available, start_services,
 ):
     real_run = subprocess.run
+    configuration["crewship"]["firstmate"]["backend"] = "herdr"
     started = tmp_path / "herdr-started"
     configuration["crewship"].update(
         user=ship.pwd.getpwuid(ship.os.getuid()).pw_name,
@@ -1258,6 +1259,7 @@ def _ansible(tmp_path, *argv, wrapper=()):
 ])
 def test_rex_install_and_survey_follow_firstmate_backend(tmp_path, configuration, enabled, backend, expected):
     config = configuration["crewship"]
+    config["workspace"] = str(tmp_path)
     config["profiles"]["firstmate"] = enabled
     if backend is None:
         del config["firstmate"]["backend"]
@@ -1271,12 +1273,89 @@ def test_rex_install_and_survey_follow_firstmate_backend(tmp_path, configuration
     assert result.returncode == 0, result.stdout + result.stderr
     selection = json.loads(result.stdout.split("=>", 1)[1])["crewship_installer_selection"]
     assert ("rex" in selection[selection.index("--tools") + 1].split(",")) is expected
+    assert ("herdr" in selection[selection.index("--tools") + 1].split(",")) is not expected
 
     rex = tmp_path / "rex"
     rex.write_text('#!/bin/sh\n[ "$*" = version ] && echo "rex 1.0.1"\n')
     rex.chmod(0o755)
     checks = {name: ok for name, ok, _ in ship.tool_checks(config, {"PATH": str(tmp_path)})}
     assert checks.get("rex") is (True if expected else None)
+    assert ("herdr" in checks) is not expected
+
+
+def test_rex_setup_requires_the_user_socket_not_herdr(configuration, tmp_path, monkeypatch):
+    config = configuration["crewship"]
+    config.update(home=str(tmp_path), workspace=str(tmp_path), start_services=True)
+    calls = []
+    def probe(command, **kwargs):
+        calls.append(command)
+        return subprocess.CompletedProcess(command, 1)
+    monkeypatch.setattr(ship.subprocess, "run", probe)
+    pending = ship.firstmate_checks(config, {})
+    assert calls == [["systemctl", "--user", "is-active", "--quiet", "rex.socket"]]
+    assert "Rex socket" in pending
+    assert "rex.socket" in ship.firstmate_recovery_command(pending, "launch")
+
+
+def test_existing_checkout_drives_runtime_without_rewriting_config(configuration, tmp_path):
+    cfg = configuration["crewship"]
+    cfg["workspace"] = str(tmp_path)
+    assert ship.uses_rex(cfg)
+    checkout = tmp_path / "firstmate"
+    (checkout / ".git").mkdir(parents=True)
+    (checkout / "config").mkdir()
+    assert not ship.uses_rex(cfg)
+    backend = checkout / "config/backend"
+    backend.write_text("herdr\n")
+    assert not ship.uses_rex(cfg)
+    assert cfg["firstmate"]["backend"] == "rex"
+    backend.write_text("rex\n")
+    assert ship.uses_rex(cfg)
+
+
+def test_fresh_rex_host_checks_only_its_own_runtime(tmp_path, configuration):
+    tasks = ROOT / "blueprint/ansible/tasks"
+    verify = yaml.safe_load((tasks / "verify.yml").read_text())[1]["block"][0]
+    play = tmp_path / "verify.yml"
+    play.write_text(yaml.safe_dump([{
+        "hosts": "localhost", "gather_facts": False,
+        "tasks": [verify, {"ansible.builtin.assert": {"that": [
+            "crewship_local_bin ~ '/rex' in crewship_expected_outputs",
+            "crewship_local_bin ~ '/rex-crew' in crewship_expected_outputs",
+            "crewship_expected_outputs | select('search', '/herdr|stall-nudge|stuck-composer') | list | length == 0",
+        ]}}],
+    }]))
+    result = _ansible(
+        tmp_path, "ansible-playbook", "-i", "localhost,", str(play), *GROUP_VARS_ARGS,
+        "-e", json.dumps({"crewship_cfg": configuration["crewship"], "crewship_repo": str(ROOT),
+                          "crewship_platform": "linux-x86_64", "crewship_latest": {"rex": {"version": "1.0.1"}}}),
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
+def test_rex_socket_setup_is_idempotent_and_respects_service_switch(tmp_path):
+    rex = tmp_path / "rex"
+    rex.write_text("""#!/bin/sh
+case "$*" in
+  "server install --user --json")
+    if test -e installed; then echo '{}'; else touch installed; echo '{"written":["rex.socket"]}'; fi ;;
+  "--autostart=false whoami --json")
+    echo '{"endpoint":"unix:///run/user/1000/rex/server.sock"}' ;;
+  *) exit 2 ;;
+esac
+""")
+    rex.chmod(0o755)
+    play = tmp_path / "apply.yml"
+    play.write_text(yaml.safe_dump([{
+        "hosts": "localhost", "connection": "local", "gather_facts": False,
+        "tasks": [{"ansible.builtin.import_tasks": str(ROOT / "blueprint/ansible/tasks/rex.yml")}],
+    }]))
+    for enabled, flags, changed in [(False, [], 0), (True, ["--check"], 0), (True, [], 1), (True, [], 0)]:
+        result = _ansible(
+            tmp_path, "ansible-playbook", "-i", "localhost,", str(play), *flags,
+            "-e", json.dumps({"crewship_local_bin": str(tmp_path), "crewship_manage_services": enabled}),
+        )
+        assert result.returncode == 0 and f"changed={changed}" in result.stdout, result.stdout + result.stderr
 
 
 def _installer_also(

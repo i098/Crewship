@@ -34,7 +34,7 @@ Run `"$HOME/Crewship/ship.sh" setup` from any directory after installation.
 It reports three status lines: software, sign-ins, and fleet readiness, plus a Firstmate memory result when enabled.
 It uses the same tool checks as `survey`.
 With the `agents` profile enabled, it also checks GitHub authentication and requires a non-empty model list from `omp models --json`.
-With the `firstmate` profile enabled, it checks the installed entry point, the new-host question marker, the running Herdr user service, and available RAM.
+With the `firstmate` profile enabled, it checks the installed entry point, the new-host question marker, the Rex user socket or the legacy Herdr service, and available RAM.
 The service check does not depend on `start_services`, which controls provisioning actions only.
 Without the `firstmate` profile, the fleet line reports that Firstmate is not enabled.
 Run it as `crewship.user`; another account gets unchecked states and a command to switch accounts.
@@ -42,7 +42,7 @@ It exits with status 1 while a required check is missing or fails, and status 0 
 It does not start Firstmate, prove [worker capacity](capacity.md), or send a model request.
 Run each printed recovery command, then repeat `setup`.
 Recovery commands for `ship.sh` use absolute paths and preserve the selected config.
-If only Herdr is stopped, the recovery command starts its user service without another apply.
+If only the terminal service is stopped, the recovery command starts its user unit without another apply.
 A memory failure does not hide recovery commands for other pending setup steps.
 `setup` accepts `--config <path>`; otherwise it reads `.local/host.yml` under the Crewship installation.
 It requires an existing host config instead of using the default example.
@@ -276,11 +276,14 @@ The Firstmate checkout tracks the default branch of upstream Firstmate, not a sh
 ### Firstmate backend
 
 New setups use `firstmate.backend: rex`, including the guided checklist.
-Crewship installs the [Rex CLI](https://www.superlogical.com/rex/docs/linux/installation) for this backend.
+Crewship installs the [Rex Linux binary](https://www.superlogical.com/rex/docs/linux/installation) on the selected VPS.
+With services enabled it installs the personal server under the target user, enables `rex.socket` and checks the local Unix endpoint.
+Account settings control lingering. Service-disabled builds install the binary without starting a server.
+The Rex path skips Herdr, its dashboard tabs, pane pruner, stall nudge and stuck-composer integration.
 Firstmate opens each task in a tab on the local Rex server.
 See [Firstmate's Rex guide](https://github.com/kunchenguid/firstmate/blob/main/docs/rex-backend.md) for current limitations.
 Set `firstmate.backend` in `.local/host.yml` before the apply that creates the checkout.
-Set it to `herdr` to use the Herdr workspace that Crewship also installs.
+Set it to `herdr` to request the legacy Herdr workspace instead.
 Install any other [supported backend](../blueprint/schemas/crewship.schema.json) separately.
 Apply seeds `<workspace>/firstmate/config/backend` only when it creates the Firstmate checkout.
 Existing checkouts keep their backend file unchanged, including an empty or absent file and its runtime detection.

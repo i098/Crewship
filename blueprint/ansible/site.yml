@@ -54,12 +54,29 @@
       when: crewship_account_ready | bool
       tags: [tools]
 
+    - name: Install the terminal monitor shared by both backends
+      ansible.builtin.import_tasks: tasks/btop.yml
+      when: crewship_account_ready | bool
+      tags: [tools, herdr]
+
+    - name: Rex personal server on the VPS
+      ansible.builtin.import_tasks: tasks/rex.yml
+      become: "{{ crewship_become_target | bool }}"
+      become_user: "{{ crewship_cfg.user }}"
+      environment: "{{ crewship_user_env | combine(crewship_user_systemd_env) }}"
+      when:
+        - crewship_account_ready | bool
+        - crewship_rex_enabled | bool
+      tags: [rex, tools]
+
     - name: Herdr static configuration and user service
       ansible.builtin.import_tasks: tasks/herdr.yml
       become: "{{ crewship_become_target | bool }}"
       become_user: "{{ crewship_cfg.user }}"
       environment: "{{ crewship_user_env }}"
-      when: crewship_account_ready | bool
+      when:
+        - crewship_account_ready | bool
+        - not (crewship_rex_enabled | bool)
       tags: [herdr]
 
     - name: Terminal chat client configs
@@ -130,6 +147,7 @@
       when:
         - crewship_account_ready | bool
         - crewship_cfg.profiles.firstmate | bool
+        - not (crewship_rex_enabled | bool)
       tags: [firstmate, stall_nudge]
 
     - name: Dead-man switch that texts when main Firstmate stalls
@@ -150,6 +168,7 @@
       when:
         - crewship_account_ready | bool
         - crewship_cfg.profiles.firstmate | bool
+        - not (crewship_rex_enabled | bool)
       tags: [firstmate, herdr_prune]
 
     - name: Stuck-composer guard that clears stale text from second mates
@@ -160,6 +179,7 @@
       when:
         - crewship_account_ready | bool
         - crewship_cfg.profiles.firstmate | bool
+        - not (crewship_rex_enabled | bool)
       tags: [firstmate, stuck_composer]
 
     - name: GitHub webhook receiver for the Firstmate watcher
@@ -454,7 +474,9 @@
       become: "{{ crewship_become_target | bool }}"
       become_user: "{{ crewship_cfg.user }}"
       environment: "{{ crewship_user_env }}"
-      when: crewship_account_ready | bool
+      when:
+        - crewship_account_ready | bool
+        - not (crewship_rex_enabled | bool)
       tags: [herdr]
 
     - name: Verify provisioning outputs

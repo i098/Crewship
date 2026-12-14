@@ -420,6 +420,19 @@ def initialize(args):
     )
 
 
+def uses_rex(config):
+    """The recipe seeds new homes only. Follow the installed choice on upgrades."""
+    if not config["profiles"]["firstmate"]:
+        return False
+    checkout = Path(config["workspace"]) / "firstmate"
+    if (checkout / ".git").exists():
+        try:
+            return (checkout / "config/backend").read_text().strip() == "rex"
+        except FileNotFoundError:
+            return False
+    return config["firstmate"].get("backend", "rex") == "rex"
+
+
 def provision(document, check):
     home = Path(document["crewship"]["home"])
     if (home / RETIRED_STACK).exists():
@@ -438,7 +451,7 @@ def provision(document, check):
         str(ROOT / "blueprint/ansible/inventory.yml"),
         str(ROOT / "blueprint/ansible/site.yml"),
         "--extra-vars",
-        json.dumps(document),
+        json.dumps({**document, "crewship_rex_enabled": uses_rex(document["crewship"])}),
     ]
     if check:
         argv.append("--check")
@@ -497,9 +510,7 @@ def host_environment(config):
 
 
 def tool_checks(config, environment):
-    tools = ["herdr", "node", "bun", "uv", "git", "rg"]
-    if config["profiles"]["firstmate"] and config["firstmate"].get("backend", "rex") == "rex":
-        tools.append("rex")
+    tools = ["rex" if uses_rex(config) else "herdr", "node", "bun", "uv", "git", "rg"]
     if config["profiles"].get("sgrep", False):
         tools.append("sgrep")
     if config["profiles"]["agents"]:
@@ -590,8 +601,9 @@ def doctor(document):
             "Provider access: authenticate OMP interactively; subscriptions/model availability are not inferred."
         )
     if config["start_services"]:
+        terminal = "rex.socket" if uses_rex(config) else "herdr.service"
         print(
-            "Native services: verify systemctl --user status herdr chrome-autoprune.timer as the operator."
+            f"Native services: verify systemctl --user status {terminal} chrome-autoprune.timer as the operator."
         )
     memory_ready = firstmate_memory_ready(config)
     print(
@@ -614,6 +626,11 @@ def firstmate_checks(config, environment):
         pending.append("Firstmate installation")
     if not (home / ".local/share/crewship/new-host-questions-done").is_file():
         pending.append("new-host questions")
+    rex = uses_rex(config)
+    if rex and not config["start_services"]:
+        return pending
+    unit = "rex.socket" if rex else "herdr.service"
+    label = "Rex socket" if rex else "Herdr service"
     runtime = f"/run/user/{os.getuid()}"
     environment = {
         **environment,
@@ -622,25 +639,26 @@ def firstmate_checks(config, environment):
     }
     try:
         service = subprocess.run(
-            ["systemctl", "--user", "is-active", "--quiet", "herdr.service"],
+            ["systemctl", "--user", "is-active", "--quiet", unit],
             env=environment,
             capture_output=True,
             timeout=20,
         )
         if service.returncode:
-            pending.append("Herdr service")
+            pending.append(label)
     except (OSError, subprocess.TimeoutExpired):
-        pending.append("Herdr service")
+        pending.append(label)
     return pending
 
 
 def firstmate_recovery_command(pending, launch):
-    if "Herdr service" not in pending:
+    if "Rex socket" not in pending and "Herdr service" not in pending:
         return launch
+    unit = "rex.socket" if "Rex socket" in pending else "herdr.service"
     runtime = f"/run/user/{os.getuid()}"
     start_service = (
         f"XDG_RUNTIME_DIR={runtime} DBUS_SESSION_BUS_ADDRESS=unix:path={runtime}/bus "
-        "systemctl --user start herdr.service"
+        f"systemctl --user start {unit}"
     )
     return f"{launch} && {start_service}" if len(pending) > 1 else start_service
 

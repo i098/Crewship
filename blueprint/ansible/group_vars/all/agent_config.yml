@@ -38,7 +38,10 @@ crewship_agent_config_files:
 # Firstmate reads these from its own checkout and already gitignores them, so
 # the clone stays clean and no .gitignore is edited.
 crewship_firstmate_brief_include: brief-include.md
-crewship_firstmate_config_names:
+crewship_firstmate_config_names: >-
+  {{ crewship_firstmate_common_files +
+     ([] if (crewship_rex_enabled | default(false) | bool) else ['herdr-presentation-spaces']) }}
+crewship_firstmate_common_files:
   - crew-harness
   - secondmate-harness
   - crew-dispatch.json
@@ -55,8 +58,6 @@ crewship_firstmate_config_names:
   # a review batch into the next call, and it interrupts at most once per 10
   # turns. omp has no every-N-turns setting.
   - omp-crew-overlay.yml
-  # "off": crews and scouts use the flat layout, not one Herdr workspace per task.
-  - herdr-presentation-spaces
   # A presence flag (empty file): the watcher may also defer a bare turn end
   # on pane-churn evidence.
   - turnend-churn-absorb

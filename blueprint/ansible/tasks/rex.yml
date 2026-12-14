@@ -1,0 +1,23 @@
+---
+# Rex installs its own service and socket. Account setup manages lingering.
+# Never start a daemon in an image build or touch the operator's live sessions.
+- name: Install the Rex user socket and server
+  ansible.builtin.command:
+    argv: ["{{ crewship_local_bin }}/rex", server, install, --user, --json]
+  register: crewship_rex_install
+  changed_when: (crewship_rex_install.stdout | from_json).written | default([]) | length > 0
+  when:
+    - crewship_manage_services | bool
+    - not ansible_check_mode
+
+- name: Verify the Rex server accepts local connections
+  ansible.builtin.command:
+    argv: ["{{ crewship_local_bin }}/rex", --autostart=false, whoami, --json]
+  register: crewship_rex_server
+  changed_when: false
+  failed_when: >-
+    crewship_rex_server.rc != 0 or
+    not ((crewship_rex_server.stdout | from_json).endpoint is match('^unix://'))
+  when:
+    - crewship_manage_services | bool
+    - not ansible_check_mode
