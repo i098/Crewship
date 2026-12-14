@@ -75,22 +75,22 @@ def test_rex_title_keeps_task_and_diff_on_one_line():
 
 @needs_bun
 def test_rex_tree_keeps_a_single_reference_and_only_shows_unlinked_diff_sizes():
-    role = '{id:"login", prefix:"└─ "}'
-    assert ts(f'm.rexTitle("Fix login · #1759", {{pr:1759, add:84, del:12}}, {role})') == "└─ Fix login · #1759"
-    assert ts(f'm.rexTitle("Fix login", {{add:84, del:12}}, {role})') == "└─ Fix login · +84 −12"
-    assert ts(f'm.rexTitle("Fix login #17590", {{pr:1759}}, {role})') == "└─ Fix login #17590 · #1759"
+    role = json.dumps({"id": "login", "prefix": f"{BLANK}◇ "})
+    assert ts(f'm.rexTitle("Fix login · #1759", {{pr:1759, add:84, del:12}}, {role})') == f"{BLANK}◇ Fix login · #1759"
+    assert ts(f'm.rexTitle("Fix login", {{add:84, del:12}}, {role})') == f"{BLANK}◇ Fix login · +84 −12"
+    assert ts(f'm.rexTitle("Fix login #17590", {{pr:1759}}, {role})') == f"{BLANK}◇ Fix login #17590 · #1759"
 
 
 @needs_bun
 @pytest.mark.parametrize("label, task, scenario, expected", [
-    ("fm-login", "login", "normal", ["└─ Fix login · #62", "fm-login"]),
-    ("fm-login", "login", "child", ["└─ Fix login · #62", "fm-login"]),
+    ("fm-login", "login", "normal", [f"{BLANK}◇ Fix login · #62", "fm-login"]),
+    ("fm-login", "login", "child", [f"{BLANK}◇ Fix login · #62", "fm-login"]),
     ("fm-api-mate-s4", "", "mate", ["api · 2/5 active · 1 waiting", "fm-api-mate-s4"]),
     ("Window abcd1234", "", "primary", ["Firstmate", ""]),
     ("Window abcd1234", "", "normal", ["firstmate · 2/5 active · 1 waiting", ""]),
     ("Personal", "login", "custom", []),
     ("fm-other", "login", "custom", []),
-    ("fm-login", "login", "renamed", ["└─ Fix login · #62"]),
+    ("fm-login", "login", "renamed", [f"{BLANK}◇ Fix login · #62"]),
     ("fm-login", "login", "split", []),
     ("fm-login", "login", "wrong-block", []),
 ])

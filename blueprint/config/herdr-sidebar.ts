@@ -68,7 +68,7 @@ export function titleFor(topic: string): string {
 // A secondmate launches in its own home without FM_TASK_ID. Its workers
 // inherit the same home and have their own task IDs.
 function rexRole(cwd: string) {
-  if (taskId) return { id: taskId, prefix: "└─ " };
+  if (taskId) return { id: taskId, prefix: BLANK + "◇ " };
   const home = process.env.FM_HOME || cwd;
   let mate = "";
   try {
