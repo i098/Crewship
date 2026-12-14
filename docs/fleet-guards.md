@@ -141,6 +141,34 @@ when fdu fails, `du` gives it. fdu never decides what is removed.
 `~/oss-fleet/doctor/worktree-prune.sh --dry-run` prints what a real run would
 remove. `tests/test_worktree_prune.py` runs it against real git repositories.
 
+## Workspace guard
+
+The storage guard acts on the whole disk; one worker that fills its task copy or scratch directory still takes space from every other worker first.
+Set `crewship.fleet.workspace_guard.enabled: true` to cap each Firstmate task's workspace; it is off by default.
+Apply installs the root-owned `/usr/local/bin/fm-workspace-guard` and the user service `fm-workspace-guard.service`, which runs its `watch` loop.
+
+- A worker is every live process of the account with `FM_TASK_ID` in its environment, grouped by task id and its Firstmate home. Only a task with a record `<home>/state/<id>.meta` is enforced.
+- Its workspace is its task copy (`worktree=` in the record) plus its scratch directories (`tasktmp=`, else `/tmp/fm-<id>`, and `/tmp/<id>`), measured with `du` at nice 19.
+- Caps per task: 5% of the size and 3% of the inodes of the filesystem that holds `/` (10 GB and 380k inodes on a 200 GB ext4 disk). A filesystem with no inode count, such as btrfs, gets no inode cap.
+- Over a cap, the guard freezes the worker's own cgroup (`cgroup.freeze`): every process stops in place and keeps its memory and files; nothing is killed. It freezes only a cgroup that is provably that worker's: an `fm-agent-<id>-<pid>.scope` that `fm-agent-scope` made, or the Rex terminal named by the record's `rex_block_id`. Any other worker, for example one in Herdr's shared cgroup, is reported and keeps running.
+- Either way the task's status file gets one `blocked [key=workspace-quota]` line, which wakes its Firstmate.
+- `fm-workspace-guard thaw <task-id> [--grant-gb N] [--grant-inodes N]` resumes the worker and appends the matching `resolved` line. The cap becomes the larger of the old cap and current use plus 2 GiB or 50k inodes, or the grant when one is given, and never less than current use. A worker thawed by hand (`echo 0 > cgroup.freeze`) gets the same at the next check.
+- `watch` reads the free space of `/` every 15 seconds and runs a full check every 2 minutes, at once when 2 GiB or 100k inodes went in that time, and every 15 seconds while less than twice a cap is free.
+
+The cap is not a kernel quota: a fast writer passes it by up to about 2 GiB or 100k inodes plus 15 seconds of writing before the next check.
+Scratch kept anywhere else is not counted, and `fm-job` jobs a paused worker started run on to their own deadline.
+`fm-workspace-guard status` prints each worker's use, cap and state, and `journalctl --user -u fm-workspace-guard` shows the service's log.
+`tests/test_workspace_guard.py` drives a stand-in worker over a test cap: one `blocked` line, no second line on the next check, a `resolved` line once the task record is gone, and no pause of a worker in a shared cgroup.
+
+Rollback: stop the loop first, then thaw every paused worker, then remove the files:
+
+```bash
+systemctl --user disable --now fm-workspace-guard.service
+for f in ~/.local/state/fm-workspace-guard/*.frozen; do [ -e "$f" ] && fm-workspace-guard thaw "$(basename "$f" .frozen | cut -d@ -f1)"; done
+rm ~/.config/systemd/user/fm-workspace-guard.service && systemctl --user daemon-reload
+sudo rm /usr/local/bin/fm-workspace-guard && rm -rf ~/.local/state/fm-workspace-guard
+```
+
 ## Pressure guard
 
 `crewship-pressure-guard.timer` runs `pressure-guard.sh` every five minutes.
