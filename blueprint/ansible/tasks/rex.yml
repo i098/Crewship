@@ -1,0 +1,92 @@
+---
+# Rex (docs/rex.md): the account's socket-activated Rex server with bounded
+# restarts and an optional tailnet listener, and the `rex-fleet` session
+# builder. The rex binary itself comes from the repository installer
+# (tasks/tools.yml), linked as ~/.local/bin/rex, so the units name that link
+# and stay the same across Rex releases.
+# A changed unit takes effect at the next Rex server start: apply never
+# restarts Rex, because that would end the programs in its terminals.
+
+- name: Ensure the Rex user unit directories
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: "{{ crewship_cfg.user }}"
+    group: "{{ crewship_group }}"
+    mode: "0755"
+  become: true
+  loop:
+    - "{{ crewship_user_units }}"
+    - "{{ crewship_user_units }}/sockets.target.wants"
+
+- name: Render the Rex server units
+  ansible.builtin.template:
+    src: "{{ item }}.j2"
+    dest: "{{ crewship_user_units }}/{{ item }}"
+    owner: "{{ crewship_cfg.user }}"
+    group: "{{ crewship_group }}"
+    mode: "0644"
+  become: true
+  loop: [rex.service, rex.socket]
+  register: crewship_rex_units
+  notify: reload user systemd
+
+- name: Report a Rex unit change that waits for the next server start
+  ansible.builtin.debug:
+    msg: >-
+      rex.service changed. The running Rex server keeps its old settings until
+      it next starts; restart it yourself when no terminal work would be lost:
+      systemctl --user restart rex.service
+  when: crewship_rex_units.results | selectattr('item', 'equalto', 'rex.service') | selectattr('changed') | list | length > 0
+
+# Static enablement, as `systemctl --user enable rex.socket` does: the first
+# `rex` command starts the server, and it stays up after that.
+- name: Statically enable the Rex socket
+  ansible.builtin.file:
+    src: "{{ crewship_user_units }}/rex.socket"
+    dest: "{{ crewship_user_units }}/sockets.target.wants/rex.socket"
+    state: link
+    owner: "{{ crewship_cfg.user }}"
+    group: "{{ crewship_group }}"
+    force: true
+    follow: false
+  become: true
+
+- name: Install the fleet session builder
+  ansible.builtin.template:
+    src: rex-fleet.j2
+    dest: "{{ crewship_local_bin }}/rex-fleet"
+    owner: "{{ crewship_cfg.user }}"
+    group: "{{ crewship_group }}"
+    mode: "0755"
+  become: true
+
+# A Rex server that is already up (started by hand or by a `rex` command in a
+# terminal) owns the socket path; the socket unit is then only enabled, and
+# takes over at the next login or boot.
+- name: Look for a running Rex server
+  ansible.builtin.command:
+    argv: ["{{ crewship_rex_bin }}", --autostart=false, server, status]
+  become: "{{ crewship_become_target | bool }}"
+  become_user: "{{ crewship_cfg.user }}"
+  environment: "{{ crewship_user_systemd_env }}"
+  register: crewship_rex_running
+  changed_when: false
+  failed_when: false
+  check_mode: false
+  when: crewship_manage_services | bool
+
+- name: Start the Rex socket
+  ansible.builtin.systemd_service:
+    scope: user
+    daemon_reload: true
+    name: rex.socket
+    enabled: true
+    state: started
+  become: "{{ crewship_become_target | bool }}"
+  become_user: "{{ crewship_cfg.user }}"
+  environment: "{{ crewship_user_systemd_env }}"
+  when:
+    - crewship_manage_services | bool
+    - not ansible_check_mode
+    - crewship_rex_running.rc | default(1) != 0

@@ -11,8 +11,9 @@ crewship_chat_tools: [concord, slk]
 # release it does not install.
 crewship_installer_selection: >-
   {{ ['--tools', (crewship_core_tools
-                  + (['rex'] if ((crewship_cfg.profiles.firstmate | bool)
-                                 and (crewship_cfg.firstmate.backend | default('rex')) == 'rex') else [])
+                  + (['rex'] if (((crewship_cfg.profiles.firstmate | bool)
+                                  and (crewship_cfg.firstmate.backend | default('rex')) == 'rex')
+                                 or (crewship_cfg.rex is defined)) else [])
                   + (crewship_chat_tools if (crewship_cfg.profiles.chat | bool) else [])
                   + (['jj'] if (crewship_cfg.profiles.jj | default(false) | bool) else [])
                   + (['runner-up'] if (crewship_cfg.runner_up is defined) else [])

@@ -498,7 +498,7 @@ def host_environment(config):
 
 def tool_checks(config, environment):
     tools = ["herdr", "node", "bun", "uv", "git", "rg"]
-    if config["profiles"]["firstmate"] and config["firstmate"].get("backend", "rex") == "rex":
+    if "rex" in config or (config["profiles"]["firstmate"] and config["firstmate"].get("backend", "rex") == "rex"):
         tools.append("rex")
     if config["profiles"].get("sgrep", False):
         tools.append("sgrep")

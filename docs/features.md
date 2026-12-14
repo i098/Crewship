@@ -32,6 +32,7 @@ These features turn one server into a self-hosted AI coding agent server where y
 - [Review desktop](recovery.md#desktop-access): XFCE through loopback noVNC (opt-in)
 - [Host hardening](security.md#host-hardening): the Koncreet toolkit, installed as root and never run (opt-in)
 - [Tailscale](security.md#remote-access): the Tailscale daemon for a private network, an option beside the gateway (opt-in)
+- [Rex](rex.md): the Rex terminal server for Firstmate's Rex backend, with bounded restarts, an optional tailnet listener and a `fleet` session (opt-in)
 - [Agent host move](agent-host-move.md): move the agents to a new host with parity checks
 - [Security](security.md): the password gateway, Tailscale, and credentials
 - [Live view and replay](#live-view-and-replay): Witch setup
