@@ -123,7 +123,7 @@ crewship:
     # fits origin/main, apply installs blueprint/patches/firstmate/verified-revision.
     # Override url in .local/host.yml to track a fork instead.
     url: https://github.com/kunchenguid/firstmate.git
-    backend: herdr
+    backend: rex
   desktop:
     display: 1
     novnc_port: 6080

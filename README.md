@@ -15,7 +15,8 @@
 </div>
 
 Crewship helps you set up AI coding agents on a VPS.
-It turns one Ubuntu server into a self-hosted AI coding agent server: you run parallel coding agents there, and Firstmate, a coding agent orchestrator, supervises them while Herdr shows their work.
+It turns one Ubuntu server into a self-hosted AI coding agent server.
+Firstmate supervises parallel coding agents and opens their tasks in [Rex](docs/configuration.md#firstmate-backend) by default.
 
 ## Quick start
 
@@ -73,7 +74,7 @@ See [LICENSE](LICENSE).
 
 <img src="docs/images/crewship.png" alt="Herdr with a sidebar of workspaces and omp agents working on demo repositories in parallel">
 
-*A finished host: Herdr lists the workspaces and agents on the left, and omp agents work side by side.*
+*With the Herdr backend selected, Herdr lists workspaces and agents on the left, and omp agents work side by side.*
 
 </div>
 

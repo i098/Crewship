@@ -2,7 +2,8 @@
 
 Crewship installs or builds on these third-party projects. Each license comes from the project's own repository or package metadata. The full install list is in [Dependencies](docs/dependencies.md).
 
-- [Herdr](https://github.com/herdrdev/herdr) (`herdr`): the terminal workspace that holds the agent panes. License: Apache-2.0.
+- [Rex](https://www.superlogical.com/rex) (`rex`) provides the default terminal sessions for new Firstmate checkouts.
+- [Herdr](https://github.com/herdrdev/herdr) (`herdr`): the terminal workspace for host dashboards and optional agent panes. License: Apache-2.0.
 - [Firstmate](https://github.com/kunchenguid/firstmate): the orchestrator of the agent fleet, patched by Crewship. Watch: [how Firstmate's author uses it](https://www.youtube.com/watch?v=MSbacZ99E14). License: MIT.
 - [omp](https://github.com/can1357/oh-my-pi) (`omp`): the coding agent. License: MIT.
 - [ponytail](https://github.com/DietrichGebert/ponytail) (`ponytail`): omp marketplace plugin, least-code rules for agents. License: MIT.

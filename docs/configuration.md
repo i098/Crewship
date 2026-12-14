@@ -202,7 +202,7 @@ crewship:
       stopped_hours: 24   # Remove a stopped container this long after it exits
   firstmate:
     url: https://github.com/kunchenguid/firstmate.git
-    backend: herdr       # New Firstmate checkouts only
+    backend: rex         # New Firstmate checkouts only
     # checklist:          # Optional; set only in .local/host.yml
     #   repo: owner/private-repo
     #   path: checklist.md
@@ -275,10 +275,13 @@ The Firstmate checkout tracks the default branch of upstream Firstmate, not a sh
 
 ### Firstmate backend
 
-New setups use `firstmate.backend: herdr`, including the guided checklist.
+New setups use `firstmate.backend: rex`, including the guided checklist.
+Crewship installs the [Rex CLI](https://www.superlogical.com/rex/docs/linux/installation) for this backend.
+Firstmate opens each task in a tab on the local Rex server.
+See [Firstmate's Rex guide](https://github.com/kunchenguid/firstmate/blob/main/docs/rex-backend.md) for current limitations.
 Set `firstmate.backend` in `.local/host.yml` before the apply that creates the checkout.
-Use a supported value from the [host schema](../blueprint/schemas/crewship.schema.json).
-Install an alternative backend separately.
+Set it to `herdr` to use the Herdr workspace that Crewship also installs.
+Install any other [supported backend](../blueprint/schemas/crewship.schema.json) separately.
 Apply seeds `<workspace>/firstmate/config/backend` only when it creates the Firstmate checkout.
 Existing checkouts keep their backend file unchanged, including an empty or absent file and its runtime detection.
 Changing the recipe does not switch a running fleet.

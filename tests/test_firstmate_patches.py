@@ -164,11 +164,11 @@ def test_new_checkout_seeds_the_selected_backend_once(host, backend):
     result, _ = apply(host, **selected)
     assert result.returncode == 0, result.stdout
     destination = host["checkout"] / "config/backend"
-    assert destination.read_text() == f"{backend or 'herdr'}\n"
+    assert destination.read_text() == f"{backend or 'rex'}\n"
     result, changed = apply(host, backend="tmux" if backend != "tmux" else "herdr")
     assert result.returncode == 0, result.stdout
     assert changed == 0
-    assert destination.read_text() == f"{backend or 'herdr'}\n"
+    assert destination.read_text() == f"{backend or 'rex'}\n"
 
 
 @pytest.mark.parametrize("backend", [None, "", "herdr\n", "tmux\n", "zellij\n", "orca\n", "cmux\n", "paseo\n", "rex\n"])
@@ -197,11 +197,11 @@ def test_failed_fresh_setup_keeps_the_backend_on_retry(host, backend):
     result, _ = apply(host, **selected)
     assert result.returncode != 0
     destination = host["checkout"] / "config/backend"
-    assert destination.read_text() == f"{backend or 'herdr'}\n"
+    assert destination.read_text() == f"{backend or 'rex'}\n"
     host["first"].write_bytes(patch)
     result, _ = apply(host, **selected)
     assert result.returncode == 0, result.stdout
-    assert destination.read_text() == f"{backend or 'herdr'}\n"
+    assert destination.read_text() == f"{backend or 'rex'}\n"
 
 
 def test_upstream_advance_rebuilds_the_layer_on_the_new_origin_main(host):
