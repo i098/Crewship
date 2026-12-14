@@ -561,7 +561,10 @@ check_rename_migration() {
             "${share}/crewship/"*) ln -sfn "$(readlink "${link}" | sed "s#^${share}/crewship/#${share}/${old}/#")" "${link}" ;;
         esac
     done
-    mkdir -p "${state}/${old}/secrets" "${HOME}/.cache/${old}" "${units}/headroom.service.d"
+    # The legacy installation predates Rex and enabled desktop units even
+    # on hosts that never ran a terminal server.
+    mv "${HOME}/.omp/agent/extensions/${old}-rex-sidebar.ts" "${HOME}/.omp/agent/extensions/${old}-herdr-sidebar.ts"
+    mkdir -p "${state}/${old}/secrets" "${HOME}/.cache/${old}" "${units}/headroom.service.d" "${units}/default.target.wants"
     printf 'kept\n' >"${share}/${old}/rename-probe"
     printf 'secret\n' >"${state}/${old}/secrets/postgres_password"
     printf 'cached\n' >"${HOME}/.cache/${old}/rename-probe"
@@ -610,6 +613,7 @@ check_rename_migration() {
     rm -rf "${share}/crewship/chrome-devtools-axi/0.0.0-smoke"
 
     [ "$(cat "${share}/crewship/rename-probe")" = kept ] || fail "the share directory data did not move"
+    [ ! -e "${HOME}/.omp/agent/extensions/${old}-herdr-sidebar.ts" ] || fail "old terminal extension still installed"
     [ "$(cat "${state}/crewship/secrets/postgres_password")" = secret ] || fail "the state directory data did not move"
     [ "$(cat "${HOME}/.cache/crewship/rename-probe")" = cached ] || fail "the cache directory data did not move"
     [ "$(cat /var/lib/crewship/cloud-init-prerequisites)" = prerequisites ] || fail "the system directory data did not move"

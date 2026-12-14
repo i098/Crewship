@@ -330,7 +330,8 @@ def test_sgrep_can_be_selected_without_development(tmp_path, monkeypatch):
 def test_survey_requires_sgrep_only_when_selected(configuration, monkeypatch, capsys, enabled):
     configuration["crewship"]["profiles"].update(agents=False, firstmate=False, sgrep=enabled)
     configuration["crewship"]["start_services"] = False
-    monkeypatch.setattr(ship.shutil, "which", lambda name, **kwargs: None if name == "sgrep" else sys.executable)
+    true = shutil.which("true")
+    monkeypatch.setattr(ship.shutil, "which", lambda name, **kwargs: None if name == "sgrep" else true)
     assert ship.doctor(configuration) == int(enabled)
     assert ("MISSING sgrep" in capsys.readouterr().out) is enabled
 
@@ -1917,7 +1918,14 @@ def test_herdr_start_uses_reloaded_manager_and_unit_without_bulk_restart(
         for handler in play.get("handlers", [])
         if handler.get("listen") in ("reload user systemd", "restart herdr")
     ]
-    handlers.append({"name": "restart herdr", "ansible.builtin.debug": {"msg": "legacy unit change"}})
+    # Exercise the archived unit against the test's isolated user manager.
+    # The production play no longer registers a Herdr restart handler.
+    handlers.append({
+        "name": "restart herdr",
+        "ansible.builtin.systemd_service": {"scope": "user", "name": "herdr.service", "state": "restarted"},
+        "environment": manager_env,
+        "when": "crewship_manage_services | bool and not ansible_check_mode",
+    })
     try:
         _account_play(
             tmp_path,
