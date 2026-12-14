@@ -1,0 +1,90 @@
+#!/usr/bin/env bash
+# fm-job-selftest: failure injection through the real fm-job launcher, using only
+# its tiny "selftest" profile (128M, 16 tasks, 20 s), so it is safe on a live host.
+# Prints one PASS or FAIL line per case and exits 1 when any case failed.
+set -u
+J=${FM_JOB:-/usr/local/bin/fm-job}
+LOG=${XDG_STATE_HOME:-$HOME/.local/state}/fm-job/jobs.tsv
+fail=0
+ok() { printf 'PASS %s\n' "$1"; }
+bad() { printf 'FAIL %s: %s\n' "$1" "$2"; fail=1; }
+check() { if [ "$2" = "$3" ]; then ok "$1"; else bad "$1" "got [$2] want [$3]"; fi; }
+cd /tmp || exit 1
+err=$(mktemp)
+trap 'rm -f "$err"' EXIT
+
+out=$("$J" selftest -- bash -c 'echo out; echo err >&2; exit 7' 2>&1); rc=$?
+check 'exit status and output pass through' "$rc|$out" '7|out
+err'
+
+check 'stdin passes through' "$(echo hi | "$J" selftest -- cat)" hi
+
+cg=$("$J" selftest -- cat /proc/self/cgroup)
+case $cg in */fm-jobs.slice/fm-job-selftest-*.service) ok 'job runs in fm-jobs.slice' ;; *) bad cgroup "$cg" ;; esac
+
+"$J" selftest -- python3 -c 'b = bytearray(300 * 1024 * 1024)' 2>"$err"; rc=$?
+check 'memory past the cap kills only the job (137)' "$rc|$(tail -1 "$LOG" | cut -f6)" '137|memory'
+grep -q 'hit its 128M memory limit and was killed' "$err" && ok 'the memory kill is named on stderr' || bad 'memory message' "$(cat "$err")"
+
+out=$("$J" selftest -- bash -c 'for i in $(seq 40); do sleep 5 & done; echo started; wait' 2>&1)
+case $out in *'Resource temporarily unavailable'* | *'retry: '*) ok 'TasksMax stops a fork burst at the cap' ;; *) bad tasks "$out" ;; esac
+
+t0=$SECONDS
+"$J" selftest -- bash -c 'sleep 300 & sleep 300' 2>/dev/null; rc=$?
+unit=$(tail -1 "$LOG" | cut -f3)
+check 'deadline ends the job' "$rc|$(tail -1 "$LOG" | cut -f6)" '124|deadline'
+((SECONDS - t0 < 40)) && ok "deadline honored ($((SECONDS - t0))s)" || bad deadline "$((SECONDS - t0))s"
+check 'background child cleaned up with the cgroup' "$(systemctl --user show -p ActiveState --value "$unit.service")" inactive
+
+"$J" selftest -- sleep 6 & p=$!
+sleep 1
+"$J" selftest -- sleep 6 2>/dev/null; rc=$?
+check 'equal request is refused while the first runs' "$rc" 75
+wait "$p"
+
+if command -v script >/dev/null 2>&1; then
+  out=$(script -qec "$J selftest -- sh -c '[ -t 0 ] && [ -t 1 ] && echo tty'" /dev/null 2>&1 | tr -d '\r')
+  check 'a terminal stays a terminal inside the job' "$out" tty
+fi
+
+"$J" selftest -- sleep 15 & p=$!
+sleep 2
+unit=fm-job-selftest-$(printf '%s\0' selftest /tmp sleep 15 | sha256sum | cut -c1-12)
+kill -TERM "$p"; wait "$p" 2>/dev/null; rc=$?
+sleep 1
+check 'TERM to the client ends it with 143 and stops the job unit' "$rc|$(systemctl --user show -p ActiveState --value "$unit.service")" '143|inactive'
+
+# INT as from Ctrl-C: timeout runs the client in the foreground, where INT is not ignored.
+timeout -s INT --preserve-status 3 "$J" selftest -- sleep 15 2>/dev/null; rc=$?
+sleep 1
+check 'INT to the client ends it by SIGINT (130) and stops the job unit' "$rc|$(systemctl --user show -p ActiveState --value "$unit.service")" '130|inactive'
+
+check 'a request inside a job runs in place' "$("$J" selftest -- "$J" lint -- cat /proc/self/cgroup | grep -c 'fm-job-selftest-')" 1
+
+# A stuck start-lock holder delays a start by 30 s, not forever; this uses its own
+# state directory, so the host's real start lock and slots are not touched.
+L=$(mktemp -d)
+mkdir -p "$L/fm-job"
+flock "$L/fm-job/start.lock" sleep 40 & lp=$!
+sleep 0.5
+t0=$SECONDS
+out=$(XDG_STATE_HOME=$L "$J" selftest -- echo ran 2>&1); rc=$?
+check 'a stuck start-lock holder delays a start by 30 s, then it runs' "$rc|$out|$((SECONDS - t0 >= 29 && SECONDS - t0 < 40))" '0|fm-job: the start lock was busy for 30 s; going on without it
+ran|1'
+kill "$lp" 2>/dev/null; wait "$lp" 2>/dev/null; rm -rf "$L"
+
+# Needs an idle queue: another job in a slot makes the three run one by one.
+others=$(systemctl --user list-units --plain --no-legend --state=activating,active 'fm-job-*' | grep -vc 'fm-job-selftest-')
+if [ "$others" -gt 0 ]; then
+  printf 'SKIP three jobs share two slots: %s other fm-job units are active\n' "$others"
+else
+  for s in 1 2 3; do "$J" selftest -- sleep "4.$s" & done
+  wait
+  slots=$(tail -3 "$LOG" | awk -F'\t' '{ print $4 }' | sort | uniq -c | awk '{ print $1 }' | sort | tr -d '\n')
+  check 'three jobs share two slots' "$slots" 12
+fi
+
+env -u DBUS_SESSION_BUS_ADDRESS XDG_RUNTIME_DIR=/nonexistent "$J" selftest -- true 2>/dev/null; rc=$?
+check 'unreachable user manager refuses to run unbounded' "$rc" 75
+
+exit "$fail"

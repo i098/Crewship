@@ -839,6 +839,15 @@
                   "minimum": 1
                 }
               }
+            },
+            "worker_caps": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "enabled": {
+                  "type": "boolean"
+                }
+              }
             }
           }
         },
