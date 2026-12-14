@@ -18,6 +18,7 @@ These features turn one server into a self-hosted AI coding agent server where y
 - [Model usage metadata and SigNoz export](usage.md) (opt-in)
 - [Private token-saving suggestions](usage.md#optional-reader-installation): a read-only report with daily delivery after a proven manual cycle (opt-in)
 - [runner-up](runner-up.md): GitHub Actions jobs, one container per waiting job, behind CPU, I/O, memory and disk caps (opt-in)
+- [Worker caps](fleet-guards.md#worker-caps): `fm-job`, a bounded queue for heavy lint, test and build runs, and `fm-agent-scope`, one capped cgroup per Firstmate worker (opt-in)
 - [Cloudflare container runner](cloudflare-runner.md): GitHub Actions jobs, one Cloudflare Container per job (opt-in)
 - [Signal bridge](../apps/signal/README.md): save a password from your phone into the secrets file, sent as a Signal Note to Self (opt-in)
 - [GitHub board](github-board.md): agent work as issues on a Project board (opt-in)
