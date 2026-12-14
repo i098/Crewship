@@ -292,7 +292,8 @@ Explicit Firstmate `--backend` and `FM_BACKEND` choices still take precedence.
 On the Mac, put the toolbar on the left or right in **Settings > Interface > Toolbar**.
 Under **Customize tabs**, set **Show tab icons** to zero to hide repeated app icons.
 Keep **Settings > Notifications > Program Activity > Show activity in tabs** on.
-Press **⌘.** to toggle Activity, or click the eye in the sidebar.
+Use **All Tabs** to keep the Firstmate tree in spawn order.
+Press **⌘.** to switch between All Tabs and Activity, or click the eye in the sidebar.
 Activity groups tasks by state and shows the session and elapsed time below the title.
 Blocked tasks can show the prompt that needs an answer.
 See [Rex Mac settings](https://www.superlogical.com/rex/docs/reference/mac-settings) and [Program Status Protocol](https://www.superlogical.com/rex/docs/build/program-status).
@@ -303,9 +304,14 @@ Leave omp's `terminal.programStatus` enabled for native status indicators.
 Rex controls the icons and the second line.
 Crewship updates the first line of single-pane tabs.
 
-- A supervisor title such as `firstmate · 2/4 active · 1 waiting` counts other omp terminals reporting status in that Rex session.
-  Waiting means the terminal reports a blocked task.
-- A Firstmate worker shows its topic, reported progress if available, PR number or issue, and diff totals, for example `Fix login · #1759 · +84 −12`.
+- Launch Firstmate in Rex from its home to get the `Firstmate` root tab.
+  [Firstmate](https://github.com/kunchenguid/firstmate/blob/main/docs/rex-backend.md) places each local secondmate in its own Rex session, with its workers below it.
+  Rex displays a separate session heading for each home.
+- A secondmate such as `├─ api · 2/4 active · 1 waiting` counts other omp terminals reporting status in its session.
+  Waiting means a task needs input.
+- Workers get an extra level of indentation under a secondmate.
+  A worker shows its topic, reported progress and one PR or issue number, for example `└─ Fix login · #1759`.
+  Until a worker has a reference, the label can show its diff totals instead.
   Status refreshes every five seconds and Git data follows the [Herdr sidebar refresh](herdr.md#agents-one-entry-per-agent).
 
 The extension leaves custom tab names, session names and block labels alone.

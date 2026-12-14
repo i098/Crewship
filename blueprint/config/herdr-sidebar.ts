@@ -65,22 +65,43 @@ export function titleFor(topic: string): string {
   return (taskId ? "└ " : "") + topic;
 }
 
-// Rex owns the status icons, grouping, and the second line in Activity.
-// Keep the label short so the PR and diff remain visible beside the topic.
-export function rexTitle(topic: string, v) {
+// A secondmate launches in its own home without FM_TASK_ID. Its workers
+// inherit the same home and have their own task IDs.
+function rexRole(cwd: string) {
+  const home = process.env.FM_HOME || cwd;
+  let mate = "";
+  try {
+    mate = readFileSync(path.join(home, ".fm-secondmate-home"), "utf8").trim();
+  } catch {}
+  if (taskId) return { id: taskId, prefix: mate ? BLANK + "   └─ " : "└─ " };
+  if (mate) return { id: mate, prefix: "├─ ", name: shortName("2ndmate-" + mate) };
+  if (existsSync(path.join(home, "bin/fm-spawn.sh"))) return { name: "Firstmate" };
+  return {};
+}
+
+function rexDetails(v, role) {
   const parts = [];
   if (v.state === "working" && Number.isFinite(v.progress)) parts.push(`${v.progress}%`);
   if (v.total) parts.push(`${v.working}/${v.total} active`);
   if (v.blocked) parts.push(`${v.blocked} waiting`);
-  if (!v.total) {
-    if (v.pr) parts.push(`#${v.pr}`);
-    else if (v.issue) parts.push(`issue ${v.issue}`);
-    if (v.add != null) parts.push(`+${v.add} −${v.del}`);
-  }
+  if (v.total || role.name) return parts;
+  const ref = v.pr || v.issue;
+  if (ref) parts.push(`#${ref}`);
+  if (v.add != null && !(role.id && ref)) parts.push(`+${v.add} −${v.del}`);
+  return parts;
+}
+
+// All Tabs keeps the family together. Rex owns the native status icons.
+export function rexTitle(topic: string, v, role = {}) {
+  if (role.name && !role.id) return role.name;
+  const prefix = role.prefix || "";
+  const ref = v.pr || v.issue;
+  const text = ref ? topic.replace(new RegExp(`(^|\\s)#${ref}\\b`), " ").replace(/\s*·\s*$/, "") : topic;
+  const name = Array.from((role.name || text).replace(/[\s\p{Cc}]+/gu, " ").trim() || taskId || "omp");
+  const parts = rexDetails(v, role);
   const suffix = parts.length ? " · " + parts.join(" · ") : "";
-  const name = Array.from(topic.replace(/[\s\p{Cc}]+/gu, " ").trim() || taskId || "omp");
-  const limit = Math.max(10, 36 - suffix.length);
-  return (name.length > limit ? name.slice(0, limit - 1).join("") + "…" : name.join("")) + suffix;
+  const limit = Math.max(10, 36 - prefix.length - suffix.length);
+  return prefix + (name.length > limit ? name.slice(0, limit - 1).join("") + "…" : name.join("")) + suffix;
 }
 
 // One read per supervisor refresh. Count other omp terminals in this session
@@ -120,11 +141,11 @@ async function activity() {
 }
 
 // Never relabel a different block, a split tab, or a user's own name.
-function canLabel(w, owned) {
+function canLabel(w, owned, id) {
   const blocks = w.layers.flatMap((layer) => layer.blocks);
   if (blocks.length !== 1 || blocks[0].block_id !== rexBlock) return false;
   if (owned) return w.window_id === owned.id && w.label === owned.label;
-  return w.label === "Window " + w.window_id.slice(-8) || (taskId && w.label === "fm-" + taskId);
+  return w.label === "Window " + w.window_id.slice(-8) || (id && w.label === "fm-" + id);
 }
 
 // Same mapping as blueprint/maintenance/herdr-spaces.py short_name; "" means none.
@@ -348,6 +369,7 @@ export default function (pi) {
   let refreshing = false;
   let timer;
   let owned;
+  let role;
   let pending;
   let custom = false;
 
@@ -357,14 +379,14 @@ export default function (pi) {
     if (custom || (restore && !owned)) return;
     let label = owned?.original;
     if (!restore) {
-      const status = await activity().catch(() => ({}));
+      const status = role.name && !role.id ? {} : await activity().catch(() => ({}));
       if (!current) return;
       const topic = current.sessionManager?.getSessionName?.() || taskId || path.basename(current.cwd);
-      label = rexTitle(topic, { pr: pr?.number, issue: taskIssue, ...(pr || taskId ? stat : {}), ...status });
+      label = rexTitle(topic, { pr: pr?.number, issue: taskIssue, ...(pr || taskId ? stat : {}), ...status }, role);
       if (owned?.label === label) return;
     }
     const w = JSON.parse(await rex("window", "inspect", "--json"));
-    if (!canLabel(w, owned)) {
+    if (!canLabel(w, owned, role.id)) {
       custom = true;
       return;
     }
@@ -395,6 +417,7 @@ export default function (pi) {
   function track(ctx) {
     if (ctx?.hasUI !== true) return;
     current = ctx;
+    if (rexBlock) role ??= rexRole(current.cwd);
     if (!rexBlock || titleTimer) applyTitle();
     if (!titleTimer) {
       titleTimer = setInterval(applyTitle, rexBlock ? 5000 : 1000);
@@ -425,6 +448,8 @@ export default function (pi) {
   // for while one runs or inside the throttle window is put off to the
   // window's end, not dropped.
   async function refresh(cwd?: string) {
+    // Supervisors show the home name, not their orchestration repo's diff.
+    if (rexBlock && role?.name) return refreshRex();
     const wait = lookedUpAt + REFRESH_MS - 1000 - Date.now();
     if (cwd && (refreshing || wait > 0) && !trailing) {
       trailing = setTimeout(() => {
@@ -444,7 +469,7 @@ export default function (pi) {
       }
       // A worker's size shows as soon as its diff is non-empty, before any
       // commit or PR: against the PR base, else the remote's default branch.
-      if (cwd && (pr || taskId)) {
+      if (cwd && (pr || taskId) && !(rexBlock && taskId && (pr || taskIssue))) {
         const base = pr ? `origin/${pr.base?.repo?.default_branch || pr.base?.ref}` : "origin/HEAD";
         stat = await diffStat(cwd, base).catch(() => stat);
       }

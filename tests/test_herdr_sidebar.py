@@ -61,7 +61,7 @@ def test_extension_short_names_match_the_reporter():
 @needs_bun
 def test_rex_title_keeps_task_and_diff_on_one_line():
     assert ts('m.rexTitle("Fix login", {pr: 1759, issue: 62, add: 84, del: 12})') == "Fix login · #1759 · +84 −12"
-    assert ts('m.rexTitle("Fix login", {issue: 62})') == "Fix login · issue 62"
+    assert ts('m.rexTitle("Fix login", {issue: 62})') == "Fix login · #62"
     assert ts('m.rexTitle("Tests", {state: "working", progress: 65})') == "Tests · 65%"
     assert ts('m.rexTitle("Deploy", {state: "blocked"})') == "Deploy"
     assert ts('m.rexTitle("Docs", {state: "done"})') == "Docs"
@@ -74,12 +74,23 @@ def test_rex_title_keeps_task_and_diff_on_one_line():
 
 
 @needs_bun
+def test_rex_tree_keeps_a_single_reference_and_only_shows_unlinked_diff_sizes():
+    role = '{id:"login", prefix:"└─ "}'
+    assert ts(f'm.rexTitle("Fix login · #1759", {{pr:1759, add:84, del:12}}, {role})') == "└─ Fix login · #1759"
+    assert ts(f'm.rexTitle("Fix login", {{add:84, del:12}}, {role})') == "└─ Fix login · +84 −12"
+    assert ts(f'm.rexTitle("Fix login #17590", {{pr:1759}}, {role})') == "└─ Fix login #17590 · #1759"
+
+
+@needs_bun
 @pytest.mark.parametrize("label, task, scenario, expected", [
-    ("fm-login", "login", "normal", ["Fix login · issue 62", "fm-login"]),
+    ("fm-login", "login", "normal", ["└─ Fix login · #62", "fm-login"]),
+    ("fm-login", "login", "child", [f"{BLANK}   └─ Fix login · #62", "fm-login"]),
+    ("fm-api-mate-s4", "", "mate", ["├─ api · 2/5 active · 1 waiting", "fm-api-mate-s4"]),
+    ("Window abcd1234", "", "primary", ["Firstmate", ""]),
     ("Window abcd1234", "", "normal", ["firstmate · 2/5 active · 1 waiting", ""]),
     ("Personal", "login", "custom", []),
     ("fm-other", "login", "custom", []),
-    ("fm-login", "login", "renamed", ["Fix login · issue 62"]),
+    ("fm-login", "login", "renamed", ["└─ Fix login · #62"]),
     ("fm-login", "login", "split", []),
     ("fm-login", "login", "wrong-block", []),
 ])
@@ -109,6 +120,13 @@ esac
     env = {k: v for k, v in os.environ.items() if not k.startswith(("HERDR_", "FM_", "REX_", "OMPCODE"))}
     env.update(TERM_PROGRAM="rex", REX_BLOCK="block:demo", REX_BIN_DIR=str(tmp_path),
                FM_TASK_ID=task, FM_TASK_INBOX=str(tmp_path / "state/login.inbox"))
+    if scenario in ("mate", "child"):
+        env["FM_HOME"] = str(tmp_path)
+        write(tmp_path / ".fm-secondmate-home", "api-mate-s4\n")
+    if scenario == "mate":
+        env["FM_TASK_INBOX"] = str(tmp_path / "state/api-mate-s4.inbox")
+    if scenario == "primary":
+        write(tmp_path / "bin/fm-spawn.sh", "")
     code = f"""
 import ext from {json.dumps(str(ROOT / "blueprint/config/herdr-sidebar.ts"))};
 import fs from "node:fs";
@@ -117,7 +135,7 @@ ext({{on: (key, handler) => on[key] = handler}});
 on.session_start({{}}, {{hasUI:true, cwd: process.cwd(), ui:{{setTitle() {{}}}},
   sessionManager:{{getSessionName:() => {json.dumps("Fix login" if task else "firstmate")}}}}});
 for (let i = 0; i < 200; i++) {{
-  if ({json.dumps(bool(expected))} ? fs.existsSync("labels") :
+  if ({json.dumps(bool(expected))} ? fs.existsSync("labels") && fs.readFileSync("labels","utf8").endsWith("\\n") :
       fs.existsSync("calls") && fs.readFileSync("calls","utf8").includes("window inspect")) break;
   await Bun.sleep(20);
 }}
