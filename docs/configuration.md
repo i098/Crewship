@@ -287,6 +287,30 @@ Existing checkouts keep their backend file unchanged, including an empty or abse
 Changing the recipe does not switch a running fleet.
 Explicit Firstmate `--backend` and `FM_BACKEND` choices still take precedence.
 
+### Rex sidebar
+
+On the Mac, put the toolbar on the left or right in **Settings > Interface > Toolbar**.
+Under **Customize tabs**, set **Show tab icons** to zero to hide repeated app icons.
+Keep **Settings > Notifications > Program Activity > Show activity in tabs** on.
+Press **⌘.** to toggle Activity, or click the eye in the sidebar.
+Activity groups tasks by state and shows the session and elapsed time below the title.
+Blocked tasks can show the prompt that needs an answer.
+See [Rex Mac settings](https://www.superlogical.com/rex/docs/reference/mac-settings) and [Program Status Protocol](https://www.superlogical.com/rex/docs/build/program-status).
+
+Crewship installs the sidebar extension with the agents profile.
+Start a new interactive omp session after applying it.
+Leave omp's `terminal.programStatus` enabled for native status indicators.
+Rex controls the icons and the second line.
+Crewship updates the first line of single-pane tabs.
+
+- A supervisor title such as `firstmate · 2/4 active · 1 waiting` counts other omp terminals reporting status in that Rex session.
+  Waiting means the terminal reports a blocked task.
+- A Firstmate worker shows its topic, reported progress if available, PR number or issue, and diff totals, for example `Fix login · #1759 · +84 −12`.
+  Status refreshes every five seconds and Git data follows the [Herdr sidebar refresh](herdr.md#agents-one-entry-per-agent).
+
+The extension leaves custom tab names, session names and block labels alone.
+On normal shutdown it restores the original automatic or Firstmate tab name if the extension still owns it.
+
 ### Firstmate dispatch defaults
 
 The `firstmate` profile copies `blueprint/config/crew-dispatch.json` to `<workspace>/firstmate/config/crew-dispatch.json`.

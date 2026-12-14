@@ -59,6 +59,82 @@ def test_extension_short_names_match_the_reporter():
 
 
 @needs_bun
+def test_rex_title_keeps_task_and_diff_on_one_line():
+    assert ts('m.rexTitle("Fix login", {pr: 1759, issue: 62, add: 84, del: 12})') == "Fix login · #1759 · +84 −12"
+    assert ts('m.rexTitle("Fix login", {issue: 62})') == "Fix login · issue 62"
+    assert ts('m.rexTitle("Tests", {state: "working", progress: 65})') == "Tests · 65%"
+    assert ts('m.rexTitle("Deploy", {state: "blocked"})') == "Deploy"
+    assert ts('m.rexTitle("Docs", {state: "done"})') == "Docs"
+    assert ts('m.rexTitle("Build", {state: "error"})') == "Build"
+    assert ts('m.rexTitle("Ready", {state: "idle"})') == "Ready"
+    assert ts('m.rexTitle("Tests", {add: 8, del: 0})') == "Tests · +8 −0"
+    assert ts('m.rexTitle("firstmate", {working: 2, total: 5, blocked: 1})') == "firstmate · 2/5 active · 1 waiting"
+    title = ts(r'm.rexTitle("Long\nname\u001b" + "x".repeat(200), {pr: 8})')
+    assert title.startswith("Long name") and title.endswith("… · #8") and len(title) <= 36
+
+
+@needs_bun
+@pytest.mark.parametrize("label, task, scenario, expected", [
+    ("fm-login", "login", "normal", ["Fix login · issue 62", "fm-login"]),
+    ("Window abcd1234", "", "normal", ["firstmate · 2/5 active · 1 waiting", ""]),
+    ("Personal", "login", "custom", []),
+    ("fm-other", "login", "custom", []),
+    ("fm-login", "login", "renamed", ["Fix login · issue 62"]),
+    ("fm-login", "login", "split", []),
+    ("fm-login", "login", "wrong-block", []),
+])
+def test_rex_only_updates_its_own_tab(tmp_path, label, task, scenario, expected):
+    log = tmp_path / "calls"
+    window = dict(window_id="window:abcd1234", session_id="session:demo", label=label,
+                  layers=[dict(blocks=[dict(block_id="block:demo")])])
+    if scenario == "split":
+        window["layers"][0]["blocks"].append(dict(block_id="block:another"))
+    if scenario == "wrong-block":
+        window["layers"][0]["blocks"][0]["block_id"] = "block:another"
+    write(tmp_path / "rex", f"""#!/bin/sh
+echo "$@" >> "{log}"
+shift
+case "$1 $2" in
+  "window inspect") cat "{tmp_path}/view" ;;
+  "window rename") [ "$3 $4 $5 $6" = "-s session:demo window:abcd1234 --" ] || exit 1
+                   printf '%s\\n' "$7" >> "{tmp_path}/labels" ;;
+  "block call") echo '{{"records":[{{"app":"omp","state":"working"}}]}}' ;;
+  "do "*) echo '{{"working":2,"total":5,"blocked":1}}' ;;
+esac
+""", 0o755)
+    view = tmp_path / "view"
+    view.write_text(json.dumps(window))
+    write(tmp_path / "state/login.meta", "")
+    write(tmp_path / "data/login/brief.md", "Resolve issue #62")
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("HERDR_", "FM_", "REX_", "OMPCODE"))}
+    env.update(TERM_PROGRAM="rex", REX_BLOCK="block:demo", REX_BIN_DIR=str(tmp_path),
+               FM_TASK_ID=task, FM_TASK_INBOX=str(tmp_path / "state/login.inbox"))
+    code = f"""
+import ext from {json.dumps(str(ROOT / "blueprint/config/herdr-sidebar.ts"))};
+import fs from "node:fs";
+const on = {{}};
+ext({{on: (key, handler) => on[key] = handler}});
+on.session_start({{}}, {{hasUI:true, cwd: process.cwd(), ui:{{setTitle() {{}}}},
+  sessionManager:{{getSessionName:() => {json.dumps("Fix login" if task else "firstmate")}}}}});
+for (let i = 0; i < 200; i++) {{
+  if ({json.dumps(bool(expected))} ? fs.existsSync("labels") :
+      fs.existsSync("calls") && fs.readFileSync("calls","utf8").includes("window inspect")) break;
+  await Bun.sleep(20);
+}}
+if (fs.existsSync("labels")) {{
+  const w = JSON.parse(fs.readFileSync("view"));
+  w.label = {json.dumps(scenario == "renamed")} ? "Personal" : fs.readFileSync("labels","utf8").trim();
+  fs.writeFileSync("view", JSON.stringify(w));
+}}
+await on.session_shutdown();
+"""
+    subprocess.run(["bun", "-e", code], env=env, cwd=tmp_path, check=True, timeout=10)
+    labels = tmp_path / "labels"
+    assert (labels.read_text().splitlines() if labels.exists() else []) == expected
+    assert "window inspect" in log.read_text()
+
+
+@needs_bun
 def test_pr_parts():
     full = {"pr": 1537, "issue": "1529", "add": 12847, "del": 3902, "files": 214}
     assert ts(f"m.prParts({json.dumps(full)}, 4)") == {
@@ -952,9 +1028,17 @@ import ext from {json.dumps(str(ROOT / "blueprint/config/herdr-sidebar.ts"))};
 import {{ appendFileSync, readFileSync, rmSync, writeFileSync }} from "node:fs";
 const work = {json.dumps(str(work))};
 const fail = {json.dumps(str(fail))};
-const lines = () => readFileSync({json.dumps(str(log))}, "utf8").split("\\n").length;
+const reports = () => readFileSync({json.dumps(str(log))}, "utf8").split("\\n")
+  .filter(line => line.includes("report-metadata")).length;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-const settled = async () => {{ let n; do {{ n = lines(); await sleep(800); }} while (lines() !== n); }};
+// Startup sends an empty report and then a populated one. A slow git lookup
+// can leave the log quiet between them. Each subsequent tick sends one.
+let expected = 2;
+const settled = async () => {{
+  while (reports() < expected) await sleep(25);
+  await sleep(50); // Let the stub exit and the extension release its refresh lock.
+  expected++;
+}};
 const mark = (name) => appendFileSync({json.dumps(str(log))}, `--- ${{name}}\\n`);
 const ticks = [];
 const setInterval0 = globalThis.setInterval;

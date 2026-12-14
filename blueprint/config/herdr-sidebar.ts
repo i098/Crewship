@@ -1,5 +1,5 @@
 // Installed by Crewship from blueprint/config/herdr-sidebar.ts; `./ship.sh launch`
-// overwrites it. Feeds the Herdr Agents sidebar layout described in
+// overwrites it. Feeds Rex tab labels and the Herdr Agents sidebar described in
 // docs/herdr.md:
 //   - terminal title: the bare session topic, without omp's "π" and spinner;
 //     a spawned worker (FM_TASK_ID set) gets "└ " in front, and the Agents
@@ -34,6 +34,8 @@ const taskId = process.env.FM_TASK_ID || "";
 const paneId = process.env.HERDR_PANE_ID;
 const workspaceId = process.env.HERDR_WORKSPACE_ID;
 const herdr = process.env.HERDR_BIN_PATH || "herdr";
+const inHerdr = process.env.HERDR_ENV === "1" && !!paneId;
+const rexBlock = !inHerdr && process.env.TERM_PROGRAM === "rex" && process.env.REX_BLOCK;
 
 const onPath = (name: string) => (process.env.PATH || "").split(path.delimiter).some((d) => d && existsSync(path.join(d, name)));
 const HAS_IONICE = onPath("ionice");
@@ -61,6 +63,68 @@ const run = async (cmd: string, args: string[], cwd?: string): Promise<string> =
 
 export function titleFor(topic: string): string {
   return (taskId ? "└ " : "") + topic;
+}
+
+// Rex owns the status icons, grouping, and the second line in Activity.
+// Keep the label short so the PR and diff remain visible beside the topic.
+export function rexTitle(topic: string, v) {
+  const parts = [];
+  if (v.state === "working" && Number.isFinite(v.progress)) parts.push(`${v.progress}%`);
+  if (v.total) parts.push(`${v.working}/${v.total} active`);
+  if (v.blocked) parts.push(`${v.blocked} waiting`);
+  if (!v.total) {
+    if (v.pr) parts.push(`#${v.pr}`);
+    else if (v.issue) parts.push(`issue ${v.issue}`);
+    if (v.add != null) parts.push(`+${v.add} −${v.del}`);
+  }
+  const suffix = parts.length ? " · " + parts.join(" · ") : "";
+  const name = Array.from(topic.replace(/[\s\p{Cc}]+/gu, " ").trim() || taskId || "omp");
+  const limit = Math.max(10, 36 - suffix.length);
+  return (name.length > limit ? name.slice(0, limit - 1).join("") + "…" : name.join("")) + suffix;
+}
+
+// One read per supervisor refresh. Count other omp terminals in this session
+// only, using their root records, without reading screens or task messages.
+const rexActivity = `
+local counts = {total=0, working=0, blocked=0}
+for _, w in ipairs(rex.session.view{}.windows) do
+  for _, layer in ipairs(w.layers) do
+    for _, b in ipairs(layer.blocks) do
+      if b.block_id ~= rex.block_id and b.creator_name == "com.superlogical.terminal" then
+        local status = rex.call("com.superlogical.terminal.program_status",
+                                {session_id=rex.session_id, block_id=b.block_id})
+        for _, r in ipairs(status and status.records or {}) do
+          if not r.id and r.app == "omp" then
+            counts.total = counts.total + 1
+            if r.state == "working" or r.state == "blocked" then
+              counts[r.state] = counts[r.state] + 1
+            end
+          end
+        end
+      end
+    end
+  end
+end
+return counts`;
+
+const rex = (...args: string[]) => run(
+  process.env.REX_BIN_DIR ? path.join(process.env.REX_BIN_DIR, "rex") : "rex",
+  ["--autostart=false", ...args],
+);
+
+async function activity() {
+  if (!taskId) return JSON.parse(await rex("do", "-s", rexBlock, "-b", rexBlock, "-e", rexActivity, "--json"));
+  const { records } = JSON.parse(await rex("block", "call", "-b", rexBlock, "program_status"));
+  const root = records.find((r) => !r.id && r.app === "omp");
+  return { state: root?.state, progress: root?.progress };
+}
+
+// Never relabel a different block, a split tab, or a user's own name.
+function canLabel(w, owned) {
+  const blocks = w.layers.flatMap((layer) => layer.blocks);
+  if (blocks.length !== 1 || blocks[0].block_id !== rexBlock) return false;
+  if (owned) return w.window_id === owned.id && w.label === owned.label;
+  return w.label === "Window " + w.window_id.slice(-8) || (taskId && w.label === "fm-" + taskId);
 }
 
 // Same mapping as blueprint/maintenance/herdr-spaces.py short_name; "" means none.
@@ -254,10 +318,12 @@ export async function lookupPr(cwd: string) {
 }
 
 // A worker's issue from its orchestrator home: the backlog entry, then the
-// brief. The home is the ancestor of the pane's launch directory that holds
-// state/<task>.meta.
+// brief. Search upward from the Rex task inbox or Herdr launch directory
+// for the home holding state/<task>.meta.
 async function lookupTaskIssue(): Promise<string> {
-  let dir = JSON.parse(await run(herdr, ["pane", "get", paneId])).result?.pane?.cwd;
+  let dir = rexBlock
+    ? (process.env.FM_TASK_INBOX ? path.dirname(process.env.FM_TASK_INBOX) : process.env.FM_HOME)
+    : JSON.parse(await run(herdr, ["pane", "get", paneId])).result?.pane?.cwd;
   for (; dir && dir !== path.dirname(dir); dir = path.dirname(dir)) {
     if (!existsSync(path.join(dir, "state", `${taskId}.meta`))) continue;
     const read = (f: string) => (existsSync(f) ? readFileSync(f, "utf8") : "");
@@ -270,9 +336,7 @@ async function lookupTaskIssue(): Promise<string> {
 }
 
 export default function (pi) {
-  // Same guard as Herdr's own omp integration: only inside a Herdr pane, and
-  // never from a nested omp started by a parent session's shell (OMPCODE=1).
-  if (process.env.HERDR_ENV !== "1" || !paneId || process.env.OMPCODE === "1") return;
+  if ((!inHerdr && !rexBlock) || process.env.OMPCODE === "1") return;
 
   let current; // latest interactive ctx
   let trailing;
@@ -283,9 +347,42 @@ export default function (pi) {
   let lookedUpAt = 0;
   let refreshing = false;
   let timer;
+  let owned;
+  let pending;
+  let custom = false;
+
+  // Rex may prefer the process name over OSC 2. Change only this block's
+  // single-pane tab, never a person's custom label or a routing label.
+  async function labelRex(restore = false) {
+    if (custom || (restore && !owned)) return;
+    let label = owned?.original;
+    if (!restore) {
+      const status = await activity().catch(() => ({}));
+      if (!current) return;
+      const topic = current.sessionManager?.getSessionName?.() || taskId || path.basename(current.cwd);
+      label = rexTitle(topic, { pr: pr?.number, issue: taskIssue, ...(pr || taskId ? stat : {}), ...status });
+      if (owned?.label === label) return;
+    }
+    const w = JSON.parse(await rex("window", "inspect", "--json"));
+    if (!canLabel(w, owned)) {
+      custom = true;
+      return;
+    }
+    const original = owned?.original ?? (w.label.startsWith("fm-") ? w.label : "");
+    if (w.label === label) return;
+    await rex("window", "rename", "-s", w.session_id, w.window_id, "--", label);
+    owned = { id: w.window_id, label, original };
+  }
+
+  function refreshRex() {
+    if (current && !pending) {
+      pending = labelRex().catch(() => {}).finally(() => { pending = undefined; });
+    }
+  }
 
   // Runs from a raw timer too, where a throw would take the session down.
   function applyTitle() {
+    if (rexBlock) return refreshRex();
     try {
       const name = current.sessionManager?.getSessionName?.() || path.basename(current.cwd || process.cwd());
       current.ui.setTitle(titleFor(name.trim()));
@@ -298,14 +395,15 @@ export default function (pi) {
   function track(ctx) {
     if (ctx?.hasUI !== true) return;
     current = ctx;
-    applyTitle();
+    if (!rexBlock || titleTimer) applyTitle();
     if (!titleTimer) {
-      titleTimer = setInterval(applyTitle, 1000);
+      titleTimer = setInterval(applyTitle, rexBlock ? 5000 : 1000);
       titleTimer.unref?.();
     }
   }
 
   async function report() {
+    if (rexBlock) return refreshRex();
     let who = "";
     if (!taskId) {
       const label = JSON.parse(await run(herdr, ["workspace", "get", workspaceId])).result?.workspace?.label;
@@ -339,7 +437,7 @@ export default function (pi) {
     refreshing = true;
     try {
       if (cwd) {
-        if (!lookedUpAt) await report().catch(() => {});
+        if (!lookedUpAt && !rexBlock) await report().catch(() => {});
         lookedUpAt = Date.now();
         pr = await lookupPr(cwd).catch(() => pr);
         if (taskId) taskIssue = await lookupTaskIssue().catch(() => taskIssue);
@@ -376,12 +474,18 @@ export default function (pi) {
     void refresh(current.cwd);
   });
   // Tokens have no TTL, so a pane reused by another program must not keep them.
-  pi.on("session_shutdown", () => {
+  pi.on("session_shutdown", async () => {
     clearInterval(titleTimer);
     titleTimer = undefined;
     clearInterval(timer);
     timer = undefined;
     clearTimeout(trailing);
+    if (rexBlock) {
+      current = undefined;
+      await pending;
+      await labelRex(true).catch(() => {});
+      return;
+    }
     const clear = ["who", ...PARTS].flatMap((k) => ["--clear-token", k]);
     if (current) void run(herdr, ["pane", "report-metadata", paneId, "--source", SOURCE, ...clear]).catch(() => {});
   });

@@ -281,7 +281,7 @@
   become: true
   check_mode: "{{ ansible_check_mode and crewship_omp_extensions_stat.stat.exists }}"
 
-- name: Install the Herdr sidebar omp extension
+- name: Install the Herdr and Rex sidebar omp extension
   ansible.builtin.copy:
     src: "{{ crewship_blueprint }}/config/herdr-sidebar.ts"
     dest: "{{ crewship_omp_sidebar_extension }}"
