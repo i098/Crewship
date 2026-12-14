@@ -292,6 +292,9 @@ Explicit Firstmate `--backend` and `FM_BACKEND` choices still take precedence.
 On the Mac, put the toolbar on the left or right in **Settings > Interface > Toolbar**.
 Under **Customize tabs**, set **Show tab icons** to zero to hide repeated app icons.
 Keep **Settings > Notifications > Program Activity > Show activity in tabs** on.
+To avoid shifting titles, open **Done**, **Blocked** and **Error** individually under Program Activity and turn off **Show activity in tabs** in each.
+Leave **Working** on for the native progress indicator.
+These Mac-wide settings also hide the blocked message in the tab, but leave the system notification, Dock and sound controls independent.
 Use **All Tabs** to keep the Firstmate tree in spawn order.
 Press **⌘.** to switch between All Tabs and Activity, or click the eye in the sidebar.
 Activity groups tasks by state and shows the session and elapsed time below the title.
@@ -301,21 +304,45 @@ See [Rex Mac settings](https://www.superlogical.com/rex/docs/reference/mac-setti
 Crewship installs the sidebar extension with the agents profile.
 Start a new interactive omp session after applying it.
 Leave omp's `terminal.programStatus` enabled for native status indicators.
-Rex controls the icons and the second line.
-Crewship updates the first line of single-pane tabs.
+Rex controls the native activity badge and the second line in Activity.
+Crewship updates the titles of single-pane tabs.
 
 - Launch Firstmate in Rex from its home to get the `Firstmate` root tab.
   [Firstmate](https://github.com/kunchenguid/firstmate/blob/main/docs/rex-backend.md) places each local secondmate in its own Rex session, with its workers below it.
   Rex displays a separate session heading for each home.
-- Firstmate and secondmates have unprefixed titles. Only workers get an indent and an outline diamond.
+- Firstmate and secondmates have unprefixed titles.
   A secondmate such as `api · 2/4 active · 1 waiting` counts other omp terminals reporting status in its session.
-  Waiting means a task needs input.
-- A worker shows its topic, reported progress and one PR or issue number, for example `◇ Fix login · #1759`.
-  Until a worker has a reference, the label can show its diff totals instead.
-  Status refreshes every five seconds and Git data follows the [Herdr sidebar refresh](herdr.md#agents-one-entry-per-agent).
+- An indented worker shows its topic, an action icon and progress.
+  The icon follows the latest omp tool, such as search, edit, test or Git.
+  A blocked worker gets a question mark.
+  A count such as `3/5` means three of five checklist steps completed across the current omp plan.
+  Abandoned steps do not count.
+  Without a checklist, a worker shows a percentage only when the program reports one.
+  Rex labels do not query GitHub or count issues, PRs or changed lines.
+  Native titles append `✓` for a finished turn, `!` when input is needed and `×` for a failed run.
+  The [Herdr sidebar](herdr.md#agents-one-entry-per-agent) keeps its existing Git details.
 
 The extension leaves custom tab names, session names and block labels alone.
 On normal shutdown it restores the original automatic or Firstmate tab name if the extension still owns it.
+
+#### Two-line crew view
+
+Run `rex-crew` in a separate terminal on the same host and account, or open a left split from a shell in Rex.
+
+```sh
+rex split --split=left --ratio 38 --shell none -- "$HOME/.local/bin/rex-crew"
+```
+
+Select a row with the arrow keys, press Enter to focus its Rex block, or press Q to exit.
+Use `rex-crew --once` for a text snapshot.
+The second line shows the current checklist step, tool activity or a wait, completion or error state.
+The right column uses blue for running, amber for waiting, green for finished, red for failed and gray for idle.
+A check marks the end of a turn. Read the step count to see whether the entire plan is complete.
+Each local Firstmate home groups its workers by the home path, even if another home uses the same task names.
+The display refreshes from private per-block reports in `$XDG_RUNTIME_DIR/crewship/rex` or `~/.cache/crewship/rex` when the runtime directory is unset.
+Reports include display titles and step text, never terminal captures or raw tool arguments.
+The extension updates reports every five seconds and removes them on normal exit.
+The reader ignores reports older than 20 seconds.
 
 ### Firstmate dispatch defaults
 

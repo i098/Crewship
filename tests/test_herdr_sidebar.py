@@ -59,38 +59,95 @@ def test_extension_short_names_match_the_reporter():
 
 
 @needs_bun
-def test_rex_title_keeps_task_and_diff_on_one_line():
-    assert ts('m.rexTitle("Fix login", {pr: 1759, issue: 62, add: 84, del: 12})') == "Fix login · #1759 · +84 −12"
-    assert ts('m.rexTitle("Fix login", {issue: 62})') == "Fix login · #62"
-    assert ts('m.rexTitle("Tests", {state: "working", progress: 65})') == "Tests · 65%"
-    assert ts('m.rexTitle("Deploy", {state: "blocked"})') == "Deploy"
-    assert ts('m.rexTitle("Docs", {state: "done"})') == "Docs"
-    assert ts('m.rexTitle("Build", {state: "error"})') == "Build"
-    assert ts('m.rexTitle("Ready", {state: "idle"})') == "Ready"
-    assert ts('m.rexTitle("Tests", {add: 8, del: 0})') == "Tests · +8 −0"
-    assert ts('m.rexTitle("firstmate", {working: 2, total: 5, blocked: 1})') == "firstmate · 2/5 active · 1 waiting"
-    title = ts(r'm.rexTitle("Long\nname\u001b" + "x".repeat(200), {pr: 8})')
-    assert title.startswith("Long name") and title.endswith("… · #8") and len(title) <= 36
+def test_rex_progress_tracks_omp_todos_across_phases():
+    phases = [{"tasks": [{"status": "completed"}, {"status": "abandoned"}]},
+              {"tasks": [{"content": "Run regression tests", "status": "in_progress"},
+                         {"status": "blocked"}, {"status": "pending"}]}]
+    plan = ts(f'm.rexPlan({json.dumps(phases)})')
+    assert plan == {"done": 1, "total": 4, "step": "Run regression tests"}
+    entries = [{"type": "custom", "customType": "user_todo_edit", "data": {"phases": phases}},
+               {"type": "message", "message": {"role": "toolResult", "toolName": "todo",
+                                               "isError": True, "details": {"phases": []}}}]
+    assert ts(f'm.rexResume({json.dumps(entries)})') == plan
+    assert ts('m.rexPlan([])') == {}
 
 
 @needs_bun
-def test_rex_tree_keeps_a_single_reference_and_only_shows_unlinked_diff_sizes():
-    role = json.dumps({"id": "login", "prefix": f"{BLANK}◇ "})
-    assert ts(f'm.rexTitle("Fix login · #1759", {{pr:1759, add:84, del:12}}, {role})') == f"{BLANK}◇ Fix login · #1759"
-    assert ts(f'm.rexTitle("Fix login", {{add:84, del:12}}, {role})') == f"{BLANK}◇ Fix login · +84 −12"
-    assert ts(f'm.rexTitle("Fix login #17590", {{pr:1759}}, {role})') == f"{BLANK}◇ Fix login #17590 · #1759"
+def test_rex_worker_shows_work_and_steps_without_change_references():
+    work = '{id:"login", worker:true}'
+    value = '{state:"working", done:2, total:5, step:"Run regression tests", tool:"test"}'
+    row = ts(f'm.rexRow("Fix login · #1759, #1760", {value}, {work})')
+    assert row["name"] == "Fix login"
+    assert row["detail"] == "Run regression tests"
+    assert row["progress"] == "2/5"
+    assert row["icon"] != ts(f'm.rexRow("Fix login", {{tool:"edit"}}, {work})')["icon"]
+    assert ts(f'm.rexTitle({json.dumps(row)})') == f'{BLANK}{row["icon"]} Fix login · 2/5'
+    assert ts(f'm.rexRow("Tests", {{state:"blocked"}}, {work})')["detail"] == "Waiting for input"
+    assert ts(f'm.rexRow("Tests", {{state:"working",progress:65}}, {work})')["progress"] == "65%"
+    assert ts(f'm.rexRow("Tests", {{state:"working"}}, {work})')["progress"] == ""
+    assert ts('m.rexTool("bash", {command:"bun run test"})') == "test"
+    assert ts('m.rexTool("bash", {command:"git status"})') == "git"
+    assert ts('m.rexTool("bash", {command:"echo private-value"})') == "bash"
+
+
+@needs_bun
+def test_rex_native_tab_state_follows_progress_without_moving_the_title():
+    titles = ts("""["done","working","blocked","error"].map(state =>
+      m.rexTitle(m.rexRow("Auth", {state, tool:"test", done:3,total:3}, {worker:true})))""")
+    base = f"{BLANK}\uf0c3 Auth · 3/3"
+    assert titles == [base + " ✓", base, base + " !", base + " ×"]
+
+
+@needs_bun
+def test_rex_live_events_publish_only_progress_and_clean_up_on_exit(tmp_path):
+    write(tmp_path / "rex", """#!/bin/sh
+case "$2 $3" in
+  "block call") echo '{"records":[{"app":"omp","state":"working"}]}' ;;
+  "window inspect") echo '{"layers":[]}' ;;
+esac
+""", 0o755)
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("HERDR_", "OMPCODE", "FM_"))}
+    env.update(XDG_RUNTIME_DIR=str(tmp_path), TERM_PROGRAM="rex", REX_BLOCK="block:demo",
+               REX_BIN_DIR=str(tmp_path), FM_TASK_ID="test", FM_HOME=str(tmp_path))
+    code = f"""
+import ext from {json.dumps(str(ROOT / "blueprint/config/herdr-sidebar.ts"))};
+import fs from "node:fs";
+const on = {{}};
+ext({{on:(key,handler) => on[key] = handler}});
+const ctx = {{hasUI:true,cwd:process.cwd(),sessionManager:{{getSessionName:()=> "Auth PR #123"}}}};
+on.session_start({{}},ctx);
+on.tool_execution_end({{toolName:"todo",result:{{details:{{phases:[{{tasks:[
+    {{status:"completed"}},{{status:"in_progress",content:"Check refresh"}}
+]}}]}}}}}});
+on.tool_execution_start({{toolName:"bash",args:{{command:"pytest PRIVATE_ARGUMENT"}}}});
+const dir = "crewship/rex";
+for (let i=0;i<200;i++) {{
+  const file = fs.existsSync(dir) && fs.readdirSync(dir).find(f => f.endsWith(".json"));
+  if (file) {{
+    console.log(fs.readFileSync(dir+"/"+file,"utf8"));
+    break;
+  }}
+  await Bun.sleep(20);
+}}
+await on.session_shutdown();
+"""
+    raw = subprocess.check_output(["bun", "-e", code], env=env, cwd=tmp_path, text=True, timeout=10)
+    row = json.loads(raw)
+    assert (row["name"], row["detail"], row["progress"], row["icon"]) == ("Auth", "Check refresh", "1/2", "\uf0c3")
+    assert "PRIVATE_ARGUMENT" not in raw
+    assert not list((tmp_path / "crewship/rex").iterdir())
 
 
 @needs_bun
 @pytest.mark.parametrize("label, task, scenario, expected", [
-    ("fm-login", "login", "normal", [f"{BLANK}◇ Fix login · #62", "fm-login"]),
-    ("fm-login", "login", "child", [f"{BLANK}◇ Fix login · #62", "fm-login"]),
+    ("fm-login", "login", "normal", [f"{BLANK}\uf120 Fix login", "fm-login"]),
+    ("fm-login", "login", "child", [f"{BLANK}\uf120 Fix login", "fm-login"]),
     ("fm-api-mate-s4", "", "mate", ["api · 2/5 active · 1 waiting", "fm-api-mate-s4"]),
     ("Window abcd1234", "", "primary", ["Firstmate", ""]),
     ("Window abcd1234", "", "normal", ["firstmate · 2/5 active · 1 waiting", ""]),
     ("Personal", "login", "custom", []),
     ("fm-other", "login", "custom", []),
-    ("fm-login", "login", "renamed", [f"{BLANK}◇ Fix login · #62"]),
+    ("fm-login", "login", "renamed", [f"{BLANK}\uf120 Fix login"]),
     ("fm-login", "login", "split", []),
     ("fm-login", "login", "wrong-block", []),
 ])
@@ -118,7 +175,7 @@ esac
     write(tmp_path / "state/login.meta", "")
     write(tmp_path / "data/login/brief.md", "Resolve issue #62")
     env = {k: v for k, v in os.environ.items() if not k.startswith(("HERDR_", "FM_", "REX_", "OMPCODE"))}
-    env.update(TERM_PROGRAM="rex", REX_BLOCK="block:demo", REX_BIN_DIR=str(tmp_path),
+    env.update(XDG_RUNTIME_DIR=str(tmp_path), TERM_PROGRAM="rex", REX_BLOCK="block:demo", REX_BIN_DIR=str(tmp_path),
                FM_TASK_ID=task, FM_TASK_INBOX=str(tmp_path / "state/login.inbox"))
     if scenario in ("mate", "child"):
         env["FM_HOME"] = str(tmp_path)
@@ -150,6 +207,29 @@ await on.session_shutdown();
     labels = tmp_path / "labels"
     assert (labels.read_text().splitlines() if labels.exists() else []) == expected
     assert "window inspect" in log.read_text()
+
+
+@needs_bun
+def test_rex_crew_view_groups_workers_and_ignores_expired_reports(tmp_path):
+    folder = tmp_path / "crewship/rex"
+    folder.mkdir(parents=True)
+    for index, (kind, group, name) in enumerate([
+        ("worker", "a", "Login"), ("secondmate", "b", "Docs"), ("worker", "b", "Readme"),
+        ("firstmate", "root", "Firstmate"), ("secondmate", "a", "App"), ("worker", "b", "Expired"),
+    ]):
+        row = dict(kind=kind, group=group, name=name, detail="Run tests", state=["done","blocked","error","idle","working","working"][index],
+                   progress="2/5", started=index, at=0 if name == "Expired" else time.time() * 1000)
+        (folder / f"{index}.json").write_text(json.dumps(row))
+    output = subprocess.check_output(
+        ["bun", ROOT / "blueprint/maintenance/rex-crew", "--once"],
+        text=True, env={**os.environ, "XDG_RUNTIME_DIR": str(tmp_path)},
+    )
+    rows = [line.strip() for line in output.splitlines() if line.strip()]
+    assert [row.split()[0] for row in rows[::2]] == ["Firstmate", "Docs", "Readme", "App", "Login"]
+    assert all("2/5" in row for row in rows[::2])
+    assert [line[-1] for line in rows[::2]] == ["○", "!", "×", "●", "✓"]
+    assert len({len(line) for line in output.splitlines()[::2]}) == 1
+    assert all("Run tests" in row for row in rows[1::2])
 
 
 @needs_bun
