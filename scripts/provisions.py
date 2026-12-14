@@ -477,6 +477,16 @@ def resolve_release_group(key, names, blaze_version):
                 raise
             skipped.add(tool)
             print(f"provisions: skipping optional {tool}: {error}", file=sys.stderr)
+    if "rex" in names:
+        release = json.loads(fetch("https://blob.superlogical.com/api/releases/rex/stable", "rex release"))
+        name = f"rex-linux-{ARCH[key]['go']}.tar.gz"
+        asset = next((a for a in release["artifacts"] if a["filename"] == name), None)
+        if not asset:
+            raise ValueError(f"rex {release['version']} publishes no {name}")
+        latest["rex"] = verified(
+            "rex", release["version"], key, name, asset["downloadUrl"], asset.get("sha256") or "",
+            {"rex": "rex"},
+        )
     if "node" in names:
         releases = json.loads(fetch("https://nodejs.org/dist/index.json", "node release"))
         stable = (r["version"] for r in releases if re.fullmatch(r"v\d+\.\d+\.\d+", r["version"]))

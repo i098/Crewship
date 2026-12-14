@@ -42,6 +42,7 @@ FEATURES = {
     "crewship.board.github_sink": "docs/board.md#copy-messages-to-github",
     "crewship.runner_up": "docs/runner-up.md",
     "crewship.cloudflare_runner": "docs/cloudflare-runner.md",
+    "crewship.rex": "docs/rex.md",
     "crewship.signal": "apps/signal/README.md",
 }
 EXCLUDED = {

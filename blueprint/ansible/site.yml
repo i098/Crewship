@@ -358,6 +358,16 @@
       when: crewship_cfg.profiles.tailscale | bool
       tags: [tailscale]
 
+    - name: Optional Rex server - user service, socket, bounded restarts, tailnet listener and fleet session
+      ansible.builtin.include_tasks:
+        file: tasks/rex.yml
+        apply:
+          tags: [rex]
+      when:
+        - crewship_account_ready | bool
+        - crewship_cfg.rex is defined
+      tags: [rex]
+
     # After Tailscale, so a new host can publish Forgejo with tailscale serve.
     - name: Optional self-hosted Forgejo, its nightly dump and the no-mistakes forge profile
       ansible.builtin.include_tasks:

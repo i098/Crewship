@@ -841,6 +841,27 @@ def test_release_lookups_overlap_and_share_one_result_per_repository_per_apply(m
 
 
 
+@pytest.mark.parametrize("key, arch", [("linux-x86_64", "amd64"), ("linux-aarch64", "arm64")])
+def test_rex_uses_the_stable_linux_archive_and_publisher_digest(monkeypatch, key, arch):
+    name = f"rex-linux-{arch}.tar.gz"
+    url = f"https://blob.superlogical.com/download/rex/stable/abc/{name}"
+    asset = {"filename": name, "downloadUrl": url, "sha256": "a" * 64}
+
+    def fetch(url, what):
+        assert url == "https://blob.superlogical.com/api/releases/rex/stable"
+        return json.dumps({"version": "1.0.1", "artifacts": [{"filename": "other"}, asset]})
+
+    monkeypatch.setattr(installer, "fetch", fetch)
+    spec = installer.resolve_latest(key, {"rex"})["rex"]
+    assert spec["version"] == "1.0.1"
+    assert spec["assets"][key] == {
+        "url": url, "sha256": "a" * 64, "format": "tar", "binaries": {"rex": "rex"}
+    }
+    asset["sha256"] = ""
+    with pytest.raises(ValueError, match="no SHA-256"):
+        installer.resolve_latest(key, {"rex"})
+
+
 def test_latest_releases_are_pinned_to_the_digests_their_publishers_list(monkeypatch):
     upstream(monkeypatch)
     latest = installer.resolve_latest("linux-x86_64", EVERYTHING)
@@ -1484,6 +1505,7 @@ def test_package_installs_overlap_and_failures_prevent_success(
         (home / tool).write_text(version)
         return True
 
+    monkeypatch.setattr(installer, "platform_key", lambda: "linux-x86_64")
     monkeypatch.setattr(installer, "NPM_LATEST", packages)
     monkeypatch.setattr(installer, "AGENT_TOOLS", [])
     monkeypatch.setattr(installer, "install_asset", lambda *args: False)

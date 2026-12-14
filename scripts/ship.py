@@ -498,6 +498,8 @@ def host_environment(config):
 
 def tool_checks(config, environment):
     tools = ["herdr", "node", "bun", "uv", "git", "rg"]
+    if "rex" in config or (config["profiles"]["firstmate"] and config["firstmate"].get("backend", "rex") == "rex"):
+        tools.append("rex")
     if config["profiles"].get("sgrep", False):
         tools.append("sgrep")
     if config["profiles"]["agents"]:
@@ -527,7 +529,8 @@ def tool_checks(config, environment):
             continue
         try:
             result = subprocess.run(
-                [path, "--version"], env=environment, capture_output=True, text=True, timeout=20
+                [path, "version" if name == "rex" else "--version"],
+                env=environment, capture_output=True, text=True, timeout=20,
             )
             if result.returncode:
                 yield name, False, f"FAILED {name}: exit {result.returncode}"

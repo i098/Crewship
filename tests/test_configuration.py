@@ -318,7 +318,7 @@ def test_dock_writes_the_core_only_unless_a_choice_is_given(tmp_path, monkeypatc
     config = dock(tmp_path, monkeypatch)
     assert on(config) == {"agents", "firstmate"}
     assert config["profiles"]["public_skills"] is False
-    assert config["firstmate"]["backend"] == "herdr"
+    assert config["firstmate"]["backend"] == "rex"
 
 
 def test_sgrep_can_be_selected_without_development(tmp_path, monkeypatch):
@@ -377,7 +377,7 @@ def test_the_checklist_asks_until_the_answer_is_valid(tmp_path, monkeypatch, cap
     assert on(config) == {"agents", "firstmate", "public_skills", "docker", "board", "development"}
     out = capsys.readouterr().out
     assert "unknown choice 'bogus'" in out and " 1. public_skills" in out and f"{list(ship.OPT_IN).index('board') + 1}. board" in out
-    assert config["firstmate"]["backend"] == "herdr"
+    assert config["firstmate"]["backend"] == "rex"
 
 
 def checklist(tmp_path, monkeypatch, answers, existing=()):
@@ -712,7 +712,8 @@ def test_survey_fails_below_memory_floor_even_when_software_passes(
         lambda path, *a, **kw: f"MemAvailable: {available * 1024} kB\n"
         if str(path) == "/proc/meminfo" else original_read(path, *a, **kw),
     )
-    monkeypatch.setattr(ship.shutil, "which", lambda *a, **kw: "/bin/true")
+    true = shutil.which("true")
+    monkeypatch.setattr(ship.shutil, "which", lambda *a, **kw: true)
     assert ship.doctor(configuration) == status
     assert "Software checks: passed" in capsys.readouterr().out
 
@@ -1250,6 +1251,32 @@ def _ansible(tmp_path, *argv, wrapper=()):
         capture_output=True,
         text=True,
     )
+
+
+@pytest.mark.parametrize("enabled, backend, expected", [
+    (True, "rex", True), (True, None, True), (True, "herdr", False), (False, "rex", False),
+])
+def test_rex_install_and_survey_follow_firstmate_backend(tmp_path, configuration, enabled, backend, expected):
+    config = configuration["crewship"]
+    config["profiles"]["firstmate"] = enabled
+    if backend is None:
+        del config["firstmate"]["backend"]
+    else:
+        config["firstmate"]["backend"] = backend
+    result = _ansible(
+        tmp_path, "ansible", "localhost", "-i", "localhost,", "-c", "local",
+        "-m", "ansible.builtin.debug", "-a", "var=crewship_installer_selection",
+        *GROUP_VARS_ARGS, "-e", json.dumps({"crewship_cfg": config}),
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    selection = json.loads(result.stdout.split("=>", 1)[1])["crewship_installer_selection"]
+    assert ("rex" in selection[selection.index("--tools") + 1].split(",")) is expected
+
+    rex = tmp_path / "rex"
+    rex.write_text('#!/bin/sh\n[ "$*" = version ] && echo "rex 1.0.1"\n')
+    rex.chmod(0o755)
+    checks = {name: ok for name, ok, _ in ship.tool_checks(config, {"PATH": str(tmp_path)})}
+    assert checks.get("rex") is (True if expected else None)
 
 
 def _installer_also(

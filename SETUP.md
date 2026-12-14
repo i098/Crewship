@@ -65,7 +65,9 @@ Check CPU, RAM, and free disk with `lscpu`, `free -h`, and `df -h`.
 Confirm sudo access; if it needs a password, let the user type it directly in the terminal.
 STOP if the server does not meet the OS or [capacity requirements](docs/capacity.md).
 
-Crewship installs a core, the omp agents and Firstmate. Everything else is opt-in and off until the user chooses it. `docker` comes with `fleet_guards` and `project_databases`, and `development` comes with `board`.
+Crewship installs omp agents and Firstmate with [Rex as the default backend](docs/configuration.md#firstmate-backend).
+Other profiles are opt-in.
+`docker` comes with `fleet_guards` and `project_databases`, and `development` comes with `board`.
 
 - STOP: show the user the [profiles](docs/configuration.md#profiles) and the optional [crew board](docs/board.md).
   Exclude `agents` and `firstmate`; they belong to the core, not the opt-in choices.

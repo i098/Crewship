@@ -1,0 +1,32 @@
+{{ ansible_managed | comment }}
+# The account's Rex server (docs/rex.md), started by rex.socket. The settings
+# below follow the unit Rex's own package ships; ExecStart names the
+# ~/.local/bin/rex link the repository installer keeps on the newest release.
+
+[Unit]
+Description=Rex Personal Server (Crewship managed)
+Documentation=https://www.superlogical.com/rex/docs
+# A crash loop stops after 5 starts in 15 minutes instead of running forever.
+StartLimitIntervalSec=900
+StartLimitBurst=5
+
+[Service]
+Type=notify
+NotifyAccess=main
+{% if crewship_rex_tailnet | bool %}
+# Also serve the Rex API on the tailnet as the node "{{ crewship_rex_tailnet_hostname }}".
+ExecStart={{ crewship_rex_bin }} server run --log-format text --tailscale --tailscale-hostname {{ crewship_rex_tailnet_hostname }}
+{% else %}
+ExecStart={{ crewship_rex_bin }} server run --log-format text
+{% endif %}
+Restart=on-failure
+RestartSec=5s
+KillMode=mixed
+# One terminal killed for memory must not stop the server and every other terminal.
+OOMPolicy=continue
+Delegate=yes
+DelegateSubgroup=server
+Environment=REX_CGROUP_DELEGATED=1
+
+[Install]
+WantedBy=default.target

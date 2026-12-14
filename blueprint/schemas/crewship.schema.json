@@ -897,6 +897,22 @@
           },
           "required": ["repos"]
         },
+        "rex": {
+          "description": "The account's Rex server (docs/rex.md): set this block to install rex and run it as a user service.",
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "tailnet": {
+              "description": "Also serve the Rex API on the tailnet as an embedded Tailscale node.",
+              "type": "boolean"
+            },
+            "tailnet_hostname": {
+              "description": "The tailnet device name of that node; rex by default.",
+              "type": "string",
+              "pattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$"
+            }
+          }
+        },
         "signal": {
           "type": "object",
           "additionalProperties": false,
