@@ -277,7 +277,7 @@ EOF
   ];
 in
 {
-  imports = [ ./host.nix ./rust-ram-disk.nix ./tmp-hardening.nix ./ci-system.nix ./agents-system.nix ../cache.nix ./edge-system.nix ./desktop-system.nix ./guards-system.nix ];
+  imports = [ ./host.nix ./rust-ram-disk.nix ./tmp-hardening.nix ./ci-system.nix ./agents-system.nix ../cache.nix ./edge-system.nix ./desktop-system.nix ./guards-system.nix ./worker-caps-system.nix ];
 
   nixpkgs.hostPlatform = lib.mkDefault (
     if cs.host.architecture == "aarch64" then "aarch64-linux" else "x86_64-linux"

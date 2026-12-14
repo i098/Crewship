@@ -1,0 +1,149 @@
+#!/usr/bin/env bash
+# fm-job - run one heavy job in its own bounded systemd user unit.
+#
+# Usage: fm-job <lint|test|build> [--] <command> [args...]
+#
+# Each job runs as a transient service fm-job-<profile>-<key>.service in
+# fm-jobs.slice, outside the agents' own cgroups, with the profile's memory,
+# swap, task, CPU and wall-time caps, sized from this host's RAM and CPUs.
+# Jobs share one host-wide queue of $SLOTS slots. An equal request (same
+# profile, directory and argv) that is already queued or running is refused,
+# not started twice. The service's stop kills its whole cgroup, so no child
+# outlives the job. stdin, stdout, stderr and the exit status pass through.
+# Exit 75 means "refused, nothing ran": the user manager is unreachable, the
+# queue is full or the request is a duplicate. Before a 137 it caused, it
+# prints `fm-job: <name> hit its <size> memory limit and was killed` or
+# `fm-job: <name> passed its <N>s deadline and was killed`.
+# A request from inside an fm-job unit runs in place (see below).
+# Firstmate uses it through FM_JOB (docs/configuration.md "Host job queue and
+# worker caps" in Firstmate). Outcomes are appended to
+# ~/.local/state/fm-job/jobs.tsv.
+# Crewship installs it root-owned in /usr/local/bin (docs/fleet-guards.md#worker-caps).
+set -u
+
+SLOTS=2            # concurrent jobs host-wide; others wait in the queue
+QUEUE_MAX=12       # queued + running jobs before new requests are refused
+QUEUE_WAIT=1800    # seconds a job may wait for a slot
+STATE=${XDG_STATE_HOME:-$HOME/.local/state}/fm-job
+
+die() { printf 'fm-job: %s\n' "$1" >&2; exit "${2:-75}"; }
+
+profile() {
+  # mem_high mem_max tasks cpu runtime_seconds vmem_kib (0 = none)
+  # lint's address-space limit sits below MemoryMax so ShellCheck (GHC) fails
+  # with its own out-of-memory status, which Firstmate's fm-lint retries without
+  # sources, instead of being SIGKILLed by the cgroup.
+  local mib cpus lint heavy
+  mib=$(awk '$1 == "MemTotal:" { print int($2 / 1024) }' /proc/meminfo) || return 1
+  cpus=$(nproc) || return 1
+  lint=$((mib * 11 / 100)) heavy=$((mib * 15 / 100))
+  case $1 in
+    lint) echo "$((lint * 9 / 10))M ${lint}M 64 $((cpus > 4 ? cpus * 25 : 100))% 1200 $((lint * 1024 * 8 / 10))" ;;
+    test | build) echo "$((heavy * 85 / 100))M ${heavy}M 512 $((cpus > 2 ? cpus * 50 : 100))% 3600 0" ;;
+    selftest) echo 128M 128M 16 50% 20 0 ;; # tiny caps for fm-job-selftest only
+    *) return 1 ;;
+  esac
+}
+
+# Runs inside the unit: wait for a slot, run the command under its deadline,
+# then report how the job ended.
+run_inside() {
+  local name=$1 runtime=$2 mem_max=$3 vmem=$4; shift 4
+  mkdir -p "$STATE" || exit 75
+  local start slot=-1 i rc reason cg peak oom
+  start=$(date +%s)
+  while :; do
+    for ((i = 0; i < SLOTS; i++)); do
+      # The slot fd stays open in every child, so the slot frees only after
+      # systemd has killed the whole cgroup.
+      exec 9>"$STATE/slot$i.lock" && flock -n 9 && { slot=$i; break 2; }
+      exec 9>&-
+    done
+    (($(date +%s) - start >= QUEUE_WAIT)) && die "no free slot after ${QUEUE_WAIT}s"
+    sleep 1
+  done
+  local t0=$SECONDS
+  # systemd gives units a soft open-file limit of 1024; match an interactive shell.
+  ulimit -Sn "$(ulimit -Hn)" 2>/dev/null
+  if [ "$vmem" != 0 ]; then ulimit -v "$vmem" || die "cannot set the ${vmem} KiB address-space limit"; fi
+  timeout --kill-after=10s "${runtime}s" "$@"
+  rc=$?
+  cg=/sys/fs/cgroup$(cut -d: -f3 /proc/self/cgroup)
+  peak=$(cat "$cg/memory.peak" 2>/dev/null || echo -)
+  oom=$(awk '$1 == "oom_kill" { print $2 }' "$cg/memory.events" 2>/dev/null)
+  reason='exit'
+  if [ "${oom:-0}" -gt 0 ]; then
+    reason=memory
+    printf 'fm-job: %s hit its %s memory limit and was killed\n' "$name" "$mem_max" >&2
+  elif [ "$rc" -eq 124 ] || { [ "$rc" -eq 137 ] && ((SECONDS - t0 >= runtime)); }; then
+    reason=deadline
+    printf 'fm-job: %s passed its %ss deadline and was killed\n' "$name" "$runtime" >&2
+  fi
+  printf '%s\t%s\t%s\tslot%s\t%s\t%s\t%s\t%s\t%s\n' "$start" "$(date +%s)" "$name" "$slot" \
+    "$rc" "$reason" "$peak" "$PWD" "$1" >>"$STATE/jobs.tsv"
+  exit "$rc"
+}
+
+if [ "${1-}" = __run ]; then shift; run_inside "$@"; fi
+
+usage='usage: fm-job <lint|test|build> [--] <command> [args...]'
+[ $# -ge 1 ] || die "$usage" 64
+prof=$1; shift
+[ "${1-}" = -- ] && shift
+[ $# -ge 1 ] || die "$usage" 64
+read -r mem_high mem_max tasks cpu runtime vmem < <(profile "$prof") || die "unknown profile: $prof (lint, test or build)" 64
+
+# A request from inside an fm-job unit (a test job that runs lint, say) is
+# already bounded by that unit and holds one of its slots; queueing it again
+# would wait on the very slot its caller holds. Run it in place under this
+# profile's own deadline and address-space limit instead.
+case $(cut -d: -f3 /proc/self/cgroup) in
+  */fm-jobs.slice/fm-job-*.service)
+    if [ "$vmem" != 0 ]; then ulimit -v "$vmem" || die "cannot set the ${vmem} KiB address-space limit"; fi
+    exec timeout --kill-after=10s "${runtime}s" "$@"
+    ;;
+esac
+
+export XDG_RUNTIME_DIR=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}
+systemctl --user show -p Version --value >/dev/null 2>&1 || die 'systemd user manager unreachable; refusing to run unbounded'
+
+key=$(printf '%s\0' "$prof" "$PWD" "$@" | sha256sum | cut -c1-12)
+unit=fm-job-$prof-$key
+# One host-wide start lock makes the equal-job and queue checks and the start
+# one step, so two equal requests cannot both find the unit free and start it.
+# A holder that is frozen or stuck must not stop every start on the host: after
+# 30 s go on without the lock (systemd still refuses a duplicate unit).
+mkdir -p "$STATE" && exec 7>"$STATE/start.lock" || die "cannot open $STATE/start.lock"
+flock -w 30 7 || printf 'fm-job: the start lock was busy for 30 s; going on without it\n' >&2
+state=$(systemctl --user show -p ActiveState --value "$unit.service" 2>/dev/null) || die "cannot read state of $unit"
+case $state in
+  inactive | failed | '') ;;
+  *) die "an equal $prof job is already queued or running as $unit.service; retry later" ;;
+esac
+n=$(systemctl --user list-units --plain --no-legend --state=activating,active 'fm-job-*' | wc -l)
+[ "$n" -lt "$QUEUE_MAX" ] || die "queue full ($n jobs); retry later"
+
+envs=()
+for v in $(compgen -e); do
+  case $v in _ | PWD | OLDPWD | SHLVL | INVOCATION_ID | JOURNAL_STREAM | SYSTEMD_EXEC_PID | NOTIFY_SOCKET | MANAGERPID | LISTEN_* | MEMORY_PRESSURE_*) continue ;; esac
+  envs+=(-E "$v")
+done
+
+trap 'systemctl --user stop "$unit.service" 2>/dev/null; exit 143' TERM HUP
+# Ctrl-C: stop the job, then end by SIGINT itself, so a calling shell loop stops too.
+trap 'systemctl --user stop "$unit.service" 2>/dev/null; trap - INT; kill -INT $$' INT
+systemd-run --user --quiet --pipe --wait --collect --same-dir \
+  --unit="$unit" --slice=fm-jobs.slice --description="fm-job $prof: $1" \
+  -p MemoryHigh="$mem_high" -p MemoryMax="$mem_max" -p MemorySwapMax=0 \
+  -p TasksMax="$tasks" -p CPUQuota="$cpu" -p Nice=10 -p OOMScoreAdjust=500 -p OOMPolicy=continue \
+  -p RuntimeMaxSec=$((QUEUE_WAIT + runtime + 60)) -p TimeoutStopSec=10s -p KillMode=control-group \
+  "${envs[@]}" -- "$(readlink -f "$0")" __run "$unit" "$runtime" "$mem_max" "$vmem" "$@" 0<&0 7>&- &
+job=$!
+# Keep the start lock until the unit exists (100 polls, about 5 to 10 s at most), then let others in.
+for _ in $(seq 100); do
+  case $(systemctl --user show -p ActiveState --value "$unit.service" 2>/dev/null) in activating | active | deactivating) break ;; esac
+  kill -0 "$job" 2>/dev/null || break
+  sleep 0.05
+done
+exec 7>&-
+wait "$job"

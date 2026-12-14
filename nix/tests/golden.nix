@@ -6,6 +6,7 @@
 #   verification in `agent-area`
 # - a home switch that removes token suggestions stops their schedule first, or refuses with service management off
 # - a home rollback to a generation without the unit step stops what the failed switch started
+# - worker caps install root-owned launchers and both slices only when the opt-in is enabled
 # The container proof runs the same listing with --live on a switched host. These roles are test fixtures with fake
 # release pins and facts: never a host's config, and never pushed to the cache.
 { pkgs, system-manager, home-manager }:
@@ -982,6 +983,53 @@ PY
   # Review finding: a rollback to main's home generation left a crew board the failed switch had started running, since
   # that generation's activation only starts timers. Run the rollback script of the failed generation the way
   # crewship-pull and bootstrap.sh do, against a stand-in for main's generation whose activate records current-home.
+  # Worker caps: opt-in root-owned launchers and the two user slices. Enabled, the system exposes
+  # the scripts through /etc and /usr/local/bin, and the home has both slices sized from host facts;
+  # default configs have none of them.
+  workerCapsDoc = roles.fleet // { fleet.worker_caps.enabled = true; };
+  workerCapsSystem = mkSystem workerCapsDoc { };
+  workerCapsHome = home-manager.lib.homeManagerConfiguration {
+    inherit pkgs;
+    modules = [ ../home/crew.nix (host workerCapsDoc) { crewship.facts.swaptotal_mb = 12287; } ];
+  };
+  workerCapsCheck = pkgs.runCommand "crewship-worker-caps-check" { } ''
+    set -euo pipefail
+    compare() { if ! cmp -s "$1" "$2"; then echo "$3 differs" >&2; exit 1; fi; }
+    test -x ${workerCapsSystem.config.environment.etc."crewship/fm-job".source}
+    test -x ${workerCapsSystem.config.environment.etc."crewship/fm-job-selftest".source}
+    test -x ${workerCapsSystem.config.environment.etc."crewship/fm-agent-scope".source}
+    compare ${workerCapsSystem.config.environment.etc."crewship/fm-job".source} ${../../blueprint/fleet/host/fm-job} fm-job
+    compare ${workerCapsSystem.config.environment.etc."crewship/fm-job-selftest".source} ${../../blueprint/fleet/host/fm-job-selftest} fm-job-selftest
+    compare ${workerCapsSystem.config.environment.etc."crewship/fm-agent-scope".source} ${../../blueprint/fleet/host/fm-agent-scope} fm-agent-scope
+    printf '%s\n' ${lib.escapeShellArg (lib.concatStringsSep "\n" workerCapsSystem.config.systemd.tmpfiles.rules)} | grep -qxF 'L+ /usr/local/bin/fm-job - root root - /etc/crewship/fm-job'
+    printf '%s\n' ${lib.escapeShellArg (lib.concatStringsSep "\n" workerCapsSystem.config.systemd.tmpfiles.rules)} | grep -qxF 'L+ /usr/local/bin/fm-job-selftest - root root - /etc/crewship/fm-job-selftest'
+    printf '%s\n' ${lib.escapeShellArg (lib.concatStringsSep "\n" workerCapsSystem.config.systemd.tmpfiles.rules)} | grep -qxF 'L+ /usr/local/bin/fm-agent-scope - root root - /etc/crewship/fm-agent-scope'
+
+    jobs=${workerCapsHome.config.home-files}/.config/systemd/user/fm-jobs.slice
+    agents=${workerCapsHome.config.home-files}/.config/systemd/user/fm-agents.slice
+    grep -qx 'MemoryMax=30%' "$jobs"
+    grep -qx 'MemorySwapMax=0' "$jobs"
+    grep -qx 'TasksMax=1536' "$jobs"
+    grep -qx 'CPUQuota=400%' "$jobs"
+    grep -qx 'CPUWeight=20' "$jobs"
+    grep -qx 'MemoryMax=60%' "$agents"
+    grep -qx 'MemorySwapMax=8191M' "$agents"
+    grep -qx 'TasksMax=8192' "$agents"
+    if grep -q '^MemoryHigh' "$agents"; then echo "fm-agents.slice sets MemoryHigh" >&2; exit 1; fi
+
+    # The opt-in is off by default: neither role ships the launchers or slices.
+    ${lib.concatMapStrings (role: ''
+      if printf '%s\n' ${lib.escapeShellArg (lib.concatStringsSep "\n" (lib.attrNames systemConfigs.${role}.config.environment.etc))} | grep -qx 'crewship/fm-job'; then
+        echo "default ${role} config exposes fm-job" >&2; exit 1
+      fi
+      if printf '%s\n' ${lib.escapeShellArg (lib.concatStringsSep "\n" systemConfigs.${role}.config.systemd.tmpfiles.rules)} | grep -q 'fm-job'; then
+        echo "default ${role} config links fm-job" >&2; exit 1
+      fi
+      test ! -e ${homeConfigurations.${role}.config.home-files}/.config/systemd/user/fm-jobs.slice
+      test ! -e ${homeConfigurations.${role}.config.home-files}/.config/systemd/user/fm-agents.slice
+    '') [ "agent" "fleet" ]}
+    touch $out
+  '';
   rollbackCheck = let
     managed = "${homeConfigurations.agent.activationPackage}/crewship-home-rollback";
     offline = "${offlineAgentHome.activationPackage}/crewship-home-rollback";
@@ -1054,6 +1102,7 @@ in
     rex-activation-check = rexActivationCheck;
     agent-area = agentAreaCheck;
     token-suggestions-removal = tsRemovalCheck;
+    worker-caps = workerCapsCheck;
     home-rollback = rollbackCheck;
   } // lib.mapAttrs' (role: _: lib.nameValuePair "golden-${role}" (pkgs.runCommand "golden-${role}" { } ''
     ${pkgs.python3}/bin/python3 ${./golden.py} ${systemConfigs.${role}.config.crewship.rendered} \
