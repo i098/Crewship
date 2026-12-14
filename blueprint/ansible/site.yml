@@ -54,13 +54,57 @@
       when: crewship_account_ready | bool
       tags: [tools]
 
-    - name: Herdr static configuration and user service
-      ansible.builtin.import_tasks: tasks/herdr.yml
+    - name: Install the terminal monitor
+      ansible.builtin.import_tasks: tasks/btop.yml
+      when: crewship_account_ready | bool
+      tags: [tools]
+
+    - name: Rex personal server on the VPS
+      ansible.builtin.import_tasks: tasks/rex.yml
       become: "{{ crewship_become_target | bool }}"
       become_user: "{{ crewship_cfg.user }}"
-      environment: "{{ crewship_user_env }}"
+      environment: "{{ crewship_user_env | combine(crewship_user_systemd_env) }}"
+      when:
+        - crewship_account_ready | bool
+      tags: [rex, tools]
+
+    - name: Archive managed Herdr files and switch idle Firstmate homes to Rex
+      ansible.builtin.command:
+        argv: >-
+          {{ ['python3', crewship_blueprint ~ '/maintenance/retire-herdr.py', crewship_firstmate_dir]
+             + (['--check'] if ansible_check_mode else [])
+             + ([] if (crewship_manage_services | bool) else ['--offline']) }}
+      become: "{{ crewship_become_target | bool }}"
+      become_user: "{{ crewship_cfg.user }}"
+      environment: "{{ crewship_user_env | combine(crewship_user_systemd_env) }}"
+      register: crewship_terminal_migration
+      changed_when: (crewship_terminal_migration.stdout | from_json).changed
+      check_mode: false
       when: crewship_account_ready | bool
-      tags: [herdr]
+      notify: reload user systemd
+      tags: [rex, tools]
+
+    - name: Check retired system links
+      ansible.builtin.stat:
+        path: "{{ crewship_global_bin }}/{{ item }}"
+        follow: false
+        get_checksum: false
+      loop: [herdr, herdr-patch]
+      register: crewship_retired_links
+      become: true
+      tags: [rex, tools]
+
+    - name: Remove only this account's retired terminal links
+      ansible.builtin.file:
+        path: "{{ crewship_global_bin }}/{{ item.item }}"
+        state: absent
+      loop: "{{ crewship_retired_links.results }}"
+      when:
+        - item.stat.islnk | default(false)
+        - item.stat.lnk_target == crewship_local_bin ~ '/' ~ item.item
+        - not (item.stat.lnk_target is exists)
+      become: true
+      tags: [rex, tools]
 
     - name: Terminal chat client configs
       ansible.builtin.include_tasks:
@@ -122,16 +166,6 @@
         - crewship_cfg.profiles.firstmate | bool
       tags: [firstmate]
 
-    - name: Stall nudge that wakes an idle main Firstmate
-      ansible.builtin.import_tasks: tasks/stall_nudge.yml
-      become: "{{ crewship_become_target | bool }}"
-      become_user: "{{ crewship_cfg.user }}"
-      environment: "{{ crewship_user_env }}"
-      when:
-        - crewship_account_ready | bool
-        - crewship_cfg.profiles.firstmate | bool
-      tags: [firstmate, stall_nudge]
-
     - name: Dead-man switch that texts when main Firstmate stalls
       ansible.builtin.import_tasks: tasks/dead_man_switch.yml
       become: "{{ crewship_become_target | bool }}"
@@ -141,26 +175,6 @@
         - crewship_account_ready | bool
         - crewship_cfg.profiles.firstmate | bool
       tags: [firstmate, dead_man_switch]
-
-    - name: Empty-pane pruner that closes idle bare-shell Herdr panes
-      ansible.builtin.import_tasks: tasks/herdr_prune.yml
-      become: "{{ crewship_become_target | bool }}"
-      become_user: "{{ crewship_cfg.user }}"
-      environment: "{{ crewship_user_env }}"
-      when:
-        - crewship_account_ready | bool
-        - crewship_cfg.profiles.firstmate | bool
-      tags: [firstmate, herdr_prune]
-
-    - name: Stuck-composer guard that clears stale text from second mates
-      ansible.builtin.import_tasks: tasks/stuck_composer.yml
-      become: "{{ crewship_become_target | bool }}"
-      become_user: "{{ crewship_cfg.user }}"
-      environment: "{{ crewship_user_env }}"
-      when:
-        - crewship_account_ready | bool
-        - crewship_cfg.profiles.firstmate | bool
-      tags: [firstmate, stuck_composer]
 
     - name: GitHub webhook receiver for the Firstmate watcher
       ansible.builtin.import_tasks: tasks/gh_webhook.yml
@@ -449,14 +463,6 @@
       ansible.builtin.meta: flush_handlers
       tags: [always]
 
-    - name: Open the machine schedule viewer after service restarts
-      ansible.builtin.import_tasks: tasks/herdr_schedules.yml
-      become: "{{ crewship_become_target | bool }}"
-      become_user: "{{ crewship_cfg.user }}"
-      environment: "{{ crewship_user_env }}"
-      when: crewship_account_ready | bool
-      tags: [herdr]
-
     - name: Verify provisioning outputs
       ansible.builtin.import_tasks: tasks/verify.yml
       become: "{{ crewship_become_target | bool }}"
@@ -483,19 +489,6 @@
       become: true
       when: crewship_manage_services | bool
       listen: reload system systemd
-
-    - name: Restart the Herdr user service
-      ansible.builtin.systemd_service:
-        scope: user
-        name: herdr.service
-        state: restarted
-      become: "{{ crewship_become_target | bool }}"
-      become_user: "{{ crewship_cfg.user }}"
-      environment: "{{ crewship_user_systemd_env }}"
-      when:
-        - crewship_manage_services | bool
-        - not ansible_check_mode or crewship_herdr_service.stat.exists
-      listen: restart herdr
 
     - name: Restart the Docker daemon after a configuration merge
       ansible.builtin.systemd_service:

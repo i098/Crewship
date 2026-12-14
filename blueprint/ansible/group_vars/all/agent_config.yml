@@ -55,8 +55,6 @@ crewship_firstmate_config_names:
   # a review batch into the next call, and it interrupts at most once per 10
   # turns. omp has no every-N-turns setting.
   - omp-crew-overlay.yml
-  # "off": crews and scouts use the flat layout, not one Herdr workspace per task.
-  - herdr-presentation-spaces
   # A presence flag (empty file): the watcher may also defer a bare turn end
   # on pane-churn evidence.
   - turnend-churn-absorb

@@ -1,7 +1,7 @@
 [project]
 name = "crewship"
 version = "1.0.0"
-description = "Repeatable Herdr development host provisioning"
+description = "Repeatable Rex development host provisioning"
 requires-python = ">=3.12"
 dependencies = [
   "ansible-core==2.21.4",

@@ -46,7 +46,7 @@ def test_platform_and_account_use_namespaced_facts(tmp_path, injected_facts):
     ]}})
     apply(tmp_path, tasks, {
         "crewship": {"user": getpass.getuser(), "browser_prune": {"enabled": False}},
-        "crewship_latest": {"herdr": {"version": "test"}, "omp": "test"},
+        "crewship_latest": {"rex": {"version": "test"}, "omp": "test"},
     }, injected_facts=injected_facts)
 
 

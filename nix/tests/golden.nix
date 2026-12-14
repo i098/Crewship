@@ -7,7 +7,7 @@ let
   lib = pkgs.lib;
   # Pinned releases stand in for the run-time `crewship_latest` lookup.
   latest = {
-    herdr.version = "0.5.1";
+    rex.version = "1.0.1";
     omp = "14.0.0";
     psutil = { version = "7.0.0"; sha256 = [ "0000000000000000000000000000000000000000000000000000000000000000" ]; };
   } // lib.genAttrs [ "obscura" "voxl" ] (_: {

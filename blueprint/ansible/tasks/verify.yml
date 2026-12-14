@@ -4,8 +4,8 @@
 # Nothing here mutates the host: every command is read-only and marked
 # changed_when: false, so verification can never make a second apply report a
 # change. Individual task files already assert their own outputs; this file
-# checks the wiring that crosses them - the Herdr and omp releases this run
-# resolved, Herdr's omp integration, the static enablement symlinks, the managed shell environment, the pruner runtime, the
+# checks the wiring that crosses them - the Rex and omp releases this run
+# resolved, the static enablement symlinks, the managed shell environment, the pruner runtime, the
 # Firstmate revision this run resolved and the loopback-only desktop listeners.
 #
 # A check-mode run cannot observe files it did not create, so verification
@@ -15,7 +15,7 @@
   ansible.builtin.debug:
     msg: >-
       check mode: skipping output verification. `./ship.sh launch` verifies the
-      resolved Herdr and omp releases, unit wiring, pruner runtime, the Firstmate revision it
+      resolved Rex and omp releases, unit wiring, pruner runtime, the Firstmate revision it
       resolved and the loopback-only desktop listeners.
   when: ansible_check_mode or not (crewship_account_ready | bool)
 
@@ -30,15 +30,7 @@
     - name: Build the inventory of outputs this configuration must have
       ansible.builtin.set_fact:
         crewship_expected_outputs: >-
-          {{ [crewship_herdr_bin,
-              crewship_local_bin ~ '/herdr',
-              crewship_herdr_config,
-              crewship_user_units ~ '/herdr.service',
-              crewship_user_units ~ '/default.target.wants/herdr.service',
-              crewship_herdr_spaces_script,
-              crewship_local_bin ~ '/herdr-sidebar-to-client.py',
-              crewship_local_bin ~ '/herdr-patch',
-              crewship_local_bin ~ '/herdr-owner-guard',
+          {{ [crewship_rex_bin, crewship_local_bin ~ '/rex',
               crewship_local_bin ~ '/btop',
               crewship_local_bin ~ '/btop-bin',
               crewship_btop_config,
@@ -46,15 +38,12 @@
               crewship_local_bin ~ '/fallow',
               crewship_local_bin ~ '/pyrefly',
               crewship_local_bin ~ '/nvim',
-              crewship_user_units ~ '/herdr-spaces.service',
-              crewship_user_units ~ '/herdr-spaces.timer',
-              crewship_user_units ~ '/timers.target.wants/herdr-spaces.timer',
               crewship_cfg.home ~ '/.profile']
              + ([crewship_cfg.home ~ '/.config/nvim/init.lua',
                  crewship_cfg.home ~ '/.config/nvim/lua/config/lazy.lua',
                  crewship_cfg.home ~ '/.config/nvim/lua/plugins/pyrefly.lua']
                 if (crewship_nvim_seed | default(false) | bool) else [])
-             + ([crewship_chrome_devtools_mcp_path, crewship_omp_sidebar_extension,
+             + ([crewship_local_bin ~ '/rex-crew', crewship_chrome_devtools_mcp_path, crewship_omp_sidebar_extension,
                  crewship_omp_status_icons_extension, crewship_omp_no_pattern_kill_extension,
                  crewship_omp_browser_notice_extension,
                  crewship_omp_stranded_wake_extension, crewship_omp_ratchet_extension,
@@ -118,16 +107,7 @@
                    | map('regex_replace', '^', crewship_user_units ~ '/')
                    | list)
                 if (crewship_fleet_browsers_enabled | bool) else [])
-             + ([crewship_stall_nudge_script]
-                + (crewship_usage_scripts | map('regex_replace', '^', crewship_local_bin ~ '/') | list)
-                + [crewship_user_units ~ '/fm-main-stall-nudge.service',
-                 crewship_user_units ~ '/fm-main-stall-nudge.timer',
-                 crewship_user_units ~ '/timers.target.wants/fm-main-stall-nudge.timer',
-                 crewship_herdr_prune_script,
-                 crewship_user_units ~ '/herdr-prune-empty.service',
-                 crewship_user_units ~ '/herdr-prune-empty.timer',
-                 crewship_user_units ~ '/timers.target.wants/herdr-prune-empty.timer',
-                crewship_stuck_composer_script]
+             + ((crewship_usage_scripts | map('regex_replace', '^', crewship_local_bin ~ '/') | list)
                 if (crewship_cfg.profiles.firstmate | bool) else [])
              + ([crewship_gh_replies_script,
                  crewship_firstmate_dir ~ '/state/gh-replies.check.sh']
@@ -219,64 +199,6 @@
         - crewship_cfg.profiles.desktop | bool
         - crewship_desktop_strict_symlink_check | bool
 
-    # --- the Herdr release this run resolved is the one that runs ----------
-
-    - name: Stat the managed Herdr symlink
-      ansible.builtin.stat:
-        path: "{{ crewship_local_bin }}/herdr"
-        follow: false
-        get_checksum: false
-      become: true
-      register: crewship_verify_herdr_link
-      changed_when: false
-      check_mode: false
-
-    - name: Read the rendered Herdr unit
-      ansible.builtin.slurp:
-        src: "{{ crewship_user_units }}/herdr.service"
-      become: true
-      register: crewship_verify_herdr_unit
-      changed_when: false
-
-    - name: Assert CLI and service run the resolved Herdr release
-      ansible.builtin.assert:
-        that:
-          - (crewship_verify_herdr_link.stat.lnk_source | default('')) == crewship_herdr_bin
-          - (crewship_verify_herdr_unit.content | b64decode) is search('ExecStart=' ~ (crewship_herdr_bin | regex_escape))
-        fail_msg: >-
-          The interactive `herdr` command and herdr.service must both resolve to
-          {{ crewship_herdr_bin }} (Herdr {{ crewship_herdr_version }}, the latest
-          release this run resolved). The symlink points at
-          "{{ crewship_verify_herdr_link.stat.lnk_source | default('(missing)') }}".
-        quiet: true
-
-    # mosh-server and non-interactive SSH run commands with the system PATH,
-    # which has no ~/.local/bin; the /usr/local/bin links make both resolve.
-    # Only for the links this account owns (tasks/herdr_links.yml).
-    - name: Resolve herdr and herdr-patch with the mosh-server PATH
-      ansible.builtin.command:
-        argv: [env, -i, "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
-               sh, -c, "command -v herdr && command -v herdr-patch"]
-      become: "{{ crewship_become_target | bool }}"
-      become_user: "{{ crewship_cfg.user }}"
-      register: crewship_verify_mosh_path
-      changed_when: false
-      failed_when: false
-      check_mode: false
-      when: "['herdr', 'herdr-patch'] is subset(crewship_global_links_owned | default([]))"
-
-    - name: Assert herdr and herdr-patch resolve through /usr/local/bin
-      ansible.builtin.assert:
-        that:
-          - crewship_verify_mosh_path.stdout_lines == ['/usr/local/bin/herdr', '/usr/local/bin/herdr-patch']
-        fail_msg: >-
-          With the mosh-server PATH, `herdr` and `herdr-patch` resolve to
-          "{{ crewship_verify_mosh_path.stdout_lines | join(', ') | default('(nothing)', true) }}",
-          not /usr/local/bin/herdr and /usr/local/bin/herdr-patch, so
-          `mosh <host> -- herdr-patch` fails.
-        quiet: true
-      when: "['herdr', 'herdr-patch'] is subset(crewship_global_links_owned | default([]))"
-
     # --- the omp release this run resolved is the one installed ------------
 
     - name: Stat the managed omp symlink
@@ -318,26 +240,6 @@
       become: true
       changed_when: false
       check_mode: false
-      when: crewship_cfg.profiles.agents | bool
-
-    # Without Herdr's omp integration every omp pane shows as idle in the sidebar.
-    - name: Read the Herdr integration status
-      ansible.builtin.command:
-        argv: ["{{ crewship_herdr_bin }}", integration, status]
-      register: crewship_verify_herdr_integrations
-      changed_when: false
-      check_mode: false
-      when: crewship_cfg.profiles.agents | bool
-
-    - name: Assert Herdr's omp integration is current
-      ansible.builtin.assert:
-        that:
-          - "crewship_verify_herdr_integrations.stdout is search('(?m)^omp: current')"
-        fail_msg: >-
-          `herdr integration status` does not report `omp: current`, so Herdr
-          shows every omp agent as idle:
-          {{ crewship_verify_herdr_integrations.stdout_lines | select('match', 'omp:') | join(' ') }}
-        quiet: true
       when: crewship_cfg.profiles.agents | bool
 
     # --- managed shell environment -----------------------------------------
@@ -505,13 +407,12 @@
       become_user: "{{ crewship_cfg.user }}"
       environment: "{{ crewship_user_systemd_env }}"
       loop: >-
-        {{ ['herdr.service', 'herdr-spaces.timer']
+        {{ ['rex.socket']
            + (['chrome-autoprune.timer']
               if ((crewship_cfg.profiles.agents | bool)
                   and (crewship_cfg.browser_prune.enabled | bool)) else [])
            + (['crewship-vnc.service', 'crewship-novnc.service']
               if (crewship_cfg.profiles.desktop | bool) else [])
-           + (['fm-main-stall-nudge.timer'] if (crewship_cfg.profiles.firstmate | bool) else [])
            + (['crewboard.service'] if (crewship_cfg.board is defined) else []) }}
       register: crewship_verify_units
       changed_when: false

@@ -43,12 +43,6 @@ crewship:
     desktop: false
     chat: false
     gateway: false
-  herdr:
-    theme: catppuccin
-    toast_delivery: herdr
-    agent_panel_sort: spaces
-    headless_cols: 120
-    headless_rows: 40
   browser_prune:
     enabled: false
     idle_seconds: 7200

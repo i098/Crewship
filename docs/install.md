@@ -8,8 +8,8 @@ Use them to set up AI coding agents on a VPS: the install gives you a self-hoste
 ## Start on your laptop
 
 Do you already have a server for Crewship?
-If yes, check its [capacity](capacity.md) and run the [server install](#install).
-If no, run the guided setup on your laptop with Node.js 18 or newer and npm:
+Use the guide to check an existing server's [capacity](capacity.md) or size a new one.
+Run it on your laptop with Node.js 18 or newer and npm:
 
 ```bash
 npx crewship init
@@ -18,7 +18,11 @@ npx crewship init
 Or use `bunx crewship init` with Bun and Node.js installed.
 The guide recommends a size from your expected load and waits for explicit purchase confirmation.
 It then offers SSH setup or a command to run manually on the server.
-It does not install Crewship on the laptop.
+On macOS 15 or later it offers to install the [Rex app](https://www.superlogical.com/rex/docs/installation) with Homebrew if needed.
+Only an explicit yes runs `brew install --cask rex-app`. Without Homebrew, use the official Mac download.
+For other laptops, see the supported clients on that page or use SSH.
+The VPS receives the verified Linux Rex binary, which includes the CLI and personal server.
+After setup, [connect from your laptop](../SETUP.md#connect-from-the-laptop) using **Add Remote Host** in Rex.
 SSH setup uses existing keys only and requires permission for the named target.
 Verify new host fingerprints through the provider console; never bypass a changed host key.
 If no usable key exists, use the manual server route.

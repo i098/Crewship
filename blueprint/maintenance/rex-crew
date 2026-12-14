@@ -1,0 +1,115 @@
+#!/usr/bin/env bun
+// Optional two-line view for a Rex split. Read only live local omp reports.
+import { readdirSync, readFileSync } from "node:fs";
+import { execFile } from "node:child_process";
+import { homedir } from "node:os";
+import { join } from "node:path";
+import { emitKeypressEvents } from "node:readline";
+
+const dir = join(process.env.XDG_RUNTIME_DIR || join(homedir(), ".cache"), "crewship", "rex");
+const plain = process.argv.includes("--once") || !process.stdout.isTTY;
+const color = { blocked: 215, working: 111, done: 114, error: 203, idle: 245 };
+const mark = { blocked: "!", working: "●", done: "✓", error: "×", idle: "○" };
+const paint = (n, text) => plain ? text : "\x1b[38;5;" + n + "m" + text + "\x1b[39m";
+
+function readRows() {
+  let files;
+  try { files = readdirSync(dir); } catch { return []; }
+  const rows = [];
+  for (const file of files) {
+    if (!file.endsWith(".json")) continue;
+    try {
+      const row = JSON.parse(readFileSync(join(dir, file), "utf8"));
+      if (Date.now() - row.at < 20000) rows.push(row);
+    } catch {} // An agent can exit between list and read.
+  }
+  rows.sort((a,b) => a.started - b.started);
+  const leads = rows.filter(r => r.kind !== "worker").sort((a,b) =>
+    Number(b.kind === "firstmate") - Number(a.kind === "firstmate"));
+  const groups = new Map();
+  for (const row of rows.filter(r => r.kind === "worker")) {
+    if (!groups.has(row.group)) groups.set(row.group, []);
+    groups.get(row.group).push(row);
+  }
+  const tree = [];
+  for (const lead of leads) {
+    if (lead.kind === "firstmate" && !lead.progress && lead.state === "idle") {
+      const crews = leads.filter(r => r.kind === "secondmate").length;
+      const waiting = rows.filter(r => r.state === "blocked").length;
+      if (crews) lead.detail = `${crews} ${crews === 1 ? "crew" : "crews"}` + (waiting ? ` · ${waiting} waiting` : "");
+    }
+    tree.push(lead, ...(groups.get(lead.group) || []));
+    groups.delete(lead.group);
+  }
+  return tree.concat(...groups.values());
+}
+
+function fit(value, width) {
+  const chars = Array.from(String(value || "").replace(/[\p{Cc}\p{Cf}]/gu, " ")).slice(0, width + 1);
+  if (Bun.stringWidth(chars.join("")) <= width) return chars.join("");
+  while (chars.length && Bun.stringWidth(chars.join("")) >= width) chars.pop();
+  return chars.join("") + "…";
+}
+
+function render(row, width, selected) {
+  const worker = row.kind === "worker";
+  const ink = color[row.state] || color.idle;
+  const indent = worker ? "    " : "  ";
+  const left = worker ? indent + paint(ink, fit(row.icon, 2).padEnd(3)) : indent;
+  const space = width - Bun.stringWidth(left);
+  const progress = row.progress === row.detail ? "" : fit(row.progress, Math.min(10, space - 6));
+  const right = (progress ? progress + "  " : "") + (mark[row.state] || mark.idle);
+  const title = fit(row.name, Math.max(2, space - right.length - 1));
+  const label = left + paint(worker ? 252 : 255, title)
+    + " ".repeat(Math.max(0, space - Bun.stringWidth(title) - right.length)) + paint(ink, right);
+  const detail = " ".repeat(Bun.stringWidth(left)) + paint(ink, fit(row.detail, space));
+  if (plain || !selected) return label + "\n" + detail;
+  return "\x1b[48;5;236m\x1b[K" + label + "\x1b[0m\n\x1b[48;5;236m\x1b[K" + detail + "\x1b[0m";
+}
+
+let rows = [], selected, offset = 0, last;
+function draw() {
+  rows = readRows();
+  const width = Math.max(16, (process.stdout.columns || 64) - 2);
+  const spaced = !plain && process.stdout.rows >= rows.length * 3 + 3;
+  const count = plain ? rows.length : Math.max(1, Math.floor((process.stdout.rows - 3) / 2));
+  const index = Math.max(0, rows.findIndex(r => r.block === selected));
+  selected = rows[index]?.block;
+  offset = Math.max(0, Math.min(Math.max(offset, index - count + 1), index, rows.length - count));
+  const body = rows.slice(offset, offset + count).map(r => render(r, width, selected === r.block)).join(spaced ? "\n\n" : "\n");
+  if (plain) return console.log(body);
+  const footer = fit("  ↑↓ select   ↵ open   q quit", width);
+  const screen = (body || "  Waiting for agents…") + "\n\n" + paint(245, footer);
+  if (screen !== last) process.stdout.write("\x1b[H\x1b[2J" + screen);
+  last = screen;
+}
+
+if (process.argv.includes("--agents")) {
+  const agents = readRows().filter(r => /^block:[a-f0-9-]+$/i.test(r.block)).map(r => ({
+    pane_id: r.block, agent_status: r.state, cwd: r.cwd,
+    terminal_title_stripped: r.name,
+    tokens: { who: r.kind === "worker" ? "" : r.kind === "firstmate" ? "firstmate" : r.name },
+  }));
+  console.log(JSON.stringify({result:{agents}}));
+  process.exit(0);
+}
+
+if (!plain) {
+  process.stdout.write("\x1b[?1049h\x1b[?25l");
+  process.on("exit", () => process.stdout.write("\x1b[0m\x1b[?25h\x1b[?1049l"));
+  emitKeypressEvents(process.stdin);
+  process.stdin.setRawMode(true);
+  process.stdin.on("keypress", (_, key) => {
+    if (key.name === "q" || (key.ctrl && key.name === "c")) process.exit();
+    const index = rows.findIndex(r => r.block === selected);
+    if (key.name === "up" || key.name === "down")
+      selected = rows[index + (key.name === "up" ? -1 : 1)]?.block || selected;
+    if (key.name === "return" && /^block:[a-f0-9-]+$/i.test(selected || "")) {
+      const rex = process.env.REX_BIN_DIR ? join(process.env.REX_BIN_DIR, "rex") : "rex";
+      execFile(rex, ["--autostart=false", "focus", selected], { timeout: 3000 }, () => {});
+    }
+    draw();
+  });
+  setInterval(draw, 1500);
+}
+draw();

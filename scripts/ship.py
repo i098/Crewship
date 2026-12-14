@@ -257,16 +257,37 @@ def validate_config(document):
     return document
 
 
+def migrate_terminal(document):
+    cfg = document.get(NEW_ROOT)
+    if not isinstance(cfg, dict):
+        return False
+    firstmate = cfg.get("firstmate")
+    imessage = cfg.get("imessage")
+    changed = "herdr" in cfg
+    cfg.pop("herdr", None)
+    if isinstance(firstmate, dict) and firstmate.get("backend") == "herdr":
+        firstmate["backend"] = "rex"
+        changed = True
+    if isinstance(imessage, dict) and "herdr_alerts" in imessage:
+        imessage.setdefault("rex_alerts", imessage.pop("herdr_alerts"))
+        changed = True
+    return changed
+
+
 def migrate_config(path, document):
-    """Rewrite the old config root key; preserve all other keys and values."""
-    if not isinstance(document, dict) or OLD_ROOT not in document:
+    """Upgrade legacy recipes once, keeping the original bytes for recovery."""
+    if not isinstance(document, dict):
         return document
-    if NEW_ROOT in document:
+    old_root = OLD_ROOT in document
+    if old_root and NEW_ROOT in document:
         raise ValueError(
             "host config contains both old and new keys; resolve them before rewriting"
         )
     document = {NEW_ROOT if key == OLD_ROOT else key: value for key, value in document.items()}
-    backup = path.with_name(path.name + ".bak")
+    migrated = migrate_terminal(document)
+    if not migrated and not old_root:
+        return document
+    backup = path.with_name(path.name + (".bak" if old_root else ".before-rex"))
     # Exclusive creation keeps the first backup and refuses an ambiguous retry.
     try:
         descriptor = os.open(backup, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
@@ -497,7 +518,7 @@ def host_environment(config):
 
 
 def tool_checks(config, environment):
-    tools = ["herdr", "node", "bun", "uv", "git", "rg"]
+    tools = ["rex", "node", "bun", "uv", "git", "rg"]
     if config["profiles"].get("sgrep", False):
         tools.append("sgrep")
     if config["profiles"]["agents"]:
@@ -527,7 +548,8 @@ def tool_checks(config, environment):
             continue
         try:
             result = subprocess.run(
-                [path, "--version"], env=environment, capture_output=True, text=True, timeout=20
+                [path, "version" if name == "rex" else "--version"],
+                env=environment, capture_output=True, text=True, timeout=20,
             )
             if result.returncode:
                 yield name, False, f"FAILED {name}: exit {result.returncode}"
@@ -588,7 +610,7 @@ def doctor(document):
         )
     if config["start_services"]:
         print(
-            "Native services: verify systemctl --user status herdr chrome-autoprune.timer as the operator."
+            "Native services: verify systemctl --user status rex.socket chrome-autoprune.timer as the operator."
         )
     memory_ready = firstmate_memory_ready(config)
     print(
@@ -611,6 +633,8 @@ def firstmate_checks(config, environment):
         pending.append("Firstmate installation")
     if not (home / ".local/share/crewship/new-host-questions-done").is_file():
         pending.append("new-host questions")
+    if not config["start_services"]:
+        return pending
     runtime = f"/run/user/{os.getuid()}"
     environment = {
         **environment,
@@ -619,25 +643,25 @@ def firstmate_checks(config, environment):
     }
     try:
         service = subprocess.run(
-            ["systemctl", "--user", "is-active", "--quiet", "herdr.service"],
+            ["systemctl", "--user", "is-active", "--quiet", "rex.socket"],
             env=environment,
             capture_output=True,
             timeout=20,
         )
         if service.returncode:
-            pending.append("Herdr service")
+            pending.append("Rex socket")
     except (OSError, subprocess.TimeoutExpired):
-        pending.append("Herdr service")
+        pending.append("Rex socket")
     return pending
 
 
 def firstmate_recovery_command(pending, launch):
-    if "Herdr service" not in pending:
+    if "Rex socket" not in pending:
         return launch
     runtime = f"/run/user/{os.getuid()}"
     start_service = (
         f"XDG_RUNTIME_DIR={runtime} DBUS_SESSION_BUS_ADDRESS=unix:path={runtime}/bus "
-        "systemctl --user start herdr.service"
+        "systemctl --user start rex.socket"
     )
     return f"{launch} && {start_service}" if len(pending) > 1 else start_service
 

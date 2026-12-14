@@ -11,10 +11,7 @@
 #   tests/container-smoke.sh --in-container [--only NAME,NAME]
 #   Exercises what the image actually contains, through the programs a user
 #   would run: managed tool versions compared with the releases the build
-#   resolved, a Herdr
-#   configuration that Herdr itself accepts and that matches the Crewship
-#   document, the user unit's ExecStart resolved and executed, a real headless
-#   `herdr server` in an fm-lab-* session brought up and shut down over its API socket, the repository
+#   resolved, a real headless Rex session on its private socket, the repository
 #   CLI (validate, invalid-input rejection, init overwrite refusal), a second
 #   installer pass reporting changed=false, a `./ship.sh launch` that migrates
 #   a pre-rename layout, and a second `./ship.sh launch` reporting changed=0.
@@ -32,12 +29,11 @@
 #   CF_SMOKE_CPUS     container CPU cap           (default 2)
 #   CF_SMOKE_PIDS     container PID cap           (default 4096)
 #   CF_SMOKE_TIMEOUT  whole-container deadline, s (default 2700)
-#   GITHUB_TOKEN      optional; authenticates the latest-herdr lookup (build
+#   GITHUB_TOKEN      optional; authenticates the latest release lookup (build
 #                     secret and run env, never baked into the image)
 # Environment knobs (container mode):
 #   CF_SMOKE_ONLY           comma-separated check names
 #   CF_SMOKE_APPLY_TIMEOUT  seconds for each ansible pass (default 1800)
-#   CF_SMOKE_SERVER_WAIT    seconds to wait for the herdr server (default 30)
 
 set -euo pipefail
 
@@ -108,7 +104,7 @@ host_mode() {
     }
     trap cleanup_host EXIT
 
-    # GITHUB_TOKEN, when set, authenticates the latest-herdr lookup as a
+    # GITHUB_TOKEN, when set, authenticates the latest release lookup as a
     # BuildKit secret; unset, the secret is empty and the lookup is anonymous.
     if [ -z "${IMAGE_REF}" ]; then
         printf '==> docker build --target smoke --tag %s\n' "${SMOKE_TAG}"
@@ -134,7 +130,6 @@ host_mode() {
             --tmpfs /tmp:rw,nosuid,nodev,size=1g,mode=1777 \
             --env CF_SMOKE_ONLY="${ONLY}" \
             --env CF_SMOKE_APPLY_TIMEOUT="${CF_SMOKE_APPLY_TIMEOUT:-1800}" \
-            --env CF_SMOKE_SERVER_WAIT="${CF_SMOKE_SERVER_WAIT:-30}" \
             --env GITHUB_TOKEN \
             "${SMOKE_TAG}" /opt/crewship/tests/container-smoke.sh --in-container || rc=$?
 
@@ -222,19 +217,12 @@ resolved_version() {
     jq -er "$1" "${RESOLVED_STAMP}"
 }
 
-# The contract computes the Herdr service binary from the installed release,
-# never from PATH.
-herdr_installed_bin() {
-    printf '%s/.local/share/crewship/tools/herdr/%s/%s/herdr\n' \
-        "${HOME}" "$(resolved_version .herdr.version)" "$(platform_tag)"
-}
-
 # A second apply resolves upstream again and upgrades an image that upstream
 # has since overtaken; that is an upgrade, not a repeat change.
 image_is_current() {
     local latest versions='map_values(.version? // .)'
     latest=$(python3 "${CF_ROOT}/scripts/provisions.py" \
-        --home "${HOME}" --tools herdr,node,bun,uv,btop,tuios,sentrux,fallow,pyrefly,nvim --npm --development --resolve) \
+        --home "${HOME}" --tools rex,node,bun,uv,btop,tuios,sentrux,fallow,pyrefly,nvim --npm --development --resolve) \
         || fail "could not resolve the latest releases"
     [ "$(jq -cS "${versions}" <<<"${latest}")" = "$(jq -cS "${versions}" "${RESOLVED_STAMP}")" ] \
         && return 0
@@ -347,13 +335,13 @@ check_core_tools() {
     esac
 }
 
-# The installed herdr, gh, no-mistakes, treehouse, gws, rtk, nvim, omp, AXI tools, acpx and
+# The installed Rex, gh, no-mistakes, treehouse, gws, rtk, nvim, omp, AXI tools, acpx and
 # chrome-devtools-mcp are exactly
 # the releases the build resolved and recorded in RESOLVED_STAMP.
 check_resolved_releases() {
     local tool version banner package prefix target
     [ -f "${RESOLVED_STAMP}" ] || fail "installer wrote no ${RESOLVED_STAMP}"
-    for tool in herdr gh no-mistakes treehouse gws rtk nvim; do
+    for tool in gh no-mistakes treehouse gws rtk nvim; do
         version=$(resolved_version ".\"${tool}\".version")
         banner=$("${HOME}/.local/bin/${tool}" --version 2>&1) || fail "${tool} --version exited nonzero: ${banner}"
         case "${banner%%$'\n'*}" in
@@ -384,25 +372,6 @@ check_resolved_releases() {
         printf '%s %s\n' "${tool}" "${version}"
     done
     printf 'installed releases match %s\n' "${RESOLVED_STAMP}"
-}
-
-check_herdr_install_layout() {
-    local link target platform expected_prefix herdr_banner
-    link="${HOME}/.local/bin/herdr"
-    target=$(readlink -f "${link}")
-    platform=$(platform_tag)
-    expected_prefix="${HOME}/.local/share/crewship/tools/herdr/"
-    case "${target}" in
-        "${expected_prefix}"*/"${platform}"/herdr) ;;
-        *) fail "herdr resolves to ${target}, expected ${expected_prefix}<version>/${platform}/herdr" ;;
-    esac
-    [ -x "${target}" ] || fail "resolved herdr executable is not executable"
-    herdr_banner=$("${target}" --version 2>&1) || fail "versioned herdr executable failed to run"
-    case "${herdr_banner%%$'\n'*}" in
-        *herdr*) ;;
-        *) fail "versioned herdr executable did not identify itself" ;;
-    esac
-    printf 'herdr symlink -> %s\n' "${target}"
 }
 
 check_development_toolchain() {
@@ -436,188 +405,20 @@ check_no_baked_credentials() {
     printf 'no credential stores, tokens or .env files in the image\n'
 }
 
-check_herdr_config() {
-    local cfg report
-    cfg="${HOME}/.config/herdr/config.toml"
-    [ -f "${cfg}" ] || fail "missing rendered Herdr configuration ${cfg}"
-
-    # Herdr's own validator decides whether the rendered file is usable.
-    report=$(herdr config check 2>&1) || {
-        printf '%s\n' "${report}"
-        fail "herdr config check rejected ${cfg}"
-    }
-
-    # ...and the values it accepted must be the ones the Crewship document asks
-    # for, so a silently ignored key cannot pass as "configured".
-    cf_python - "${cfg}" "${CF_ROOT}/blueprint/config/default.yml" "${CF_CONFIG}" <<'PY'
-import sys
-import tomllib
-
-import yaml
-
-config_path, defaults_path, document_path = sys.argv[1], sys.argv[2], sys.argv[3]
-with open(config_path, "rb") as fh:
-    rendered = tomllib.load(fh)
-with open(defaults_path, encoding="utf-8") as fh:
-    wanted = yaml.safe_load(fh)["crewship"]["herdr"]
-with open(document_path, encoding="utf-8") as fh:
-    wanted.update(yaml.safe_load(fh)["crewship"]["herdr"])
-
-actual = {
-    "theme": rendered.get("theme", {}).get("name"),
-    "toast_delivery": rendered.get("ui", {}).get("toast", {}).get("delivery"),
-    "agent_panel_sort": rendered.get("ui", {}).get("agent_panel_sort"),
-    "headless_cols": rendered.get("server", {}).get("headless_cols"),
-    "headless_rows": rendered.get("server", {}).get("headless_rows"),
-    "sidebar_width": rendered.get("ui", {}).get("sidebar_width"),
-    "sidebar_max_width": rendered.get("ui", {}).get("sidebar_max_width"),
-    "sidebar_bg": rendered.get("theme", {}).get("custom", {}).get("sidebar_bg"),
-    "sidebar_agent_rows": rendered.get("ui", {}).get("sidebar", {}).get("agents", {}).get("rows"),
-    "sidebar_space_rows": rendered.get("ui", {}).get("sidebar", {}).get("spaces", {}).get("rows"),
-}
-# The document carries the layouts as TOML text; compare them parsed.
-for key in ("sidebar_agent_rows", "sidebar_space_rows"):
-    wanted[key] = tomllib.loads("rows = " + wanted[key])["rows"]
-mismatched = {key: (actual[key], value) for key, value in wanted.items() if key in actual and actual[key] != value}
-if mismatched:
-    raise SystemExit(f"rendered Herdr config disagrees with the Crewship document (actual, wanted): {mismatched}")
-if rendered.get("experimental", {}).get("pane_history"):
-    raise SystemExit("experimental.pane_history is enabled; pane output can carry secrets")
-if rendered.get("onboarding", False):
-    raise SystemExit("onboarding is enabled; a provisioned image must not prompt on first run")
-
-for key in ("sidebar_agent_rows", "sidebar_space_rows"):
-    actual[key] = f"{len(actual[key] or [])} rows"
-print("rendered config matches the document: " + ", ".join(f"{k}={v}" for k, v in sorted(actual.items())))
-PY
-    printf 'herdr config check: %s\n' "${report%%$'\n'*}"
-}
-
-# start_services=false still has to produce a unit a real host can boot, so the
-# unit's ExecStart is resolved and executed here instead of being read as text.
-check_herdr_unit() {
-    local unit wants expected exec_start binary banner locked
-    unit="${HOME}/.config/systemd/user/herdr.service"
-    wants="${HOME}/.config/systemd/user/default.target.wants/herdr.service"
-    [ -f "${unit}" ] || fail "missing rendered user unit ${unit}"
-
-    exec_start=$(sed -n 's/^ExecStart=//p' "${unit}" | head -n 1)
-    [ -n "${exec_start}" ] || fail "${unit} declares no ExecStart"
-    expected="$(herdr_installed_bin) server"
-    [ "${exec_start}" = "${expected}" ] || fail "ExecStart is '${exec_start}', expected '${expected}'"
-
-    binary=${exec_start%% *}
-    [ -x "${binary}" ] || fail "ExecStart binary ${binary} is missing or not executable"
-    locked=$(resolved_version .herdr.version)
-    banner=$("${binary}" --version 2>&1) || fail "ExecStart binary ${binary} failed to run"
-    banner=${banner%%$'\n'*}
-    case "${banner}" in
-        *"${locked}"*) ;;
-        *) fail "ExecStart binary reports '${banner}', the installed release is ${locked}" ;;
-    esac
-
-    [ -L "${wants}" ] || fail "unit is not statically enabled: ${wants} is missing"
-    [ "$(readlink -f "${wants}")" = "$(readlink -f "${unit}")" ] || fail "${wants} does not resolve to ${unit}"
-
-    # Written and enabled, never started: start_services=false.
-    if pgrep -x herdr >/dev/null 2>&1; then
-        fail "a herdr process is already running in the image; provisioning must not start services"
-    fi
-    printf 'unit ExecStart=%s runs %s, statically enabled, not started\n' "${exec_start}" "${banner}"
-}
-
-check_herdr_server_headless() {
-    local binary log pid socket status waited started_after limit stopped leftover lab
-    binary=$(herdr_installed_bin)
-    log="${SMOKE_TMP}/herdr-server.log"
-    limit=${CF_SMOKE_SERVER_WAIT:-30}
-    pid=""
-    lab="fm-lab-smoke-$$"
-    lab_herdr() { "${REPO_ROOT}/tests/herdr-lab" "${lab}" "$@"; }
-    unset HERDR_SOCKET_PATH
-
-    stop_server() {
-        if [ -n "${pid:-}" ] && kill -0 "${pid}" 2>/dev/null; then
-            kill -TERM "${pid}" 2>/dev/null || true
-            for _ in $(seq 1 10); do
-                kill -0 "${pid}" 2>/dev/null || break
-                sleep 1
-            done
-            kill -KILL "${pid}" 2>/dev/null || true
-        fi
-    }
-    trap stop_server EXIT
-
-    # Exactly what the user unit would run: the locked build, headless, no
-    # DISPLAY, no terminal. Nothing here opens a browser or an interactive login.
-    ( unset DISPLAY; HERDR_SESSION=${lab} exec "${binary}" server --session "${lab}" ) >"${log}" 2>&1 &
-    pid=$!
-
-    waited=0
-    status=""
-    while [ "${waited}" -lt "${limit}" ]; do
-        if ! kill -0 "${pid}" 2>/dev/null; then
-            tail -n 20 "${log}" || true
-            fail "herdr server exited after ${waited}s instead of serving"
-        fi
-        status=$(lab_herdr status server 2>&1 || true)
-        case "${status}" in
-            *"status: running"*) break ;;
-        esac
-        sleep 1
-        waited=$((waited + 1))
-    done
-
-    case "${status}" in
-        *"status: running"*) ;;
-        *)
-            printf '%s\n' "${status}"
-            tail -n 20 "${log}" || true
-            fail "herdr status server never reported a running server within ${limit}s"
-            ;;
-    esac
-    started_after=${waited}
-
-    socket=$(printf '%s\n' "${status}" | sed -n 's/^[[:space:]]*socket:[[:space:]]*//p' | head -n 1)
-    [ -n "${socket}" ] || fail "herdr status server reported no socket path"
-    [ -S "${socket}" ] || fail "reported API socket ${socket} is not a socket"
-    case "${socket}" in
-        "${HOME}"/*) ;;
-        *) fail "server socket ${socket} lives outside ${HOME}" ;;
-    esac
-
-    # Documented shutdown path: over the API socket, not a signal.
-    HERDR_SESSION=${lab} "${binary}" session stop "${lab}" --session "${lab}" >"${SMOKE_TMP}/herdr-stop.log" 2>&1 || {
-        tail -n 20 "${SMOKE_TMP}/herdr-stop.log" || true
-        fail "herdr session stop failed while the ${lab} server was running"
-    }
-
-    stopped=0
-    for waited in $(seq 1 15); do
-        if ! kill -0 "${pid}" 2>/dev/null; then
-            stopped=1
-            break
-        fi
-        sleep 1
-    done
-    if [ "${stopped}" -ne 1 ]; then
-        stop_server
-        trap - EXIT
-        fail "the server process survived 'herdr session stop ${lab}'"
-    fi
-    wait "${pid}" 2>/dev/null || true
-    trap - EXIT
-
-    status=$(lab_herdr status server 2>&1 || true)
-    case "${status}" in
-        *"status: running"*) fail "herdr still reports a running server after stop" ;;
-    esac
-
-    for leftover in "${HOME}/.vnc-chrome-profile" "${HOME}/.vnc" "${HOME}/.config/chromium" "${HOME}/.config/google-chrome"; do
-        [ ! -e "${leftover}" ] || fail "server run created desktop/browser state: ${leftover}"
-    done
-    printf 'headless server answered on %s after %ss and stopped over the API socket; no GUI state created\n' \
-        "${socket}" "${started_after}"
+check_rex_runtime() {
+    local target version created session
+    target=$(readlink -f "${HOME}/.local/bin/rex")
+    version=$(resolved_version .rex.version)
+    [ "$target" = "$HOME/.local/share/crewship/tools/rex/$version/$(platform_tag)/rex" ] || fail "unexpected Rex executable: $target"
+    [ "$(rex version | head -n1)" = "rex $version" ] || fail "wrong Rex build"
+    [ -x "$HOME/.local/bin/rex-crew" ] || fail "missing crew view"
+    [ ! -e "$HOME/.local/bin/herdr" ] && [ ! -e "$HOME/.config/systemd/user/herdr.service" ] || fail "legacy terminal installed"
+    if rex --autostart=false whoami --json >/dev/null 2>&1; then fail "image build started Rex"; fi
+    created=$(rex new crewship-smoke --json) || fail "Rex did not start headlessly"
+    session=$(jq -er '.session_id' <<<"$created")
+    rex --autostart=false whoami --json | jq -e '.endpoint | startswith("unix://")' >/dev/null || fail "missing personal socket"
+    rex window ls -s "$session" --json | jq -e '.windows | length == 1' >/dev/null || fail "missing Rex tab"
+    rex kill "$session" || fail "cannot close smoke session"
 }
 
 check_ship_inspect() {
@@ -680,7 +481,7 @@ check_installer_idempotent() {
     local out
     out=$(python3 "${CF_ROOT}/scripts/provisions.py" \
             --home "${HOME}" \
-            --tools herdr,node,bun,uv,btop,tuios,sentrux,fallow,pyrefly,nvim \
+            --tools rex,node,bun,uv,btop,tuios,sentrux,fallow,pyrefly,nvim \
             --resolved "$(cat "${RESOLVED_STAMP}")" \
             --npm --development 2>&1) || {
         printf '%s\n' "${out}" | tail -n 20
@@ -751,7 +552,7 @@ check_rename_migration() {
     # layout gets data, the desktop units and a proxy drop-in that hosts have.
     renamed=("${share}/crewship" "${state}/crewship" "${HOME}/.cache/crewship" /var/lib/crewship
         "${units}/no-mistakes-daemon-.service.d/crewship.conf" "${units}/headroom.service.d/crewship-thinking-guard.conf"
-        "${HOME}/.omp/agent/extensions/crewship-herdr-sidebar.ts" "${HOME}/.omp/agent/extensions/crewship-quality-gate.ts")
+        "${HOME}/.omp/agent/extensions/crewship-rex-sidebar.ts" "${HOME}/.omp/agent/extensions/crewship-quality-gate.ts")
     for path in "${renamed[@]}"; do
         [ ! -e "${path}" ] || sudo mv -T "${path}" "${path//crewship/${old}}"
     done
@@ -760,7 +561,10 @@ check_rename_migration() {
             "${share}/crewship/"*) ln -sfn "$(readlink "${link}" | sed "s#^${share}/crewship/#${share}/${old}/#")" "${link}" ;;
         esac
     done
-    mkdir -p "${state}/${old}/secrets" "${HOME}/.cache/${old}" "${units}/headroom.service.d"
+    # The legacy installation predates Rex and enabled desktop units even
+    # on hosts that never ran a terminal server.
+    mv "${HOME}/.omp/agent/extensions/${old}-rex-sidebar.ts" "${HOME}/.omp/agent/extensions/${old}-herdr-sidebar.ts"
+    mkdir -p "${state}/${old}/secrets" "${HOME}/.cache/${old}" "${units}/headroom.service.d" "${units}/default.target.wants"
     printf 'kept\n' >"${share}/${old}/rename-probe"
     printf 'secret\n' >"${state}/${old}/secrets/postgres_password"
     printf 'cached\n' >"${HOME}/.cache/${old}/rename-probe"
@@ -809,6 +613,7 @@ check_rename_migration() {
     rm -rf "${share}/crewship/chrome-devtools-axi/0.0.0-smoke"
 
     [ "$(cat "${share}/crewship/rename-probe")" = kept ] || fail "the share directory data did not move"
+    [ ! -e "${HOME}/.omp/agent/extensions/${old}-herdr-sidebar.ts" ] || fail "old terminal extension still installed"
     [ "$(cat "${state}/crewship/secrets/postgres_password")" = secret ] || fail "the state directory data did not move"
     [ "$(cat "${HOME}/.cache/crewship/rename-probe")" = cached ] || fail "the cache directory data did not move"
     [ "$(cat /var/lib/crewship/cloud-init-prerequisites)" = prerequisites ] || fail "the system directory data did not move"
@@ -830,8 +635,8 @@ check_rename_migration() {
 # probed through an actual login shell rather than read as text.
 check_login_shell_environment() {
     local resolved mcp
-    resolved=$(bash -lc 'command -v herdr') || fail "a login shell cannot resolve herdr"
-    [ "${resolved}" = "${HOME}/.local/bin/herdr" ] || fail "login shell resolves herdr to ${resolved}, expected ${HOME}/.local/bin/herdr"
+    resolved=$(bash -lc 'command -v rex') || fail "a login shell cannot resolve rex"
+    [ "${resolved}" = "${HOME}/.local/bin/rex" ] || fail "login shell resolves rex to ${resolved}, expected ${HOME}/.local/bin/rex"
     mcp=$(bash -lc 'printf "%s" "${CHROME_DEVTOOLS_AXI_MCP_PATH:-}"')
     [ -n "${mcp}" ] || fail "login shell does not export CHROME_DEVTOOLS_AXI_MCP_PATH although the agents profile is on"
     [ -f "${mcp}" ] || fail "CHROME_DEVTOOLS_AXI_MCP_PATH=${mcp} does not exist; AXI would fall back to a floating npx package"
@@ -961,15 +766,12 @@ container_mode() {
     run_check workspace                    check_workspace
     run_check core-tools                   check_core_tools
     run_check resolved-releases            check_resolved_releases
-    run_check herdr-install-layout         check_herdr_install_layout
-    run_check herdr-unit                   check_herdr_unit
+    run_check rex-runtime                  check_rex_runtime
     run_check development-toolchain        check_development_toolchain
     run_check login-shell-environment      check_login_shell_environment
     run_check agent-gate                   check_agent_gate
     run_check agent-tools-run              check_agent_tools_run
     run_check no-baked-credentials         check_no_baked_credentials
-    run_check herdr-config                 check_herdr_config
-    run_check herdr-server-headless        check_herdr_server_headless
     run_check ship-inspect                 check_ship_inspect
     run_check ship-inspect-invalid         check_ship_inspect_rejects_invalid
     run_check ship-dock-no-overwrite       check_ship_dock_refuses_overwrite

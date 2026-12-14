@@ -21,7 +21,10 @@ npx crewship init
 ```
 
 The guide works on macOS, Windows, and Linux.
-It installs nothing on the laptop.
+On macOS 15 or later it offers to install the [Rex client](https://www.superlogical.com/rex/docs/installation) via `brew install --cask rex-app` with your permission.
+If you already have Rex you can reuse it. Without Homebrew use the official Mac download.
+On Linux and Windows the guide links to the current client options. You can always use SSH.
+The selected Ubuntu VPS runs Crewship and the Rex server.
 It first asks whether you have a server.
 For an existing server, enter its vCPU count, RAM, and total disk capacity in GB.
 RAM and disk values can include decimals.
@@ -52,3 +55,7 @@ Both routes install curl when it is absent.
 New installations use the release matching this package version; updates use the latest release.
 After installation, run `"$HOME/Crewship/ship.sh" setup` on the server and complete the manual sign-in steps.
 Run `npx crewship update` on the Crewship server for later updates.
+
+In the Rex app, choose **Add Remote Host** and use the SSH address printed by setup.
+In a remote terminal, start Firstmate with `cd ~/Dev/firstmate && exec omp` for the default workspace.
+Run `rex-crew` on the same VPS for the live worker tree.

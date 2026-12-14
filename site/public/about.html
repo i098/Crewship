@@ -4,12 +4,12 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>About Crewship: a cloud host for coding agents</title>
-<meta name="description" content="Crewship sets up a cloud server for parallel coding agents with Firstmate, omp, Herdr, and optional tools. Read the requirements and setup guides.">
+<meta name="description" content="Crewship sets up a cloud server for parallel coding agents with Firstmate, omp, Rex, and optional tools. Read the requirements and setup guides.">
 <link rel="canonical" href="https://crewship.si/about">
 <meta property="og:type" content="website">
 <meta property="og:url" content="https://crewship.si/about">
 <meta property="og:title" content="About Crewship: a cloud host for coding agents">
-<meta property="og:description" content="Crewship sets up a cloud server for parallel coding agents with Firstmate, omp, Herdr, and optional tools. Read the requirements and setup guides.">
+<meta property="og:description" content="Crewship sets up a cloud server for parallel coding agents with Firstmate, omp, Rex, and optional tools. Read the requirements and setup guides.">
 <meta property="og:image" content="https://crewship.si/og.png">
 <meta name="twitter:card" content="summary_large_image">
 <meta name="theme-color" content="#0a0f1c">
@@ -27,7 +27,7 @@
 <section class="post">
   <h2>What Crewship is</h2>
   <p>Crewship is a repeatable cloud-server setup for running coding agents in parallel.</p>
-  <p>It brings Firstmate, omp, Herdr, and an Ansible playbook together on your server.</p>
+  <p>It brings Firstmate, omp, Rex, and an Ansible playbook together on your server.</p>
 </section>
 <section class="post">
   <h2>Who it serves</h2>
@@ -39,14 +39,14 @@
     <li><b>Ansible</b> provisions the host.</li>
     <li><b>Firstmate</b> supervises coding agents and hands work to second mates, who lead workers.</li>
     <li><b>omp</b> runs the agents. Each worker uses its own isolated copy of the repository.</li>
-    <li><b>Herdr</b> shows workspaces, agents, state, and load in its sidebar.</li>
+    <li><b>Rex</b> connects the laptop to the VPS over SSH and shows agent activity.</li>
   </ul>
 </section>
 <section class="post">
   <h2>What is included</h2>
-  <p>The installer offers a feature checklist and installs omp agents and Firstmate.</p>
+  <p>Guided setup offers the Rex Mac app and installs the Rex server, omp and Firstmate on your VPS.</p>
   <ul>
-    <li><b>Supervision and workspaces:</b> Firstmate coordinates agents, and the Herdr sidebar shows their work.</li>
+    <li><b>Supervision and workspaces:</b> Firstmate coordinates agents, and the Rex sidebar shows their work.</li>
     <li><b>Guards (optional):</b> block <code>pkill</code>, gate quality, and clean up stray containers and development servers.</li>
     <li><b>Credentials:</b> use one <code>super.env</code> file. An external private Worker can supply it to new hosts.</li>
     <li><b>Web gateway (optional):</b> one password opens agent pages and previews.</li>

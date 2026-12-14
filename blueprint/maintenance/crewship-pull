@@ -17,7 +17,7 @@ P=/nix/var/nix/profiles/system-manager-profiles/system-manager
 log() { echo "crewship-pull: rev=$rev $*"; }
 busy() {
   if [ -n "$(docker ps -q 2>/dev/null)" ]; then echo "a container runs"; fi
-  if runuser -u "$user" -- herdr agent list 2>/dev/null | jq -e 'any(.result.agents[]; .agent_status == "working")' >/dev/null; then
+  if runuser -u "$user" -- env XDG_RUNTIME_DIR="/run/user/$(id -u "$user")" "$(getent passwd "$user" | cut -d: -f6)/.local/bin/rex-crew" --agents 2>/dev/null | jq -e 'any(.result.agents[]; .agent_status == "working")' >/dev/null; then
     echo "an agent is in a turn"
   fi
   io=$(sed -n 's/^full .*avg60=\([0-9]*\).*/\1/p' /proc/pressure/io 2>/dev/null) || io=

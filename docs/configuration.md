@@ -24,7 +24,7 @@ The home layout includes the Crewship CLI and schedule directories.
 For an existing target account, `chart` creates these directories when missing and previews the command link without writing its target files.
 If the target account is absent, `chart` reports the account work and skips steps that need that account.
 
-For absent Herdr, Herdr Spaces, Chrome pruner, and stall nudge units, `chart` skips service starts and notified restarts.
+For absent user units, `chart` skips service starts and notified restarts.
 Errors from installed units remain visible.
 `launch` keeps its existing service enablement and start behavior.
 
@@ -34,7 +34,7 @@ Run `"$HOME/Crewship/ship.sh" setup` from any directory after installation.
 It reports three status lines: software, sign-ins, and fleet readiness, plus a Firstmate memory result when enabled.
 It uses the same tool checks as `survey`.
 With the `agents` profile enabled, it also checks GitHub authentication and requires a non-empty model list from `omp models --json`.
-With the `firstmate` profile enabled, it checks the installed entry point, the new-host question marker, the running Herdr user service, and available RAM.
+With the `firstmate` profile enabled, it checks the installed entry point, the new-host question marker, the Rex user socket, and available RAM.
 The service check does not depend on `start_services`, which controls provisioning actions only.
 Without the `firstmate` profile, the fleet line reports that Firstmate is not enabled.
 Run it as `crewship.user`; another account gets unchecked states and a command to switch accounts.
@@ -42,7 +42,7 @@ It exits with status 1 while a required check is missing or fails, and status 0 
 It does not start Firstmate, prove [worker capacity](capacity.md), or send a model request.
 Run each printed recovery command, then repeat `setup`.
 Recovery commands for `ship.sh` use absolute paths and preserve the selected config.
-If only Herdr is stopped, the recovery command starts its user service without another apply.
+If only the terminal service is stopped, the recovery command starts its user unit without another apply.
 A memory failure does not hide recovery commands for other pending setup steps.
 `setup` accepts `--config <path>`; otherwise it reads `.local/host.yml` under the Crewship installation.
 It requires an existing host config instead of using the default example.
@@ -78,14 +78,9 @@ It never runs a job, writes a schedule, starts a service, or sends a model reque
 Times show in the zone of the shared location, or the home zone, as [Time zone follow](imessage.md#time-zone-follow) describes.
 Press `r` to refresh; the viewer does not poll while open.
 
-With services enabled, `launch` creates a missing `schedules` tab in the Herdr `machine` workspace and starts the viewer there.
-It creates the workspace when absent and preserves custom tabs and focus.
-It never sends input to an existing tab or pane, including after a restart.
-If the schedules tab exists, `launch` leaves it unchanged and prints: `run crewship schedules in the schedules tab`.
-Set `crewship.herdr.schedules_tab: false` to skip this setup; existing tabs stay open.
-With `start_services: false`, run `launch` with services enabled after boot to open the tab.
-The installer already links `~/.local/bin/crewship` to the installed CLI.
-Ensure `~/.local/bin` is on your shell's `PATH` when running the command outside Herdr.
+Run `crewship schedules` in a Rex tab on the server.
+The command is installed under `~/.local/bin`.
+Opening the viewer leaves the other tabs alone.
 
 Use arrows or `j`/`k` to select a row, and Enter to open or close its details.
 Press `/` to enter search; press Enter or Escape to leave search entry.
@@ -130,26 +125,21 @@ Other wrappers keep their executable names; the viewer does not inspect their ch
 
 ### Terminal panes
 
-The installer also installs six OpenTUI panes from `tools/` into `~/.local/share/crewship/tui` and links their commands in `~/.local/bin`.
-`launch` opens each one in the `machine` workspace in the same way as the schedules tab: a missing tab is created and the command starts there.
-The tab label is the command name, except `crewship schedules`, labelled `schedules`, and `browser-tui`, labelled `browsers`.
-An existing tab is never changed; `launch` prints `run <command> in the <label> tab` instead.
-`crewship update` re-applies the same recipe, so an updated host gets every new pane and a tab for each in its existing `machine` workspace.
-A rerun adds no duplicate tab, and it never restarts Herdr or touches a running pane.
+Open a tab in Rex and run the command for the view you need.
+These tools are installed on the server. Setup does not open extra tabs.
 
-| Command | Shows | Switch (default `true`) |
-| --- | --- | --- |
-| `crewship schedules` | local cron entries, timers, and Firstmate checks | `crewship.herdr.schedules_tab` |
-| `usage-tui` | token usage from the omp stats store; `usage-tui-detect` writes its provider list from the accounts on the host | `crewship.herdr.usage_tab` |
-| `crewboard-tui` | crew board topics and messages | `crewship.herdr.crewboard_tab` |
-| `crewboard-tui --queue` (tab `decision-queue`) | the decision queue of every Firstmate home | `crewship.herdr.crewboard_tab` |
-| `browser-tui` (tab `browsers`) | every running headed and headless browser with its CDP pages; it can close a page or stop a browser | `crewship.herdr.browsers_tab` |
-| `crewboard-tui --desk` (tab `frontdesk`) | iMessage front desk health and recent turns | `crewship.herdr.crewboard_tab` |
-| `fleet-health-tui` | fleet health by kind, with installed and latest versions and use state | `crewship.herdr.fleet_health_tab` |
-| `runs-tui` | every validation run on the host | `crewship.herdr.runs_tab` |
-| `lavish-tui` | every lavish board on the host | `crewship.herdr.lavish_tab` |
-
-A switch set to `false` skips only the tab; the command stays installed and existing tabs stay open.
+| Command | View |
+| --- | --- |
+| `rex-crew` | Firstmate, secondmates and their workers |
+| `crewship schedules` | Cron entries, timers and Firstmate checks |
+| `usage-tui` | Token usage |
+| `crewboard-tui` | Topics and messages |
+| `crewboard-tui --queue` | Decision queues |
+| `browser-tui` | Browser sessions |
+| `crewboard-tui --desk` | iMessage front desk |
+| `fleet-health-tui` | Installed and latest versions |
+| `runs-tui` | Validation runs |
+| `lavish-tui` | Board sessions |
 
 ## The host config
 
@@ -186,23 +176,13 @@ crewship:
     forgejo: false        # Self-hosted Forgejo on 127.0.0.1:20250 (tailnet HTTPS with Tailscale)
   gateway:
     allow_hours: 24       # How long an address stays allowed after the password
-  herdr:
-    theme: rose-pine
-    toast_delivery: terminal  # notifications go to the outer terminal
-    sidebar_width: 46     # Spaces and Agents sidebar layouts: see herdr.md
-    sidebar_max_width: 56
-    sidebar_space_rows: |
-      [ ... ]
-    sidebar_agent_rows: |
-      [ ... ]
-    sidebar_bg: "reset"   # the terminal's own background
   fleet:
     # max_trees: 32      # Treehouse worktree cap; default scales with the host, see Worktree cap
     docker_guard:
       stopped_hours: 24   # Remove a stopped container this long after it exits
   firstmate:
     url: https://github.com/kunchenguid/firstmate.git
-    backend: herdr       # New Firstmate checkouts only
+    backend: rex         # New Firstmate checkouts only
     # checklist:          # Optional; set only in .local/host.yml
     #   repo: owner/private-repo
     #   path: checklist.md
@@ -219,7 +199,7 @@ crewship:
   #   # desk_provider, desk_model, desk_reasoning: optional; see imessage.md#enable-it
   #   desk_v2: false                 # the default; true selects the V2 front desk
   #   desk_session: true             # the default; with desk_v2 the desk is one long omp session; false keeps the one-shot V2 loop
-  #   herdr_alerts: false            # the default; true texts you when a herdr agent is done, blocked or idle
+  #   rex_alerts: false            # the default; true texts you when a Rex agent is done, blocked or idle
   #   supervisor_model: ""           # the default; see imessage.md#what-it-does for identity routing
   #   transports: [photon]           # the default; in order, e.g. [photon, bluebubbles] with the block below
   #   bluebubbles:
@@ -275,14 +255,74 @@ The Firstmate checkout tracks the default branch of upstream Firstmate, not a sh
 
 ### Firstmate backend
 
-New setups use `firstmate.backend: herdr`, including the guided checklist.
+New setups use `firstmate.backend: rex`, including the guided checklist.
+Crewship installs the [Rex Linux binary](https://www.superlogical.com/rex/docs/linux/installation) on the selected VPS.
+With services enabled it installs the personal server under the target user, enables `rex.socket` and checks the local Unix endpoint.
+Account settings control lingering. Service-disabled builds install the binary without starting a server.
+The Rex path skips Herdr, its dashboard tabs, pane pruner, stall nudge and stuck-composer integration.
+Firstmate opens each task in a tab on the local Rex server.
+See [Firstmate's Rex guide](https://github.com/kunchenguid/firstmate/blob/main/docs/rex-backend.md) for current limitations.
 Set `firstmate.backend` in `.local/host.yml` before the apply that creates the checkout.
-Use a supported value from the [host schema](../blueprint/schemas/crewship.schema.json).
-Install an alternative backend separately.
-Apply seeds `<workspace>/firstmate/config/backend` only when it creates the Firstmate checkout.
-Existing checkouts keep their backend file unchanged, including an empty or absent file and its runtime detection.
-Changing the recipe does not switch a running fleet.
+[Upgrades](upgrade-rex.md) migrate existing Herdr homes, including empty and missing backend files.
+Other supported explicit choices stay in place and require their own installation.
 Explicit Firstmate `--backend` and `FM_BACKEND` choices still take precedence.
+
+### Rex sidebar
+
+On the Mac, put the toolbar on the left or right in **Settings > Interface > Toolbar**.
+Under **Customize tabs**, set **Show tab icons** to zero to hide repeated app icons.
+Keep **Settings > Notifications > Program Activity > Show activity in tabs** on.
+To avoid shifting titles, open **Done**, **Blocked** and **Error** individually under Program Activity and turn off **Show activity in tabs** in each.
+Leave **Working** on for the native progress indicator.
+These Mac-wide settings also hide the blocked message in the tab, but leave the system notification, Dock and sound controls independent.
+Use **All Tabs** to keep the Firstmate tree in spawn order.
+Press **⌘.** to switch between All Tabs and Activity, or click the eye in the sidebar.
+Activity groups tasks by state and shows the session and elapsed time below the title.
+Blocked tasks can show the prompt that needs an answer.
+See [Rex Mac settings](https://www.superlogical.com/rex/docs/reference/mac-settings) and [Program Status Protocol](https://www.superlogical.com/rex/docs/build/program-status).
+
+Crewship installs the sidebar extension with the agents profile.
+Start a new interactive omp session after applying it.
+Leave omp's `terminal.programStatus` enabled for native status indicators.
+Rex controls the native activity badge and the second line in Activity.
+Crewship updates the titles of single-pane tabs.
+
+- Launch Firstmate in Rex from its home to get the `Firstmate` root tab.
+  [Firstmate](https://github.com/kunchenguid/firstmate/blob/main/docs/rex-backend.md) places each local secondmate in its own Rex session, with its workers below it.
+  Rex displays a separate session heading for each home.
+- Firstmate and secondmates have unprefixed titles.
+  A secondmate such as `api · 2/4 active · 1 waiting` counts other omp terminals reporting status in its session.
+- An indented worker shows its topic, an action icon and progress.
+  The icon follows the latest omp tool, such as search, edit, test or Git.
+  A blocked worker gets a question mark.
+  A count such as `3/5` means three of five checklist steps completed across the current omp plan.
+  Abandoned steps do not count.
+  Without a checklist, a worker shows a percentage only when the program reports one.
+  Rex labels do not query GitHub or count issues, PRs or changed lines.
+  Native titles append `✓` for a finished turn, `!` when input is needed and `×` for a failed run.
+
+
+The extension leaves custom tab names, session names and block labels alone.
+On normal shutdown it restores the original automatic or Firstmate tab name if the extension still owns it.
+
+#### Two-line crew view
+
+Run `rex-crew` in a separate terminal on the same host and account, or open a left split from a shell in Rex.
+
+```sh
+rex split --split=left --ratio 38 --shell none -- "$HOME/.local/bin/rex-crew"
+```
+
+Select a row with the arrow keys, press Enter to focus its Rex block, or press Q to exit.
+Use `rex-crew --once` for a text snapshot.
+The second line shows the current checklist step, tool activity or a wait, completion or error state.
+The right column uses blue for running, amber for waiting, green for finished, red for failed and gray for idle.
+A check marks the end of a turn. Read the step count to see whether the entire plan is complete.
+Each local Firstmate home groups its workers by the home path, even if another home uses the same task names.
+The display refreshes from private per-block reports in `$XDG_RUNTIME_DIR/crewship/rex` or `~/.cache/crewship/rex` when the runtime directory is unset.
+Reports include display titles and step text, never terminal captures or raw tool arguments.
+The extension updates reports every five seconds and removes them on normal exit.
+The reader ignores reports older than 20 seconds.
 
 ### Firstmate dispatch defaults
 
@@ -357,7 +397,7 @@ The recipe refuses to overwrite a conflicting unmanaged command or an independen
 | `tailscale` | off | Tailscale daemon only, an option beside the gateway. Authentication is manual; see [Security](security.md#remote-access). |
 | `desktop` | off | Loopback-only XFCE + TigerVNC + noVNC operator desktop on `127.0.0.1:6080`, and the Google Chrome apt package. Needs an operator-created VNC password; see [Desktop access](recovery.md#desktop-access). |
 
-The latest Herdr release is always installed, with the captured UI preferences, the [Spaces and Agents sidebar layouts](herdr.md) with the reporter timer that feeds Spaces, and one canonical, versioned user-service executable. What each profile installs, and where it comes from, is in [Dependencies](dependencies.md).
+Crewship installs Rex on every server and in worker images. See [Dependencies](dependencies.md).
 
 See [Project databases](project-databases.md) for existing-host management and safe removal.
 
@@ -460,9 +500,7 @@ Crewship writes them on every host, also without `data_dir`.
 An existing, non-empty environment variable wins in a new shell or installer process.
 A changed file notifies the existing user-manager reload, which runs before service starts when `start_services` is true.
 Apply does not import shell values or restart a service for this file.
-Herdr and no-mistakes inherit these defaults from the user manager on their next start.
-Herdr reloads its rendered unit before starting an inactive service.
-A bulk-only or watcher-timeout-only Herdr unit change does not restart the running service; Herdr and the sessions it spawns pick up the new values on its next start.
+Rex and no-mistakes inherit these defaults from the user manager on their next start.
 Explicit service environment settings can override these defaults.
 Native package cache settings do not become service environment overrides.
 Global `XDG_CACHE_HOME`, `CARGO_HOME`, and `RUSTUP_HOME` do not change.

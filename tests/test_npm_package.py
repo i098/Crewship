@@ -85,6 +85,8 @@ def run_init(tmp_path):
     stub = tmp_path / "launcher-stub.cjs"
     stub.write_text(
         "Object.defineProperty(process, 'platform', { value: process.env.TEST_PLATFORM || 'linux' });\n"
+        "const exists = require('node:fs').existsSync;\n"
+        "require('node:fs').existsSync = p => String(p).endsWith('/Rex.app') ? false : exists(p);\n"
         "globalThis.fetch = () => { throw new Error('unexpected fetch'); };\n"
         "require('node:child_process').spawnSync = (command, args, options) => {\n"
         "  console.log('\\nSPAWN:' + JSON.stringify({command, args, options}));\n"
@@ -104,12 +106,32 @@ def run_init(tmp_path):
 
 @pytest.mark.parametrize("platform", ["linux", "darwin", "win32"])
 def test_init_runs_before_the_platform_guard_without_local_install(run_init, platform):
-    result = run_init("yes\n4\n16\n100\nnone\na\n", platform)
+    result = run_init("yes\n4\n16\n100\nnone\na\nno\n", platform)
     assert result.returncode == 0, result.stderr
     assert result.stdout.startswith("Do you already have a server for Crewship?")
     assert "ON THE SERVER" in result.stdout
     assert "--with none" in result.stdout
     assert "SPAWN:" not in result.stdout
+
+
+def test_guide_installs_mac_client_only_after_consent(run_init):
+    result = run_init("yes\n4\n16\n100\nnone\na\nyes\n", "darwin")
+    assert result.returncode == 0, result.stderr
+    assert '"command":"brew","args":["install","--cask","rex-app"]' in result.stdout
+    assert "ON THE SERVER" in result.stdout
+    assert "Add Remote Host" in result.stdout
+
+
+@pytest.mark.parametrize(("target", "address"), [
+    ("my-box\n\n", "ssh://my-box"),
+    ("\nvps.example.org\ndev\n2222\n", "ssh://dev@vps.example.org:2222"),
+    ("\n2001:db8::1\ndev\n\n", "ssh://dev@[2001:db8::1]"),
+])
+def test_guide_prints_rex_address_after_ssh_setup(run_init, target, address):
+    result = run_init(f"yes\n4\n16\n100\nnone\nb\n{target}yes\nno\n", "darwin")
+    assert result.returncode == 0, result.stderr
+    assert address in result.stdout
+    assert '"command":"brew"' not in result.stdout
 
 
 @pytest.mark.parametrize("answer", ["no\n", "\n", ""])

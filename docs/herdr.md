@@ -1,3 +1,5 @@
+> Legacy reference only. Crewship now uses Rex. See [Upgrade to Rex](https://github.com/i098/Crewship/blob/main/docs/upgrade-rex.md) before updating an existing server.
+
 # Herdr sidebar
 
 Crewship renders `~/.config/herdr/config.toml` from [`blueprint/ansible/templates/herdr.toml.j2`](../blueprint/ansible/templates/herdr.toml.j2) and the `herdr` block of `.local/host.yml`. This guide covers the two sidebar layouts it ships, Spaces and Agents, and the two feeders that report their `$` tokens: an omp extension for Agents and a reporter timer for Spaces.

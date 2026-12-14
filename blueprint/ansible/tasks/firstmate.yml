@@ -76,7 +76,7 @@
 
     - name: Seed the backend only for a new Firstmate checkout
       ansible.builtin.copy:
-        content: "{{ crewship_cfg.firstmate.backend | default('herdr') }}\n"
+        content: "{{ crewship_cfg.firstmate.backend | default('rex') | replace('herdr', 'rex') }}\n"
         dest: "{{ crewship_firstmate_dir }}/config/backend"
         owner: "{{ crewship_cfg.user }}"
         group: "{{ crewship_group }}"

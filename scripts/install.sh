@@ -16,7 +16,7 @@ USAGE='Usage: crewship [update] [--container] [--with NAMES] [--user NAME] [--ho
        crewship schedules [--home DIR]
 
 Run npx crewship init on your laptop for guided server setup.
-The guide does not install Crewship on the laptop.
+The guide offers the Rex app on macOS. Crewship and the Rex server run on the VPS.
 
 Run crewship schedules on the server to view local schedules without changing jobs.
 Installs Crewship on this Ubuntu 24.04 or 26.04 machine (bunx crewship, npx crewship or install.sh).

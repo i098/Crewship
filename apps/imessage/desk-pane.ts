@@ -1,5 +1,5 @@
-// The desk's view of an omp selection prompt on a supervisor pane, read and answered through herdr (the multiplexer the
-// bridge already polls in herdr-watch.ts). Pure parsing and checks here; the bridge supplies `run`, so tests need no herdr.
+// The desk's view of an omp selection prompt on a supervisor pane, read and answered through Rex (the multiplexer the
+// bridge already polls in rex-watch.ts). Pure parsing and checks here; the bridge supplies `run`, so tests need no Rex.
 import { createHash } from "node:crypto";
 import { deniedTopic } from "./desk-deny.ts";
 
@@ -75,10 +75,10 @@ export function keysTo(p: PanePrompt, n: number): string[] {
 
 export const promptList = (p: PanePrompt) => p.options.map((option, i) => `${i + 1}. ${option}`).join("\n");
 
-// The pane id of the one agent whose `who` token is the supervisor (`main`) or the second mate; `herdr agent list` output.
+// The pane id of the one agent whose `who` token is the supervisor (`main`) or the second mate; `rex-crew --agents` output.
 export function paneId(json: string, who: string): string {
   const agents: unknown = JSON.parse(json)?.result?.agents;
-  if (!Array.isArray(agents)) throw new Error("herdr agent list: no agents array");
+  if (!Array.isArray(agents)) throw new Error("rex-crew --agents: no agents array");
   const found = agents.filter((a) => a?.tokens?.who === (who === "main" ? "firstmate" : who) && typeof a?.pane_id === "string");
   if (found.length !== 1) throw new Error(`${found.length ? "more than one pane" : "no pane"} for ${who}`);
   return found[0].pane_id;
@@ -86,12 +86,23 @@ export function paneId(json: string, who: string): string {
 
 export type Run = (cmd: string[]) => Promise<string>; // stdout; rejects on a non-zero exit
 
+export async function readRexPane(run: Run, bin: string, id: string) {
+  const size = JSON.parse(await run([bin, "--autostart=false", "block", "call", "-b", id, "size"]));
+  if (!Number.isInteger(size.rows) || size.rows < 1) throw new Error("Missing Rex pane size");
+  const text = await run([bin, "--autostart=false", "capture", "-b", id]);
+  return text.replace(/\n$/, "").split("\n").slice(-size.rows).join("\n");
+}
+
 export function paneIO(run: Run, bin: string) {
-  const pane = async (who: string) => paneId(await run([bin, "agent", "list"]), who);
+  const pane = async (who: string) => paneId(await run(["rex-crew", "--agents"]), who);
   return {
-    read: async (who: string) => run([bin, "pane", "read", await pane(who), "--source", "visible"]),
+    read: async (who: string) => readRexPane(run, bin, await pane(who)),
     press: async (who: string, keys: string[]) => {
-      await run([bin, "pane", "send-keys", await pane(who), ...keys]);
+      const id = await pane(who);
+      const status = JSON.parse(await run([bin, "--autostart=false", "block", "call", "-b", id, "program_status"]));
+      if (!status.records?.some((r: any) => r.app === "omp" && !r.id && r.state === "blocked"))
+        throw new Error("Rex agent is no longer waiting for input");
+      await run([bin, "--autostart=false", "send-key", "-b", id, ...keys]);
       await Bun.sleep(400); // omp redraws after the keys
     },
   };

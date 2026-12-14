@@ -1,3 +1,17 @@
 tests/** linguist-documentation
 # The crewship.si landing page is the project's website, not the recipe: keep it off the language bar.
 site/** linguist-documentation
+
+# Keep old terminal regression fixtures available in Git only.
+blueprint/ansible/tasks/herdr*.yml export-ignore
+blueprint/ansible/tasks/stall_nudge.yml export-ignore
+blueprint/ansible/tasks/stuck_composer.yml export-ignore
+blueprint/ansible/templates/herdr* export-ignore
+blueprint/ansible/templates/fm-main-stall-nudge* export-ignore
+blueprint/ansible/templates/stuck-composer.check.sh.j2 export-ignore
+blueprint/maintenance/herdr* export-ignore
+blueprint/maintenance/fm-main-stall-nudge export-ignore
+blueprint/config/herdr-sidebar.ts export-ignore
+blueprint/config/herdr-presentation-spaces export-ignore
+tools/herdr-patch export-ignore
+tests/herdr-lab export-ignore

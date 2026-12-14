@@ -27,8 +27,8 @@ crewship_pruner_source: "{{ crewship_blueprint }}/maintenance/chrome-autoprune.p
 
 # Nothing is pinned: tasks/preflight.yml resolves every tool's latest release
 # once per run into crewship_latest, and that is what the run installs and
-# tasks/verify.yml asserts for herdr and omp.
-crewship_herdr_version: "{{ crewship_latest.herdr.version }}"
+# tasks/verify.yml asserts for Rex and omp.
+crewship_rex_bin: "{{ crewship_tools_root }}/rex/{{ crewship_latest.rex.version }}/{{ crewship_platform }}/rex"
 crewship_omp_version: "{{ crewship_latest.omp }}"
 
 # --- Platform ---------------------------------------------------------------
@@ -111,6 +111,7 @@ crewship_data_cache_env: >-
      | combine(crewship_sccache_env if (crewship_cfg.profiles | default({})).development | default(false) | bool else {})
      if crewship_data_dir else {} }}
 # Contract: compute the unit ExecStart directly, never /usr/local/bin or $PATH.
+crewship_herdr_version: "{{ crewship_latest.herdr.version }}"
 crewship_herdr_bin: "{{ crewship_tools_root }}/herdr/{{ crewship_herdr_version }}/{{ crewship_platform }}/herdr"
 crewship_herdr_config_dir: "{{ crewship_cfg.home }}/.config/herdr"
 crewship_herdr_config: "{{ crewship_herdr_config_dir }}/config.toml"

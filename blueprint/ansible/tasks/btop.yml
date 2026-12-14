@@ -1,0 +1,43 @@
+---
+# btop fitted to its pane (docs/herdr.md#btop): the launcher takes the place of
+# the btop command and runs the installer's btop-bin with a preset of this
+# config. btop rewrites its config on exit; every apply puts the saved one back.
+- name: Install the btop launcher
+  ansible.builtin.copy:
+    src: "{{ crewship_btop_launcher_source }}"
+    dest: "{{ crewship_local_bin }}/btop"
+    owner: "{{ crewship_cfg.user }}"
+    group: "{{ crewship_group }}"
+    mode: "0755"
+    remote_src: true
+  become: true
+
+- name: Ensure the btop configuration directory
+  ansible.builtin.file:
+    path: "{{ crewship_btop_config | dirname }}"
+    state: directory
+    owner: "{{ crewship_cfg.user }}"
+    group: "{{ crewship_group }}"
+    mode: "0755"
+  become: true
+
+- name: Stat the btop configuration directory
+  ansible.builtin.stat:
+    path: "{{ crewship_btop_config | dirname }}"
+    get_checksum: false
+  become: true
+  register: crewship_btop_dir
+  changed_when: false
+
+# Check mode never creates the directory above, so a copy into it has no parent
+# to write to; the copy is then skipped in the preview and runs on the apply.
+- name: Install the btop configuration
+  ansible.builtin.copy:
+    src: "{{ crewship_blueprint }}/config/btop.conf"
+    dest: "{{ crewship_btop_config }}"
+    owner: "{{ crewship_cfg.user }}"
+    group: "{{ crewship_group }}"
+    mode: "0644"
+    remote_src: true
+  become: true
+  when: not ansible_check_mode or crewship_btop_dir.stat.exists

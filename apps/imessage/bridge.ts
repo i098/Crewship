@@ -50,9 +50,9 @@ import { runSubagent } from "./subagent.ts";
 import { ImageError, type Picture, type PreparedImage, prepareImage } from "./image.ts";
 import { instagramWebhook } from "./instagram-webhook.ts";
 import { type Kind, Memory } from "./memory.ts";
-import { HerdrWatch, watchStrandedWake } from "./herdr-watch.ts";
+import { RexWatch, watchStrandedWake } from "./rex-watch.ts";
 import { type Action, collectSessions, rateLimit, StuckWatch } from "./stuck-watch.ts";
-import { paneIO } from "./desk-pane.ts";
+import { paneIO, readRexPane } from "./desk-pane.ts";
 import { listScripts, runScript } from "./desk-scripts.ts";
 import { claim, claimHolder, claimsDir, deskActions } from "./desk-claim.ts";
 import { brief, deskLog, heartbeat, keyOf, ownership, permanent, probeKit, Queue, sendReply, standbyChecks, transient, Turns } from "./outbox.ts";
@@ -738,44 +738,38 @@ if (WEB_PORT) {
   console.log(`fm-imessage: web chat on 127.0.0.1:${WEB_PORT}`);
   if ((env.WEB_ACCESS_PASSWORD ?? "").length < MIN_SECRET) console.warn(`fm-imessage: WEB_ACCESS_PASSWORD is unset or shorter than ${MIN_SECRET} characters, so the web chat cannot hide the password`);
 }
-// Alerts from herdr agent status (herdr-watch.ts); off unless FM_IMESSAGE_HERDR_ALERTS=true. Read-only: only `herdr agent list` runs.
-if (env.FM_IMESSAGE_HERDR_ALERTS === "true") {
+// Alerts from Rex agent status (rex-watch.ts); off unless FM_IMESSAGE_REX_ALERTS=true. Read-only: only `rex-crew --agents` runs.
+if (env.FM_IMESSAGE_REX_ALERTS === "true") {
   const list = (name: string, fallback: string) => (env[name] || fallback).split(/[\s,]+/).filter(Boolean);
-  const watch = new HerdrWatch({
-    alertOn: list("FM_IMESSAGE_HERDR_STATUSES", "done,blocked,idle"),
-    debounceMs: Number(env.FM_IMESSAGE_HERDR_DEBOUNCE_MS || 20_000),
-    skip: list("FM_IMESSAGE_HERDR_SKIP", "firstmate"),
+  const watch = new RexWatch({
+    alertOn: list("FM_IMESSAGE_REX_STATUSES", "done,blocked,idle"),
+    debounceMs: Number(env.FM_IMESSAGE_REX_DEBOUNCE_MS || 20_000),
+    skip: list("FM_IMESSAGE_REX_SKIP", "firstmate"),
   });
   let polling = false;
   setInterval(async () => {
     if (polling || stopping) return;
     polling = true;
     try {
-      const run = Bun.spawn([env.FM_IMESSAGE_HERDR_BIN || "herdr", "agent", "list"], { stdout: "pipe", stderr: "ignore", timeout: 10_000 });
+      const run = Bun.spawn(["rex-crew", "--agents"], { stdout: "pipe", stderr: "ignore", timeout: 10_000 });
       const text = watch.poll(await new Response(run.stdout).text(), Date.now());
       const to = proactiveRef;
       if (text && to) put({ ...to, bubbles: [text], requests: [] });
-      else if (text) console.log("fm-imessage: herdr alert dropped: no chat known yet");
+      else if (text) console.log("fm-imessage: Rex alert dropped: no chat known yet");
     } catch (e) {
-      log("herdr status poll")(e);
+      log("Rex status poll")(e);
     } finally {
       polling = false;
     }
-  }, Number(env.FM_IMESSAGE_HERDR_POLL_MS || 15_000));
-  console.log("fm-imessage: herdr status alerts on");
+  }, Number(env.FM_IMESSAGE_REX_POLL_MS || 15_000));
+  console.log("fm-imessage: Rex status alerts on");
 }
 // Stuck supervisors (stuck-watch.ts): bump the main session or a second mate that sits on a prompt or leaves its notes unread, then text the owner once.
-// Read-only except the bump: it runs `herdr agent list` and `herdr pane read`. FM_IMESSAGE_STUCK_MS=0 turns it off.
+// Read-only except the bump: it runs `rex-crew --agents` and `rex capture`. FM_IMESSAGE_STUCK_MS=0 turns it off.
 const stuckMs = Number(env.FM_IMESSAGE_STUCK_MS ?? 900_000);
-if (stuckMs > 0 && !Bun.which(env.FM_IMESSAGE_HERDR_BIN || "herdr")) console.log("fm-imessage: stuck supervisor check off, herdr not found");
+if (stuckMs > 0 && !Bun.which(env.FM_IMESSAGE_REX_BIN || "rex")) console.log("fm-imessage: stuck supervisor check off, Rex not found");
 else if (stuckMs > 0) {
   const watch = new StuckWatch({ zone: () => zoneFollower.zone, stuckMs, graceMs: Number(env.FM_IMESSAGE_STUCK_GRACE_MS || 300_000), file: `${STATE}/stuck-watch.json` });
-  const herdr = async (...args: string[]) => {
-    const proc = track(Bun.spawn([env.FM_IMESSAGE_HERDR_BIN || "herdr", ...args], { stdout: "pipe", stderr: "ignore", timeout: 10_000 }));
-    const out = await new Response(proc.stdout).text();
-    if (await proc.exited !== 0) throw new Error(`herdr ${args[0]} failed`);
-    return out;
-  };
   let polling = false;
   setInterval(async () => {
     if (polling || stopping) return;
@@ -783,8 +777,8 @@ else if (stuckMs > 0) {
     try {
       const mates = secondmates(FM_HOME);
       const limit = rateLimit(`${env.HOME}/.omp/stats.db`, Date.now());
-      const sessions = await collectSessions({ home: FM_HOME, mates, agentsJson: await herdr("agent", "list"), limit,
-        readPane: (pane) => herdr("pane", "read", pane, "--source", "visible", "--lines", "40", "--format", "text").catch(() => undefined) });
+      const sessions = await collectSessions({ home: FM_HOME, mates, agentsJson: await runRex(["rex-crew", "--agents"]), limit,
+        readPane: (pane) => readRexPane(runRex, env.FM_IMESSAGE_REX_BIN || "rex", pane).catch(() => undefined) });
       for (const a of watch.poll(sessions, Date.now(), limit)) a.done(await runStuckAction(a, mates));
     } catch (e) {
       log("stuck check")(e);
@@ -808,7 +802,7 @@ async function runStuckAction(a: Action, mates: Secondmate[]): Promise<boolean> 
     return false;
   }
 }
-// Tells the owner once when the omp extension had to wake an idle main (herdr-watch.ts).
+// Tells the owner once when the omp extension had to wake an idle main (rex-watch.ts).
 const strandedWake = watchStrandedWake(`${FM_HOME}/state/.stranded-wake.log`, (text) => !!proactiveRef && put({ ...proactiveRef, bubbles: [text], requests: [] }));
 console.log(`fm-imessage: listening on 127.0.0.1:${PORT}, latest text ${latest ? "restored" : latestRef ? "known by id" : "unknown"}`);
 heartbeat({ env, port: PORT, turns: deskTurns, stopping: () => stopping });
@@ -1399,14 +1393,14 @@ async function sendDeskTask(target: string | Secondmate, id: string, text: strin
   return await sendMateTask((body, delivery) => spawnSender(target, body, delivery), id, `[from captain via desk] ${text}`);
 }
 
-// The desk's pane tools reuse the herdr binary the status alerts poll; its scripts come from one fixed directory (desk-scripts.ts).
-async function runHerdr(cmd: string[]): Promise<string> {
+// The desk's pane tools reuse the Rex binary the status alerts poll; its scripts come from one fixed directory (desk-scripts.ts).
+async function runRex(cmd: string[]): Promise<string> {
   const proc = track(Bun.spawn(cmd, { stdout: "pipe", stderr: "pipe", timeout: 10_000 }));
   const [out, err, code] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited]);
   if (code !== 0) throw new Error(`${cmd.slice(1, 3).join(" ")} failed: ${err.trim().slice(0, 200) || `exit ${code}`}`);
   return out;
 }
-const deskPanes = paneIO(runHerdr, env.FM_IMESSAGE_HERDR_BIN || "herdr");
+const deskPanes = paneIO(runRex, env.FM_IMESSAGE_REX_BIN || "rex");
 const SCRIPTS_DIR = env.FM_IMESSAGE_DESK_SCRIPTS || `${FM_HOME}/desk-scripts`;
 // The desk's file tools (desk-files.ts) reach only these folders. The claims live in the state directory, so a restart keeps them.
 const DESK_FILES = `${STATE}/desk-files`;

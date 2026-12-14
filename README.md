@@ -15,7 +15,8 @@
 </div>
 
 Crewship helps you set up AI coding agents on a VPS.
-It turns one Ubuntu server into a self-hosted AI coding agent server: you run parallel coding agents there, and Firstmate, a coding agent orchestrator, supervises them while Herdr shows their work.
+It turns one Ubuntu server into a self-hosted AI coding agent server.
+Firstmate supervises parallel coding agents and opens their tasks in [Rex](docs/configuration.md#firstmate-backend) by default.
 
 ## Quick start
 
@@ -33,16 +34,19 @@ Follow https://github.com/i098/Crewship/blob/main/SETUP.md
 
 Do you already have a server for Crewship?
 
-**No:** run this on your laptop with Node.js 18 or newer and npm:
+For a new or existing VPS, run this on your laptop with Node.js 18 or newer and npm:
 
 ```bash
 npx crewship init
 ```
 
 Or use `bunx crewship init` with Bun and Node.js installed.
-The guide recommends a server size from your expected load and waits for purchase confirmation before setup.
+The guide checks your server or recommends a size and waits for purchase confirmation.
+On macOS it offers to install the Rex app with Homebrew.
+It installs the Rex server and Firstmate on your Ubuntu VPS over SSH, or prints the server command.
+Then [connect from Rex](SETUP.md#connect-from-the-laptop).
 
-**Yes:** use Ubuntu 24.04 or 26.04 with systemd, at least 4 vCPUs, and 16 GB RAM.
+**Manual server install.** Use Ubuntu 24.04 or 26.04 with systemd, at least 4 vCPUs, and 16 GB RAM.
 Check [Capacity](docs/capacity.md) for your load.
 Sign in over SSH with a non-root account that has sudo, then run this **on the server**:
 
@@ -69,19 +73,13 @@ Crewship is **source-available under FSL-1.1**, not OSI open source.
 Each version becomes Apache-2.0 after two years.
 See [LICENSE](LICENSE).
 
-<div align="center">
-
-<img src="docs/images/crewship.png" alt="Herdr with a sidebar of workspaces and omp agents working on demo repositories in parallel">
-
-*A finished host: Herdr lists the workspaces and agents on the left, and omp agents work side by side.*
-
-</div>
+[Connect your laptop](docs/rex.md) · [Upgrade an existing server](docs/upgrade-rex.md)
 
 ## Features
 
 - **[Firstmate orchestration](docs/architecture.md#agent-fleet-and-supervision):** one supervisor agent runs many coding agents.
 - **[Web pages from anywhere](docs/gateway.md):** one password opens agent pages and previews (opt-in).
-- **[Custom Herdr sidebar](docs/herdr.md):** every workspace and agent, with state and load, at a glance.
+- **[Rex crew view](docs/rex.md):** see the current step and progress for each agent.
 - **[In-memory message board](docs/board.md):** agents on one host talk over topics, not disk (opt-in).
 - **[Guards](docs/fleet-guards.md):** block `pkill`, gate quality, and clean up stray containers and dev servers.
 - **[Schedule viewer](docs/configuration.md#schedule-viewer):** view local jobs, owners, and results without changing schedules.
@@ -105,7 +103,7 @@ For how a host gets set up, see the [setup flow](SETUP.md#setup-flow). This is w
 
 - [`blueprint/`](blueprint/): what provisions a host: the Ansible playbook, seeds, skills, and guards.
 - [`apps/`](apps/): services Crewship runs: crew board, iMessage bridge, and secrets Worker.
-- [`tools/`](tools/): stand-alone helpers: the `crewship` launcher and schedule viewer, `herdr-patch`, `dia-debug`, and the `lavish-tui` board view with `lavish-keep`.
+- [`tools/`](tools/): stand-alone helpers: the `crewship` launcher and schedule viewer, `rex-crew`, `dia-debug`, and the `lavish-tui` board view with `lavish-keep`.
 - [`scripts/`](scripts/): the `ship.sh` CLI code, the release artifact build, and secrets helpers.
 - [`site/`](site/): the crewship.si landing page.
 - [`docs/`](docs/): the guides.
@@ -130,7 +128,7 @@ For how a host gets set up, see the [setup flow](SETUP.md#setup-flow). This is w
 
 ## Built with
 
-Built on Herdr, Firstmate, omp, Ansible and more: see [CREDITS.md](CREDITS.md).
+Built on Rex, Firstmate, omp, Ansible and more: see [CREDITS.md](CREDITS.md).
 
 ## Star history
 

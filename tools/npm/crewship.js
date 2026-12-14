@@ -84,11 +84,41 @@ function manualSetup(selected) {
   console.log(installCommand(selected));
   console.log('After installation, run "$HOME/Crewship/ship.sh" setup and complete the manual sign-in steps.');
   console.log("Recovery: https://github.com/i098/Crewship/blob/main/docs/install.md");
+  rexConnection("ssh://user@your-vps");
+}
+
+const rexDownload = "https://www.superlogical.com/rex/docs/installation";
+
+async function laptopClient(ask) {
+  if (process.platform !== "darwin") {
+    console.log(`Rex client availability for this laptop: ${rexDownload}. You can also use SSH.`);
+    return;
+  }
+  const { existsSync } = require("node:fs");
+  if (["/Applications", require("node:path").join(require("node:os").homedir(), "Applications")]
+    .some(dir => existsSync(`${dir}/Rex.app`))) {
+    console.log("Rex is already installed on this Mac.");
+    return;
+  }
+  if ((await ask("Install the Rex app on this Mac with Homebrew? [yes/no]")).toLowerCase() === "yes") {
+    const install = spawnSync("brew", ["install", "--cask", "rex-app"], { stdio: "inherit" });
+    if (install.status === 0) return;
+    console.log("Homebrew could not install Rex.");
+  }
+  console.log(`For manual installation, download Rex for macOS from ${rexDownload}.`);
+}
+
+function rexConnection(address) {
+  console.log(`After setup, open Rex on your laptop, choose Add Remote Host and enter ${address}`);
+  console.log("Open a terminal on that host and run rex-crew to see live agent progress.");
 }
 
 async function setup(ask, { size, selected }, terminal) {
   const route = (await ask("Print a server command (A), or use SSH with existing keys (B)? [A/B]")).toLowerCase();
-  if (route === "a") return manualSetup(selected);
+  if (route === "a") {
+    await laptopClient(ask);
+    return manualSetup(selected);
+  }
   if (route !== "b") return;
   const alias = await ask("Existing SSH alias? [Enter to use host/user/port]");
   const host = alias ? "" : await ask("Server hostname or IP address?");
@@ -99,6 +129,7 @@ async function setup(ask, { size, selected }, terminal) {
   console.log("Verify the SSH host fingerprint against the provider console. Unknown or changed keys stop setup.");
   console.log("SSH will check the server, then run the installer. Enter sudo answers only in the native terminal.");
   if ((await ask("Start setup on this server? [yes/no]")).toLowerCase() !== "yes") return;
+  await laptopClient(ask);
   terminal.close();
   process.stdin.pause();
   const probe = spawnSync("ssh", [...connection, "true"], { stdio: ["ignore", "ignore", "inherit"] });
@@ -113,6 +144,8 @@ async function setup(ask, { size, selected }, terminal) {
     throw new Error("Remote setup stopped. Check the server and installation log before retrying.");
   }
   console.log('Run "$HOME/Crewship/ship.sh" setup on the server and complete the manual sign-in steps.');
+  const destination = alias || `${user}@${isIP(host) === 6 ? `[${host}]` : host}`;
+  rexConnection(`ssh://${destination}${port ? `:${port}` : ""}`);
 }
 
 async function askNumber(ask, question, minimum) {
@@ -245,7 +278,7 @@ async function main() {
        crewship schedules [--home DIR]
 
 Run npx crewship init on your laptop for guided server setup.
-The guide does not install Crewship on the laptop.
+The guide offers the Rex app on macOS. Crewship and the Rex server run on the VPS.
 
 Run crewship schedules on the server to view local schedules without changing jobs.
 Installs Crewship on this Ubuntu 24.04 or 26.04 machine (bunx crewship, npx crewship or install.sh).

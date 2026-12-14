@@ -31,7 +31,6 @@ unit user default.target.wants/fleet-browser-obscura.service
 unit user default.target.wants/fleet-browser-voxl.service
 unit user default.target.wants/fm-imessage.service
 unit user default.target.wants/fm-signal.service
-unit user default.target.wants/herdr.service
 unit user default.target.wants/runner-up-image-boot.service
 unit user default.target.wants/runner-up@i098-crewship.service
 unit user fleet-browser-chrome.service
@@ -46,14 +45,7 @@ unit user fm-imessage.service
 unit user fm-imessage@.service
 unit user fm-main-dead-man-switch.service
 unit user fm-main-dead-man-switch.timer
-unit user fm-main-stall-nudge.service
-unit user fm-main-stall-nudge.timer
 unit user fm-signal.service
-unit user herdr-prune-empty.service
-unit user herdr-prune-empty.timer
-unit user herdr-spaces.service
-unit user herdr-spaces.timer
-unit user herdr.service
 unit user no-mistakes-daemon-.service.d/crewship.conf
 unit user runner-up-clean.service
 unit user runner-up-clean.timer
@@ -72,9 +64,6 @@ unit user timers.target.wants/crewship-storage-guard.timer
 unit user timers.target.wants/fleet-browser-gc.timer
 unit user timers.target.wants/fleet-browser-sync.timer
 unit user timers.target.wants/fm-main-dead-man-switch.timer
-unit user timers.target.wants/fm-main-stall-nudge.timer
-unit user timers.target.wants/herdr-prune-empty.timer
-unit user timers.target.wants/herdr-spaces.timer
 unit user timers.target.wants/runner-up-clean.timer
 unit user timers.target.wants/runner-up-guard.timer
 unit user timers.target.wants/runner-up-image.timer

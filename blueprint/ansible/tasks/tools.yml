@@ -3,7 +3,7 @@
 # latest releases tasks/preflight.yml resolved.
 #
 # Contract: python3 <repo>/scripts/provisions.py
-#           --home <crewship.home> --tools herdr,node,bun,uv,btop,tuios,sentrux,fallow,pyrefly,nvim[,concord,slk][,jj][,runner-up][,cloudflared]
+#           --home <crewship.home> --tools rex,node,bun,uv,btop,tuios,sentrux,fallow,pyrefly,nvim[,concord,slk][,jj][,runner-up][,cloudflared]
 #           [--sgrep] [--rust] [--npm] [--development]
 #           --blaze-version <tag>
 #           --resolved <crewship_latest as JSON>
@@ -29,7 +29,7 @@
   ansible.builtin.debug:
     msg: >-
       check mode: would run the toolchain installer as {{ crewship_cfg.user }};
-      Herdr {{ crewship_herdr_version }} would land at {{ crewship_herdr_bin }}{{
+      rex would land at {{ crewship_rex_bin }}{{
       (' and omp ' ~ crewship_omp_version ~ ' at ' ~ crewship_omp_root)
       if (crewship_cfg.profiles.agents | bool) else '' }}.
   when: ansible_check_mode
@@ -83,49 +83,47 @@
     verbosity: 1
   when: not ansible_check_mode
 
-- name: Stat the resolved Herdr executable
+- name: Stat the resolved terminal executable
   ansible.builtin.stat:
-    path: "{{ crewship_herdr_bin }}"
+    path: "{{ crewship_rex_bin }}"
     get_checksum: false
   become: "{{ crewship_become_target | bool }}"
   become_user: "{{ crewship_cfg.user }}"
-  register: crewship_herdr_stat
+  register: crewship_terminal_stat
   changed_when: false
   when: not ansible_check_mode
 
-- name: Assert the installer produced the resolved Herdr executable
+- name: Assert the installer produced the resolved terminal executable
   ansible.builtin.assert:
     that:
-      - crewship_herdr_stat.stat.exists | default(false)
-      - crewship_herdr_stat.stat.executable | default(false)
+      - crewship_terminal_stat.stat.exists | default(false)
+      - crewship_terminal_stat.stat.executable | default(false)
     fail_msg: >-
-      {{ crewship_herdr_bin }} is missing or not executable after the installer
-      ran. The user unit ExecStart is computed from the resolved release
-      (herdr {{ crewship_herdr_version }}) and the platform directory
-      {{ crewship_platform }}; installer and resolution disagree.
+      {{ crewship_rex_bin }} is missing or not executable after the installer
+      ran. Check the resolved release for {{ crewship_platform }}.
     quiet: true
   when: not ansible_check_mode
 
-- name: Stat the managed .local/bin/herdr symlink
+- name: Stat the managed terminal symlink
   ansible.builtin.stat:
-    path: "{{ crewship_local_bin }}/herdr"
+    path: "{{ crewship_local_bin }}/rex"
     follow: false
     get_checksum: false
   become: "{{ crewship_become_target | bool }}"
   become_user: "{{ crewship_cfg.user }}"
-  register: crewship_herdr_link
+  register: crewship_terminal_link
   changed_when: false
   when: not ansible_check_mode
 
 - name: Assert the managed symlink resolves to the resolved executable
   ansible.builtin.assert:
     that:
-      - crewship_herdr_link.stat.exists | default(false)
-      - (crewship_herdr_link.stat.lnk_source | default('')) == crewship_herdr_bin
+      - crewship_terminal_link.stat.exists | default(false)
+      - (crewship_terminal_link.stat.lnk_source | default('')) == crewship_rex_bin
     fail_msg: >-
-      {{ crewship_local_bin }}/herdr resolves to
-      "{{ crewship_herdr_link.stat.lnk_source | default('(missing)') }}" instead
-      of {{ crewship_herdr_bin }}. Interactive CLI and the user service would run
+      {{ crewship_local_bin }}/rex resolves to
+      "{{ crewship_terminal_link.stat.lnk_source | default('(missing)') }}" instead
+      of {{ crewship_rex_bin }}. Interactive CLI and the user service would run
       different builds; the installer owns this symlink.
     quiet: true
   when: not ansible_check_mode
@@ -218,6 +216,12 @@
     group: "{{ crewship_group }}"
     mode: "0755"
 
+- name: Check the notes directory during a dry run
+  ansible.builtin.stat:
+    path: "{{ crewship_share_dir }}/docs"
+  register: crewship_notes_dir
+  when: ansible_check_mode
+
 - name: Install the validation post-mortem notes for runs-tui
   ansible.builtin.copy:
     src: "{{ crewship_repo }}/docs/validation-postmortems.md"
@@ -226,6 +230,7 @@
     group: "{{ crewship_group }}"
     mode: "0644"
     remote_src: true
+  when: not ansible_check_mode or crewship_notes_dir.stat.isdir | default(false)
 
 - name: Install the locked terminal pane dependencies
   ansible.builtin.command:

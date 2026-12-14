@@ -17,7 +17,7 @@ npx crewship init
 ```
 
 Or use `bunx crewship init` with Bun and Node.js installed.
-The guide does not install Crewship on the laptop.
+The guide offers the Rex app on macOS. Crewship and the Rex server run on the VPS.
 If no launcher runtime exists, guide the user through the choices below without installing a runtime.
 
 1. If the user has a server, ask for its OS, CPU, RAM, free disk, and SSH access details.
@@ -31,7 +31,9 @@ If no launcher runtime exists, guide the user through the choices below without 
    Continue only after an explicit yes.
    Do not buy a server or start setup for the user before confirmation.
 4. Ask whether to connect from the laptop over SSH or show a command to run manually on the server.
-   Recommend [WezTerm](docs/herdr.md#client-terminal) as the terminal on the laptop.
+   On macOS 15 or later, offer to install [Rex](https://www.superlogical.com/rex/docs/installation) if it is missing.
+   With permission, run `brew install --cask rex-app` on the laptop or use the official Mac download.
+   On other platforms check the client availability on that page. SSH remains available.
    For SSH, use an existing alias or the hostname, non-root user, and optional port.
    Use existing SSH keys only; never request, copy, or store a private key or SSH password.
    Keep host-key checks on and agent forwarding off.
@@ -41,7 +43,7 @@ If no launcher runtime exists, guide the user through the choices below without 
 5. STOP: show the target server, chosen features, and install action; ask for permission before connecting or installing.
    Let the user enter any sudo password directly in the terminal.
    On a failed connection or target check, stop and offer the manual route.
-   Never fall back to installing on the laptop.
+   Never run the VPS installer on the laptop.
 
 If `init` completed installation, continue at [Resume setup](#resume-setup) on the server.
 Otherwise, follow step 0 on the server.
@@ -65,7 +67,9 @@ Check CPU, RAM, and free disk with `lscpu`, `free -h`, and `df -h`.
 Confirm sudo access; if it needs a password, let the user type it directly in the terminal.
 STOP if the server does not meet the OS or [capacity requirements](docs/capacity.md).
 
-Crewship installs a core, the omp agents and Firstmate. Everything else is opt-in and off until the user chooses it. `docker` comes with `fleet_guards` and `project_databases`, and `development` comes with `board`.
+Crewship installs omp agents and Firstmate with [Rex as the default backend](docs/configuration.md#firstmate-backend).
+Other profiles are opt-in.
+`docker` comes with `fleet_guards` and `project_databases`, and `development` comes with `board`.
 
 - STOP: show the user the [profiles](docs/configuration.md#profiles) and the optional [crew board](docs/board.md).
   Exclude `agents` and `firstmate`; they belong to the core, not the opt-in choices.
@@ -212,3 +216,13 @@ The installer already applied the default profiles. This run applies your change
 - [Configuration](docs/configuration.md): commands, profiles, and the host config
 - [Migration and recovery](docs/recovery.md): new devices and upgrades
 - [Security](docs/security.md): what you must never copy or export
+
+
+## Connect from the laptop
+
+In Rex on the laptop, choose **Add Remote Host** and enter the SSH address from the guide.
+Use the same SSH alias or user, host and port you verified earlier, for example `ssh://dev@vps.example.org:2222`.
+Rex connects over SSH. The VPS runs the personal Rex server as the Crewship user.
+In a terminal on that host, run `rex whoami --json` and confirm a local Unix socket.
+After setup passes, start Firstmate in its checkout with `cd ~/Dev/firstmate && exec omp` for the default workspace.
+Open another tab on the same host and run [`rex-crew`](docs/configuration.md#two-line-crew-view) for the live tree.

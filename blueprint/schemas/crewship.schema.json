@@ -173,88 +173,6 @@
             "desktop"
           ]
         },
-        "herdr": {
-          "type": "object",
-          "additionalProperties": false,
-          "properties": {
-            "schedules_tab": {
-              "type": "boolean"
-            },
-            "usage_tab": {
-              "type": "boolean"
-            },
-            "crewboard_tab": {
-              "type": "boolean"
-            },
-            "browsers_tab": {
-              "type": "boolean"
-            },
-            "fleet_health_tab": {
-              "type": "boolean"
-            },
-            "runs_tab": {
-              "type": "boolean"
-            },
-            "lavish_tab": {
-              "type": "boolean"
-            },
-            "theme": {
-              "type": "string",
-              "pattern": "^[A-Za-z0-9_-]+$"
-            },
-            "toast_delivery": {
-              "enum": [
-                "off",
-                "herdr",
-                "terminal",
-                "system"
-              ]
-            },
-            "agent_panel_sort": {
-              "enum": [
-                "spaces",
-                "priority"
-              ]
-            },
-            "headless_cols": {
-              "type": "integer",
-              "minimum": 40,
-              "maximum": 500
-            },
-            "headless_rows": {
-              "type": "integer",
-              "minimum": 10,
-              "maximum": 200
-            },
-            "sidebar_width": {
-              "type": "integer",
-              "minimum": 1
-            },
-            "sidebar_max_width": {
-              "type": "integer",
-              "minimum": 1
-            },
-            "sidebar_agent_rows": {
-              "type": "string",
-              "minLength": 1
-            },
-            "sidebar_space_rows": {
-              "type": "string",
-              "minLength": 1
-            },
-            "sidebar_bg": {
-              "type": "string",
-              "minLength": 1
-            }
-          },
-          "required": [
-            "theme",
-            "toast_delivery",
-            "agent_panel_sort",
-            "headless_cols",
-            "headless_rows"
-          ]
-        },
         "browser_prune": {
           "type": "object",
           "additionalProperties": false,
@@ -295,7 +213,7 @@
             },
             "backend": {
               "type": "string",
-              "enum": ["herdr", "tmux", "zellij", "orca", "cmux", "paseo", "rex"]
+              "enum": ["tmux", "zellij", "orca", "cmux", "paseo", "rex"]
             },
             "checklist": {
               "type": "object",
@@ -376,7 +294,7 @@
             "desk_v2": {
               "type": "boolean"
             },
-            "herdr_alerts": {
+            "rex_alerts": {
               "type": "boolean"
             },
             "location_features": {
@@ -961,7 +879,6 @@
         "start_services",
         "enable_linger",
         "profiles",
-        "herdr",
         "browser_prune",
         "firstmate",
         "desktop"
