@@ -10,15 +10,15 @@ bin/fm-startup-memory-budget.sh reports. Charge each file against the
 budget, cut the first that does not fit at a line boundary, and name
 the file to read in full.
 ---
- bin/fm-session-start.sh        | 55 ++++++++++++++++++++++++++++++++--
+ bin/fm-session-start.sh        | 56 ++++++++++++++++++++++++++++++++--
  tests/fm-session-start.test.sh | 36 ++++++++++++++++++++++
- 2 files changed, 88 insertions(+), 3 deletions(-)
+ 2 files changed, 89 insertions(+), 3 deletions(-)
 
 diff --git a/bin/fm-session-start.sh b/bin/fm-session-start.sh
-index 1f194600..5a0e936f 100755
+index b2c7365..d9468cd 100755
 --- a/bin/fm-session-start.sh
 +++ b/bin/fm-session-start.sh
-@@ -363,6 +363,8 @@ fi
+@@ -370,6 +370,8 @@ fi
  
  PRIMARY_HARNESS=$("$SCRIPT_DIR/fm-harness.sh" 2>/dev/null || printf unknown)
  
@@ -27,7 +27,7 @@ index 1f194600..5a0e936f 100755
  # shellcheck source=bin/fm-backend.sh
  . "$SCRIPT_DIR/fm-backend.sh"
  # shellcheck source=bin/fm-tasks-axi-lib.sh
-@@ -425,6 +427,52 @@ print_file_or_absent() {
+@@ -444,6 +446,53 @@ print_file_or_absent() {
    fi
  }
  
@@ -77,10 +77,11 @@ index 1f194600..5a0e936f 100755
 +  CONTEXT_BUDGET_LEFT=0
 +}
 +
++
  print_backlog_pointer() {
    printf 'Full task bodies remain available on demand: bin/fm-tasks-axi.sh show <id> --full when compatible tasks-axi is available, or data/backlog.md.\n'
  }
-@@ -1048,9 +1096,10 @@ stage context
+@@ -1092,9 +1141,10 @@ stage context
  section "CONTEXT"
  print_file_or_absent "$DATA/projects.md" "data/projects.md"
  print_file_or_absent "$DATA/secondmates.md" "data/secondmates.md"
@@ -91,15 +92,15 @@ index 1f194600..5a0e936f 100755
 +print_budgeted_file_or_absent "$DATA/captain.md" "data/captain.md"
 +print_budgeted_file_or_absent "$DATA/captain-shared.md" "data/captain-shared.md (shared, main-authoritative, read-only in secondmate homes)"
 +print_budgeted_file_or_absent "$DATA/learnings.md" "data/learnings.md"
- 
- # --- 9. closing reminder -----------------------------------------------
- stage next-step
+ if [ -e "$CONFIG/pr-follow" ]; then
+   printf 'PR following is enabled: for follow or unfollow requests, read %s/docs/configuration.md (Explicit PR follows).\n' "$FM_ROOT"
+ fi
 diff --git a/tests/fm-session-start.test.sh b/tests/fm-session-start.test.sh
-index 76f27a0b..56b85424 100755
+index a637321..958c5a5 100755
 --- a/tests/fm-session-start.test.sh
 +++ b/tests/fm-session-start.test.sh
-@@ -2458,6 +2458,41 @@ EOF
-   pass "--reemit reprints the digest without repeating startup's mutating sweeps and still drains queued wakes"
+@@ -2619,6 +2619,41 @@ EOF
+   pass "--reemit prints a supervision command that runs from a home path with a space"
  }
  
 +test_context_digest_honors_startup_memory_budget_on_start_and_reemit() {
@@ -140,10 +141,10 @@ index 76f27a0b..56b85424 100755
  test_agents_baseline_stays_at_true_start_and_reemits_on_every_drifted_pi_compact() {
    local rec root home fakebin startup compact_equal compact_first compact_second clear_out resume_out reset_out baseline baseline_after expected_hash refresh_line bootstrap_line
    rec=$(new_world agents-refresh)
-@@ -3140,6 +3175,7 @@ test_runtime_bound_leaves_a_healthy_digest_untouched
- test_runtime_bound_leaves_harness_ancestry_headroom
+@@ -3304,6 +3339,7 @@ test_codex_sessionstart_hook_chain_selects_the_codex_protocol
  test_reemit_skips_startup_sweeps_but_keeps_the_wake_drain
- test_reemit_cue_survives_the_hook_output_preview
+ test_reemit_fits_the_hook_output_cap_and_points_to_bulky_sections
+ test_reemit_supervision_command_runs_from_a_home_path_with_a_space
 +test_context_digest_honors_startup_memory_budget_on_start_and_reemit
  test_agents_baseline_stays_at_true_start_and_reemits_on_every_drifted_pi_compact
  test_read_only_pi_compact_refreshes_against_its_own_session_identity
