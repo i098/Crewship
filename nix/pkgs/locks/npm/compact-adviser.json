@@ -1,0 +1,615 @@
+{
+  "packages": [
+    {
+      "path": "node_modules/@anthropic-ai/sdk",
+      "url": "https://registry.npmjs.org/@anthropic-ai/sdk/-/sdk-0.129.0.tgz",
+      "hash": "sha512-MH7LB20kNpGLUpPTe2OG5XvL/KhX8HUO9XyBaFjgFk6TLS4Xjt0VPIuMKywe7POKKPslX+QxSlVok9e+8kG5Nw=="
+    },
+    {
+      "path": "node_modules/@aws-sdk/client-bedrock-runtime",
+      "url": "https://registry.npmjs.org/@aws-sdk/client-bedrock-runtime/-/client-bedrock-runtime-3.1127.0.tgz",
+      "hash": "sha512-IDl/lrPb90aH+pZFHGNDmgH9nAUQj5PlZH1sJ3w7RikctyjHSnY3oNjZhrLoaBoQn/rNK0zsP6OHEqEhj2tdLA=="
+    },
+    {
+      "path": "node_modules/@aws-sdk/core",
+      "url": "https://registry.npmjs.org/@aws-sdk/core/-/core-3.982.0.tgz",
+      "hash": "sha512-Y6n7BaJCmWFsu/4iREXFi4mfoBWzSB2l0+pmRprY2zAaVggTFkBK8xAby96QEEetl8CKG5EJH0MaDd6Q8h+jAA=="
+    },
+    {
+      "path": "node_modules/@aws-sdk/credential-provider-env",
+      "url": "https://registry.npmjs.org/@aws-sdk/credential-provider-env/-/credential-provider-env-3.972.89.tgz",
+      "hash": "sha512-SuZMDlhj+DXnDDPQ2L0O7AB9nI27jN1/Fc3kidX9M73Zkusddmxh9GB/PwFwWlpKtqUBaK5vxPBZPIrIen8oZQ=="
+    },
+    {
+      "path": "node_modules/@aws-sdk/credential-provider-http",
+      "url": "https://registry.npmjs.org/@aws-sdk/credential-provider-http/-/credential-provider-http-3.973.0.tgz",
+      "hash": "sha512-tniFEaTxv+o2jUyh4D0EVm+wV9XhuRS/v0HFHQNZ7PQqBTyH0kIXuArOnCaBXHRcUdHfAMvjKtHy2v3Z3hdQKA=="
+    },
+    {
+      "path": "node_modules/@aws-sdk/credential-provider-http/node_modules/@smithy/node-http-handler",
+      "url": "https://registry.npmjs.org/@smithy/node-http-handler/-/node-http-handler-4.14.2.tgz",
+      "hash": "sha512-i1uORV1v3qBqP43ayRKzIdm1q5x14tf8N4Dd06/QUX1Szm6VxHMrTsu20X5E63UFsaNZCRjI4SXG0jDmqYa+3w=="
+    },
+    {
+      "path": "node_modules/@aws-sdk/credential-provider-ini",
+      "url": "https://registry.npmjs.org/@aws-sdk/credential-provider-ini/-/credential-provider-ini-3.974.0.tgz",
+      "hash": "sha512-4P4jBYD2eAhcmfA2Bv0JBxIvYb/EKas2GmSKtli5M7+a7AapJ0mDzJEYJjXYiEqRoc57yDPD2xXrHEMcpLWa5w=="
+    },
+    {
+      "path": "node_modules/@aws-sdk/credential-provider-login",
+      "url": "https://registry.npmjs.org/@aws-sdk/credential-provider-login/-/credential-provider-login-3.973.0.tgz",
+      "hash": "sha512-yl0ydE4Sl2cyTLbqoCUatnzGVroymbRvhKuDQI+tbsM071uOtb9HoDF/eabC3RDHjuYWU82PiwVl51G6ZCXx8g=="
+    },
+    {
+      "path": "node_modules/@aws-sdk/credential-provider-node",
+      "url": "https://registry.npmjs.org/@aws-sdk/credential-provider-node/-/credential-provider-node-3.972.82.tgz",
+      "hash": "sha512-znDkEOGXB8W3kG1LJUKP3foBZY/9qLM0eil/DxWXSp37XsdsRLQHE/d/OaCGGVgKpA6znR38h/+INk8do1FjiA=="
+    },
+    {
+      "path": "node_modules/@aws-sdk/credential-provider-process",
+      "url": "https://registry.npmjs.org/@aws-sdk/credential-provider-process/-/credential-provider-process-3.972.89.tgz",
+      "hash": "sha512-bes7KBsWIsCe16nWCgPQpUkdAVQQZDtAFoL0egWt7i+Ofw2N6p6hRByk18ILyi1UiBxWRz8J3RxHbwLrKDRY5g=="
+    },
+    {
+      "path": "node_modules/@aws-sdk/credential-provider-sso",
+      "url": "https://registry.npmjs.org/@aws-sdk/credential-provider-sso/-/credential-provider-sso-3.974.0.tgz",
+      "hash": "sha512-qqLRmxmDs8mpF+wuQc3vTsoFNib5hZVBOf7u6qwm/3jT+VovOeC6wNF/+x+HhwN3azGwNqjwsQEvyIi8Xp+XDg=="
+    },
+    {
+      "path": "node_modules/@aws-sdk/credential-provider-sso/node_modules/@aws-sdk/token-providers",
+      "url": "https://registry.npmjs.org/@aws-sdk/token-providers/-/token-providers-3.1190.0.tgz",
+      "hash": "sha512-VHfAi/HwisLo2H1yw5Erp9PR6agYoBXkyQW7qNxCdvtutuOCx6kHP5ZDBkBVam8ewlCwgHUE2fFod6wtfqjdBw=="
+    },
+    {
+      "path": "node_modules/@aws-sdk/credential-provider-web-identity",
+      "url": "https://registry.npmjs.org/@aws-sdk/credential-provider-web-identity/-/credential-provider-web-identity-3.973.0.tgz",
+      "hash": "sha512-wMvbYSHIyQvLtcS9Dx55lymsozuVpk9kuePufEGwrqYN0uTCwDS6BcHVRhQ4+QAi8CsfFI2sDCxeXHYqSn1NoA=="
+    },
+    {
+      "path": "node_modules/@aws-sdk/eventstream-handler-node",
+      "url": "https://registry.npmjs.org/@aws-sdk/eventstream-handler-node/-/eventstream-handler-node-3.972.44.tgz",
+      "hash": "sha512-Ke3Ce7LVXPsNPazbQ4Pk2zTSXmFcEfMF9lMcmzRnzBBG4BVOM6M84sy2Rwiow0YsvqnweWsF/sQrPJ9aTFnYoA=="
+    },
+    {
+      "path": "node_modules/@aws-sdk/middleware-eventstream",
+      "url": "https://registry.npmjs.org/@aws-sdk/middleware-eventstream/-/middleware-eventstream-3.972.40.tgz",
+      "hash": "sha512-Id1qlw7aESdjtzXNHB3KN0mZHYW6fROL3IfUZgGkFHZZS+Sbo0TCoEiK7OvU9Kx7nJcaHNq7UQwH/A4IpmcQIA=="
+    },
+    {
+      "path": "node_modules/@aws-sdk/middleware-websocket",
+      "url": "https://registry.npmjs.org/@aws-sdk/middleware-websocket/-/middleware-websocket-3.972.71.tgz",
+      "hash": "sha512-2JI7wpCOXQDqTOCx15YxPQt3Fsue37lykfNYFj2kqvrFgZNy3uuJ4fjG31gsVCYazNXW12suxTr1EggnXjl5HQ=="
+    },
+    {
+      "path": "node_modules/@aws-sdk/nested-clients",
+      "url": "https://registry.npmjs.org/@aws-sdk/nested-clients/-/nested-clients-3.998.8.tgz",
+      "hash": "sha512-mm5NRqdrkctAsvqXEBxcNXTTR8MtsW59N/7ieLUf1a5S0vcV774a9pUB+iTmwVXRKy01p25ftIN3lLXlrdsPnA=="
+    },
+    {
+      "path": "node_modules/@aws-sdk/nested-clients/node_modules/@smithy/node-http-handler",
+      "url": "https://registry.npmjs.org/@smithy/node-http-handler/-/node-http-handler-4.14.2.tgz",
+      "hash": "sha512-i1uORV1v3qBqP43ayRKzIdm1q5x14tf8N4Dd06/QUX1Szm6VxHMrTsu20X5E63UFsaNZCRjI4SXG0jDmqYa+3w=="
+    },
+    {
+      "path": "node_modules/@aws-sdk/signature-v4-multi-region",
+      "url": "https://registry.npmjs.org/@aws-sdk/signature-v4-multi-region/-/signature-v4-multi-region-3.996.53.tgz",
+      "hash": "sha512-Qsy2NibCVCoacZk3thQzWJ9OIsec64cCRhH+6vO/ugqty71Km/w+vnqX4dcJzj6ExaTmE4C1t6qei8Xg6I0W7w=="
+    },
+    {
+      "path": "node_modules/@aws-sdk/token-providers",
+      "url": "https://registry.npmjs.org/@aws-sdk/token-providers/-/token-providers-3.1127.0.tgz",
+      "hash": "sha512-Dv2TMWBshJ+tF6ahs2Sy5bh4Iabsd4GAQqVvE9XZmYmnoaVbpS2QKIKE/HRacc7bTtbjEEvP+laGzHvHlf1CiQ=="
+    },
+    {
+      "path": "node_modules/@aws-sdk/types",
+      "url": "https://registry.npmjs.org/@aws-sdk/types/-/types-3.975.2.tgz",
+      "hash": "sha512-i5x3rnVFwM3ILVRDwCYDEFME/ij1peaqXyS0QiQprTMlUSkjIDp/YQ54KvUkKSjowovJstHVkqafog25RzfTTg=="
+    },
+    {
+      "path": "node_modules/@aws-sdk/xml-builder",
+      "url": "https://registry.npmjs.org/@aws-sdk/xml-builder/-/xml-builder-3.972.45.tgz",
+      "hash": "sha512-sUQoJdm6x7UTNYZmHFG+gBiV7A66T+e4Olc1FupTmigT0wbARd/nmLZk0/KkC4qi9YXHE6RaALGiSZf0iETinQ=="
+    },
+    {
+      "path": "node_modules/@aws/lambda-invoke-store",
+      "url": "https://registry.npmjs.org/@aws/lambda-invoke-store/-/lambda-invoke-store-0.3.0.tgz",
+      "hash": "sha512-sl4Bm6yiMNYrZKkqqDFWN0UfnWhlS8ivKxrYl+6t0gCLrqr8y3B2IqZZbFRkfaVVp7C/baApyh71P+LeE1A2sQ=="
+    },
+    {
+      "path": "node_modules/@babel/runtime",
+      "url": "https://registry.npmjs.org/@babel/runtime/-/runtime-7.29.20.tgz",
+      "hash": "sha512-Q7uQeXR2XfuvErVZpkPQR71QDIuQ7jNCDgERD8JWLWyREcNj3MGHnt8DMstJPlCnwx5SwNcDsg7ZB/5GqcW+LQ=="
+    },
+    {
+      "path": "node_modules/@earendil-works/pi-agent-core",
+      "url": "https://registry.npmjs.org/@earendil-works/pi-agent-core/-/pi-agent-core-1.10.0.tgz",
+      "hash": "sha512-dxsOeeJIWmTJyWPFvQkfCZcQCLlmqcmRRNnxjzJ6RbgedqqPqs1XfxyXgKd1zllgk7oXAk54Iw6tFb+1F6GC5g=="
+    },
+    {
+      "path": "node_modules/@earendil-works/pi-ai",
+      "url": "https://registry.npmjs.org/@earendil-works/pi-ai/-/pi-ai-1.10.0.tgz",
+      "hash": "sha512-hLqgzg3X5kNHgNAHo38LX/er0U3nDpsoO/bWRpGu79LcHzXv95oN1kuGx3xJBBIOu4TdEWhbZ0os2Bz7DEon8g=="
+    },
+    {
+      "path": "node_modules/@earendil-works/pi-codemode",
+      "url": "https://registry.npmjs.org/@earendil-works/pi-codemode/-/pi-codemode-1.10.0.tgz",
+      "hash": "sha512-IRnv8LrzH/6W7Eb84MZpOMZiMazBX6BrOvOeOGOoFVF09Aan7nAvv4RuFJ68PB33Jpt+GeZsdWKLqdA0ymXXBA=="
+    },
+    {
+      "path": "node_modules/@earendil-works/pi-coding-agent",
+      "url": "https://registry.npmjs.org/@earendil-works/pi-coding-agent/-/pi-coding-agent-1.10.0.tgz",
+      "hash": "sha512-9300XHCA+1ZeRH8QeDhA2JVKhDhRAtyUZ5/goIzDMy0dfmNH+K4/wtLZczrSy10KyULW3c2a6E8XLmHqr6rArg=="
+    },
+    {
+      "path": "node_modules/@earendil-works/pi-mcp",
+      "url": "https://registry.npmjs.org/@earendil-works/pi-mcp/-/pi-mcp-1.10.0.tgz",
+      "hash": "sha512-GI0f3pUrA1i2wk3kVlMslHeRwc+euBygW2EiZTWrUxRdRxgVZUSy4Z8sq87YwDpzYnUd0y22Atmm9ZGvzQJyVA=="
+    },
+    {
+      "path": "node_modules/@earendil-works/pi-schema",
+      "url": "https://registry.npmjs.org/@earendil-works/pi-schema/-/pi-schema-1.10.0.tgz",
+      "hash": "sha512-G3moKAoiX9rrv6OXdT4JFyOuzJB7rqbqWE2iYFS+gu0brg+vttdL3iitEoTqztcmPBVMHwtmCSt0fDE1f7WCBQ=="
+    },
+    {
+      "path": "node_modules/@earendil-works/pi-telemetry",
+      "url": "https://registry.npmjs.org/@earendil-works/pi-telemetry/-/pi-telemetry-1.10.0.tgz",
+      "hash": "sha512-70R8gy/oSRns1e58w1JJQiQjOtWcUdd7+uw5JJmtwRXkPZRsQGsJsmrZVs2qzlzadUKv8eNS9H7E4odUTXIqHw=="
+    },
+    {
+      "path": "node_modules/@earendil-works/pi-tui",
+      "url": "https://registry.npmjs.org/@earendil-works/pi-tui/-/pi-tui-1.10.0.tgz",
+      "hash": "sha512-EGXnXCExtIJ8Zl0VjSyeFz64rJ7Zu4Myheknr53R2AsfcPOrnoKbC1NlrNFK5H92B8S9SInXbOQVCMOWcsPIdg=="
+    },
+    {
+      "path": "node_modules/@google/genai",
+      "url": "https://registry.npmjs.org/@google/genai/-/genai-3.6.1.tgz",
+      "hash": "sha512-DQIkZkl+VoZc+RUSaJ41vRuywjQDpP0t/oUf5/ddQhNW6JsPjVULW2EgHmuJ1mrr6ACtrmUdPlqtNXF1yfKySg=="
+    },
+    {
+      "path": "node_modules/@isaacs/nonrecursive-glob-match",
+      "url": "https://registry.npmjs.org/@isaacs/nonrecursive-glob-match/-/nonrecursive-glob-match-1.1.0.tgz",
+      "hash": "sha512-GPm/Dbvk5RLmhRnxXIa7nTpK0xtl4E0wj0MslsuNiJ1FIROU+2+9lgUC/dgF7Ey4QCWhfEsgxilMRMCdHPfDfw=="
+    },
+    {
+      "path": "node_modules/@protobufjs/aspromise",
+      "url": "https://registry.npmjs.org/@protobufjs/aspromise/-/aspromise-1.1.2.tgz",
+      "hash": "sha512-j+gKExEuLmKwvz3OgROXtrJ2UG2x8Ch2YZUxahh+s1F2HZ+wAceUNLkvy6zKCPVRkU++ZWQrdxsUeQXmcg4uoQ=="
+    },
+    {
+      "path": "node_modules/@protobufjs/base64",
+      "url": "https://registry.npmjs.org/@protobufjs/base64/-/base64-1.1.2.tgz",
+      "hash": "sha512-AZkcAA5vnN/v4PDqKyMR5lx7hZttPDgClv83E//FMNhR2TMcLUhfRUBHCmSl0oi9zMgDDqRUJkSxO3wm85+XLg=="
+    },
+    {
+      "path": "node_modules/@protobufjs/codegen",
+      "url": "https://registry.npmjs.org/@protobufjs/codegen/-/codegen-2.0.5.tgz",
+      "hash": "sha512-zgXFLzW3Ap33e6d0Wlj4MGIm6Ce8O89n/apUaGNB/jx+hw+ruWEp7EwGUshdLKVRCxZW12fp9r40E1mQrf/34g=="
+    },
+    {
+      "path": "node_modules/@protobufjs/eventemitter",
+      "url": "https://registry.npmjs.org/@protobufjs/eventemitter/-/eventemitter-1.1.1.tgz",
+      "hash": "sha512-vW1GmwMZNnL+gMRaovlh9yZX74kc+TTU3FObkkurpMaRtBfLP3ldjS9KQWlwZgraRE0+dheEEoAxdzcJQ8eXZg=="
+    },
+    {
+      "path": "node_modules/@protobufjs/fetch",
+      "url": "https://registry.npmjs.org/@protobufjs/fetch/-/fetch-1.1.1.tgz",
+      "hash": "sha512-GpptLrs57adMSuHi3VNj0mAF8dwh36LMaYF6XyJ6JMWlVsc+t42tm1HSEDmOs3A8fC9yyeisgLhsTVQokOZ0zw=="
+    },
+    {
+      "path": "node_modules/@protobufjs/float",
+      "url": "https://registry.npmjs.org/@protobufjs/float/-/float-1.0.2.tgz",
+      "hash": "sha512-Ddb+kVXlXst9d+R9PfTIxh1EdNkgoRe5tOX6t01f1lYWOvJnSPDBlG241QLzcyPdoNTsblLUdujGSE4RzrTZGQ=="
+    },
+    {
+      "path": "node_modules/@protobufjs/path",
+      "url": "https://registry.npmjs.org/@protobufjs/path/-/path-1.1.2.tgz",
+      "hash": "sha512-6JOcJ5Tm08dOHAbdR3GrvP+yUUfkjG5ePsHYczMFLq3ZmMkAD98cDgcT2iA1lJ9NVwFd4tH/iSSoe44YWkltEA=="
+    },
+    {
+      "path": "node_modules/@protobufjs/pool",
+      "url": "https://registry.npmjs.org/@protobufjs/pool/-/pool-1.1.0.tgz",
+      "hash": "sha512-0kELaGSIDBKvcgS4zkjz1PeddatrjYcmMWOlAuAPwAeccUrPHdUqo/J6LiymHHEiJT5NrF1UVwxY14f+fy4WQw=="
+    },
+    {
+      "path": "node_modules/@protobufjs/utf8",
+      "url": "https://registry.npmjs.org/@protobufjs/utf8/-/utf8-1.1.2.tgz",
+      "hash": "sha512-b1UQwcEZ4yCnMCD8DAL1VlbvBJE9/IX4FTIp7BG1xYpf29SLazLSrqUkj4w7Y5y7cCVP6E5tcqqcI0xemPkHug=="
+    },
+    {
+      "path": "node_modules/@silvia-odwyer/photon-node",
+      "url": "https://registry.npmjs.org/@silvia-odwyer/photon-node/-/photon-node-0.3.4.tgz",
+      "hash": "sha512-bnly4BKB3KDTFxrUIcgCLbaeVVS8lrAkri1pEzskpmxu9MdfGQTy8b8EgcD83ywD3RPMsIulY8xJH5Awa+t9fA=="
+    },
+    {
+      "path": "node_modules/@smithy/core",
+      "url": "https://registry.npmjs.org/@smithy/core/-/core-3.43.0.tgz",
+      "hash": "sha512-J6IP+h0UeQw5N1Owpm0dONIrJYpEJA0MbWGrjOdx7V16U+x7z5iFKLDlqZurKFf6g7eOxl6kyPN7LmvDSbsjZA=="
+    },
+    {
+      "path": "node_modules/@smithy/credential-provider-imds",
+      "url": "https://registry.npmjs.org/@smithy/credential-provider-imds/-/credential-provider-imds-4.6.0.tgz",
+      "hash": "sha512-cqIzl6UkKl2O/KvGhO0Ebgq72POAsYp6n65n5Zh2CtCCcCaMsaG0D8f58j0uI/M7YlYn9Lplc6e/jtQzCc/bOA=="
+    },
+    {
+      "path": "node_modules/@smithy/fetch-http-handler",
+      "url": "https://registry.npmjs.org/@smithy/fetch-http-handler/-/fetch-http-handler-5.8.1.tgz",
+      "hash": "sha512-h8BdMUrUBhMhMaeK7QqAdINRZezCGuYOCpcOZZ1ewxbHST9rdTd09xwNpvLTYfzDRehxQiReK4SKbdYZxBA+ew=="
+    },
+    {
+      "path": "node_modules/@smithy/node-http-handler",
+      "url": "https://registry.npmjs.org/@smithy/node-http-handler/-/node-http-handler-4.12.1.tgz",
+      "hash": "sha512-ThMkboGeONWXAelq9FvGsuJC4rOi+qyC4/zhUF58xYpxUg5sQKx2VXZYJmtNjr4dSuBJ1HeJXETQILCz3wOHvw=="
+    },
+    {
+      "path": "node_modules/@smithy/signature-v4",
+      "url": "https://registry.npmjs.org/@smithy/signature-v4/-/signature-v4-5.7.6.tgz",
+      "hash": "sha512-pUD4rYByPT0JzealoFbIO5XkyeJxYjrXCjMAdKL16pOKH4aVIY3PnD3RUfWrHv0/NLxQDV4r/uS6RVDdB3sANw=="
+    },
+    {
+      "path": "node_modules/@smithy/types",
+      "url": "https://registry.npmjs.org/@smithy/types/-/types-4.21.0.tgz",
+      "hash": "sha512-4zXqqxCPZFUQ5ByaqaCrMCiaKo2aJ7df05sVEy+hdWMtDzNXIkPoy8S0ZpgYZSrBAii/3YtLAAkfq92lNeEd0g=="
+    },
+    {
+      "path": "node_modules/@types/node",
+      "url": "https://registry.npmjs.org/@types/node/-/node-26.6.12.tgz",
+      "hash": "sha512-h66s0eBOU3ft10iH445vz5xkINr7pxStqYUwrKDsTPlSFX8cpr95NvPL7//EXRZSWHAS5lhQMp+sRWO5a3teXg=="
+    },
+    {
+      "path": "node_modules/@types/retry",
+      "url": "https://registry.npmjs.org/@types/retry/-/retry-0.12.0.tgz",
+      "hash": "sha512-wWKOClTTiizcZhXnPY4wikVAwmdYHp8q6DmC+EJUzAMsycb7HB32Kh9RN4+0gExjmPmZSAQjgURXIGATPegAvA=="
+    },
+    {
+      "path": "node_modules/agent-base",
+      "url": "https://registry.npmjs.org/agent-base/-/agent-base-9.0.0.tgz",
+      "hash": "sha512-TQf59BsZnytt8GdJKLPfUZ54g/iaUL2OWDSFCCvMOhsHduDQxO8xC4PNeyIkVcA5KwL2phPSv0douC0fgWzmnA=="
+    },
+    {
+      "path": "node_modules/balanced-match",
+      "url": "https://registry.npmjs.org/balanced-match/-/balanced-match-4.0.4.tgz",
+      "hash": "sha512-BLrgEcRTwX2o6gGxGOCNyMvGSp35YofuYzw9h1IMTRmKqttAZZVU67bdb9Pr2vUHA8+j3i2tJfjO6C6+4myGTA=="
+    },
+    {
+      "path": "node_modules/base64-js",
+      "url": "https://registry.npmjs.org/base64-js/-/base64-js-1.5.1.tgz",
+      "hash": "sha512-AKpaYlHn8t4SVbOHCy+b5+KKgvR4vrsD8vbvrbiQJps7fKDTkjkDry6ji0rUJjC0kzbNePLwzxq8iypo41qeWA=="
+    },
+    {
+      "path": "node_modules/bignumber.js",
+      "url": "https://registry.npmjs.org/bignumber.js/-/bignumber.js-9.3.1.tgz",
+      "hash": "sha512-Ko0uX15oIUS7wJ3Rb30Fs6SkVbLmPBAKdlm7q9+ak9bbIeFf0MwuBsQV6z7+X768/cHsfg+WlysDWJcmthjsjQ=="
+    },
+    {
+      "path": "node_modules/bowser",
+      "url": "https://registry.npmjs.org/bowser/-/bowser-2.15.1.tgz",
+      "hash": "sha512-ma47ABeUiTsmG4McKDtGCgQSiTCatM97Mlbn13K42N1kPSFE14oN3WFMjtyL4KubhGvQTqYheKl4Qx2bJtMXLQ=="
+    },
+    {
+      "path": "node_modules/brace-expansion",
+      "url": "https://registry.npmjs.org/brace-expansion/-/brace-expansion-5.0.12.tgz",
+      "hash": "sha512-YovQ3rzhaLMIrDjNDMkNS01tea93qhEhG5xy8f6+R0l+dw3Ki+5sCoIoI942iuLZTHWogWktgwVDhU09iNEimQ=="
+    },
+    {
+      "path": "node_modules/buffer-equal-constant-time",
+      "url": "https://registry.npmjs.org/buffer-equal-constant-time/-/buffer-equal-constant-time-1.0.1.tgz",
+      "hash": "sha512-zRpUiDwd/xk6ADqPMATG8vc9VPrkck7T07OIx0gnjmJAnHnTVXNQG3vfvWNuiZIkwu9KrKdA1iJKfsfTVxE6NA=="
+    },
+    {
+      "path": "node_modules/chalk",
+      "url": "https://registry.npmjs.org/chalk/-/chalk-6.0.0.tgz",
+      "hash": "sha512-2uNTXIuTTxk7ciZgAU1BQcgnchcG0xXnrs6jzkQfj9SsRa9M2s5zE8WT96hS6KmG4MzWHSrvH43DF1m4XRkrFg=="
+    },
+    {
+      "path": "node_modules/compact-adviser",
+      "url": "https://registry.npmjs.org/compact-adviser/-/compact-adviser-0.1.15.tgz",
+      "hash": "sha512-db0RBJ2SlT7htJ84EXlhX4UYm++px9Nu2b/v9tr4ZiQ/yTa5abOzcE41q5hfbwtrk8uJBh0jG7xrGwUoPO4zAw=="
+    },
+    {
+      "path": "node_modules/cross-spawn",
+      "url": "https://registry.npmjs.org/cross-spawn/-/cross-spawn-7.1.2.tgz",
+      "hash": "sha512-8BPK2r+sKWC8sDinRwLwrFMq2lXTBBwzYYEB9LiCznfMurOi4FOvQflq3XOLGG+HPdMSVpe+k/s96+AtDEOgPg=="
+    },
+    {
+      "path": "node_modules/data-uri-to-buffer",
+      "url": "https://registry.npmjs.org/data-uri-to-buffer/-/data-uri-to-buffer-4.0.1.tgz",
+      "hash": "sha512-0R9ikRb668HB7QDxT1vkpuUBtqc53YyAwMwGeUFKRojY/NWKvdZ+9UYtRfGmhqNbRkTSVpMbmyhXipFFv2cb/A=="
+    },
+    {
+      "path": "node_modules/debug",
+      "url": "https://registry.npmjs.org/debug/-/debug-4.4.3.tgz",
+      "hash": "sha512-RGwwWnwQvkVfavKVt22FGLw+xYSdzARwm0ru6DhTVA3umU5hZc28V3kO4stgYryrTlLpuvgI9GiijltAjNbcqA=="
+    },
+    {
+      "path": "node_modules/diff",
+      "url": "https://registry.npmjs.org/diff/-/diff-8.0.4.tgz",
+      "hash": "sha512-DPi0FmjiSU5EvQV0++GFDOJ9ASQUVFh5kD+OzOnYdi7n3Wpm9hWWGfB/O2blfHcMVTL5WkQXSnRiK9makhrcnw=="
+    },
+    {
+      "path": "node_modules/ecdsa-sig-formatter",
+      "url": "https://registry.npmjs.org/ecdsa-sig-formatter/-/ecdsa-sig-formatter-1.0.11.tgz",
+      "hash": "sha512-nagl3RYrbNv6kQkeJIpt6NJZy8twLB/2vtz6yN9Z4vRKHN4/QZJIEbqohALSgwKdnksuY3k5Addp5lg8sVoVcQ=="
+    },
+    {
+      "path": "node_modules/extend",
+      "url": "https://registry.npmjs.org/extend/-/extend-3.0.2.tgz",
+      "hash": "sha512-fjquC59cD7CyW6urNXK0FBufkZcoiGG80wTuPujX590cB5Ttln20E2UB4S/WARVqhXffZl2LNgS+gQdPIIim/g=="
+    },
+    {
+      "path": "node_modules/fetch-blob",
+      "url": "https://registry.npmjs.org/fetch-blob/-/fetch-blob-3.2.0.tgz",
+      "hash": "sha512-7yAQpD2UMJzLi1Dqv7qFYnPbaPx7ZfFK6PiIxQ4PfkGPyNyl2Ugx+a/umUonmKqjhM4DnfbMvdX6otXq83soQQ=="
+    },
+    {
+      "path": "node_modules/formdata-polyfill",
+      "url": "https://registry.npmjs.org/formdata-polyfill/-/formdata-polyfill-4.0.10.tgz",
+      "hash": "sha512-buewHzMvYL29jdeQTVILecSaZKnt/RJWjoZCF5OW60Z67/GmSLBkOFM7qh1PI3zFNtJbaZL5eQu1vLfazOwj4g=="
+    },
+    {
+      "path": "node_modules/gaxios",
+      "url": "https://registry.npmjs.org/gaxios/-/gaxios-7.3.1.tgz",
+      "hash": "sha512-kB3rzJV7d9juLZh8/56QTXCwQfxyhdOMdyYk1HdQKFtF8TJTDTZQJtixWIwXdE9Jji91mC41DUNpjleo4L4eAQ=="
+    },
+    {
+      "path": "node_modules/gaxios/node_modules/agent-base",
+      "url": "https://registry.npmjs.org/agent-base/-/agent-base-7.1.4.tgz",
+      "hash": "sha512-MnA+YT8fwfJPgBx3m60MNqakm30XOkyIoH1y6huTQvC0PwZG7ki8NacLBcrPbNoo8vEZy7Jpuk7+jMO+CUovTQ=="
+    },
+    {
+      "path": "node_modules/gaxios/node_modules/https-proxy-agent",
+      "url": "https://registry.npmjs.org/https-proxy-agent/-/https-proxy-agent-7.0.6.tgz",
+      "hash": "sha512-vK9P5/iUfdl95AI+JVyUuIcVtd4ofvtrOr3HNtM2yxC9bnMbEdp3x01OhQNnjb8IJYi38VlTE3mBXwcfvywuSw=="
+    },
+    {
+      "path": "node_modules/gcp-metadata",
+      "url": "https://registry.npmjs.org/gcp-metadata/-/gcp-metadata-8.1.2.tgz",
+      "hash": "sha512-zV/5HKTfCeKWnxG0Dmrw51hEWFGfcF2xiXqcA3+J90WDuP0SvoiSO5ORvcBsifmx/FoIjgQN3oNOGaQ5PhLFkg=="
+    },
+    {
+      "path": "node_modules/get-east-asian-width",
+      "url": "https://registry.npmjs.org/get-east-asian-width/-/get-east-asian-width-1.6.0.tgz",
+      "hash": "sha512-QRbvDIbx6YklUe6RxeTeleMR0yv3cYH6PsPZHcnVn7xv7zO1BHN8r0XETu8n6Ye3Q+ahtSarc3WgtNWmehIBfA=="
+    },
+    {
+      "path": "node_modules/google-auth-library",
+      "url": "https://registry.npmjs.org/google-auth-library/-/google-auth-library-10.9.1.tgz",
+      "hash": "sha512-i1ydyHrqcIxXkWh/uBmVkzCvIuq5yiK2ATndIe5XxKholrG/MTYP9xGYka4sQhrbIAgGjL2B6NOE7rFaiF3fXw=="
+    },
+    {
+      "path": "node_modules/google-logging-utils",
+      "url": "https://registry.npmjs.org/google-logging-utils/-/google-logging-utils-1.1.3.tgz",
+      "hash": "sha512-eAmLkjDjAFCVXg7A1unxHsLf961m6y17QFqXqAXGj/gVkKFrEICfStRfwUlGNfeCEjNRa32JEWOUTlYXPyyKvA=="
+    },
+    {
+      "path": "node_modules/graceful-fs",
+      "url": "https://registry.npmjs.org/graceful-fs/-/graceful-fs-4.2.12.tgz",
+      "hash": "sha512-iuyGF2E4oafQfPsRrG2wtY2ILupMhvtdrhzrxB+0VcjsPpSPttpfYdjnGFGsTi5MaJFjI1jOKHPQ6UTbTj9TAw=="
+    },
+    {
+      "path": "node_modules/highlight.js",
+      "url": "https://registry.npmjs.org/highlight.js/-/highlight.js-10.7.3.tgz",
+      "hash": "sha512-tzcUFauisWKNHaRkN4Wjl/ZA07gENAjFl3J/c480dprkGTg5EQstgaNFqBfUqCq54kZRIEcreTsAgF/m2quD7A=="
+    },
+    {
+      "path": "node_modules/hosted-git-info",
+      "url": "https://registry.npmjs.org/hosted-git-info/-/hosted-git-info-9.0.3.tgz",
+      "hash": "sha512-Hc+ghLoSt6QaYZUv0WBiIvmMDZuZZ7oaDvdH8MbfOO4lOsxdXLEvuC6ePoGs9H1X9oCLyq6+NVN0MKqD+ydxyg=="
+    },
+    {
+      "path": "node_modules/http-proxy-agent",
+      "url": "https://registry.npmjs.org/http-proxy-agent/-/http-proxy-agent-9.1.0.tgz",
+      "hash": "sha512-2NxoveTT58mjYT4n3RPTEfCZGLMbidoO8XEieXfpSYxu+PQJ1qpx4ypwH6N+uF9twBPIvRRgvkvW5HUTYWENig=="
+    },
+    {
+      "path": "node_modules/https-proxy-agent",
+      "url": "https://registry.npmjs.org/https-proxy-agent/-/https-proxy-agent-9.1.0.tgz",
+      "hash": "sha512-ag87y7cJJ9/3+GxFr8Oy4O5faDsGRGnBGsJj/YjOSsSx/5eadKLYTMPlzuR6obgoCDDm0abAAZitXXQkMOPSpA=="
+    },
+    {
+      "path": "node_modules/ignore",
+      "url": "https://registry.npmjs.org/ignore/-/ignore-7.0.8.tgz",
+      "hash": "sha512-YYNsSlXBjMk92SKnkwvB5LOVSa6OznlFUGcsvrFgNJbJCd0M1XKeFVRc8ZByeCqz32FivYNHJVooLmdqrmvp/Q=="
+    },
+    {
+      "path": "node_modules/isexe",
+      "url": "https://registry.npmjs.org/isexe/-/isexe-2.0.0.tgz",
+      "hash": "sha512-RHxMLp9lnKHGHRng9QFhRCMbYAcVpn69smSGcq3f36xjgVVWThj4qqLbTLlq7Ssj8B+fIQ1EuCEGI2lKsyQeIw=="
+    },
+    {
+      "path": "node_modules/jiti",
+      "url": "https://registry.npmjs.org/jiti/-/jiti-2.7.0.tgz",
+      "hash": "sha512-AC/7JofJvZGrrneWNaEnJeOLUx+JlGt7tNa0wZiRPT4MY1wmfKjt2+6O2p2uz2+skll8OZZmJMNqeke7kKbNgQ=="
+    },
+    {
+      "path": "node_modules/json-bigint",
+      "url": "https://registry.npmjs.org/json-bigint/-/json-bigint-1.0.0.tgz",
+      "hash": "sha512-SiPv/8VpZuWbvLSMtTDU8hEfrZWg/mH/nV/b4o0CYbSxu1UIQPLdwKOCIyLQX+VIPO5vrLX3i8qtqFyhdPSUSQ=="
+    },
+    {
+      "path": "node_modules/json-schema-to-ts",
+      "url": "https://registry.npmjs.org/json-schema-to-ts/-/json-schema-to-ts-3.1.1.tgz",
+      "hash": "sha512-+DWg8jCJG2TEnpy7kOm/7/AxaYoaRbjVB4LFZLySZlWn8exGs3A4OLJR966cVvU26N7X9TWxl+Jsw7dzAqKT6g=="
+    },
+    {
+      "path": "node_modules/jwa",
+      "url": "https://registry.npmjs.org/jwa/-/jwa-2.0.1.tgz",
+      "hash": "sha512-hRF04fqJIP8Abbkq5NKGN0Bbr3JxlQ+qhZufXVr0DvujKy93ZCbXZMHDL4EOtodSbCWxOqR8MS1tXA5hwqCXDg=="
+    },
+    {
+      "path": "node_modules/jws",
+      "url": "https://registry.npmjs.org/jws/-/jws-4.0.1.tgz",
+      "hash": "sha512-EKI/M/yqPncGUUh44xz0PxSidXFr/+r0pA70+gIYhjv+et7yxM+s29Y+VGDkovRofQem0fs7Uvf4+YmAdyRduA=="
+    },
+    {
+      "path": "node_modules/long",
+      "url": "https://registry.npmjs.org/long/-/long-5.3.2.tgz",
+      "hash": "sha512-mNAgZ1GmyNhD7AuqnTG3/VQ26o760+ZYBPKjPvugO8+nLbYfX6TVpJPseBvopbdY+qpZ/lKUnmEc1LeZYS3QAA=="
+    },
+    {
+      "path": "node_modules/lovely-mermaid",
+      "url": "https://registry.npmjs.org/lovely-mermaid/-/lovely-mermaid-0.3.3.tgz",
+      "hash": "sha512-EMLJS934qwt2MLO/a5o+T/89HGbuXZPwmCpHIhHO+DVrm+y5tHlEHgpZzlC2o4yW/rFPHRFO9xSMafzqH4wH5A=="
+    },
+    {
+      "path": "node_modules/lru-cache",
+      "url": "https://registry.npmjs.org/lru-cache/-/lru-cache-11.6.0.tgz",
+      "hash": "sha512-YkzBl7mf6lJnQyG73hQg/cP4ScPVne3glI5MWlBRdHawpugolNHSQE6hQQ98JhSLldiMpC0JC38DUgZsKqXrDQ=="
+    },
+    {
+      "path": "node_modules/marked",
+      "url": "https://registry.npmjs.org/marked/-/marked-18.0.11.tgz",
+      "hash": "sha512-HnslJfsZkRPBDJRHvVtAaWlZHEpSu7u8LgQuJCELjRKuWR+hpq4A7sLq3p8HaI9ypVoXDXxV34CsQJEe1+J5Aw=="
+    },
+    {
+      "path": "node_modules/marked-cjk-friendly",
+      "url": "https://registry.npmjs.org/marked-cjk-friendly/-/marked-cjk-friendly-0.1.2.tgz",
+      "hash": "sha512-GUj8HjiEbur9yhgUo52FBgKizggF1QtT6gVdrYdWW6ZB4lVVjgS3EyyXPyfyRD0V4ghGRPlO7MO80rgSWbm0eA=="
+    },
+    {
+      "path": "node_modules/minimatch",
+      "url": "https://registry.npmjs.org/minimatch/-/minimatch-11.0.9.tgz",
+      "hash": "sha512-KCFkfyjqerNlSstjlhIGNXIKZGA/6O4V4RlhZ+Dsr621SPPw0mzlypE9D9ZOoPiVefHID+j7/XuMMlqfD/F60Q=="
+    },
+    {
+      "path": "node_modules/ms",
+      "url": "https://registry.npmjs.org/ms/-/ms-2.1.3.tgz",
+      "hash": "sha512-6FlzubTLZG3J2a/NVCAleEhjzq5oxgHyaCU9yYXvcLsvoVaHJq/s5xXI6/XXP6tz7R9xAOtHnSO/tXtF3WRTlA=="
+    },
+    {
+      "path": "node_modules/node-domexception",
+      "url": "https://registry.npmjs.org/node-domexception/-/node-domexception-1.0.0.tgz",
+      "hash": "sha512-/jKZoMpw0F8GRwl4/eLROPA3cfcXtLApP0QzLmUT/HuPCZWyB7IY9ZrMeKw2O/nFIqPQB3PVM9aYm0F312AXDQ=="
+    },
+    {
+      "path": "node_modules/node-fetch",
+      "url": "https://registry.npmjs.org/node-fetch/-/node-fetch-3.3.2.tgz",
+      "hash": "sha512-dRB78srN/l6gqWulah9SrxeYnxeddIG30+GOqK/9OlLVyLg3HPnr6SqOWTWOXKRwC2eGYCkZ59NNuSgvSrpgOA=="
+    },
+    {
+      "path": "node_modules/openai",
+      "url": "https://registry.npmjs.org/openai/-/openai-7.59.0.tgz",
+      "hash": "sha512-wPYKJkLPFEdNJ2tThSg4jE1Ptsv4X3u8g8LIvu0Qz/UIhsKeCzl73rl48PtQsDVrJL/ku0liXOsbyd2TsRsPJw=="
+    },
+    {
+      "path": "node_modules/p-retry",
+      "url": "https://registry.npmjs.org/p-retry/-/p-retry-4.6.2.tgz",
+      "hash": "sha512-312Id396EbJdvRONlngUx0NydfrIQ5lsYu0znKVUzVvArzEIt08V1qhtyESbGVd1FGX7UKtiFp5uwKZdM8wIuQ=="
+    },
+    {
+      "path": "node_modules/partial-json",
+      "url": "https://registry.npmjs.org/partial-json/-/partial-json-0.1.7.tgz",
+      "hash": "sha512-Njv/59hHaokb/hRUjce3Hdv12wd60MtM9Z5Olmn+nehe0QDAsRtRbJPvJ0Z91TusF0SuZRIvnM+S4l6EIP8leA=="
+    },
+    {
+      "path": "node_modules/path-key",
+      "url": "https://registry.npmjs.org/path-key/-/path-key-3.1.1.tgz",
+      "hash": "sha512-ojmeN0qd+y0jszEtoY48r0Peq5dwMEkIlCOu6Q5f41lfkswXuKtYrhgoTpLnyIcHm24Uhqx+5Tqm2InSwLhE6Q=="
+    },
+    {
+      "path": "node_modules/proper-lockfile",
+      "url": "https://registry.npmjs.org/proper-lockfile/-/proper-lockfile-4.1.2.tgz",
+      "hash": "sha512-TjNPblN4BwAWMXU8s9AEz4JmQxnD1NNL7bNOY/AKUzyamc379FWASUhc/K1pL2noVb+XmZKLL68cjzLsiOAMaA=="
+    },
+    {
+      "path": "node_modules/proper-lockfile/node_modules/retry",
+      "url": "https://registry.npmjs.org/retry/-/retry-0.12.0.tgz",
+      "hash": "sha512-9LkiTwjUh6rT555DtE9rTX+BKByPfrMzEAtnlEtdEwr3Nkffwiihqe2bWADg+OQRjt9gl6ICdmB/ZFDCGAtSow=="
+    },
+    {
+      "path": "node_modules/protobufjs",
+      "url": "https://registry.npmjs.org/protobufjs/-/protobufjs-7.6.6.tgz",
+      "hash": "sha512-dYDWdjSl5RNb7SgPxGQcRU+GtvP7s2fpkrY0r432PcOIaZ0/rBcxEZnQN67iJhFuQiVw754JDoPruPCNdGsbjg=="
+    },
+    {
+      "path": "node_modules/proxy-agent-negotiate",
+      "url": "https://registry.npmjs.org/proxy-agent-negotiate/-/proxy-agent-negotiate-1.1.0.tgz",
+      "hash": "sha512-N8IBcM3UgCVzz2L2Lqv8DVntDnnC8/hiV4nEDUPkqq72TPUgYWjQc+bdZlBPZK9LzPAvOY//gAt0S0DApoOXWQ=="
+    },
+    {
+      "path": "node_modules/quickjs-wasi",
+      "url": "https://registry.npmjs.org/quickjs-wasi/-/quickjs-wasi-3.6.2.tgz",
+      "hash": "sha512-FCqGtGOrMgzUiIrMNMA2YnsOxCNwo31dzqXvclXUC6xeT35NJLKXQJsvbeCTjvoFAwZgEAPg8U6+KAPDGXn8Mg=="
+    },
+    {
+      "path": "node_modules/retry",
+      "url": "https://registry.npmjs.org/retry/-/retry-0.13.1.tgz",
+      "hash": "sha512-XQBQ3I8W1Cge0Seh+6gjj03LbmRFWuoszgK9ooCpwYIrhhoO80pfq4cUkU5DkknwfOfFteRwlZ56PYOGYyFWdg=="
+    },
+    {
+      "path": "node_modules/safe-buffer",
+      "url": "https://registry.npmjs.org/safe-buffer/-/safe-buffer-5.2.1.tgz",
+      "hash": "sha512-rp3So07KcdmmKbGvgaNxQSJr7bGVSVk5S9Eq1F+ppbRo70+YeaDxkw5Dd8NPN+GD6bjnYm2VuPuCXmpuYvmCXQ=="
+    },
+    {
+      "path": "node_modules/semver",
+      "url": "https://registry.npmjs.org/semver/-/semver-7.8.5.tgz",
+      "hash": "sha512-Y7/KDsb8LjooZpwaqGyulO6DQlksgCncchHGk+sZIY4SBvUocMBEFH5Ur1fI4dV+Jvl0w6cjvucaIi40puRioA=="
+    },
+    {
+      "path": "node_modules/shebang-command",
+      "url": "https://registry.npmjs.org/shebang-command/-/shebang-command-2.0.0.tgz",
+      "hash": "sha512-kHxr2zZpYtdmrN1qDjrrX/Z1rR1kG8Dx+gkpK1G4eXmvXswmcE1hTWBWYUzlraYw1/yZp6YuDY77YtvbN0dmDA=="
+    },
+    {
+      "path": "node_modules/shebang-regex",
+      "url": "https://registry.npmjs.org/shebang-regex/-/shebang-regex-3.0.0.tgz",
+      "hash": "sha512-7++dFhtcx3353uBaq8DDR4NuxBetBzC7ZQOhmTQInHEd6bSrXdiEyzCvG07Z44UYdLShWUyXt5M/yhz8ekcb1A=="
+    },
+    {
+      "path": "node_modules/signal-exit",
+      "url": "https://registry.npmjs.org/signal-exit/-/signal-exit-3.0.7.tgz",
+      "hash": "sha512-wnD2ZE+l+SPC/uoS0vXeE9L1+0wuaMqKlfz9AMUo38JsyLSBWSFcHR1Rri62LZc12vLr1gb3jl7iwQhgwpAbGQ=="
+    },
+    {
+      "path": "node_modules/standardwebhooks",
+      "url": "https://registry.npmjs.org/standardwebhooks/-/standardwebhooks-1.4.2.tgz",
+      "hash": "sha512-o+vfJtMhDfyEYh9d8qdPcr4OWN7uhru7CARM+sGaGtvc4c8+Sc/tCCFIsixuZK+lGFexM1TRXY4rAKUe7QUHbA=="
+    },
+    {
+      "path": "node_modules/ts-algebra",
+      "url": "https://registry.npmjs.org/ts-algebra/-/ts-algebra-2.0.0.tgz",
+      "hash": "sha512-FPAhNPFMrkwz76P7cdjdmiShwMynZYN6SgOujD1urY4oNm80Ou9oMdmbR45LotcKOXoy7wSmHkRFE6Mxbrhefw=="
+    },
+    {
+      "path": "node_modules/tslib",
+      "url": "https://registry.npmjs.org/tslib/-/tslib-2.9.1.tgz",
+      "hash": "sha512-a4Ux9VKuIMHsOS7ENbEq6hK2ZGYIT27Rtl0E4eD9KqwxhKiQeMZE/9xb3IdYwWaSOyIBQLExhQgXDTYoiCxnWA=="
+    },
+    {
+      "path": "node_modules/typebox",
+      "url": "https://registry.npmjs.org/typebox/-/typebox-1.3.27.tgz",
+      "hash": "sha512-zu+jc1pcy4UiNThxikUr36f0Rybk9PEeCg/NE6adeWr/SKsdNO4EzZHYRDlv2YCVAfj3Odq3dESSo/jNyoBXzA=="
+    },
+    {
+      "path": "node_modules/undici",
+      "url": "https://registry.npmjs.org/undici/-/undici-8.12.4.tgz",
+      "hash": "sha512-8Mx+uNKKER2bA4AdtedkqRbwUCIJFr2nJckXRe5yrDqzePqwLP7VNcctN8/XdmDSbF7mS+jJKIszlL+vbam1VA=="
+    },
+    {
+      "path": "node_modules/undici-types",
+      "url": "https://registry.npmjs.org/undici-types/-/undici-types-8.9.0.tgz",
+      "hash": "sha512-KTDyRTYX8sWmKXAikPHHSyc63CRPETMctyjKFupcC6OBLXT3xsN0e9aF7m+mIXutFWpUXuedtowG7iLOzp0kQg=="
+    },
+    {
+      "path": "node_modules/web-streams-polyfill",
+      "url": "https://registry.npmjs.org/web-streams-polyfill/-/web-streams-polyfill-3.3.3.tgz",
+      "hash": "sha512-d2JWLCivmZYTSIoge9MsgFCZrt571BikcWGYkjC1khllbTeDlGqZ2D8vD8E/lJa8WGWbb7Plm8/XJYV7IJHZZw=="
+    },
+    {
+      "path": "node_modules/which",
+      "url": "https://registry.npmjs.org/which/-/which-2.0.2.tgz",
+      "hash": "sha512-BLI3Tl1TW3Pvl70l3yq3Y64i+awpwXqsGBYWkkqMtnbXgrMD+yj7rhW0kuEDxzJaYXGjEW5ogapKNMEKNMjibA=="
+    },
+    {
+      "path": "node_modules/ws",
+      "url": "https://registry.npmjs.org/ws/-/ws-8.23.2.tgz",
+      "hash": "sha512-k8Zc7HsqpROHbKpQHKLrwhmxCjtQjinQaM0+9KTmMvwl+kKvLKS3DZWvJYcBVcc1bRX0lo9T0zgVwmmclQ9V7g=="
+    },
+    {
+      "path": "node_modules/yaml",
+      "url": "https://registry.npmjs.org/yaml/-/yaml-2.9.0.tgz",
+      "hash": "sha512-2AvhNX3mb8zd6Zy7INTtSpl1F15HW6Wnqj0srWlkKLcpYl/gMIMJiyuGq2KeI2YFxUPjdlB+3Lc10seMLtL4cA=="
+    }
+  ],
+  "bins": {}
+}

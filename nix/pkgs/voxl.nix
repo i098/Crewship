@@ -1,8 +1,8 @@
 # Pinned voxl browser-tier server crate (https://github.com/tembo/voxl), built
 # from source with rustPlatform against its locked Cargo.lock.
-{ lib, rustPlatform, fetchurl, pkg-config, clang, libclang, x264, libyuv, libopus, libpulseaudio, xorg, esbuild }:
+{ lib, rustPlatform, fetchurl, gnutar, pkg-config, clang, libclang, x264, libyuv, libopus, libpulseaudio, libxcb, esbuild, callPackage }:
 let
-  pin = (builtins.fromJSON (builtins.readFile ./pins.json)).tools.voxl;
+  pin = (callPackage ./lib/mk-pinned.nix { }).pins.voxl;
 in
 rustPlatform.buildRustPackage {
   pname = "voxl";
@@ -11,9 +11,11 @@ rustPlatform.buildRustPackage {
     url = pin.url;
     sha256 = pin.sha256;
   };
+  # .crate archives are gzipped tarballs; unpackCmd keeps cargoSetupPostUnpackHook running.
+  unpackCmd = ''tar -xzf "$curSrc"'';
   cargoLock.lockFile = ./locks/voxl.Cargo.lock;
-  nativeBuildInputs = [ pkg-config clang esbuild ];
-  buildInputs = [ x264 libyuv libopus libpulseaudio xorg.libxcb ];
+  nativeBuildInputs = [ gnutar pkg-config clang esbuild ];
+  buildInputs = [ x264 libyuv libopus libpulseaudio libxcb ];
   LIBCLANG_PATH = "${libclang.lib}/lib";
   doCheck = false;
   meta = {

@@ -1,5 +1,5 @@
-{ callPackage, bun }:
+{ callPackage, node }:
 (callPackage ./lib/mk-pinned.nix { }).mkPinnedNpmPackage {
   name = "compact-adviser";
-  inherit bun;
+  inherit node;
 }

@@ -1,7 +1,7 @@
 # Pinned Neovim release keeping its complete runtime tree.
-{ lib, stdenvNoCC, fetchurl, gnutar, autoPatchelfHook, stdenv }:
+{ lib, stdenvNoCC, fetchurl, gnutar, autoPatchelfHook, stdenv, callPackage }:
 let
-  pin = (builtins.fromJSON (builtins.readFile ./pins.json)).tools.nvim;
+  pin = (callPackage ./lib/mk-pinned.nix { }).pins.nvim;
 in
 stdenvNoCC.mkDerivation {
   pname = "nvim";

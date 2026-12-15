@@ -1,6 +1,7 @@
 # Daily check for newer upstream tool releases at least 3 days (72 hours) old.
 # Verifies each publisher checksum (and Forgejo's OpenPGP release signature),
-# updates nix/pkgs/pins.json, and opens or updates a pull request.
+# updates nix/pkgs/pins.json and vendored locks/keys, and opens or updates a PR
+# using a GitHub App token so required CI checks run automatically.
 #
 # Actions are pinned to the commit SHA of their latest release, with the tag
 # in a trailing comment.
@@ -8,17 +9,16 @@ name: bump nix pins
 
 on:
   schedule:
-    - cron: '15 7 * * *'
+    - cron: "15 7 * * *"
   workflow_dispatch:
     inputs:
       only:
         description: Optional comma-separated subset of tool names
         required: false
-        default: ''
+        default: ""
 
 permissions:
-  contents: write
-  pull-requests: write
+  contents: read
 
 concurrency:
   group: bump-nix-pins
@@ -30,8 +30,17 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
+      - name: Mint GitHub App token
+        id: app-token
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          app-id: ${{ vars.BUMP_NIX_PINS_APP_ID }}
+          private-key: ${{ secrets.BUMP_NIX_PINS_APP_PRIVATE_KEY }}
+
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          token: ${{ steps.app-token.outputs.token }}
 
       - name: Install latest uv
         uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
@@ -44,30 +53,37 @@ jobs:
       - name: Resolve eligible releases (>= 72 hours old)
         id: bump
         env:
-          GITHUB_TOKEN: ${{ github.token }}
+          GITHUB_TOKEN: ${{ steps.app-token.outputs.token }}
           ONLY: ${{ github.event.inputs.only || '' }}
         run: |
           args=(--min-age-hours 72)
           if [[ -n "$ONLY" ]]; then
             args+=(--only "$ONLY")
           fi
+          set +e
           uv run --locked python scripts/bump_nix_pins.py "${args[@]}" > "$RUNNER_TEMP/bump.json"
+          rc=$?
+          set -e
           cat "$RUNNER_TEMP/bump.json"
           count=$(python3 -c 'import json, sys; print(len(json.load(open(sys.argv[1]))["changed"]))' "$RUNNER_TEMP/bump.json")
           echo "changed=$count" >> "$GITHUB_OUTPUT"
+          echo "rc=$rc" >> "$GITHUB_OUTPUT"
 
       - name: Open or update pull request
         if: steps.bump.outputs.changed != '0'
         env:
-          GH_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
         run: |
           branch="chore/bump-nix-pins"
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git config user.name "crewship-pins[bot]"
+          git config user.email "crewship-pins[bot]@users.noreply.github.com"
           git checkout -B "$branch"
-          git add nix/pkgs/pins.json nix/pkgs/locks/
+          git add nix/pkgs/pins.json nix/pkgs/locks/ nix/pkgs/keys/forgejo-release-key.asc
+          if git diff --cached --quiet; then
+            exit 0
+          fi
           git commit -m "chore(nix): bump pinned tool releases"
-          git push --force-with-lease origin "$branch"
+          git push --force origin "$branch"
 
           summary=$(python3 - "$RUNNER_TEMP/bump.json" <<'PY'
           import json, sys
@@ -78,8 +94,6 @@ jobs:
           )
 
           cat > "$RUNNER_TEMP/pr-body.md" <<EOF
-          Refs #1731: automated 3-day-delayed pin bump for Nix tool packages.
-
           ## Summary
           Bumps pinned tool releases in \`nix/pkgs/pins.json\` that are at least 72 hours old and pass publisher checksum verification (plus Forgejo OpenPGP release-key verification).
 
@@ -88,7 +102,7 @@ jobs:
 
           ## Test evidence
           - \`uv run --locked python scripts/bump_nix_pins.py --min-age-hours 72\` verified publisher checksums and the 72-hour maturity delay.
-          - CI \`nix\` and \`configuration and python checks\` workflows validate the updated pins.
+          - Required pull request checks run automatically via the GitHub App token.
 
           ## Checklist
           - [x] Publisher checksums verified for every bumped release
@@ -104,3 +118,9 @@ jobs:
               --body-file "$RUNNER_TEMP/pr-body.md" \
               --label "no changelog"
           fi
+
+      - name: Fail if any resolver reported errors
+        if: steps.bump.outputs.rc != '0'
+        run: |
+          echo "One or more pin resolvers failed; see step summary and bump.json above." >&2
+          exit 1

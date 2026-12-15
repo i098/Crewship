@@ -1,5 +1,5 @@
-{ callPackage, bun }:
+{ callPackage, node }:
 (callPackage ./lib/mk-pinned.nix { }).mkPinnedNpmPackage {
   name = "forgejo-axi";
-  inherit bun;
+  inherit node;
 }

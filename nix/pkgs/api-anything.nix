@@ -1,13 +1,13 @@
 # Pinned api-anything CLI plus its skill merged with Crewship's addendum
 # (scripts/api_anything.py, blueprint/config/api-anything-skill.md).
-{ callPackage, bun }:
+{ callPackage, node }:
 let
   mkPinned = callPackage ./lib/mk-pinned.nix { };
   addendum = ../../blueprint/config/api-anything-skill.md;
 in
 mkPinned.mkPinnedNpmPackage {
   name = "api-anything";
-  inherit bun;
+  inherit node;
   extraWrapperArgs = ''--set-default API_ANYTHING_BROWSER_ROOTS "[]"'';
   postInstall = ''
     mkdir -p "$out/share/crewship/skills/api-anything"

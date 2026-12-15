@@ -1,0 +1,32 @@
+{
+  "packages": [
+    {
+      "path": "node_modules/@toon-format/toon",
+      "url": "https://registry.npmjs.org/@toon-format/toon/-/toon-2.1.0.tgz",
+      "hash": "sha512-JwWptdF5eOA0HaQxbKAzkpQtR4wSWTEfDlEy/y3/4okmOAX1qwnpLZMmtEWr+ncAhTTY1raCKH0kteHhSXnQqg=="
+    },
+    {
+      "path": "node_modules/axi-sdk-js",
+      "url": "https://registry.npmjs.org/axi-sdk-js/-/axi-sdk-js-0.1.14.tgz",
+      "hash": "sha512-m4zQbGj7+xwOeLDMPhFE/+DGAvtX6tATNcQiBOHXTEoZoolF0jZKpO2gkGdydQ3p8y2gytfr8X3aGvSY9u/flQ=="
+    },
+    {
+      "path": "node_modules/proxy-from-env",
+      "url": "https://registry.npmjs.org/proxy-from-env/-/proxy-from-env-2.1.0.tgz",
+      "hash": "sha512-cJ+oHTW1VAEa8cJslgmUZrc+sjRKgAKl3Zyse6+PV38hZe/V6Z14TbCuXcan9F9ghlz4QrFr2c92TNF82UkYHA=="
+    },
+    {
+      "path": "node_modules/quota-axi",
+      "url": "https://registry.npmjs.org/quota-axi/-/quota-axi-0.1.73.tgz",
+      "hash": "sha512-HysG5vfnerzkJYlzXfRbT7gaPZOSD6CnnEPlvZuzC14Dihx8VzgCr6y/XvMo06VzEQrWMARm6SBvPmC1XaqU8Q=="
+    },
+    {
+      "path": "node_modules/undici",
+      "url": "https://registry.npmjs.org/undici/-/undici-6.29.1.tgz",
+      "hash": "sha512-EvRlUt/QqAEvXdQeRMYUfwOQsfzpDztykrG2owGEE/rBOBoYv9uF39ZzsNDh4lTFHhTr2XOZjKkYgueD12ZmGA=="
+    }
+  ],
+  "bins": {
+    "quota-axi": "node_modules/quota-axi/dist/bin/quota-axi.js"
+  }
+}

@@ -6,13 +6,6 @@ let
   inherit (cs.doc) user home;
   caBundle = pkgs.callPackage ../pkgs/ca-bundle.nix { };
   caFile = "${caBundle}/etc/ssl/certs/ca-bundle.crt";
-  trustEnv = {
-    SSL_CERT_FILE = caFile;
-    REQUESTS_CA_BUNDLE = caFile;
-    PIP_CERT = caFile;
-    PIP_USE_DEPRECATED = "legacy-certs";
-    NODE_OPTIONS = "--no-use-system-ca --no-use-bundled-ca --use-openssl-ca";
-  };
   rendered = "${cs.render "home" home null}/files";
   # Firstmate runs only regular-file checks: its watcher and fm-check-register.sh refuse a symlink.
   # So every file under firstmate/state is split out of the linked tree and installed by the activation entry below.
@@ -35,11 +28,17 @@ in
     username = user;
     homeDirectory = home;
     stateVersion = "26.11";
-    sessionVariables = trustEnv;
+  };
+  # Pass the emSign-free Nix CA bundle to the rendered 60-crewship-trust.conf so user services
+  # have one authoritative trust definition without duplicate NODE_OPTIONS flags.
+  crewship.vars.crewship_trust_env = {
+    SSL_CERT_FILE = caFile;
+    REQUESTS_CA_BUNDLE = caFile;
+    PIP_CERT = caFile;
+    PIP_USE_DEPRECATED = "legacy-certs";
   };
   crewship.rendered = rendered;
   systemd.user.startServices = false;
-  systemd.user.sessionVariables = trustEnv;
   home.activation.startUserTimers = lib.hm.dag.entryAfter [ "linkGeneration" ] ''
     xdg_runtime="''${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
     if [ -z "''${DRY_RUN:-}" ] && [ -S "$xdg_runtime/bus" ]; then

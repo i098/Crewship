@@ -3,7 +3,7 @@
 
 Only promotes a release once it is at least 72 hours (3 days) old, matching the
 supply-chain cooldown policy, and after verifying the publisher's checksum (and
-for Forgejo, its OpenPGP release signature against the pinned release key).
+for Forgejo, its OpenPGP release signature against the refreshed release key).
 """
 
 from __future__ import annotations
@@ -35,6 +35,7 @@ import provisions  # noqa: E402
 DEFAULT_PINS_PATH = ROOT / "nix/pkgs/pins.json"
 DEFAULT_FORGEJO_KEY = ROOT / "nix/pkgs/keys/forgejo-release-key.asc"
 FORGEJO_KEY_FINGERPRINT = "EB114F5E6C0DC2BCDD183550A4B61A2DC5923710"
+FORGEJO_KEY_URL = f"https://keys.openpgp.org/vks/v1/by-fingerprint/{FORGEJO_KEY_FINGERPRINT}"
 DEFAULT_MIN_AGE_HOURS = 72.0
 DEFAULT_PLATFORM = "linux-x86_64"
 BLAZE_PINNED_TAG = "v0.20261105.4"
@@ -47,6 +48,7 @@ EXTRA_NPM_PACKAGES = {
 
 # Git repositories pinned by commit or tag SHA rather than release assets.
 GIT_SOURCES = {
+    "firstmate": ("kunchenguid/firstmate", "branch", "main"),
     "kun": ("kunchenguid/kun", "branch", "main"),
     "sgrep": ("context-dot-dev/sgrep", "branch", "main"),
     "vphone-linux": ("YahiaAngelo/vphone-linux", "tag", None),
@@ -67,10 +69,9 @@ def parse_iso8601(raw: str) -> dt.datetime:
         raise ValueError(f"missing or empty timestamp: {raw!r}")
     text = raw.strip()
     if re.fullmatch(r"\d{4}-\d{2}-\d{2}", text):
-        parsed = dt.datetime.strptime(text, "%Y-%m-%d").replace(
+        return dt.datetime.strptime(text, "%Y-%m-%d").replace(
             hour=23, minute=59, second=59, tzinfo=dt.timezone.utc
         )
-        return parsed
     if text.endswith("Z"):
         text = text[:-1] + "+00:00"
     parsed = dt.datetime.fromisoformat(text)
@@ -103,12 +104,32 @@ def _semver_key(version: str) -> tuple[int, int, int] | None:
     return (int(m.group(1)), int(m.group(2)), int(m.group(3)))
 
 
+def _effective_github_timestamp(
+    release: dict[str, Any], asset: dict[str, Any] | None = None
+) -> dt.datetime:
+    """Return the latest of release published_at/created_at and asset updated_at.
+
+    Checking asset.updated_at prevents an asset replaced inside an older release
+    from bypassing the 3-day cooldown.
+    """
+    ts_raw = release.get("published_at") or release.get("created_at")
+    if not ts_raw:
+        raise ValueError(f"release {release.get('tag_name')!r} has no publication timestamp")
+    effective = parse_iso8601(ts_raw)
+    if asset and asset.get("updated_at"):
+        asset_ts = parse_iso8601(asset["updated_at"])
+        if asset_ts > effective:
+            effective = asset_ts
+    return effective
+
+
 def select_eligible_github_release(
     releases: list[dict[str, Any]],
     now: dt.datetime,
     *,
     prerelease: bool,
     min_age_hours: float = DEFAULT_MIN_AGE_HOURS,
+    asset_name_fn: Any = None,
 ) -> dict[str, Any] | None:
     """Choose the newest non-draft GitHub release that satisfies the age gate."""
     eligible: list[tuple[dt.datetime, dict[str, Any]]] = []
@@ -117,11 +138,12 @@ def select_eligible_github_release(
             continue
         if not prerelease and rel.get("prerelease"):
             continue
-        ts_raw = rel.get("published_at") or rel.get("created_at")
-        if not ts_raw:
-            continue
+        asset = None
+        if asset_name_fn is not None:
+            wanted = asset_name_fn(rel)
+            asset = next((a for a in rel.get("assets", []) if a.get("name") == wanted), None)
         try:
-            pub = parse_iso8601(ts_raw)
+            pub = _effective_github_timestamp(rel, asset)
         except ValueError:
             continue
         if is_release_mature(pub, now, min_age_hours):
@@ -187,7 +209,9 @@ def select_eligible_npm_version(
         shasum = dist.get("shasum", "")
         if not tarball.startswith("https://"):
             continue
-        if not (integrity.startswith(("sha512-", "sha256-")) or re.fullmatch(r"[0-9a-f]{40}", shasum)):
+        if not (
+            integrity.startswith(("sha512-", "sha256-")) or re.fullmatch(r"[0-9a-f]{40}", shasum)
+        ):
             continue
         eligible.append((key, ver, dist, pub))
     if not eligible:
@@ -221,6 +245,44 @@ def verify_sri_and_sha256(data: bytes, integrity: str = "", shasum: str = "") ->
     return hashlib.sha256(data).hexdigest()
 
 
+def refresh_forgejo_release_key(
+    key_path: Path = DEFAULT_FORGEJO_KEY,
+    expected_fingerprint: str = FORGEJO_KEY_FINGERPRINT,
+) -> bool:
+    """Refresh the vendored Forgejo release key from keys.openpgp.org by full fingerprint.
+
+    Keeps the vendored key current across signing subkey rotations while refusing
+    any key whose primary fingerprint does not match expected_fingerprint.
+    """
+    key_bytes = provisions.fetch(FORGEJO_KEY_URL, "Forgejo release key")
+    gpg = shutil.which("gpg")
+    if not gpg:
+        raise RuntimeError("gpg is required to verify refreshed Forgejo release key")
+    with tempfile.TemporaryDirectory(dir="/tmp", prefix="cs-fkey-") as tmp:
+        tmp_key = Path(tmp) / "key.asc"
+        tmp_key.write_bytes(key_bytes)
+        show = subprocess.run(
+            [gpg, "--batch", "--show-keys", "--with-colons", str(tmp_key)],
+            env={**os.environ, "GNUPGHOME": tmp},
+            capture_output=True,
+            text=True,
+        )
+        if show.returncode != 0:
+            raise ValueError(f"refreshed Forgejo key is unreadable: {show.stderr.strip()}")
+        primary_fprs = [
+            line.split(":")[9] for line in show.stdout.splitlines() if line.startswith("fpr:")
+        ]
+        if not primary_fprs or primary_fprs[0] != expected_fingerprint:
+            raise ValueError(
+                f"refreshed Forgejo key fingerprint mismatch: expected {expected_fingerprint}, got {primary_fprs[:1]}"
+            )
+    if key_path.is_file() and key_path.read_bytes() == key_bytes:
+        return False
+    key_path.parent.mkdir(parents=True, exist_ok=True)
+    key_path.write_bytes(key_bytes)
+    return True
+
+
 def verify_forgejo_signature(
     binary_path: Path,
     sig_path: Path,
@@ -234,7 +296,7 @@ def verify_forgejo_signature(
     gpgv = shutil.which("gpgv")
     if not gpg or not gpgv:
         raise RuntimeError("gpg and gpgv are required to verify the Forgejo release signature")
-    with tempfile.TemporaryDirectory(prefix="crewship-forgejo-gpg-") as tmp:
+    with tempfile.TemporaryDirectory(dir="/tmp", prefix="cs-fgpg-") as tmp:
         tmp_path = Path(tmp)
         keyring = tmp_path / "release-key.gpg"
         env = {**os.environ, "GNUPGHOME": str(tmp_path)}
@@ -276,24 +338,38 @@ def _resolve_github_tool(
     prerelease = tool in provisions.PRERELEASE_CHANNEL
     api = provisions.GITHUB_API.format(repo)
 
+    def _asset_name(rel: dict[str, Any]) -> str:
+        ver = rel["tag_name"].removeprefix(prefix)
+        return pattern.format(v=ver, key=platform_key, **provisions.ARCH[platform_key])
+
     if tool == "blaze" and not ignore_pin_lock:
         release = _fetch_json(f"{api}/tags/{urllib.parse.quote(BLAZE_PINNED_TAG, safe='')}", tool)
     else:
         releases = _fetch_json(f"{api}?per_page=20", f"{tool} releases")
         release = select_eligible_github_release(
-            releases, now, prerelease=prerelease, min_age_hours=min_age_hours
+            releases,
+            now,
+            prerelease=prerelease,
+            min_age_hours=min_age_hours,
+            asset_name_fn=_asset_name,
         )
         if release is None:
             return None
 
     version = release["tag_name"].removeprefix(prefix)
-    published_at = release.get("published_at") or release.get("created_at") or ""
-    name = pattern.format(v=version, key=platform_key, **provisions.ARCH[platform_key])
+    name = _asset_name(release)
     asset = next((a for a in release.get("assets", []) if a["name"] == name), None)
     if not asset:
         if tool in provisions.OPTIONAL:
             return None
         raise ValueError(f"{tool} {version} has no asset {name}")
+
+    effective_pub = _effective_github_timestamp(release, asset)
+    if not (tool == "blaze" and not ignore_pin_lock) and not is_release_mature(
+        effective_pub, now, min_age_hours
+    ):
+        return None
+    published_at = effective_pub.isoformat().replace("+00:00", "Z")
 
     checksum = (asset.get("digest") or "").removeprefix("sha256:")
     url = asset.get("browser_download_url", "")
@@ -302,7 +378,9 @@ def _resolve_github_tool(
         if not sums and tool == "blaze":
             raise ValueError(f"{tool} {version} publishes no {name}.sha256")
         if sums:
-            checksum = provisions.fetch(sums["browser_download_url"], f"{tool} sha256").decode().split()[0]
+            checksum = (
+                provisions.fetch(sums["browser_download_url"], f"{tool} sha256").decode().split()[0]
+            )
     if tool in provisions.CHECKSUMS_TXT:
         sums = next((a for a in release.get("assets", []) if a["name"] == "checksums.txt"), None)
         if not sums:
@@ -329,10 +407,14 @@ def _resolve_github_tool(
     return entry
 
 
-def _resolve_rex(now: dt.datetime, platform_key: str, min_age_hours: float) -> dict[str, Any] | None:
+def _resolve_rex(
+    now: dt.datetime, platform_key: str, min_age_hours: float
+) -> dict[str, Any] | None:
     release = _fetch_json("https://blob.superlogical.com/api/releases/rex/stable", "rex release")
     ts_raw = release.get("publishedAt") or release.get("createdAt")
-    if not ts_raw or not is_release_mature(parse_iso8601(ts_raw), now, min_age_hours):
+    if not ts_raw:
+        raise ValueError("rex release has no publication timestamp")
+    if not is_release_mature(parse_iso8601(ts_raw), now, min_age_hours):
         return None
     name = f"rex-linux-{provisions.ARCH[platform_key]['go']}.tar.gz"
     asset = next((a for a in release.get("artifacts", []) if a["filename"] == name), None)
@@ -352,14 +434,18 @@ def _resolve_rex(now: dt.datetime, platform_key: str, min_age_hours: float) -> d
     }
 
 
-def _resolve_node(now: dt.datetime, platform_key: str, min_age_hours: float) -> dict[str, Any] | None:
+def _resolve_node(
+    now: dt.datetime, platform_key: str, min_age_hours: float
+) -> dict[str, Any] | None:
     releases = _fetch_json("https://nodejs.org/dist/index.json", "node releases")
     rel = select_eligible_node_release(releases, now, min_age_hours=min_age_hours)
     if rel is None:
         return None
     tag = rel["version"]
     name = f"node-{tag}-linux-{provisions.ARCH[platform_key]['node']}.tar.xz"
-    sums = provisions.fetch(f"https://nodejs.org/dist/{tag}/SHASUMS256.txt", "node checksums").decode()
+    sums = provisions.fetch(
+        f"https://nodejs.org/dist/{tag}/SHASUMS256.txt", "node checksums"
+    ).decode()
     match = re.search(rf"^([0-9a-f]{{64}})  {re.escape(name)}$", sums, re.M)
     checksum = match[1] if match else ""
     if not is_valid_sha256(checksum):
@@ -380,6 +466,7 @@ def _resolve_forgejo(
     platform_key: str,
     min_age_hours: float,
     verify_gpg: bool,
+    dry_run: bool,
 ) -> dict[str, Any] | None:
     releases = _fetch_json(provisions.FORGEJO_RELEASES + "&limit=15", "forgejo releases")
     eligible = []
@@ -409,7 +496,9 @@ def _resolve_forgejo(
     sig_sha256 = hashlib.sha256(sig_bytes).hexdigest()
 
     if verify_gpg:
-        with tempfile.TemporaryDirectory(prefix="crewship-forgejo-verify-") as tmp:
+        if not dry_run:
+            refresh_forgejo_release_key()
+        with tempfile.TemporaryDirectory(dir="/tmp", prefix="cs-fver-") as tmp:
             bin_path = Path(tmp) / name
             sig_path = Path(tmp) / (name + ".asc")
             sig_path.write_bytes(sig_bytes)
@@ -430,18 +519,19 @@ def _resolve_forgejo(
     }
 
 
-def _resolve_rustup_init(now: dt.datetime, platform_key: str, min_age_hours: float) -> dict[str, Any] | None:
+def _resolve_rustup_init(
+    now: dt.datetime, platform_key: str, min_age_hours: float
+) -> dict[str, Any] | None:
     req = urllib.request.Request("https://static.rust-lang.org/rustup/release-stable.toml")
     with urllib.request.urlopen(req, timeout=60) as resp:
         last_mod = resp.headers.get("Last-Modified")
         toml = resp.read().decode()
-    if last_mod:
-        pub = dt.datetime.strptime(last_mod, "%a, %d %b %Y %H:%M:%S %Z").replace(tzinfo=dt.timezone.utc)
-        if not is_release_mature(pub, now, min_age_hours):
-            return None
-        published_at = pub.isoformat().replace("+00:00", "Z")
-    else:
-        published_at = ""
+    if not last_mod:
+        raise ValueError("rustup-init release-stable.toml response missing Last-Modified header")
+    pub = dt.datetime.strptime(last_mod, "%a, %d %b %Y %H:%M:%S %Z").replace(tzinfo=dt.timezone.utc)
+    if not is_release_mature(pub, now, min_age_hours):
+        return None
+    published_at = pub.isoformat().replace("+00:00", "Z")
     match = re.search(r"^version = '([0-9.]+)'$", toml, re.M)
     if not match:
         raise ValueError("cannot read rustup-init version")
@@ -473,11 +563,16 @@ def _resolve_npm_tool(
     if selected is None:
         return None
     version, dist, pub = selected
-    if existing and existing.get("version") == version and is_valid_sha256(existing.get("sha256")):
-        return existing
     tarball_url = dist["tarball"]
     integrity = dist.get("integrity", "")
     shasum = dist.get("shasum", "")
+    if (
+        existing
+        and existing.get("version") == version
+        and existing.get("integrity") == integrity
+        and is_valid_sha256(existing.get("sha256"))
+    ):
+        return existing
     data = provisions.fetch(tarball_url, f"npm tarball {package}@{version}")
     sha256 = verify_sri_and_sha256(data, integrity=integrity, shasum=shasum)
     return {
@@ -496,6 +591,9 @@ def _resolve_git_source(
     now: dt.datetime,
     min_age_hours: float,
     existing: dict[str, Any] | None,
+    pending_git: dict[str, Any],
+    *,
+    bootstrap_git: bool,
 ) -> dict[str, Any] | None:
     repo, mode, ref = GIT_SOURCES[tool]
     if mode == "branch":
@@ -516,9 +614,30 @@ def _resolve_git_source(
             return None
         rev, pub = chosen
         version = rev[:12]
+
+        # Guard against backdated committer dates on branch-tracked repos by tracking first_seen_at
+        # whenever a new commit differs from the currently pinned rev.
+        if existing and existing.get("rev") != rev and not bootstrap_git:
+            prev_pending = pending_git.get(tool)
+            if not prev_pending or prev_pending.get("rev") != rev:
+                pending_git[tool] = {
+                    "rev": rev,
+                    "first_seen_at": now.astimezone(dt.timezone.utc)
+                    .isoformat()
+                    .replace("+00:00", "Z"),
+                }
+                return None
+            first_seen = parse_iso8601(prev_pending["first_seen_at"])
+            if not is_release_mature(first_seen, now, min_age_hours):
+                return None
+            pending_git.pop(tool, None)
     else:
-        releases = _fetch_json(f"https://api.github.com/repos/{repo}/releases?per_page=20", f"{tool} releases")
-        rel = select_eligible_github_release(releases, now, prerelease=False, min_age_hours=min_age_hours)
+        releases = _fetch_json(
+            f"https://api.github.com/repos/{repo}/releases?per_page=20", f"{tool} releases"
+        )
+        rel = select_eligible_github_release(
+            releases, now, prerelease=False, min_age_hours=min_age_hours
+        )
         if rel is None:
             return None
         rev = rel["tag_name"]
@@ -541,6 +660,58 @@ def _resolve_git_source(
     }
 
 
+def _refresh_npm_lock(locks_dir: Path, name: str, deps_map: dict[str, str]) -> None:
+    npm = shutil.which("npm")
+    if not npm:
+        raise RuntimeError(f"npm is required to refresh lockfile for {name}")
+    with tempfile.TemporaryDirectory(prefix=f"npmlock-{name}-") as tmp:
+        tp = Path(tmp)
+        (tp / "package.json").write_text(
+            json.dumps({"name": f"crewship-lock-{name}", "private": True, "dependencies": deps_map})
+        )
+        res = subprocess.run(
+            [
+                npm,
+                "install",
+                "--package-lock-only",
+                "--omit=dev",
+                "--ignore-scripts",
+                "--os=linux",
+                "--cpu=x64",
+                "--no-audit",
+                "--no-fund",
+            ],
+            cwd=tp,
+            capture_output=True,
+            text=True,
+        )
+        if res.returncode != 0:
+            raise RuntimeError(f"npm lock refresh failed for {name}: {res.stderr.strip()}")
+        lock = json.loads((tp / "package-lock.json").read_text())
+        entries = []
+        root_bins: dict[str, str] = {}
+        for pkg_path, meta in sorted(lock.get("packages", {}).items()):
+            if not pkg_path:
+                continue
+            resolved = meta.get("resolved")
+            integrity = meta.get("integrity")
+            if not resolved or not integrity:
+                continue
+            entries.append({"path": pkg_path, "url": resolved, "hash": integrity})
+            for dep_pkg in deps_map:
+                if pkg_path == f"node_modules/{dep_pkg}" and meta.get("bin"):
+                    b = meta["bin"]
+                    if isinstance(b, str):
+                        root_bins[dep_pkg.split("/")[-1]] = f"{pkg_path}/{b.lstrip('./')}"
+                    elif isinstance(b, dict):
+                        for bname, bpath in sorted(b.items()):
+                            root_bins[bname] = f"{pkg_path}/{bpath.lstrip('./')}"
+        locks_dir.mkdir(parents=True, exist_ok=True)
+        (locks_dir / f"{name}.json").write_text(
+            json.dumps({"packages": entries, "bins": root_bins}, indent=2) + "\n", encoding="utf-8"
+        )
+
+
 def all_tool_names() -> list[str]:
     names = list(provisions.GITHUB_LATEST.keys())
     names += ["rex", "node", "forgejo", "rustup-init"]
@@ -559,15 +730,22 @@ def resolve_one(
     *,
     verify_gpg: bool,
     ignore_pin_lock: bool,
+    dry_run: bool = False,
+    pending_git: dict[str, Any] | None = None,
+    bootstrap_git: bool = False,
 ) -> dict[str, Any] | None:
     if tool in provisions.GITHUB_LATEST:
-        return _resolve_github_tool(tool, now, platform_key, min_age_hours, existing, ignore_pin_lock)
+        return _resolve_github_tool(
+            tool, now, platform_key, min_age_hours, existing, ignore_pin_lock
+        )
     if tool == "rex":
         return _resolve_rex(now, platform_key, min_age_hours)
     if tool == "node":
         return _resolve_node(now, platform_key, min_age_hours)
     if tool == "forgejo":
-        return _resolve_forgejo(now, platform_key, min_age_hours, verify_gpg=verify_gpg)
+        return _resolve_forgejo(
+            now, platform_key, min_age_hours, verify_gpg=verify_gpg, dry_run=dry_run
+        )
     if tool == "rustup-init":
         return _resolve_rustup_init(now, platform_key, min_age_hours)
     if tool in provisions.NPM_LATEST:
@@ -575,7 +753,14 @@ def resolve_one(
     if tool in EXTRA_NPM_PACKAGES:
         return _resolve_npm_tool(tool, EXTRA_NPM_PACKAGES[tool], now, min_age_hours, existing)
     if tool in GIT_SOURCES:
-        return _resolve_git_source(tool, now, min_age_hours, existing)
+        return _resolve_git_source(
+            tool,
+            now,
+            min_age_hours,
+            existing,
+            pending_git if pending_git is not None else {},
+            bootstrap_git=bootstrap_git,
+        )
     raise ValueError(f"unknown pinned tool: {tool}")
 
 
@@ -589,17 +774,26 @@ def bump_pins(
     dry_run: bool = False,
     verify_gpg: bool = True,
     ignore_pin_lock: bool = False,
+    bootstrap_git: bool = False,
 ) -> dict[str, Any]:
     if pins_path.is_file():
         doc = json.loads(pins_path.read_text(encoding="utf-8"))
     else:
-        doc = {"schema_version": 1, "min_age_hours": int(min_age_hours), "platform": platform_key, "tools": {}}
+        doc = {
+            "schema_version": 1,
+            "min_age_hours": int(min_age_hours),
+            "platform": platform_key,
+            "tools": {},
+        }
 
     tools_map: dict[str, Any] = dict(doc.get("tools") or {})
+    pending_git: dict[str, Any] = dict(doc.get("pending_git") or {})
+    orig_pending = json.dumps(pending_git, sort_keys=True)
     targets = only if only else all_tool_names()
     changed: list[dict[str, str]] = []
     unchanged: list[str] = []
     skipped: list[dict[str, str]] = []
+    errors: list[dict[str, str]] = []
 
     def _worker(name: str) -> tuple[str, dict[str, Any] | None, str | None]:
         try:
@@ -611,6 +805,9 @@ def bump_pins(
                 tools_map.get(name),
                 verify_gpg=verify_gpg,
                 ignore_pin_lock=ignore_pin_lock,
+                dry_run=dry_run,
+                pending_git=pending_git,
+                bootstrap_git=bootstrap_git,
             )
             return name, res, None
         except Exception as exc:  # noqa: BLE001
@@ -621,13 +818,29 @@ def bump_pins(
 
     for name, resolved, err in results:
         if err is not None:
-            skipped.append({"tool": name, "reason": err})
-            print(f"bump_nix_pins: skipped {name}: {err}", file=sys.stderr)
+            errors.append({"tool": name, "error": err})
+            print(f"bump_nix_pins: ERROR {name}: {err}", file=sys.stderr)
             continue
         if resolved is None:
-            skipped.append({"tool": name, "reason": f"no release >= {min_age_hours:g}h old"})
+            skipped.append(
+                {"tool": name, "reason": f"no eligible release >= {min_age_hours:g}h old"}
+            )
             continue
         prev = tools_map.get(name)
+        # Refuse a silent checksum change on an unchanged version (possible upstream asset tampering).
+        if (
+            prev is not None
+            and prev.get("version") == resolved.get("version")
+            and prev.get("rev") == resolved.get("rev")
+            and prev.get("sha256") != resolved.get("sha256")
+        ):
+            msg = (
+                f"{name} {resolved['version']}: SHA-256 changed without a version bump "
+                f"({prev.get('sha256')} -> {resolved.get('sha256')}); refusing possible tampering"
+            )
+            errors.append({"tool": name, "error": msg})
+            print(f"bump_nix_pins: ERROR {msg}", file=sys.stderr)
+            continue
         if prev == resolved:
             unchanged.append(name)
         else:
@@ -640,20 +853,27 @@ def bump_pins(
             )
             tools_map[name] = resolved
 
-    new_doc = {
+    pending_changed = json.dumps(pending_git, sort_keys=True) != orig_pending
+    new_doc: dict[str, Any] = {
         "schema_version": 1,
         "min_age_hours": int(min_age_hours),
         "platform": platform_key,
         "tools": dict(sorted(tools_map.items())),
     }
-    if changed and not dry_run:
+    if pending_git:
+        new_doc["pending_git"] = dict(sorted(pending_git.items()))
+
+    if (changed or pending_changed) and not dry_run:
         pins_path.parent.mkdir(parents=True, exist_ok=True)
-        pins_path.write_text(json.dumps(new_doc, indent=2, sort_keys=False) + "\n", encoding="utf-8")
-        # Refresh vendored Cargo.lock snapshots when Rust source pins move.
+        pins_path.write_text(
+            json.dumps(new_doc, indent=2, sort_keys=False) + "\n", encoding="utf-8"
+        )
         locks_dir = pins_path.parent / "locks"
+        imessage_changed = False
         for item in changed:
-            if item["tool"] in ("voxl", "sgrep"):
-                entry = tools_map[item["tool"]]
+            t = item["tool"]
+            entry = tools_map[t]
+            if t in ("voxl", "sgrep"):
                 with tempfile.NamedTemporaryFile(suffix=".tar.gz") as tmp_arc:
                     provisions.download(entry["url"], entry["sha256"], Path(tmp_arc.name))
                     with tarfile.open(tmp_arc.name) as tf:
@@ -662,11 +882,29 @@ def bump_pins(
                         )
                         if member is not None:
                             locks_dir.mkdir(parents=True, exist_ok=True)
-                            (locks_dir / f"{item['tool']}.Cargo.lock").write_bytes(
+                            (locks_dir / f"{t}.Cargo.lock").write_bytes(
                                 tf.extractfile(member).read()
                             )
+            elif t in provisions.NPM_LATEST:
+                _refresh_npm_lock(locks_dir / "npm", t, {entry["package"]: entry["version"]})
+            elif t in EXTRA_NPM_PACKAGES:
+                imessage_changed = True
+        if imessage_changed and "spectrum-ts" in tools_map and "tz-lookup" in tools_map:
+            _refresh_npm_lock(
+                locks_dir / "npm",
+                "imessage-deps",
+                {
+                    "spectrum-ts": tools_map["spectrum-ts"]["version"],
+                    "tz-lookup": tools_map["tz-lookup"]["version"],
+                },
+            )
 
-    return {"changed": changed, "unchanged": sorted(unchanged), "skipped": skipped}
+    return {
+        "changed": changed,
+        "unchanged": sorted(unchanged),
+        "skipped": skipped,
+        "errors": errors,
+    }
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -675,8 +913,13 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--min-age-hours", type=float, default=DEFAULT_MIN_AGE_HOURS)
     parser.add_argument("--only", help="Comma-separated subset of tool names")
     parser.add_argument("--dry-run", action="store_true")
-    parser.add_argument("--skip-gpg", action="store_true", help="Skip local gpgv check for Forgejo (testing only)")
+    parser.add_argument(
+        "--skip-gpg", action="store_true", help="Skip local gpgv check for Forgejo (testing only)"
+    )
     parser.add_argument("--ignore-pin-lock", action="store_true")
+    parser.add_argument(
+        "--bootstrap-git", action="store_true", help="Skip first-seen wait for initial git pin"
+    )
     parser.add_argument("--now", help="Override current UTC time (ISO-8601) for deterministic runs")
     args = parser.parse_args(argv)
 
@@ -690,9 +933,27 @@ def main(argv: list[str] | None = None) -> int:
         dry_run=args.dry_run,
         verify_gpg=not args.skip_gpg,
         ignore_pin_lock=args.ignore_pin_lock,
+        bootstrap_git=args.bootstrap_git,
     )
     print(json.dumps(report, indent=2))
-    return 0
+
+    summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
+    if summary_path:
+        lines = ["## Nix pin bump summary", ""]
+        if report["changed"]:
+            lines.append("### Updated")
+            for c in report["changed"]:
+                lines.append(f"- `{c['tool']}`: `{c['from']}` -> `{c['to']}`")
+            lines.append("")
+        if report["errors"]:
+            lines.append("### Errors")
+            for e in report["errors"]:
+                lines.append(f"- `{e['tool']}`: {e['error']}")
+            lines.append("")
+        with open(summary_path, "a", encoding="utf-8") as fh:
+            fh.write("\n".join(lines) + "\n")
+
+    return 1 if report["errors"] else 0
 
 
 if __name__ == "__main__":

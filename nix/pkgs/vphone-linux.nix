@@ -1,7 +1,7 @@
 # Pinned vphone-linux release source (https://github.com/YahiaAngelo/vphone-linux).
-{ lib, stdenvNoCC, fetchurl, gnutar }:
+{ lib, stdenvNoCC, fetchurl, gnutar, callPackage }:
 let
-  pin = (builtins.fromJSON (builtins.readFile ./pins.json)).tools."vphone-linux";
+  pin = (callPackage ./lib/mk-pinned.nix { }).pins."vphone-linux";
 in
 stdenvNoCC.mkDerivation {
   pname = "vphone-linux";

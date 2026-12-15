@@ -1,5 +1,5 @@
-{ callPackage, bun }:
+{ callPackage, node }:
 (callPackage ./lib/mk-pinned.nix { }).mkPinnedNpmPackage {
   name = "acpx";
-  inherit bun;
+  inherit node;
 }

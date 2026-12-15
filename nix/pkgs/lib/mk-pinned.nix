@@ -76,59 +76,77 @@ let
       };
     };
 
-  # Pinned npm registry tarball verified by SHA-256, wrapped with the pinned bun runtime
-  # and filtered emSign-free CA bundle. Packages with transitive dependencies can supply
-  # an offline node_modules tree or FOD; single-package tarballs run directly from $out/lib.
+  # Unpacks every locked tarball in nix/pkgs/locks/npm/<lockName>.json purely via fetchurl
+  # and wraps every declared bin under pinned node (default, honoring emSign-free OpenSSL CA)
+  # or pinned bun (for Bun-only packages such as omp). Fails if any declared bin is missing.
   mkPinnedNpmPackage =
     { name
-    , binName ? name
-    , bun
+    , lockName ? name
+    , runtime ? "node"
+    , node ? null
+    , bun ? null
     , extraWrapperArgs ? ""
     , postInstall ? ""
     , description ? "Pinned npm tool ${name} (${pins.${name}.version})"
     }:
     let
       pin = pins.${name};
-      src = fetchurl {
-        url = pin.url;
-        sha256 = pin.sha256;
-      };
+      lock = builtins.fromJSON (builtins.readFile (../locks/npm + "/${lockName}.json"));
+      bins = lock.bins or { };
+      binNames = builtins.attrNames bins;
+      runner =
+        if runtime == "bun" then
+          assert bun != null; "${bun}/bin/bun"
+        else
+          assert node != null; "${node}/bin/node";
+      runnerFlags =
+        if runtime == "bun" then
+          ''--set SSL_CERT_FILE "${ca-bundle}/etc/ssl/certs/ca-bundle.crt" --set NODE_EXTRA_CA_CERTS "${ca-bundle}/etc/ssl/certs/ca-bundle.crt"''
+        else
+          ''--set SSL_CERT_FILE "${ca-bundle}/etc/ssl/certs/ca-bundle.crt" --suffix NODE_OPTIONS " " "--no-use-system-ca --no-use-bundled-ca --use-openssl-ca"'';
+      unpackAll = lib.concatMapStringsSep "\n" (p:
+        let
+          tb = fetchurl {
+            url = p.url;
+            hash = p.hash;
+          };
+        in ''
+          mkdir -p "$out/lib/${p.path}"
+          tar -xzf "${tb}" -C "$out/lib/${p.path}" --strip-components=1
+        ''
+      ) lock.packages;
+      wrapBins = lib.concatStringsSep "\n" (lib.mapAttrsToList (bname: bpath: ''
+        target="$out/lib/${bpath}"
+        if [ ! -f "$target" ]; then
+          echo "mkPinnedNpmPackage(${name}): declared bin ${bname} missing at $target" >&2
+          exit 1
+        fi
+        makeWrapper "${runner}" "$out/bin/${bname}" \
+          --add-flags "$target" \
+          ${runnerFlags} \
+          ${extraWrapperArgs}
+      '') bins);
     in
     stdenvNoCC.mkDerivation {
       pname = name;
       version = pin.version;
-      inherit src;
+      dontUnpack = true;
       nativeBuildInputs = [ gnutar makeWrapper ];
-      unpackPhase = ''
-        mkdir -p source
-        tar -xzf "$src" -C source --strip-components=1
-      '';
       installPhase = ''
         runHook preInstall
-        mkdir -p "$out/lib/node_modules/${pin.package}" "$out/bin"
-        cp -a source/. "$out/lib/node_modules/${pin.package}/"
-        # Discover the package bin entry from package.json and wrap it with pinned bun + CA trust.
-        entry=$(${bun}/bin/bun -e '
-          const pkg = JSON.parse(await Bun.file(process.argv[1]).text());
-          const bin = pkg.bin;
-          if (typeof bin === "string") console.log(bin);
-          else if (bin && typeof bin === "object") {
-            console.log(bin[process.argv[2]] || Object.values(bin)[0] || "");
-          }
-        ' "$out/lib/node_modules/${pin.package}/package.json" "${binName}" 2>/dev/null || true)
-        if [ -n "$entry" ] && [ -f "$out/lib/node_modules/${pin.package}/$entry" ]; then
-          makeWrapper "${bun}/bin/bun" "$out/bin/${binName}" \
-            --add-flags "$out/lib/node_modules/${pin.package}/$entry" \
-            --set SSL_CERT_FILE "${ca-bundle}/etc/ssl/certs/ca-bundle.crt" \
-            --set NODE_OPTIONS "--no-use-system-ca --no-use-bundled-ca --use-openssl-ca" \
-            ${extraWrapperArgs}
-        fi
+        mkdir -p "$out/lib"
+        ${unpackAll}
+        ${lib.optionalString (binNames != [ ]) ''
+          mkdir -p "$out/bin"
+          ${wrapBins}
+        ''}
         ${postInstall}
         runHook postInstall
       '';
       meta = {
         inherit description;
-        mainProgram = binName;
+      } // lib.optionalAttrs (binNames != [ ]) {
+        mainProgram = if builtins.hasAttr name bins then name else builtins.head binNames;
       };
     };
 in

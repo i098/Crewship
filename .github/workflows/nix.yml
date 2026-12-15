@@ -24,13 +24,18 @@ jobs:
       - run: nix flake check --print-build-logs
       - name: Build every package and smoke check its output
         run: |
+          # Data, skill, library, and non-CLI packages excused from --help checks.
+          no_cli=" ca-bundle compact-adviser crewship-skills firstmate imessage-deps kun-skill opentui-deps rtk-hook vphone-linux "
           for p in $(nix eval --raw .#packages.x86_64-linux --apply 'p: builtins.concatStringsSep " " (builtins.attrNames p)'); do
             out=$(nix build ".#$p" --no-link --print-out-paths --print-build-logs)
             test -e "$out"
-            prog=$(nix eval --raw ".#packages.x86_64-linux.$p.meta.mainProgram" 2>/dev/null || true)
-            if [[ -n "$prog" && -x "$out/bin/$prog" ]]; then
-              "$out/bin/$prog" --help 2>&1 | head -n 3 || true
+            if [[ "$no_cli" == *" $p "* ]]; then
+              test -n "$(ls -A "$out")"
+              continue
             fi
+            prog=$(nix eval --raw ".#packages.x86_64-linux.$p.meta.mainProgram")
+            test -x "$out/bin/$prog"
+            "$out/bin/$prog" --help | head -n 3
           done
 
   cache:

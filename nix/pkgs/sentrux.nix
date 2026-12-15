@@ -1,8 +1,8 @@
 # Pinned sentrux binary plus its matching release grammars (so sentrux never
 # downloads unverified grammars at run time).
-{ lib, stdenvNoCC, fetchurl, gnutar, autoPatchelfHook, gtk3, glib, gdk-pixbuf, cairo, pango, atk, stdenv }:
+{ lib, stdenvNoCC, fetchurl, gnutar, autoPatchelfHook, gtk3, glib, gdk-pixbuf, cairo, pango, atk, stdenv, callPackage }:
 let
-  pins = (builtins.fromJSON (builtins.readFile ./pins.json)).tools;
+  pins = (callPackage ./lib/mk-pinned.nix { }).pins;
   binPin = pins.sentrux;
   gramPin = pins."sentrux-grammars";
   binary = fetchurl {

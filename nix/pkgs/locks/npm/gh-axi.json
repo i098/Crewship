@@ -1,0 +1,22 @@
+{
+  "packages": [
+    {
+      "path": "node_modules/@toon-format/toon",
+      "url": "https://registry.npmjs.org/@toon-format/toon/-/toon-2.3.1.tgz",
+      "hash": "sha512-sWqEMeAJGMda9qRrfPKrX3C4c33CO9SJuvJzzrcBEn5sbDB+k6pSLkDsfN0rVnLQwR97MV3sDgVbcxQNsq8xVw=="
+    },
+    {
+      "path": "node_modules/axi-sdk-js",
+      "url": "https://registry.npmjs.org/axi-sdk-js/-/axi-sdk-js-0.1.14.tgz",
+      "hash": "sha512-m4zQbGj7+xwOeLDMPhFE/+DGAvtX6tATNcQiBOHXTEoZoolF0jZKpO2gkGdydQ3p8y2gytfr8X3aGvSY9u/flQ=="
+    },
+    {
+      "path": "node_modules/gh-axi",
+      "url": "https://registry.npmjs.org/gh-axi/-/gh-axi-0.1.53.tgz",
+      "hash": "sha512-YkJQwtv4SOE/OhMM9+EKGntfyYMjS5ziwFnJzo1P9pOzB7/jlf8Yt4bXyCHmleSQm1yzoYkprBBWk+bQHSZU1Q=="
+    }
+  ],
+  "bins": {
+    "gh-axi": "node_modules/gh-axi/dist/bin/gh-axi.js"
+  }
+}

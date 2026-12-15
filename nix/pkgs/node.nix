@@ -1,7 +1,7 @@
 # Pinned Node.js release wrapped with the emSign-free CA bundle and OpenSSL CA flags.
-{ lib, stdenvNoCC, fetchurl, gnutar, xz, autoPatchelfHook, makeWrapper, stdenv, ca-bundle }:
+{ lib, stdenvNoCC, fetchurl, gnutar, xz, autoPatchelfHook, makeWrapper, stdenv, ca-bundle, callPackage }:
 let
-  pin = (builtins.fromJSON (builtins.readFile ./pins.json)).tools.node;
+  pin = (callPackage ./lib/mk-pinned.nix { }).pins.node;
 in
 stdenvNoCC.mkDerivation {
   pname = "node";
@@ -22,7 +22,7 @@ stdenvNoCC.mkDerivation {
     for cmd in node npm npx; do
       makeWrapper "$out/share/node/bin/$cmd" "$out/bin/$cmd" \
         --set SSL_CERT_FILE "${ca-bundle}/etc/ssl/certs/ca-bundle.crt" \
-        --set NODE_OPTIONS "--no-use-system-ca --no-use-bundled-ca --use-openssl-ca"
+        --suffix NODE_OPTIONS " " "--no-use-system-ca --no-use-bundled-ca --use-openssl-ca"
     done
   '';
   meta = {

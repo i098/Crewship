@@ -1,0 +1,22 @@
+{
+  "packages": [
+    {
+      "path": "node_modules/@toon-format/toon",
+      "url": "https://registry.npmjs.org/@toon-format/toon/-/toon-2.3.1.tgz",
+      "hash": "sha512-sWqEMeAJGMda9qRrfPKrX3C4c33CO9SJuvJzzrcBEn5sbDB+k6pSLkDsfN0rVnLQwR97MV3sDgVbcxQNsq8xVw=="
+    },
+    {
+      "path": "node_modules/axi-sdk-js",
+      "url": "https://registry.npmjs.org/axi-sdk-js/-/axi-sdk-js-0.1.14.tgz",
+      "hash": "sha512-m4zQbGj7+xwOeLDMPhFE/+DGAvtX6tATNcQiBOHXTEoZoolF0jZKpO2gkGdydQ3p8y2gytfr8X3aGvSY9u/flQ=="
+    },
+    {
+      "path": "node_modules/tasks-axi",
+      "url": "https://registry.npmjs.org/tasks-axi/-/tasks-axi-0.2.6.tgz",
+      "hash": "sha512-LDXSSYB+yVwloxq1XGtZKeWamOf/oD9XFqnohJYlFrqalg5XEne1SpGcNZMQqNzQthsY+iyMvCUeGxOzrL5/9Q=="
+    }
+  ],
+  "bins": {
+    "tasks-axi": "node_modules/tasks-axi/dist/bin/tasks-axi.js"
+  }
+}

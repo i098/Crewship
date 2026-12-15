@@ -1,4 +1,4 @@
-"""Tests and property checks for scripts/bump_nix_pins.py and nix/pkgs/pins.json."""
+"""Tests and property checks for scripts/bump_nix_pins.py, nix/pkgs/pins.json, and lock parity."""
 
 from __future__ import annotations
 
@@ -7,11 +7,13 @@ import datetime as dt
 import hashlib
 import json
 import random
+import re
 import shutil
 import subprocess
 import sys
 import tempfile
 from pathlib import Path
+from unittest import mock
 
 import pytest
 
@@ -22,11 +24,13 @@ import bump_nix_pins as bmp  # noqa: E402
 import provisions  # noqa: E402
 
 PINS_PATH = ROOT / "nix/pkgs/pins.json"
+NPM_LOCKS_DIR = ROOT / "nix/pkgs/locks/npm"
+OPENTUI_NIX = ROOT / "nix/pkgs/opentui-deps.nix"
 UTC = dt.timezone.utc
 
 
 def test_pins_manifest_covers_every_expected_tool() -> None:
-    """Every tool in provisions.py plus extra Ansible package tools is pinned with a valid SHA-256."""
+    """Every tool in provisions.py plus Firstmate and extra Ansible package tools is pinned."""
     data = json.loads(PINS_PATH.read_text(encoding="utf-8"))
     assert data["schema_version"] == 1
     assert data["min_age_hours"] == 72
@@ -39,11 +43,71 @@ def test_pins_manifest_covers_every_expected_tool() -> None:
     for name, entry in tools.items():
         assert entry.get("version"), f"{name} missing version"
         assert entry.get("url", "").startswith("https://"), f"{name} url must be https"
-        assert bmp.is_valid_sha256(entry.get("sha256")), f"{name} has invalid sha256: {entry.get('sha256')!r}"
+        assert bmp.is_valid_sha256(entry.get("sha256")), (
+            f"{name} has invalid sha256: {entry.get('sha256')!r}"
+        )
         if name == "forgejo":
             assert entry["key_fingerprint"] == bmp.FORGEJO_KEY_FINGERPRINT
             assert bmp.is_valid_sha256(entry.get("signature_sha256"))
             assert entry.get("signature_url", "").startswith("https://")
+
+
+def test_npm_locks_match_pins_json() -> None:
+    """Every pinned npm tool has a committed full-dependency lockfile matching pins.json."""
+    tools = json.loads(PINS_PATH.read_text(encoding="utf-8"))["tools"]
+    for name, entry in tools.items():
+        if entry["kind"] != "npm" or name in bmp.EXTRA_NPM_PACKAGES:
+            continue
+        lock_file = NPM_LOCKS_DIR / f"{name}.json"
+        assert lock_file.is_file(), f"missing npm lockfile {lock_file}"
+        lock = json.loads(lock_file.read_text(encoding="utf-8"))
+        assert lock["packages"], f"{name} lockfile has no packages"
+        root_path = f"node_modules/{entry['package']}"
+        root_entries = [p for p in lock["packages"] if p["path"] == root_path]
+        assert len(root_entries) == 1, f"{name} lockfile missing root {root_path}"
+        assert root_entries[0]["url"] == entry["url"]
+        assert root_entries[0]["hash"] == entry["integrity"]
+
+    imsg_lock = json.loads((NPM_LOCKS_DIR / "imessage-deps.json").read_text(encoding="utf-8"))
+    imsg_by_path = {p["path"]: p for p in imsg_lock["packages"]}
+    for pkg in ("spectrum-ts", "tz-lookup"):
+        assert f"node_modules/{pkg}" in imsg_by_path
+        assert imsg_by_path[f"node_modules/{pkg}"]["url"] == tools[pkg]["url"]
+
+
+def test_opentui_deps_matches_all_bun_lockfiles() -> None:
+    """nix/pkgs/opentui-deps.nix stays in sync with every tools/*/bun.lock."""
+    nix_text = OPENTUI_NIX.read_text(encoding="utf-8")
+    nix_entries = dict(
+        (m.group(1), (m.group(2), m.group(3)))
+        for m in re.finditer(r'\(pkg "([^"]+)" "([^"]+)" "(sha512-[^"]+)"\)', nix_text)
+    )
+    assert nix_entries, "failed to parse pkg entries from opentui-deps.nix"
+
+    lockfiles = sorted((ROOT / "tools").glob("*/bun.lock"))
+    assert lockfiles, "expected tools/*/bun.lock files"
+    for lf in lockfiles:
+        matched = 0
+        for line in lf.read_text(encoding="utf-8").splitlines():
+            m = re.match(r'\s*"([^"]+)":\s*\["([^"]+)",.*"(sha512-[^"]+)"\]', line)
+            if not m or "@" not in m.group(2):
+                continue
+            pkg_name, spec, sri = m.groups()
+            ver = spec.rsplit("@", 1)[1]
+            # Skip non-linux/non-x64/musl optional platform packages and dev-only typescript.
+            if (
+                any(x in pkg_name for x in ("-darwin-", "-win32-", "-arm64", "-musl"))
+                or pkg_name == "typescript"
+            ):
+                continue
+            matched += 1
+            assert pkg_name in nix_entries, f"{lf}: {pkg_name} missing from opentui-deps.nix"
+            assert nix_entries[pkg_name] == (ver, sri), (
+                f"{lf}: {pkg_name} drifted: lock={(ver, sri)}, nix={nix_entries[pkg_name]}"
+            )
+        assert matched == len(nix_entries), (
+            f"{lf}: expected {len(nix_entries)} packages, matched {matched}"
+        )
 
 
 def test_age_gate_boundary_exact_72_hours() -> None:
@@ -87,12 +151,14 @@ def test_forgejo_gpg_verification_rejects_tampered_binary_or_wrong_key() -> None
     if not (shutil.which("gpg") and shutil.which("gpgv")):
         pytest.skip("gpg and gpgv not available")
 
-    # Use a short /tmp path so gpg-agent's UNIX domain socket never exceeds sun_path limits.
     with tempfile.TemporaryDirectory(dir="/tmp", prefix="cs-gpg-") as tmp:
         tmp_path = Path(tmp)
         gnupg_home = tmp_path / "gnupg"
         gnupg_home.mkdir(mode=0o700)
-        env = {"GNUPGHOME": str(gnupg_home), "PATH": "/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin"}
+        env = {
+            "GNUPGHOME": str(gnupg_home),
+            "PATH": "/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin",
+        }
         batch = (
             "%no-protection\n"
             "Key-Type: eddsa\n"
@@ -101,9 +167,20 @@ def test_forgejo_gpg_verification_rejects_tampered_binary_or_wrong_key() -> None
             "Name-Email: test@example.invalid\n"
             "%commit\n"
         )
-        subprocess.run(["gpg", "--batch", "--gen-key"], input=batch, text=True, env=env, check=True, capture_output=True)
+        subprocess.run(
+            ["gpg", "--batch", "--gen-key"],
+            input=batch,
+            text=True,
+            env=env,
+            check=True,
+            capture_output=True,
+        )
         fpr_out = subprocess.run(
-            ["gpg", "--with-colons", "--list-keys"], text=True, env=env, check=True, capture_output=True
+            ["gpg", "--with-colons", "--list-keys"],
+            text=True,
+            env=env,
+            check=True,
+            capture_output=True,
         ).stdout
         fpr = next(line.split(":")[9] for line in fpr_out.splitlines() if line.startswith("fpr:"))
 
@@ -124,20 +201,137 @@ def test_forgejo_gpg_verification_rejects_tampered_binary_or_wrong_key() -> None
             capture_output=True,
         )
 
-        # Matching key + unmodified binary passes.
         bmp.verify_forgejo_signature(payload, sig, key_path=pub_asc, expected_fingerprint=fpr)
 
-        # Wrong expected fingerprint fails even though signature is valid for pub_asc.
         with pytest.raises(ValueError, match="signature verification failed"):
             bmp.verify_forgejo_signature(
                 payload, sig, key_path=pub_asc, expected_fingerprint=bmp.FORGEJO_KEY_FINGERPRINT
             )
 
-        # Tampered binary fails.
         tampered = tmp_path / "forgejo-tampered"
         tampered.write_bytes(b"fake-forgejo-binary-tampered")
         with pytest.raises(ValueError, match="signature verification failed"):
             bmp.verify_forgejo_signature(tampered, sig, key_path=pub_asc, expected_fingerprint=fpr)
+
+
+def test_bump_pins_end_to_end_rejects_young_asset_tampered_hash_and_backdated_git(
+    tmp_path: Path,
+) -> None:
+    """Drives bump_pins() and main() with stubbed fetches for 3-day gate, tampering, and exit code."""
+    now = dt.datetime(2026, 12, 15, 12, 0, 0, tzinfo=UTC)
+    old_ts = (now - dt.timedelta(hours=100)).isoformat().replace("+00:00", "Z")
+    young_ts = (now - dt.timedelta(hours=12)).isoformat().replace("+00:00", "Z")
+    good_sha = "a" * 64
+    tampered_sha = "b" * 64
+
+    pins_file = tmp_path / "pins.json"
+    pins_file.write_text(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "min_age_hours": 72,
+                "platform": "linux-x86_64",
+                "tools": {
+                    "gh": {
+                        "kind": "github",
+                        "repo": "cli/cli",
+                        "version": "2.100.0",
+                        "published_at": old_ts,
+                        "url": "https://github.com/cli/cli/releases/download/v2.100.0/gh_2.100.0_linux_amd64.tar.gz",
+                        "sha256": good_sha,
+                        "asset": "gh_2.100.0_linux_amd64.tar.gz",
+                        "binaries": {"gh": "gh_*/bin/gh"},
+                    },
+                    "jj": {
+                        "kind": "github",
+                        "repo": "jj-vcs/jj",
+                        "version": "0.40.0",
+                        "published_at": old_ts,
+                        "url": "https://github.com/jj-vcs/jj/releases/download/v0.40.0/jj-v0.40.0-x86_64-unknown-linux-musl.tar.gz",
+                        "sha256": good_sha,
+                        "asset": "jj-v0.40.0-x86_64-unknown-linux-musl.tar.gz",
+                        "binaries": {"jj": "jj"},
+                    },
+                    "kun": {
+                        "kind": "git",
+                        "repo": "kunchenguid/kun",
+                        "version": "111111111111",
+                        "rev": "1" * 40,
+                        "published_at": old_ts,
+                        "url": "https://github.com/kunchenguid/kun/archive/" + "1" * 40 + ".tar.gz",
+                        "sha256": good_sha,
+                    },
+                },
+            }
+        )
+    )
+
+    def fake_fetch(url: str, what: str) -> bytes:
+        # gh: release published 100h ago, BUT asset updated_at only 12h ago -> must NOT be promoted.
+        if "cli/cli/releases" in url:
+            return json.dumps(
+                [
+                    {
+                        "tag_name": "v2.101.0",
+                        "draft": False,
+                        "prerelease": False,
+                        "published_at": old_ts,
+                        "assets": [
+                            {
+                                "name": "gh_2.101.0_linux_amd64.tar.gz",
+                                "browser_download_url": "https://github.com/cli/cli/releases/download/v2.101.0/gh_2.101.0_linux_amd64.tar.gz",
+                                "digest": f"sha256:{good_sha}",
+                                "updated_at": young_ts,
+                            }
+                        ],
+                    }
+                ]
+            ).encode()
+        # jj: same version 0.40.0 with a DIFFERENT sha256 -> must fail with tampering error and exit 1.
+        if "jj-vcs/jj/releases" in url:
+            return json.dumps(
+                [
+                    {
+                        "tag_name": "v0.40.0",
+                        "draft": False,
+                        "prerelease": False,
+                        "published_at": old_ts,
+                        "assets": [
+                            {
+                                "name": "jj-v0.40.0-x86_64-unknown-linux-musl.tar.gz",
+                                "browser_download_url": "https://github.com/jj-vcs/jj/releases/download/v0.40.0/jj-v0.40.0-x86_64-unknown-linux-musl.tar.gz",
+                                "digest": f"sha256:{tampered_sha}",
+                                "updated_at": old_ts,
+                            }
+                        ],
+                    }
+                ]
+            ).encode()
+        # kun: new commit with backdated committer date (100h ago) -> must be held in pending_git, not promoted!
+        if "kunchenguid/kun/commits" in url:
+            return json.dumps(
+                [{"sha": "2" * 40, "commit": {"committer": {"date": old_ts}}}]
+            ).encode()
+        raise AssertionError(f"unexpected fetch URL: {url}")
+
+    with mock.patch.object(provisions, "fetch", side_effect=fake_fetch):
+        rc = bmp.main(
+            [
+                "--pins",
+                str(pins_file),
+                "--only",
+                "gh,jj,kun",
+                "--now",
+                now.isoformat().replace("+00:00", "Z"),
+            ]
+        )
+
+    assert rc == 1, "tampered checksum on unchanged version must exit non-zero"
+    saved = json.loads(pins_file.read_text(encoding="utf-8"))
+    assert saved["tools"]["gh"]["version"] == "2.100.0"
+    assert saved["tools"]["jj"]["sha256"] == good_sha
+    assert saved["tools"]["kun"]["rev"] == "1" * 40
+    assert saved["pending_git"]["kun"]["rev"] == "2" * 40
 
 
 def test_property_age_and_checksum_gate() -> None:
@@ -151,11 +345,12 @@ def test_property_age_and_checksum_gate() -> None:
     now = dt.datetime(2026, 12, 15, 12, 0, 0, tzinfo=UTC)
 
     for _ in range(500):
-        # 1. GitHub release age + draft/prerelease gate
         releases = []
         expected_eligible = []
         for idx in range(rng.randint(1, 8)):
-            age_secs = rng.choice([0, 3600, 72 * 3600 - 1, 72 * 3600, 72 * 3600 + 1, rng.randint(-3600, 200 * 3600)])
+            age_secs = rng.choice(
+                [0, 3600, 72 * 3600 - 1, 72 * 3600, 72 * 3600 + 1, rng.randint(-3600, 200 * 3600)]
+            )
             pub = now - dt.timedelta(seconds=age_secs)
             draft = rng.random() < 0.2
             pre = rng.random() < 0.25
@@ -169,7 +364,9 @@ def test_property_age_and_checksum_gate() -> None:
             if not draft and not pre and age_secs >= 72 * 3600:
                 expected_eligible.append((pub, rel))
 
-        chosen = bmp.select_eligible_github_release(releases, now, prerelease=False, min_age_hours=72.0)
+        chosen = bmp.select_eligible_github_release(
+            releases, now, prerelease=False, min_age_hours=72.0
+        )
         if not expected_eligible:
             assert chosen is None
         else:
@@ -181,7 +378,6 @@ def test_property_age_and_checksum_gate() -> None:
             newest_pub = max(p for p, _ in expected_eligible)
             assert chosen_pub == newest_pub
 
-        # 2. Node security minimum + age gate
         major = rng.choice([18, 20, 22, 24, 26, 28])
         minor = rng.randint(0, 30)
         patch = rng.randint(0, 15)
@@ -203,7 +399,6 @@ def test_property_age_and_checksum_gate() -> None:
         else:
             assert node_chosen is None
 
-        # 3. SHA-256 format gate
         good_hex = "".join(rng.choice("0123456789abcdef") for _ in range(64))
         assert bmp.is_valid_sha256(good_hex)
         bad_candidate = rng.choice(

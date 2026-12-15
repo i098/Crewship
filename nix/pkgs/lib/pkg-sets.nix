@@ -1,5 +1,6 @@
 # Nixpkgs equivalents for the apt package sets in blueprint/ansible/group_vars/all/packages.yml,
-# docker.yml, tailscale.yml, and fleet-browsers.yml.
+# docker.yml, tailscale.yml, and fleet-browsers.yml. Area modules import the sets they own
+# when they switch off Ansible.
 pkgs: with pkgs; {
   base = [
     curl
@@ -20,37 +21,12 @@ pkgs: with pkgs; {
     rsync
     mosh
     zoxide
-    gtk3
-  ];
-
-  headlessBrowser = [
-    xorg.libXcomposite
-    xorg.libXdamage
-    xorg.libXfixes
-    xorg.libXrandr
-    alsa-lib
-    atk
-    at-spi2-atk
-    at-spi2-core
-    mesa
-    nss
-    nspr
-    libxkbcommon
-    dejavu_fonts
-  ];
-
-  chat = [
-    libGL
-    pipewire
-    libva
   ];
 
   development = [
-    gcc
     gnumake
     pkg-config
     openssl.dev
-    python3
     cmake
     mold
   ];
@@ -80,16 +56,5 @@ pkgs: with pkgs; {
   voxlRuntime = [
     xorg.xorgserver
     xfce.xfwm4
-  ];
-
-  voxlBuild = [
-    clang
-    pkg-config
-    x264
-    libyuv
-    libopus
-    libpulseaudio
-    xorg.libxcb
-    esbuild
   ];
 }

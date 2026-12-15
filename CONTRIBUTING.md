@@ -29,7 +29,7 @@ Keep existing Ansible tasks check-mode safe while they remain; follow the [`char
 Remote-source copies need existing parent directories even in check mode.
 
 Follow [Dependencies](docs/dependencies.md) for tool release selection, download verification, and exceptions.
-Only the repository's own development environments (`flake.lock`, `uv.lock`, `apps/crewboard/Cargo.lock`) and the Cloudflare runner Worker (`blueprint/containers/cf-runner/package-lock.json`) stay locked.
+Host tool releases are pinned in `nix/pkgs/pins.json` (updated after a 3-day cooldown by `.github/workflows/bump-nix-pins.yml`), alongside the repository's own lockfiles (`flake.lock`, `uv.lock`, `apps/crewboard/Cargo.lock`) and the Cloudflare runner Worker (`blueprint/containers/cf-runner/package-lock.json`).
 CI pins each GitHub Action to the commit SHA of its latest release, kept current by Dependabot.
 
 Do not add unconditional restarts or bare commands.
@@ -191,10 +191,10 @@ Do not use a commit prefix such as `docs:` in an issue title.
 
 Use the [bug report](.github/ISSUE_TEMPLATE/bug_report.yml) or [feature request](.github/ISSUE_TEMPLATE/feature_request.yml) form:
 
-| Form | Label | Required fields | Optional fields |
-| --- | --- | --- | --- |
-| Bug report | `bug` | `what-happened`, `steps`, `version` | `host`, `logs` |
-| Feature request | `enhancement` | `problem`, `proposal` | None |
+| Form            | Label         | Required fields                     | Optional fields |
+| --------------- | ------------- | ----------------------------------- | --------------- |
+| Bug report      | `bug`         | `what-happened`, `steps`, `version` | `host`, `logs`  |
+| Feature request | `enhancement` | `problem`, `proposal`               | None            |
 
 For bugs, describe the actual and expected results, reproduction commands, and the release tag or commit.
 Include the operating system and logs when useful; remove secrets first.
@@ -313,6 +313,7 @@ Do not change published releases, including `0.4.7`.
    ```
 
    A PR with nothing to note, for example a test-only change, gets the `no changelog` label instead.
+
 2. Prepare a release on a new branch with `uv run towncrier build --version X.Y.Z`, then open a PR.
    The command writes a dated version section below `Unreleased` and deletes the fragments it uses.
    Preview it first with `uv run towncrier build --draft --version X.Y.Z`.
@@ -322,6 +323,7 @@ Do not change published releases, including `0.4.7`.
    Batch changes and publish at most once per day.
 
    Bump the minor or major number only with the owner's approval.
+
 3. After that PR merges, tag its merge commit on `main` as `vX.Y.Z`. Never move or reuse a published tag.
 4. Create a **draft** GitHub release with the version's changelog section as its notes.
    For a prerelease, use `gh release create v0.4.8-rc.1 --draft --prerelease --latest=false --verify-tag --title v0.4.8-rc.1 --notes-file <section.md>`.

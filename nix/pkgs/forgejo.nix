@@ -1,9 +1,9 @@
 # Self-hosted Forgejo binary, verified at build time against its published SHA-256
 # AND its OpenPGP detached signature by the pinned Forgejo release key
 # (fingerprint EB114F5E6C0DC2BCDD183550A4B61A2DC5923710).
-{ lib, stdenvNoCC, fetchurl, gnupg }:
+{ lib, stdenvNoCC, fetchurl, gnupg, callPackage }:
 let
-  pin = (builtins.fromJSON (builtins.readFile ./pins.json)).tools.forgejo;
+  pin = (callPackage ./lib/mk-pinned.nix { }).pins.forgejo;
   binary = fetchurl {
     url = pin.url;
     sha256 = pin.sha256;

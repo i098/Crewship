@@ -1,7 +1,7 @@
 # Pinned kun agent skill (https://github.com/kunchenguid/kun) by commit SHA and archive hash.
-{ lib, stdenvNoCC, fetchurl, gnutar }:
+{ lib, stdenvNoCC, fetchurl, gnutar, callPackage }:
 let
-  pin = (builtins.fromJSON (builtins.readFile ./pins.json)).tools.kun;
+  pin = (callPackage ./lib/mk-pinned.nix { }).pins.kun;
 in
 stdenvNoCC.mkDerivation {
   pname = "kun-skill";

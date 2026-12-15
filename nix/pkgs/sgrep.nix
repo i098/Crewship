@@ -1,8 +1,8 @@
 # Pinned sgrep semantic search CLI (https://github.com/context-dot-dev/sgrep),
 # built from its pinned commit archive with rustPlatform against Cargo.lock.
-{ lib, rustPlatform, fetchurl, pkg-config, openssl }:
+{ lib, rustPlatform, fetchurl, callPackage }:
 let
-  pin = (builtins.fromJSON (builtins.readFile ./pins.json)).tools.sgrep;
+  pin = (callPackage ./lib/mk-pinned.nix { }).pins.sgrep;
 in
 rustPlatform.buildRustPackage {
   pname = "sgrep";
@@ -12,8 +12,6 @@ rustPlatform.buildRustPackage {
     sha256 = pin.sha256;
   };
   cargoLock.lockFile = ./locks/sgrep.Cargo.lock;
-  nativeBuildInputs = [ pkg-config ];
-  buildInputs = [ openssl ];
   doCheck = false;
   meta = {
     description = "Pinned sgrep local semantic search CLI (${pin.version})";

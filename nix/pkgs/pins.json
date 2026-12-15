@@ -130,6 +130,15 @@
         "fallow": "fallow"
       }
     },
+    "firstmate": {
+      "kind": "git",
+      "repo": "kunchenguid/firstmate",
+      "version": "abb3b57b20da",
+      "rev": "abb3b57b20da0de8cdb4f37d6828ea66c5deac55",
+      "published_at": "2026-12-01T00:00:00Z",
+      "url": "https://github.com/kunchenguid/firstmate/archive/abb3b57b20da0de8cdb4f37d6828ea66c5deac55.tar.gz",
+      "sha256": "d167ad7edae9f9ed9205191ec74e2bc3630ac67a1d49a1a4dfac130796d4e8f3"
+    },
     "forgejo": {
       "kind": "forgejo",
       "version": "17.0.3",

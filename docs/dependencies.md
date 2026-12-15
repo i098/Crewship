@@ -2,39 +2,48 @@
 
 Every host tool is packaged in `nix/pkgs/` and pinned by cryptographic hash in `nix/pkgs/pins.json` or `flake.lock`.
 A daily workflow (`.github/workflows/bump-nix-pins.yml`) runs `scripts/bump_nix_pins.py` to move each pin to the newest upstream release once that release is at least 3 days (72 hours) old.
-The bumper verifies publisher checksums before updating any pin and opens a pull request so CI builds and tests the new release before merge.
+The bumper verifies publisher checksums (and Forgejo's OpenPGP release signature) before updating any pin, refuses checksum changes on unchanged versions, and opens a pull request with a GitHub App token (`BUMP_NIX_PINS_APP_ID` / `BUMP_NIX_PINS_APP_PRIVATE_KEY`) so required CI checks run automatically.
 During the transition from Ansible to Nix, legacy `./ship.sh launch` still runs `scripts/provisions.py` and existing `blueprint/ansible/tasks/` files until the area modules switch their units to the Nix packages.
 
 ## CA trust and security minimums
 
-`nix/pkgs/ca-bundle.nix` builds a filtered Mozilla CA bundle from `pkgs.cacert` and removes all four compromised emSign roots (`emSign Root CA - C1`, `emSign Root CA - G1`, `emSign ECC Root CA - C3`, and `emSign ECC Root CA - G3`, plus any other `emSign` or `eMudhra` certificate; [GHSA-6q48-6c7w-9gw2](https://github.com/certifi/python-certifi/security/advisories/GHSA-6q48-6c7w-9gw2)).
-The derivation runs Python's `ssl` module at build time and fails the build if any `emSign` or `eMudhra` root remains trusted.
+`nix/pkgs/ca-bundle.nix` builds a filtered Mozilla CA bundle from `pkgs.cacert` by inspecting each certificate's real X.509 subject through OpenSSL and removing all four compromised emSign roots (`emSign Root CA - C1`, `emSign Root CA - G1`, `emSign ECC Root CA - C3`, and `emSign ECC Root CA - G3`, plus any other `emSign` or `eMudhra` certificate; [GHSA-6q48-6c7w-9gw2](https://github.com/certifi/python-certifi/security/advisories/GHSA-6q48-6c7w-9gw2)).
+The derivation fails the build if any `emSign` or `eMudhra` root remains trusted.
 `nix/system/base.nix` installs the filtered bundle at `/etc/crewship/ca-bundle.crt` and exports trust variables in `/etc/profile.d/60-crewship-trust.sh`.
-`nix/home/crew.nix` sets the same variables in both `home.sessionVariables` and `systemd.user.sessionVariables`:
+`nix/home/crew.nix` passes the filtered bundle path into `crewship.vars.crewship_trust_env` so the rendered `~/.config/environment.d/60-crewship-trust.conf` is the single authoritative user-manager trust configuration:
 
 - `SSL_CERT_FILE`, `REQUESTS_CA_BUNDLE`, and `PIP_CERT` point to the filtered Nix CA bundle.
 - `PIP_USE_DEPRECATED=legacy-certs` disables pip's additive truststore backend.
-- `NODE_OPTIONS` sets `--no-use-system-ca --no-use-bundled-ca --use-openssl-ca` so Node uses only the filtered OpenSSL CA bundle.
+- `NODE_OPTIONS` appends `--no-use-system-ca --no-use-bundled-ca --use-openssl-ca` without dropping caller flags, so Node uses only the filtered OpenSSL CA bundle.
 
 Node pins enforce security minimums of `22.23.4`, `24.22.1`, and `26.12.1` in their respective major lines (`scripts/provisions.py:require_secure_node`).
 `scripts/bump_nix_pins.py` rejects any Node release below those floors or younger than 72 hours.
-Legacy Ansible hosts keep the equivalent `preflight.yml` emSign distrust and `ca-certificates` checks until switched to full Nix.
+
+Legacy Ansible `launch` still disables the four Mozilla emSign entries in `/etc/ca-certificates.conf`, rebuilds `/etc/ssl/certs/ca-certificates.crt`, upgrades `ca-certificates`, and checks trust before network lookups (`blueprint/ansible/tasks/preflight.yml`).
+`chart` checks the existing trust store without upgrading packages.
+For Python environments managed by Ansible (`onboard.sh`, pruner, and `fdu`), the recipe enforces `pip>=26.2.2` and `certifi>=2026.10.19` when those packages are present without adding them where absent.
 
 ## Pinned releases
 
 `nix/pkgs/pins.json` records each external tool's `version`, `published_at`, `url`, and lowercase 64-hex `sha256` (verified by Nix `fetchurl`).
-`nix/pkgs/lib/mk-pinned.nix` builds the native binary and npm tool derivations from that manifest.
-Releases younger than 72 hours are never promoted by `scripts/bump_nix_pins.py`.
+`nix/pkgs/lib/mk-pinned.nix` builds native binary and npm tool derivations from that manifest, unpacking each npm tool's full locked dependency tree from `nix/pkgs/locks/npm/<tool>.json` and wrapping Node-compatible CLIs under pinned `node` with emSign-free CA trust (and `omp` under pinned `bun`).
+Releases younger than 72 hours (measured by publication time and, for GitHub assets, `asset.updated_at`; and for branch-tracked git sources, both committer date and `first_seen_at`) are never promoted.
 
 ### Latest releases
 
 Native binary packages in `nix/pkgs/`:
 
 - Core: `bun` ([oven-sh/bun](https://github.com/oven-sh/bun)), `uv` ([astral-sh/uv](https://github.com/astral-sh/uv)), `btop` (`btop-bin`, [aristocratos/btop](https://github.com/aristocratos/btop)), `tuios` ([Gaurav-Gosain/tuios](https://github.com/Gaurav-Gosain/tuios), `checksums.txt`), `sentrux` ([sentrux/sentrux](https://github.com/sentrux/sentrux), bundled with matching `sentrux-grammars` in `$out/share/sentrux/grammars/`), `fallow` ([fallow-rs/fallow](https://github.com/fallow-rs/fallow)), `pyrefly` ([pyrefly-org/pyrefly](https://github.com/pyrefly-org/pyrefly), `.sha256`), `blaze` (`blaze-bin`, [indexable-inc/blaze](https://github.com/indexable-inc/blaze), pin-locked to `v0.20261105.4` per issue #1495), `node` ([nodejs.org](https://nodejs.org/dist/index.json), `SHASUMS256.txt`, wrapped with emSign-free CA trust), `nvim` ([neovim/neovim](https://github.com/neovim/neovim)), and `rex` ([Superlogical stable](https://blob.superlogical.com/api/releases/rex/stable)).
-- `agents` profile, native: `gh` ([cli/cli](https://github.com/cli/cli)), `no-mistakes` ([kunchenguid/no-mistakes](https://github.com/kunchenguid/no-mistakes), prerelease channel with 3-day age gate), `treehouse` ([kunchenguid/treehouse](https://github.com/kunchenguid/treehouse)), `gws` ([googleworkspace/cli](https://github.com/googleworkspace/cli), `.sha256`), `rtk` ([rtk-ai/rtk](https://github.com/rtk-ai/rtk), `checksums.txt`), and `rtk-hook` (pre-generated Claude Code hook and omp extension built offline from pinned `rtk`).
-- `agents` profile, npm: `omp` (`@oh-my-pi/pi-coding-agent`), `chrome-devtools-axi`, `gh-axi`, `lavish-axi`, `quota-axi`, `tasks-axi`, `acpx`, `chrome-devtools-mcp`, `forgejo-axi`, `ondine`, `backpass`, `compact-adviser`, and `api-anything` (including its skill merged with `blueprint/config/api-anything-skill.md`).
-  Each npm pin is verified against the registry's `dist.integrity` (`sha512-...`) and recorded with its tarball `sha256` and publication timestamp.
+- `agents` profile, native: `gh` ([cli/cli](https://github.com/cli/cli)), `no-mistakes` ([kunchenguid/no-mistakes](https://github.com/kunchenguid/no-mistakes), prerelease channel with 3-day age gate), `treehouse` ([kunchenguid/treehouse](https://github.com/kunchenguid/treehouse)), `gws` ([googleworkspace/cli](https://github.com/googleworkspace/cli), `.sha256`), `rtk` ([rtk-ai/rtk](https://github.com/rtk-ai/rtk), `checksums.txt`), `rtk-hook` (pre-generated Claude Code hook and omp extension built offline from pinned `rtk`), and `omp-as-pi` (`blueprint/config/omp-as-pi/` wrapper and `no-mistakes` pi adapter check).
+- `agents` profile, npm: `omp` (`@oh-my-pi/pi-coding-agent`), `chrome-devtools-axi`, `gh-axi`, `lavish-axi`, `quota-axi`, `tasks-axi`, `acpx`, `chrome-devtools-mcp` (wrapping both `chrome-devtools` and `chrome-devtools-mcp`), `forgejo-axi`, `ondine`, `backpass`, `compact-adviser`, and `api-anything` (including its skill merged with `blueprint/config/api-anything-skill.md`).
+  The fleet requires at least `quota-axi` `0.1.54` and `tasks-axi` `0.2.6`.
+  Each npm pin is verified against the registry's `dist.integrity` (`sha512-...`) and locked with its full transitive dependency tree in `nix/pkgs/locks/npm/<tool>.json`.
+- `agents` profile, `omp` marketplace plugins (Ansible transition): `ponytail` ([DietrichGebert/ponytail](https://github.com/DietrichGebert/ponytail)), `i-have-adhd` ([ayghri/i-have-adhd](https://github.com/ayghri/i-have-adhd)), and `caveman` ([JuliusBrussee/caveman](https://github.com/JuliusBrussee/caveman)) remain managed by `scripts/provisions.py` while `ship.sh launch` runs.
+- `agents` profile, `no-mistakes` pi adapter check: `nix/pkgs/omp-as-pi.nix` packages `omp-as-pi` and `omp-as-pi-check-adapter` (`blueprint/config/omp-as-pi/check-adapter.sh`).
+  During the Ansible transition, `agents.yml` still runs `check-adapter.sh` against the installed `no-mistakes` tag and switches the gate agent to `acp:omp` if a pinned adapter source changed.
 - Optional profiles: `concord`, `slk` (`chat`); `jj` (`jj`); `sccache` and `rustup-init` (`development`, `sgrep`, `fleet_browsers`, `fleet_guards`); `runner-up` (`runner_up`); `signal-cli` (`signal`); `cloudflared` (`gateway` and iMessage cards); and `sgrep` (`nix/pkgs/sgrep.nix`, built with `rustPlatform.buildRustPackage` against `nix/pkgs/locks/sgrep.Cargo.lock`).
+
+During legacy Ansible lookups, `scripts/provisions.py` falls back from the GitHub API (60 unauthenticated requests/hour per IP) to `github.com` public release pages on HTTP 403 or 429, and uses `GITHUB_TOKEN` when set.
 
 ## Diagrams
 
@@ -46,6 +55,7 @@ Run `ondine file.md --svg` to write local SVG files instead of sending private d
 
 [`tools/schedules/package.json`](../tools/schedules/package.json) and the six terminal panes (`tools/usage-tui`, `tools/crewboard-tui`, `tools/browser-tui`, `tools/fleet-health`, `tools/runs-tui`, `tools/lavish-tui`) share `@opentui/core` `0.6.6`.
 `nix/pkgs/opentui-deps.nix` fetches every production package from `tools/schedules/bun.lock` by its exact SRI `sha512` hash and builds a single offline `node_modules` tree.
+`tests/test_bump_nix_pins.py` verifies `nix/pkgs/opentui-deps.nix` stays in sync with every `tools/*/bun.lock`.
 See [Schedule viewer](configuration.md#schedule-viewer) for its controls and inventory limits.
 
 ## Cloudflare runner Worker
@@ -82,16 +92,16 @@ The vendored [LazyVim starter](https://github.com/LazyVim/starter) lives in `blu
 
 ## Ubuntu packages
 
-`nix/pkgs/lib/pkg-sets.nix` maps the `blueprint/ansible/group_vars/all/packages.yml`, `docker.yml`, `tailscale.yml`, and `fleet-browsers.yml` package sets to `nixpkgs` packages pinned by `flake.lock`, wired in `nix/system/base.nix`:
+`nix/pkgs/lib/pkg-sets.nix` maps the `blueprint/ansible/group_vars/all/packages.yml`, `docker.yml`, `tailscale.yml`, and `fleet-browsers.yml` package sets to `nixpkgs` packages pinned by `flake.lock`:
 
-- `base`: `curl`, `git`, `gcc`, `gnupg`, `jq`, `gnutar`, `unzip`, `xz`, `zstd`, `procps`, `ripgrep`, `bubblewrap`, `acl`, `python3`, `openssl`, `rsync`, `mosh`, `zoxide`, `gtk3`.
-- `headlessBrowser`: `libXcomposite`, `libXdamage`, `libXfixes`, `libXrandr`, `alsa-lib`, `atk`, `at-spi2-atk`, `at-spi2-core`, `mesa`, `nss`, `nspr`, `libxkbcommon`, `dejavu_fonts`.
-- `chat`: `libGL`, `pipewire`, `libva`.
-- `development`: `gcc`, `gnumake`, `pkg-config`, `openssl.dev`, `python3`, `cmake`, `mold`.
+- `base` (wired in `nix/system/base.nix`): `curl`, `git`, `gcc`, `gnupg`, `jq`, `gnutar`, `unzip`, `xz`, `zstd`, `procps`, `ripgrep`, `bubblewrap`, `acl`, `python3`, `openssl`, `rsync`, `mosh`, `zoxide`.
+- `development`: `gnumake`, `pkg-config`, `openssl.dev`, `cmake`, `mold`.
 - `docker`: `docker`, `docker-compose`.
 - `desktop`: `xfce.xfwm4`, `xfce.xfce4-terminal`, `dbus`, `xorg.xauth`, `xorg.xsetroot`, `dejavu_fonts`, `tigervnc`, `novnc`, `python3Packages.websockify`, `iproute2`.
 - `tailscale`: `tailscale`.
 - `voxlRuntime`: `xorg.xorgserver`, `xfce.xfwm4`.
+
+Area modules import their daemon and runtime sets when they switch off Ansible; until then, Ansible keeps managing those packages on hosts.
 
 ## Optional fleet browsers
 
@@ -105,12 +115,12 @@ See [Project databases](project-databases.md) for setup, backups, and removal.
 
 ## Koncreet
 
-`nix/pkgs/koncreet.nix` pins [jimididit/koncreet](https://github.com/jimididit/koncreet) by SHA-256 and applies `blueprint/patches/koncreet/ubuntu-26.04.patch` at build time.
+`nix/pkgs/koncreet.nix` pins [jimididit/koncreet](https://github.com/jimididit/koncreet) by SHA-256, checks `blueprint/patches/koncreet/ubuntu-26.04.patch` with `patch --dry-run` before applying it atomically, and records the result in `patch-outcome`.
 
 ## Forgejo
 
 `nix/pkgs/forgejo.nix` pins the [Codeberg Forgejo](https://codeberg.org/forgejo/forgejo/releases) Linux binary and its detached `.asc` signature by SHA-256 in `nix/pkgs/pins.json`.
-Both `scripts/bump_nix_pins.py` (at pin-bump time) and `nix/pkgs/forgejo.nix` (at Nix build time) verify the signature offline with `gpgv` against the pinned release key in `nix/pkgs/keys/forgejo-release-key.asc` (`EB114F5E6C0DC2BCDD183550A4B61A2DC5923710`), failing on any mismatch.
+`scripts/bump_nix_pins.py` refreshes `nix/pkgs/keys/forgejo-release-key.asc` from `keys.openpgp.org` by its full primary fingerprint (`EB114F5E6C0DC2BCDD183550A4B61A2DC5923710`) so signing subkey rotations are picked up automatically, and both the bumper and `nix/pkgs/forgejo.nix` verify the signature with `gpgv`, failing on any mismatch.
 
 ## Chrome autopruner
 
@@ -118,7 +128,7 @@ Both `scripts/bump_nix_pins.py` (at pin-bump time) and `nix/pkgs/forgejo.nix` (a
 
 ## iMessage bridge
 
-`nix/pkgs/imessage-deps.nix` pins `spectrum-ts` and `tz-lookup` by tarball SHA-256 in `nix/pkgs/pins.json` for `apps/imessage`.
+`nix/pkgs/imessage-deps.nix` pins `spectrum-ts`, `tz-lookup`, and their full transitive dependency tree in `nix/pkgs/locks/npm/imessage-deps.json` for `apps/imessage`.
 `nix/pkgs/fm-imessage.nix` and `nix/pkgs/fm-location.nix` package the bridge CLI helpers.
 
 ## Crew board
@@ -127,14 +137,45 @@ Both `scripts/bump_nix_pins.py` (at pin-bump time) and `nix/pkgs/forgejo.nix` (a
 
 ## Firstmate
 
-During the transition, `blueprint/ansible/tasks/firstmate.yml` clones `crewship.firstmate.url` and layers `blueprint/patches/firstmate/` on top of `origin/main` (falling back to `blueprint/patches/firstmate/verified-revision`).
-A daily workflow (`.github/workflows/firstmate-patch-drift.yml`) checks that the patch layer still applies to live upstream `main`.
-See `blueprint/patches/firstmate/README.md` for patch details and fork homes.
+`nix/pkgs/firstmate.nix` pins upstream [Firstmate](https://github.com/kunchenguid/firstmate) by commit SHA and archive hash in `nix/pkgs/pins.json` (moved after a 3-day cooldown by `.github/workflows/bump-nix-pins.yml`) and applies the carried patch layer at build time.
+During the transition, legacy `./ship.sh launch` still clones `crewship.firstmate.url` and layers `blueprint/patches/firstmate/` on top of `origin/main` (falling back to `blueprint/patches/firstmate/verified-revision`).
+
+### Firstmate patch layer
+
+`blueprint/patches/firstmate/` holds fixes that upstream Firstmate does not have yet.
+Both `nix/pkgs/firstmate.nix` and legacy apply build the patch layer in file-name order, skipping patches that upstream has already merged.
+
+| Patch                                           | What it does                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
+| ----------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `0001-watch-wake-on-queued-inbox-note.patch`    | The watcher wakes Firstmate on its next cycle when an inbox note is queued. Without it, the note waits for an unrelated wake, which can take hours.                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| `0002-watch-end-idle-wait-for-inbox-note.patch` | The watcher ends its idle wait within about 1 s when an inbox note arrives. See [iMessage routing](imessage.md#what-it-does) for when the bridge creates a note.                                                                                                                                                                                                                                                                                                                                                                                                            |
+| `0003-brief-crewboard.patch`                    | Adds the optional [Firstmate board instructions](board.md#firstmate-instructions).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| `0004-watch-crewboard-event-source.patch`       | Needs 0001 and 0002. With the board on, a message on the board's `fm` topic wakes Firstmate within about 1 s, and an optional doorbell rings a task's pane for a `task/<id>` message ([Wake Firstmate from the board](board.md#wake-firstmate-from-the-board)). `jq` is a runtime need; the host packages already install it.                                                                                                                                                                                                                                               |
+| `0005-herdr-pane-life.patch`                    | A Herdr pane closes when its agent exits cleanly, and a pane closed on purpose is never relaunched: not by secondmate liveness, not by the stale wake. A crash leaves the pane as a `dead` husk, and that is still recovered. Pairs with `[session] resume_agents_on_restore = false` in [Herdr](herdr.md).                                                                                                                                                                                                                                                                 |
+| `0006-decision-queue.patch`                     | With `config/decision-queue` present, the watcher queues decision records and runs `import` and `dispatch` about once per minute. Up to three workers ask the owner through `fm-imessage`. The queue sends one digest for decisions over the limit. A second mate's `done` line can send a rate-limited progress text. At the attempt limit, the queue uses the [supervisor inbox handoff](recovery.md#decision-dispatch-stops) without sending the raw note. The reply reader uses `jq` and the bridge's `routing.jsonl`.                                                  |
+| `0008-spawn-quota-check.patch`                  | A fresh ship or scout spawn reads provider quota headroom before launch and defers with exit 75 when neither the chosen model nor any model of its chain has quota left; the task stays queued. A missing `quota-axi` or an unreadable reading never stops a spawn.                                                                                                                                                                                                                                                                                                         |
+| `0009-decision-queue-board-close.patch`         | A record close (the board close) also resolves the decision in the first mate's open-decisions ledger for the same key, with the same effect as `fm-send.sh --resolve-key`: the opening helper gets the close notice and the first mate stops listing a stale decision. When the worker record of the decision is gone, the close writes the resolution to the ledger directly and returns 0; a live worker keeps the `fm-send` path. Stale closes send nothing, a close after a relayed answer is a no-op, and any other send failure returns 1 with the reason on stderr. |
+| `0010-approval-merge-follow-through.patch`      | Records a captain-approved GitHub pull request at its reviewed head. The Firstmate heartbeat lists approved pull requests that GitHub still reports as ready and unmerged. The check does not grant merge authority.                                                                                                                                                                                                                                                                                                                                                        |
+| `0011-watch-wake-as-steer.patch`                | The primary watch wakes Firstmate with a steering message instead of a follow-up, so an idle session starts a turn for a wake whatever its last context message is.                                                                                                                                                                                                                                                                                                                                                                                                         |
+| `0012-watch-signal-new-lines.patch`             | A signal wake fires only for status bytes that the wake drain did not present before. Without it, a line the drain already presented wakes the watcher again on its next cycle, and each such wake costs one supervisor turn.                                                                                                                                                                                                                                                                                                                                               |
+| `0013-secondmate-restart-allowlist.patch`       | `fm-secondmate-restart.sh --after-allowlist-change` is a check for a supervision pass. When `enabledModels` of the omp config differs from the value recorded at the last completed pass, it restarts each live second mate once, one at a time, with the existing persist-then-restart pass, and prints one result line per mate. A mate with no live session is reported and not restarted. A failed restart keeps the old value, so the next run retries.                                                                                                                |
+| `0014-mate-model-check.patch`                   | Flags a second mate whose live model is outside the omp allowlist or off the model pin of `config/secondmate-harness`. It prints one line per violated rule and exits 1 when it printed any. It only reads; it restarts nothing.                                                                                                                                                                                                                                                                                                                                            |
+| `0015-control-relaunch.patch`                   | `fm-control relaunch` writes the launch output to `state/<id>.relaunch.log` and prints its last lines when the launch fails. It refuses before the old agent stops when a spawn lock for the task stays held, and holds a second mate's liveness lock for the whole relaunch, so the watcher cannot respawn the mate it just stopped. A launch that fails after the stop appends a `blocked` line to the task's status file and writes `launch_error` to the relaunch journal.                                                                                              |
+| `0016-inbox-doorbell-composer.patch`            | The ring reads the composer again after a delivery attempt and submits a stuck copy of its constant doorbell line once; the watcher runs the same check when no message is pending. A text a person typed is never submitted and never cleared.                                                                                                                                                                                                                                                                                                                             |
+| `0017-relaunch-keeps-meta.patch`                | A failed or refused relaunch of a task keeps its prior `state/<id>.meta`: a respawn that fails after it replaced the record puts the old record back, and the `fm-control.sh relaunch` rollback restores its saved copy when none is left. A spawn refused by its spawn lock prints one error line that names the task, the lock holder, and the age of the lock.                                                                                                                                                                                                           |
+| `0018-failed-relaunch-relaunchable.patch`       | A second mate whose last relaunch attempt failed stays relaunchable: a missing Herdr pane is read as closed on purpose only when no failed attempt is behind it, and a successful relaunch removes a stale `.secondmate-closed-<id>` marker.                                                                                                                                                                                                                                                                                                                                |
+| `0019-status-stamp-malformed.patch`             | `status_stamp_line` puts the current time in a status line whose time tag holds no digits, such as an unfilled `[at=%s]`. Before, it kept the line, so the status file held a line with no time. A tag with digits stays, and the key, correlation tag, and note stay as written.                                                                                                                                                                                                                                                                                           |
+| `0020-pending-reply-tokenless-answer.patch`     | While a delivered marked request waits, each new line in the parent status file of the mate that holds no `corr=` token gets one `note` line in that file. It names the task, the pending-reply id, the token, and the first 160 characters of the line. The note never resolves the request and blocks nothing.                                                                                                                                                                                                                                                            |
+| `0021-pending-reply-unknown-delivery.patch`     | A record escalated with no delivery proof can now end. Once the request is 30 minutes old and the endpoint of the mate answers a backend probe, the recovery send runs once with the same body; a confirmed send proves delivery. After 6 hours with no delivery marker the record closes with one `resolved [key=pending-reply-<id>]` line whose `via=` names the cause, `delivery-unknown-expired`.                                                                                                                                                                       |
+| `0022-session-start-memory-budget.patch`        | The CONTEXT section of `fm-session-start.sh`, on startup and on `--reemit`, counts `data/captain.md`, `data/captain-shared.md`, and `data/learnings.md` against `config/startup-memory-budget` (estimate: bytes / 3, rounded up). The first file that does not fit prints its leading whole lines up to the budget, then one `TRUNCATED` line that names the file to read in full; later files then print only that line. An unreadable setting prints every file in full and says so.                                                                                      |
+
+The layer is verified against `blueprint/patches/firstmate/verified-revision`.
+A scheduled workflow (`.github/workflows/firstmate-patch-drift.yml`) checks daily that the layer still fits live `origin/main` and files a bug issue when it stops.
+See [Fork homes](../blueprint/patches/firstmate/README.md#fork-homes) for fork checkout rules.
 
 ## Container images
 
 `Dockerfile` and `compose.yml` build the Ubuntu worker image and optional local services (`postgres:18-bookworm`, `redis:8-alpine`, digest-pinned from `mirror.gcr.io`).
-Part 7 of the Nix migration switches the worker image and fresh installers to Nix.
 
 ## Assumed on the host
 

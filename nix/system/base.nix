@@ -9,7 +9,6 @@ let
   startServices = cs.doc.start_services;
   enableLinger = cs.doc.enable_linger;
   crewshipVerify = pkgs.callPackage ../pkgs/crewship-verify.nix { };
-  on = name: (cs.doc.profiles or { }).${name} or (name == "agents");
   pkgSets = import ../pkgs/lib/pkg-sets.nix pkgs;
   caBundle = pkgs.callPackage ../pkgs/ca-bundle.nix { };
   caFile = "${caBundle}/etc/ssl/certs/ca-bundle.crt";
@@ -312,17 +311,13 @@ in
       "d ${syslogDir} 2750 syslog adm -"
     ];
 
-  # packages.yml, docker.yml, tailscale.yml, and fleet-browsers.yml package sets from nixpkgs.
+  # packages.yml base CLI set and development tools; area modules add their own daemon and runtime sets when they switch off Ansible.
   environment.systemPackages =
     pkgSets.base
     ++ [ crewshipVerify ]
-    ++ pkgSets.headlessBrowser
-    ++ lib.optionals (on "chat") pkgSets.chat
-    ++ lib.optionals (on "development") pkgSets.development
-    ++ lib.optionals (on "docker") pkgSets.docker
-    ++ lib.optionals (on "desktop") pkgSets.desktop
-    ++ lib.optionals (on "tailscale") pkgSets.tailscale
-    ++ lib.optionals (on "fleet_browsers" || on "fleet_guards") pkgSets.voxlRuntime;
+    ++ lib.optionals (cs.on "development") (with pkgs; [
+      pkg-config cmake mold
+    ]);
 
   environment.etc =
     lib.genAttrs etcFiles (p: { source = "${files}/etc/${p}"; })
