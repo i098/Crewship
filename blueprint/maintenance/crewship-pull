@@ -13,7 +13,8 @@ case "${1-}" in -h | --help) sed -n '2,10p' "${BASH_SOURCE[0]}"; exit 0 ;; esac
 fleet=${CREWSHIP_PULL_FLEET:?} host=${CREWSHIP_PULL_HOST:?} user=${CREWSHIP_PULL_USER:-crew}
 settle=${CREWSHIP_PULL_SETTLE:-20} max_wait=${CREWSHIP_PULL_MAX_WAIT:-21600}
 state=${STATE_DIRECTORY:-/var/lib/crewship-pull}
-P=/nix/var/nix/profiles/system-manager-profiles/system-manager
+P=${CREWSHIP_PULL_SYSTEM_PROFILE:-/nix/var/nix/profiles/system-manager-profiles/system-manager}
+nix_conf=${CREWSHIP_PULL_NIX_CONF:-/etc/nix/nix.conf}
 log() { echo "crewship-pull: rev=$rev $*"; }
 busy() {
   if [ -n "$(docker ps -q 2>/dev/null)" ]; then echo "a container runs"; fi
@@ -37,9 +38,9 @@ if [ -n "$why" ] && [ "$waited" -lt "$max_wait" ]; then log "wait: ${why//$'\n'/
 
 home_dir=$(getent passwd "$user" | cut -d: -f6)
 old=$(readlink -f "$P") old_home=$(readlink -f "$home_dir/.local/state/nix/profiles/home-manager")
-old_conf=$(readlink -f /etc/nix/nix.conf)
+old_conf=$(readlink -f "$nix_conf" 2>/dev/null || true)
 # The installer owns nix-daemon.service, so no switch restarts it: reload a changed nix.conf (caches, keys) here.
-daemon() { [ "$(readlink -f /etc/nix/nix.conf)" = "$old_conf" ] || systemctl restart nix-daemon; }
+daemon() { [ "$(readlink -f "$nix_conf" 2>/dev/null || true)" = "$old_conf" ] || systemctl restart nix-daemon; }
 log "switch: max-jobs 0 (home 1), waited ${waited}s${why:+ (forced)}"
 # Handled from here on, healthy or not: a bad commit costs one rollback, never a loop.
 echo "$rev" >"$state/rev"
@@ -57,6 +58,9 @@ if [ "$ok" = 1 ]; then
   sleep "$settle"
   bad=$(systemctl list-dependencies --plain --no-legend system-manager.target | xargs systemctl is-failed 2>/dev/null | grep -c '^failed' || true)
   if ! systemctl is-active --quiet system-manager.target || [ "$bad" != 0 ]; then log "health: $bad failed units"; ok=0; fi
+fi
+if [ "$ok" = 1 ]; then
+  if ! systemctl start crewship-verify.service; then log "health: crewship-verify failed"; ok=0; fi
 fi
 if [ "$ok" = 1 ]; then log "healthy"; exit 0; fi
 

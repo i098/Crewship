@@ -1,0 +1,244 @@
+#!/usr/bin/env python3
+"""Verify Crewship host state after a Nix switch (replaces tasks/verify.yml).
+
+Read-only post-switch health check run by crewship-verify.service from
+blueprint/nix/bootstrap.sh and crewship-pull. Exits 0 when every check passes,
+or 1 with diagnostics on stderr so the caller rolls the switch back.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import stat
+import subprocess
+import sys
+from pathlib import Path
+
+TOKEN_SUBDIRS = (
+    ".omp",
+    ".omp/antigravity-cli",
+    ".config/crewship",
+    ".ssh",
+    ".gnupg",
+)
+
+LOCKDOWN_SYSCTL = (
+    ("proc/sys/fs/suid_dumpable", "0", "fs.suid_dumpable"),
+    ("proc/sys/net/ipv4/conf/all/log_martians", "1", "net.ipv4.conf.all.log_martians"),
+    ("proc/sys/net/ipv4/conf/default/log_martians", "1", "net.ipv4.conf.default.log_martians"),
+)
+
+
+def _rooted(root: Path, path_str: str) -> Path:
+    if root == Path("/"):
+        return Path(path_str)
+    return root / path_str.lstrip("/")
+
+
+def _check_home_and_lockdown(root: Path, cfg: dict, failures: list[str]) -> None:
+    home_str = cfg["home"]
+    home = _rooted(root, home_str)
+    try:
+        info = home.lstat()
+    except FileNotFoundError:
+        failures.append(f"home directory is missing: {home_str}")
+        return
+
+    if not stat.S_ISDIR(info.st_mode):
+        failures.append(f"home must be a real directory, not a symlink: {home_str}")
+        return
+
+    if root == Path("/"):
+        for parent in Path(home_str).parents:
+            pinfo = parent.lstat()
+            if not stat.S_ISDIR(pinfo.st_mode) or pinfo.st_uid != 0 or (pinfo.st_mode & 0o022):
+                failures.append(f"home ancestor must be root-owned and non-writable: {parent}")
+
+    for sub in (".config", ".config/environment.d"):
+        p = home / sub
+        if p.is_symlink() and not p.exists():
+            failures.append(f"configuration directory symlink is broken: {home_str}/{sub}")
+
+    if cfg.get("lockdown_private_home", True):
+        if info.st_mode & 0o077:
+            failures.append(f"home directory {home_str} has mode {stat.S_IMODE(info.st_mode):04o}, expected 0700")
+        for rel in TOKEN_SUBDIRS:
+            td = home / rel
+            if td.exists() and not td.is_symlink():
+                tmode = td.lstat().st_mode
+                if tmode & 0o077:
+                    failures.append(
+                        f"token directory {home_str}/{rel} has mode {stat.S_IMODE(tmode):04o}, expected 0700"
+                    )
+
+
+def _check_sysctl(root: Path, cfg: dict, failures: list[str]) -> None:
+    if not (cfg.get("start_services", True) and cfg.get("lockdown_sysctl", True)):
+        return
+    for rel_path, expected, key in LOCKDOWN_SYSCTL:
+        p = root / rel_path
+        if not p.is_file():
+            failures.append(f"missing sysctl {key} ({p})")
+            continue
+        actual = p.read_text(encoding="utf-8").strip()
+        if actual != expected:
+            failures.append(f"sysctl {key} is {actual!r}, expected {expected!r}")
+
+
+def _check_data_dir(root: Path, cfg: dict, failures: list[str]) -> None:
+    data_dir = cfg.get("data_dir") or ""
+    if not data_dir:
+        return
+    dp = _rooted(root, data_dir)
+    if not dp.exists() or dp.is_symlink() or not dp.is_dir():
+        failures.append(f"data_dir must be a real directory: {data_dir}")
+        return
+    if root == Path("/"):
+        if dp.stat().st_dev == Path("/").stat().st_dev:
+            failures.append(f"data_dir {data_dir} is on the root filesystem, expected a mounted data disk")
+    if (cfg.get("profiles") or {}).get("docker"):
+        daemon_json = _rooted(root, "/etc/docker/daemon.json")
+        expected_root = f"{data_dir}/docker"
+        if not daemon_json.is_file():
+            failures.append(f"missing /etc/docker/daemon.json for docker data-root {expected_root}")
+        else:
+            try:
+                data = json.loads(daemon_json.read_text(encoding="utf-8"))
+            except json.JSONDecodeError as err:
+                failures.append(f"/etc/docker/daemon.json is invalid JSON: {err}")
+            else:
+                if data.get("data-root") != expected_root:
+                    failures.append(
+                        f"/etc/docker/daemon.json data-root is {data.get('data-root')!r}, expected {expected_root!r}"
+                    )
+
+
+def _check_expected_paths(root: Path, cfg: dict, failures: list[str]) -> None:
+    missing = [p for p in cfg.get("expected_paths", []) if not _rooted(root, p).exists()]
+    if missing:
+        failures.append("missing expected outputs: " + ", ".join(missing))
+
+
+def _check_shell_env(root: Path, cfg: dict, failures: list[str]) -> None:
+    if not cfg.get("manage_profile_path", True):
+        return
+    home = _rooted(root, cfg["home"])
+    candidates = [
+        home / ".profile",
+        home / ".bashrc",
+        home / ".nix-profile/etc/profile.d/hm-session-vars.sh",
+        home / ".local/state/nix/profiles/home-manager/home-path/etc/profile.d/hm-session-vars.sh",
+    ]
+    combined = "\n".join(p.read_text(encoding="utf-8", errors="replace") for p in candidates if p.is_file())
+    if not combined:
+        failures.append(f"no shell profile or home-manager session-vars file found under {cfg['home']}")
+        return
+    if ".local/bin" not in combined:
+        failures.append(f"shell environment under {cfg['home']} does not export ~/.local/bin")
+    if (cfg.get("profiles") or {}).get("agents") and "CHROME_DEVTOOLS_AXI_MCP_PATH" not in combined:
+        failures.append(f"shell environment under {cfg['home']} does not export CHROME_DEVTOOLS_AXI_MCP_PATH")
+
+
+def _check_units(cfg: dict, failures: list[str]) -> None:
+    if not cfg.get("start_services", True):
+        return
+    sys_active = subprocess.run(
+        ["systemctl", "is-active", "--quiet", "system-manager.target"],
+        check=False,
+    )
+    if sys_active.returncode != 0:
+        failures.append("system-manager.target is not active")
+
+    user = cfg["user"]
+    uid = str(cfg.get("uid", 1000))
+    runtime_dir = f"/run/user/{uid}"
+    for unit in cfg.get("expected_user_units", []):
+        cmd = ["systemctl", "--user", "is-active", unit]
+        env = {**os.environ, "XDG_RUNTIME_DIR": runtime_dir, "DBUS_SESSION_BUS_ADDRESS": f"unix:path={runtime_dir}/bus"}
+        if os.geteuid() == 0:
+            cmd = ["runuser", "-u", user, "--", "env", f"XDG_RUNTIME_DIR={runtime_dir}", f"DBUS_SESSION_BUS_ADDRESS=unix:path={runtime_dir}/bus", *cmd]
+            env = None
+        res = subprocess.run(cmd, env=env, capture_output=True, text=True, check=False)
+        state = res.stdout.strip()
+        if state not in ("active", "activating"):
+            failures.append(f"user unit {unit} is {state or 'unknown'} (expected active)")
+
+
+def _check_desktop_loopback(cfg: dict, failures: list[str]) -> None:
+    if not (cfg.get("start_services", True) and (cfg.get("profiles") or {}).get("desktop")):
+        return
+    rfb = cfg.get("desktop_vnc_rfb_port", 5901)
+    novnc = cfg.get("desktop_novnc_port", 6080)
+    res = subprocess.run(["ss", "-H", "-l", "-t", "-n"], capture_output=True, text=True, check=False)
+    if res.returncode != 0:
+        failures.append(f"ss failed while checking desktop listeners: {res.stderr.strip()}")
+        return
+    port_re = re.compile(rf":({rfb}|{novnc})\s")
+    loopback_re = re.compile(rf"(127\.0\.0\.1|\[::1\]):({rfb}|{novnc})\s")
+    public = [line for line in res.stdout.splitlines() if port_re.search(line) and not loopback_re.search(line)]
+    if public:
+        failures.append("desktop listeners exposed outside loopback: " + " | ".join(public))
+
+
+def _check_firewall(cfg: dict, failures: list[str]) -> None:
+    if not cfg.get("start_services", True):
+        return
+    nft = subprocess.run(["nft", "list", "tables"], capture_output=True, text=True, check=False)
+    if nft.returncode == 0 and any(t in nft.stdout for t in ("crew_quarantine", "crewship")):
+        return
+    ufw = subprocess.run(["ufw", "status"], capture_output=True, text=True, check=False)
+    if ufw.returncode == 0 and re.search(r"(?m)^Status:\s+active$", ufw.stdout):
+        return
+    detail = (ufw.stdout or ufw.stderr or "neither nftables crewship table nor active ufw found").strip()
+    failures.append(f"host firewall is not active: {detail}")
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        prog="crewship-verify",
+        description="Verify Crewship host state after a Nix switch.",
+    )
+    parser.add_argument(
+        "--config",
+        default="/etc/crewship/verify.json",
+        help="Path to the JSON verification contract (default: /etc/crewship/verify.json).",
+    )
+    parser.add_argument(
+        "--root",
+        default="/",
+        help="Filesystem root prefix (default: /; override for isolated tests).",
+    )
+    args = parser.parse_args(argv)
+
+    cfg_path = Path(args.config)
+    if not cfg_path.is_file():
+        print(f"crewship-verify: missing config {cfg_path}", file=sys.stderr)
+        return 1
+
+    cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
+    root = Path(args.root)
+    failures: list[str] = []
+
+    _check_home_and_lockdown(root, cfg, failures)
+    _check_sysctl(root, cfg, failures)
+    _check_data_dir(root, cfg, failures)
+    _check_expected_paths(root, cfg, failures)
+    _check_shell_env(root, cfg, failures)
+    _check_units(cfg, failures)
+    _check_desktop_loopback(cfg, failures)
+    _check_firewall(cfg, failures)
+
+    if failures:
+        for msg in failures:
+            print(f"crewship-verify: FAIL: {msg}", file=sys.stderr)
+        return 1
+
+    print("crewship-verify: ok")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

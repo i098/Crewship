@@ -167,6 +167,7 @@ class Run:
         self.raw.update(self.extra)
         self.root = spec["root"].rstrip("/") + "/"
         self.exclude = spec.get("exclude")
+        self.ported = set(spec.get("ported", []))
         self.unported, self.enable = [], []
 
     def vars(self, scope):
@@ -183,6 +184,8 @@ class Run:
                 continue
             imp = target(t)
             if imp and "loop" not in t:
+                if imp in self.ported:
+                    continue
                 self.walk(self.tasks(imp), w, sc, imp)
             else:
                 self.task(t, w, sc, file)
@@ -285,7 +288,7 @@ class Run:
                     link.symlink_to(f"../{unit.name}")
 
 
-def static_unported(repo, plays, wanted):
+def static_unported(repo, plays, wanted, ported=frozenset()):
     """Collect every non-file task, seed, and unlisted site.yml task file reachable from site.yml."""
     out = []
     seen_files = set()
@@ -299,6 +302,8 @@ def static_unported(repo, plays, wanted):
                 continue
             imp = target(t)
             if imp:
+                if imp in ported:
+                    continue
                 if file == "site.yml" and imp not in wanted:
                     out.append(f"{imp}: task file not in crewship.tasks")
                 if imp not in seen_files:
@@ -333,15 +338,16 @@ def main():
     )
     run.out.mkdir(parents=True)
     wanted = set(spec["tasks"])
+    ported = set(spec.get("ported", []))
     plays = yaml.safe_load((repo / "blueprint/ansible/site.yml").read_text())
     for play in plays:
         for section in ("pre_tasks", "tasks", "post_tasks"):
             for t in play.get(section, []):
                 imp = target(t)
-                if imp in wanted:
+                if imp in wanted and imp not in ported:
                     run.walk([t], [], {}, imp)
     run.links()
-    unported = run.unported + static_unported(repo, plays, wanted)
+    unported = run.unported + static_unported(repo, plays, wanted, ported)
     (out / "unported").write_text("".join(f"{line}\n" for line in unported))
 
 

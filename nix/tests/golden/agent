@@ -1,4 +1,3 @@
-etc sysctl.d/60-agent-host.conf f48ada8f2ef427deda3b03c3f6e83dbbecd8d4ce885a05476ca5501e6368b6e0
 unit user chrome-autoprune.service
 unit user chrome-autoprune.timer
 unit user fm-main-dead-man-switch.service
@@ -6,35 +5,6 @@ unit user fm-main-dead-man-switch.timer
 unit user no-mistakes-daemon-.service.d/crewship.conf
 unit user timers.target.wants/chrome-autoprune.timer
 unit user timers.target.wants/fm-main-dead-man-switch.timer
-unported account.yml: Add missing native bulk defaults without replacing user settings
-unported account.yml: Add the account to sudo
-unported account.yml: Assert an existing account already uses the configured home
-unported account.yml: Assert the user manager is reachable before managing user units
-unported account.yml: Cap the blaze stores in shell profiles
-unported account.yml: Cargo config contents
-unported account.yml: Cargo config with the sccache wrapper and the mold linker
-unported account.yml: Cargo environment for the sccache directory
-unported account.yml: Check for a usable user manager
-unported account.yml: Create the target account
-unported account.yml: Create the target group
-unported account.yml: Enable lingering for the account
-unported account.yml: Ensure the home layout
-unported account.yml: Fail when the account is absent and creation is disabled
-unported account.yml: Give interactive Bash the zoxide directory jump
-unported account.yml: Inspect the account's bulk directories on the data disk
-unported account.yml: Inspect the home layout
-unported account.yml: Keep the managed bin directory and environment on the interactive shell
-unported account.yml: Load pending user-manager defaults before starting services
-unported account.yml: Look up the target account
-unported account.yml: Record account facts
-unported account.yml: Reject unsafe home paths before privileged account operations
-unported account.yml: Remove the retired managed Bash environment block
-unported account.yml: Report the truncated plan when the account does not exist yet
-unported account.yml: Require a mounted data filesystem before creating bulk directories
-unported account.yml: Resolve the account primary group
-unported account.yml: Resolve the account uid
-unported account.yml: Use system CA trust in shell profiles
-unported account.yml: Wait for the user manager D-Bus socket
 unported agents.yml: Check for existing harness preference files
 unported agents.yml: Check the pi adapter of the no-mistakes release this run installs
 unported agents.yml: Find firstmate omp sessions without the stranded-wake load marker
@@ -90,15 +60,11 @@ unported browser_prune.yml: Report the pruner runtime that check mode cannot bui
 unported browser_prune.yml: Secure Python packages present in the pruner runtime
 unported browser_prune.yml: Stat the managed uv the runtime is built with
 unported browser_prune.yml: Write the resolved pruner requirements
-unported btop.yml: Stat the btop configuration directory
 unported chat.yml: Seed the chat client configs that are absent
 unported ci_pool_retired.yml: Stop the retired CI pool units
 unported cloudflare_runner.yml: Deploy the Worker and its container image
 unported cloudflare_runner.yml: Make the token that the dispatcher sends to the Worker
 unported cloudflare_runner.yml: Start the dispatcher
-unported data_dir.yml: Look for a legacy worktree pool under the home
-unported data_dir.yml: Read the data disk recorded by an earlier apply
-unported data_dir.yml: Require the recorded data disk to stay mounted
 unported dead_man_switch.yml: Check for the installed dead-man switch timer
 unported dead_man_switch.yml: Enable and start the dead-man switch timer
 unported desktop.yml: Check for an installed Chrome binary
@@ -251,62 +217,9 @@ unported mac_ssh.yml: Read this host's tailnet address
 unported mac_ssh.yml: Report the Mac SSH key that check mode cannot preview
 unported mac_ssh.yml: Report the line to add on the Mac
 unported mac_ssh.yml: Write the managed Host mac entry
-unported nvim.yml: Check for an existing Neovim configuration
-unported nvim.yml: Check for entries in a real Neovim configuration directory
-unported omp_models.yml: Check for existing omp models
-unported omp_models.yml: Check for the omp model parser during preview
-unported omp_models.yml: Merge shipped overrides into omp models
-unported omp_models.yml: Parse existing omp models with the installed parser
-unported omp_models.yml: Read existing omp models
-unported omp_models.yml: Report the missing omp model parser installation
-unported packages.yml: Check that apt package indexes exist
-unported packages.yml: Explain an incomplete package preview
-unported packages.yml: Install base prerequisites
-unported packages.yml: Install chat client runtime libraries
-unported packages.yml: Install development prerequisites
-unported packages.yml: Install headless browser runtime libraries
-unported packages.yml: Install the cookie encryption library for the Dia cookie sync
-unported packages.yml: Refresh the apt cache
-unported preflight.yml: Assert the CPU architecture has toolchain assets
-unported preflight.yml: Assert the configuration document matches the contract
-unported preflight.yml: Assert the host is a supported Ubuntu release
-unported preflight.yml: Distrust the compromised emSign roots
-unported preflight.yml: Fail when a contract input is missing
-unported preflight.yml: Inspect system CA trust before rebuilding
-unported preflight.yml: Rebuild system CA trust after distrusting emSign
-unported preflight.yml: Refresh signed apt metadata before updating CA trust
-unported preflight.yml: Reject compromised CA roots before network access
-unported preflight.yml: Reject compromised CA roots before release lookups
-unported preflight.yml: Report the CA trust update in check mode
-unported preflight.yml: Resolve the latest tool releases
-unported preflight.yml: Show the resolved provisioning plan
-unported preflight.yml: Stat every required input
-unported preflight.yml: Update system CA trust before release lookups
-unported preflight.yml: Warn about optional tools skipped by the lookup
 unported project_databases.yml: Check explicit target-account Docker access
 unported project_databases.yml: Record the projects directory for the project database seeder
 unported project_databases.yml: Start the project database seeder timer
-unported rename.yml: Check for the SSH directory
-unported rename.yml: Check for the user unit directory
-unported rename.yml: Find the command links into the pre-rename directory
-unported rename.yml: Find the koncreet link
-unported rename.yml: Find the pre-rename managed block markers
-unported rename.yml: Find the pre-rename paths and their new names
-unported rename.yml: Find the units to stop before the move
-unported rename.yml: Find user unit files that name the pre-rename paths
-unported rename.yml: List what the new share directory already holds
-unported rename.yml: Merge the pre-rename share directory into the one the installer made
-unported rename.yml: Move the pre-rename home paths to their new names
-unported rename.yml: Move the pre-rename system paths to their new names
-unported rename.yml: Reload user systemd after the unit file rewrite
-unported rename.yml: Rename the managed block markers
-unported rename.yml: Report the stopped pre-rename bridges
-unported rename.yml: Restart the running user services whose units name the moved paths
-unported rename.yml: Rewrite the pre-rename paths in user unit files
-unported rename.yml: Stop the chrome-devtools-axi bridges that run from the pre-rename directory
-unported rename.yml: Stop the units that use the pre-rename paths
-unported rename.yml: Stop when a pre-rename path and its new name both exist
-unported retired.yml: Look for retired and switched-off assets
 unported rex.yml: Install the Rex user socket and server
 unported rex.yml: Verify the Rex server accepts local connections
 unported runner_up.yml: Build the initial Docker-in-Docker image
@@ -347,35 +260,6 @@ unported site.yml: Restart the iMessage card tunnel
 unported site.yml: Restart the noVNC bridge
 unported site.yml: Restart the password gateway
 unported site.yml: Roll out the iMessage bridge
-unported syslog.yml: Checksum every owned logger configuration input
-unported syslog.yml: Clear activation limits for a failed logger or socket
-unported syslog.yml: Detect the distribution rsyslog AppArmor profile
-unported syslog.yml: Ensure the validated logger is running before rotation cleanup
-unported syslog.yml: Explain preserved log history
-unported syslog.yml: Extend only the logger local policy
-unported syslog.yml: Identify data and system filesystems
-unported syslog.yml: Identify the configured data mount
-unported syslog.yml: Inspect the owned log paths without following links
-unported syslog.yml: Read the distribution syslog rules
-unported syslog.yml: Read the last successfully activated configuration
-unported syslog.yml: Read the logger and socket activation states
-unported syslog.yml: Read the logger confinement profile
-unported syslog.yml: Reject a linked or absent data directory
-unported syslog.yml: Reject unsafe existing log paths
-unported syslog.yml: Reload the mount dependency and restart the bounded logger
-unported syslog.yml: Remove only the moved syslog from distribution logrotate ownership
-unported syslog.yml: Replace the general syslog file action
-unported syslog.yml: Require a separate mounted filesystem
-unported syslog.yml: Require logger search access without widening parent permissions
-unported syslog.yml: Require one supported general syslog action
-unported syslog.yml: Require the distribution local policy hook
-unported syslog.yml: Resolve the actual helper executables
-unported syslog.yml: Resolve the existing data directory
-unported syslog.yml: Resolve the mount unit name
-unported syslog.yml: Stop before changing rotation ownership or restarting the logger
-unported syslog.yml: Validate the complete logger profile without loading kernel policy
-unported syslog.yml: Validate the configured syslog data path
-unported syslog.yml: Validate the main configuration and all operator includes
 unported tailscale.yml: Configure the Tailscale apt repository
 unported tailscale.yml: Install Tailscale
 unported tailscale.yml: Install the Tailscale repository signing key
@@ -394,19 +278,6 @@ unported token_suggestions.yml: Require runtime management to replace scheduled 
 unported token_suggestions.yml: Start the proven token suggestion timer
 unported token_suggestions.yml: Stop any active token suggestion report
 unported token_suggestions.yml: Stop the timer before reading the report state
-unported tools.yml: Assert the installer produced the resolved terminal executable
-unported tools.yml: Assert the managed symlink resolves to the resolved executable
-unported tools.yml: Check the notes directory during a dry run
-unported tools.yml: Detect subscriptions for the usage pane
-unported tools.yml: Install the locked OpenTUI dependencies
-unported tools.yml: Install the locked terminal pane dependencies
-unported tools.yml: Install the toolchain as the target user
-unported tools.yml: Record the installer report
-unported tools.yml: Report the installer invocation in check mode
-unported tools.yml: Show the installer invocation
-unported tools.yml: Show the tools the installer reports
-unported tools.yml: Stat the managed terminal symlink
-unported tools.yml: Stat the resolved terminal executable
 unported usage.yml: Check the usage data mount without creating storage
 unported usage.yml: Detect usage units changed while runtime management was off
 unported usage.yml: Load changed usage units before starting the timer
@@ -416,33 +287,3 @@ unported usage.yml: Require the usage data mount and state path
 unported usage.yml: Start the usage timer
 unported usage.yml: Stop any current usage export
 unported usage.yml: Stop the usage timer before inspecting the export
-unported verify.yml: Assert Docker's data root is on the data disk
-unported verify.yml: Assert Firstmate fetches the configured repository
-unported verify.yml: Assert every expected output exists
-unported verify.yml: Assert omp is the release this run resolved
-unported verify.yml: Assert the desktop listeners are loopback only
-unported verify.yml: Assert the desktop units are enabled through the managed unit files
-unported verify.yml: Assert the host firewall is active
-unported verify.yml: Assert the login shell has bulk environment defaults
-unported verify.yml: Assert the managed environment block is present
-unported verify.yml: Assert the managed user units are running
-unported verify.yml: Assert the pruner runs the private runtime with --apply
-unported verify.yml: Assert this run resolved a Firstmate target revision
-unported verify.yml: Check host firewall status
-unported verify.yml: Read the Docker daemon configuration
-unported verify.yml: Read the Firstmate origin URL
-unported verify.yml: Read the account profile
-unported verify.yml: Read the installed omp package manifest
-unported verify.yml: Read the listening TCP sockets
-unported verify.yml: Read the pruner unit
-unported verify.yml: Read the public URL of the password gateway
-unported verify.yml: Read the state of the managed user units
-unported verify.yml: Report that check mode cannot verify provisioning outputs
-unported verify.yml: Report the Firstmate revision this run installed
-unported verify.yml: Report the manual prerequisites provisioning never performs
-unported verify.yml: Report the units that were written but not started
-unported verify.yml: Run the omp-as-pi preflight
-unported verify.yml: Stat every expected output
-unported verify.yml: Stat the desktop static-enablement symlinks
-unported verify.yml: Stat the managed omp symlink
-unported verify.yml: Verify Firstmate is on main at the resolved revision plus the patch layer

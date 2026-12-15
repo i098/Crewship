@@ -20,7 +20,9 @@ let
   '';
 in
 {
-  imports = [ ../system/host.nix ./agents.nix ];
+  imports = [ ../system/host.nix ./base.nix ./agents.nix ];
+
+  assertions = config.crewship.assertions;
 
   home = {
     username = user;

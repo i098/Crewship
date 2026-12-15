@@ -40,10 +40,28 @@ let
     inherit pkgs;
     modules = [ ../home/crew.nix (host doc) ];
   }) roles;
+  badHosts = {
+    bad-arch = { crewship.host.architecture = "mips"; };
+    bad-os = { crewship.host.distributionVersion = "20.04"; };
+    bad-data-dir = { crewship.config.data_dir = "auto"; };
+    bad-home = { crewship.config.home = "/root"; };
+    bad-uid = { crewship.host.uid = 0; };
+  };
+  badHostCheck = pkgs.runCommand "crewship-bad-host-assertions" { } (
+    lib.concatStringsSep "\n" (lib.mapAttrsToList (name: mod:
+      let
+        cfg = system-manager.lib.makeSystemConfig { modules = [ ../system/base.nix (host { }) mod ]; };
+        res = builtins.tryEval (builtins.deepSeq cfg.config.crewship.rendered true);
+      in
+      if res.success then throw "expected ${name} to fail host assertions" else "echo 'ok: ${name} rejected'"
+    ) badHosts) + "\ntouch $out\n"
+  );
 in
 {
   inherit systemConfigs homeConfigurations;
-  checks = lib.mapAttrs' (role: _: lib.nameValuePair "golden-${role}" (pkgs.runCommand "golden-${role}" { } ''
+  checks = {
+    bad-host-assertions = badHostCheck;
+  } // lib.mapAttrs' (role: _: lib.nameValuePair "golden-${role}" (pkgs.runCommand "golden-${role}" { } ''
     ${pkgs.python3}/bin/python3 ${./golden.py} ${systemConfigs.${role}.config.crewship.rendered} \
       ${homeConfigurations.${role}.config.crewship.rendered} > listing
     diff -u ${./golden + "/${role}"} listing

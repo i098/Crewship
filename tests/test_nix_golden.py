@@ -60,19 +60,20 @@ ROLES = {
 }
 
 
-def _collect_tasks(repo: Path) -> list[str]:
-    tasks: list[str] = []
+def _collect_list(repo: Path, attr: str) -> list[str]:
+    items: list[str] = []
     for p in sorted((repo / "nix/system").glob("*.nix")):
-        m = re.search(r"crewship\.tasks\s*=\s*\[(.*?)\];", p.read_text(), re.S)
+        m = re.search(rf"crewship\.{attr}\s*=\s*\[(.*?)\];", p.read_text(), re.S)
         if m:
-            tasks.extend(re.findall(r'"([^"]+)"', m.group(1)))
-    return list(dict.fromkeys(tasks))
+            items.extend(re.findall(r'"([^"]+)"', m.group(1)))
+    return list(dict.fromkeys(items))
 
 
 def _render_golden(repo: Path, role: str, out_dir: Path) -> str:
     out_dir.mkdir(parents=True, exist_ok=True)
     doc = {"user": "crew", "home": "/home/crew", "workspace": "/home/crew/Dev", "data_dir": "", **ROLES[role]}
-    tasks = _collect_tasks(repo)
+    tasks = _collect_list(repo, "tasks")
+    ported = _collect_list(repo, "ported")
     base_vars = {
         "crewship": doc,
         "crewship_repo": str(repo),
@@ -85,6 +86,7 @@ def _render_golden(repo: Path, role: str, out_dir: Path) -> str:
         },
         "ansible_managed": "Crewship managed (Nix)",
         "crewship_group": "crew",
+        "crewship_user_uid": "1000",
         "crewship_account_ready": True,
         "crewship_retired_found": {"existing": []},
         "crewship_latest": LATEST,
@@ -100,6 +102,7 @@ def _render_golden(repo: Path, role: str, out_dir: Path) -> str:
             "exclude": exclude,
             "profileDefaults": PROFILE_DEFAULTS,
             "tasks": tasks,
+            "ported": ported,
             "vars": base_vars,
         }
         spec_path = out_dir / f"{role}-{name}-spec.json"
@@ -161,10 +164,10 @@ def test_golden_roles_match_and_catch_new_runtime_ansible_step(tmp_path: Path) -
     for sub in ("nix", "apps", "tools", "scripts", "docs"):
         (dirty_repo / sub).symlink_to(ROOT / sub)
 
-    # 1. Gated file (syslog.yml is off in both golden roles)
-    syslog_yml = dirty_repo / "blueprint/ansible/tasks/syslog.yml"
-    syslog_yml.write_text(
-        syslog_yml.read_text()
+    # 1. Gated still-unported file (tailscale.yml is off in both golden roles)
+    tailscale_yml = dirty_repo / "blueprint/ansible/tasks/tailscale.yml"
+    tailscale_yml.write_text(
+        tailscale_yml.read_text()
         + "\n- name: Synthetic gated runtime step\n  ansible.builtin.command: /bin/true\n"
     )
 
@@ -186,6 +189,6 @@ def test_golden_roles_match_and_catch_new_runtime_ansible_step(tmp_path: Path) -
     dirty_actual = _render_golden(dirty_repo, "agent", tmp_path / "dirty-agent")
     clean_expected = (ROOT / "nix/tests/golden/agent").read_text()
     assert dirty_actual != clean_expected
-    assert "unported syslog.yml: Synthetic gated runtime step" in dirty_actual
+    assert "unported tailscale.yml: Synthetic gated runtime step" in dirty_actual
     assert "unported unlisted_synthetic.yml: task file not in crewship.tasks" in dirty_actual
     assert "unported unlisted_synthetic.yml: Synthetic unlisted task" in dirty_actual

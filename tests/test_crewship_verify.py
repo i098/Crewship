@@ -1,0 +1,424 @@
+"""Tests for blueprint/maintenance/crewship-verify and post-switch rollback wiring."""
+
+from __future__ import annotations
+
+import json
+import os
+import stat
+import subprocess
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+VERIFY_BIN = ROOT / "blueprint/maintenance/crewship-verify"
+PULL_BIN = ROOT / "blueprint/maintenance/crewship-pull"
+BOOTSTRAP_BIN = ROOT / "blueprint/nix/bootstrap.sh"
+
+
+def _write_exe(path: Path, content: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(content, encoding="utf-8")
+    path.chmod(0o755)
+
+
+def _setup_valid_root(tmp_path: Path) -> tuple[Path, Path, Path]:
+    root = tmp_path / "root"
+    home = root / "home/crew"
+    home.mkdir(parents=True)
+    home.chmod(0o700)
+
+    for rel in (".omp", ".omp/antigravity-cli", ".config/crewship"):
+        d = home / rel
+        d.mkdir(parents=True, exist_ok=True)
+        d.chmod(0o700)
+
+    (home / ".local/bin").mkdir(parents=True)
+    (home / ".local/bin/btop").write_text("#!/bin/sh\n", encoding="utf-8")
+    (home / ".profile").write_text(
+        'export PATH="$HOME/.local/bin:$PATH"\nexport CHROME_DEVTOOLS_AXI_MCP_PATH="$HOME/.local/bin/chrome-devtools-mcp"\n',
+        encoding="utf-8",
+    )
+
+    for rel, val in (
+        ("proc/sys/fs/suid_dumpable", "0\n"),
+        ("proc/sys/net/ipv4/conf/all/log_martians", "1\n"),
+        ("proc/sys/net/ipv4/conf/default/log_martians", "1\n"),
+    ):
+        p = root / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(val, encoding="utf-8")
+
+    stub_bin = tmp_path / "stubs"
+    _write_exe(
+        stub_bin / "systemctl",
+        """#!/bin/sh
+if [ "$1" = "is-active" ] && [ "$2" = "--quiet" ]; then exit 0; fi
+if [ "$1" = "--user" ] && [ "$2" = "is-active" ]; then echo "active"; exit 0; fi
+exit 0
+""",
+    )
+    _write_exe(stub_bin / "ss", "#!/bin/sh\necho 'LISTEN 0 128 127.0.0.1:6080 0.0.0.0:*'\n")
+    _write_exe(stub_bin / "nft", "#!/bin/sh\nexit 1\n")
+    _write_exe(stub_bin / "ufw", "#!/bin/sh\necho 'Status: active'\n")
+
+    cfg_path = tmp_path / "verify.json"
+    cfg = {
+        "user": "crew",
+        "group": "crew",
+        "uid": 1000,
+        "home": "/home/crew",
+        "workspace": "/home/crew/Dev",
+        "data_dir": "",
+        "start_services": True,
+        "manage_profile_path": True,
+        "lockdown_private_home": True,
+        "lockdown_sysctl": True,
+        "profiles": {"agents": True, "desktop": True, "docker": False},
+        "desktop_novnc_port": 6080,
+        "desktop_vnc_rfb_port": 5901,
+        "expected_user_units": ["rex.socket"],
+        "expected_paths": ["/home/crew/.local/bin/btop"],
+    }
+    cfg_path.write_text(json.dumps(cfg), encoding="utf-8")
+    return root, cfg_path, stub_bin
+
+
+def _run_verify(root: Path, cfg_path: Path, stub_bin: Path) -> subprocess.CompletedProcess[str]:
+    env = {**os.environ, "PATH": f"{stub_bin}:{os.environ['PATH']}"}
+    return subprocess.run(
+        [sys.executable, str(VERIFY_BIN), "--config", str(cfg_path), "--root", str(root)],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+
+def test_crewship_verify_help_exits_zero() -> None:
+    res = subprocess.run([sys.executable, str(VERIFY_BIN), "--help"], capture_output=True, text=True, check=False)
+    assert res.returncode == 0
+    assert "crewship-verify" in res.stdout
+
+
+def test_crewship_verify_passes_on_valid_host_and_catches_faults(tmp_path: Path) -> None:
+    root, cfg_path, stub_bin = _setup_valid_root(tmp_path)
+    ok = _run_verify(root, cfg_path, stub_bin)
+    assert ok.returncode == 0, ok.stderr
+    assert "crewship-verify: ok" in ok.stdout
+
+    # Private home mode 0755 fails
+    (root / "home/crew").chmod(0o755)
+    bad_home = _run_verify(root, cfg_path, stub_bin)
+    assert bad_home.returncode == 1
+    assert "expected 0700" in bad_home.stderr
+    (root / "home/crew").chmod(0o700)
+
+    # Token directory mode 0755 fails
+    (root / "home/crew/.omp/antigravity-cli").chmod(0o755)
+    bad_tok = _run_verify(root, cfg_path, stub_bin)
+    assert bad_tok.returncode == 1
+    assert "antigravity-cli" in bad_tok.stderr
+    (root / "home/crew/.omp/antigravity-cli").chmod(0o700)
+
+    # Sysctl suid_dumpable=2 fails
+    (root / "proc/sys/fs/suid_dumpable").write_text("2\n", encoding="utf-8")
+    bad_sysctl = _run_verify(root, cfg_path, stub_bin)
+    assert bad_sysctl.returncode == 1
+    assert "fs.suid_dumpable" in bad_sysctl.stderr
+    (root / "proc/sys/fs/suid_dumpable").write_text("0\n", encoding="utf-8")
+
+    # Sysctl log_martians=0 fails
+    (root / "proc/sys/net/ipv4/conf/all/log_martians").write_text("0\n", encoding="utf-8")
+    bad_martians = _run_verify(root, cfg_path, stub_bin)
+    assert bad_martians.returncode == 1
+    assert "log_martians" in bad_martians.stderr
+    (root / "proc/sys/net/ipv4/conf/all/log_martians").write_text("1\n", encoding="utf-8")
+
+    # Public desktop listener fails
+    _write_exe(stub_bin / "ss", "#!/bin/sh\necho 'LISTEN 0 128 0.0.0.0:6080 0.0.0.0:*'\n")
+    bad_desk = _run_verify(root, cfg_path, stub_bin)
+    assert bad_desk.returncode == 1
+    assert "outside loopback" in bad_desk.stderr
+    _write_exe(stub_bin / "ss", "#!/bin/sh\necho 'LISTEN 0 128 127.0.0.1:6080 0.0.0.0:*'\n")
+
+    # Inactive user unit fails
+    _write_exe(
+        stub_bin / "systemctl",
+        """#!/bin/sh
+if [ "$1" = "is-active" ] && [ "$2" = "--quiet" ]; then exit 0; fi
+if [ "$1" = "--user" ] && [ "$2" = "is-active" ]; then echo "failed"; exit 3; fi
+exit 0
+""",
+    )
+    bad_unit = _run_verify(root, cfg_path, stub_bin)
+    assert bad_unit.returncode == 1
+    assert "rex.socket" in bad_unit.stderr
+
+
+def _setup_pull_env(tmp_path: Path, verify_rc: int) -> tuple[dict[str, str], Path, Path, Path]:
+    stub_bin = tmp_path / "bin"
+    state = tmp_path / "state"
+    state.mkdir()
+    log_file = tmp_path / "events.log"
+    home_dir = tmp_path / "home"
+    (home_dir / ".local/state/nix/profiles").mkdir(parents=True)
+
+    sys_old = tmp_path / "sys-gen-1"
+    sys_new = tmp_path / "sys-gen-2"
+    home_old = tmp_path / "home-gen-1"
+    home_new = tmp_path / "home-gen-2"
+    for d, label in ((sys_old, "sys-old"), (sys_new, "sys-new")):
+        _write_exe(d / "bin/activate", f"#!/bin/sh\necho 'activate:{label}' >> {log_file}\n")
+    for d, label in ((home_old, "home-old"), (home_new, "home-new")):
+        _write_exe(d / "activate", f"#!/bin/sh\necho 'activate:{label}' >> {log_file}\n")
+
+    sys_profile = tmp_path / "system-manager"
+    sys_profile.symlink_to(sys_old)
+    home_profile = home_dir / ".local/state/nix/profiles/home-manager"
+    home_profile.symlink_to(home_old)
+    nix_conf = tmp_path / "nix.conf"
+    nix_conf.write_text("experimental-features = nix-command flakes\n", encoding="utf-8")
+
+    # Minimal git repo with origin/release pointing at a real commit
+    repo = state / "fleet"
+    repo.mkdir()
+    git_env = {
+        **os.environ,
+        "GIT_AUTHOR_NAME": "Test",
+        "GIT_AUTHOR_EMAIL": "test@example.invalid",
+        "GIT_COMMITTER_NAME": "Test",
+        "GIT_COMMITTER_EMAIL": "test@example.invalid",
+    }
+    subprocess.run(["git", "init", "-q", str(repo)], env=git_env, check=True)
+    (repo / "flake.nix").write_text("{}\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(repo), "add", "flake.nix"], env=git_env, check=True)
+    subprocess.run(["git", "-C", str(repo), "commit", "-q", "-m", "init"], env=git_env, check=True)
+    rev = subprocess.run(["git", "-C", str(repo), "rev-parse", "HEAD"], capture_output=True, text=True, check=True).stdout.strip()
+    subprocess.run(["git", "-C", str(repo), "update-ref", "refs/remotes/origin/release", rev], check=True)
+
+    _write_exe(
+        stub_bin / "git",
+        """#!/bin/sh
+if [ "$3" = "fetch" ]; then exit 0; fi
+exec /usr/bin/git "$@"
+""",
+    )
+    _write_exe(stub_bin / "docker", "#!/bin/sh\nexit 0\n")
+    _write_exe(stub_bin / "getent", f"#!/bin/sh\necho 'crew:x:1000:1000::'{home_dir}':/bin/bash'\n")
+    _write_exe(
+        stub_bin / "runuser",
+        """#!/bin/sh
+shift 3
+exec "$@"
+""",
+    )
+    _write_exe(
+        stub_bin / "nix",
+        f"""#!/bin/sh
+if [ "$1" = "flake" ] && [ "$2" = "archive" ]; then
+  echo '{{"path":"/nix/store/fake"}}'
+  exit 0
+fi
+case "$*" in
+  *system-manager*switch*)
+    ln -sfn {sys_new} {sys_profile}
+    echo 'switch:system' >> {log_file}
+    exit 0
+    ;;
+  *home-manager*switch*)
+    ln -sfn {home_new} {home_profile}
+    echo 'switch:home' >> {log_file}
+    exit 0
+    ;;
+esac
+exit 0
+""",
+    )
+    _write_exe(
+        stub_bin / "nix-env",
+        f"""#!/bin/sh
+ln -sfn {sys_old} {sys_profile}
+echo 'rollback:system' >> {log_file}
+exit 0
+""",
+    )
+    _write_exe(
+        stub_bin / "systemctl",
+        f"""#!/bin/sh
+if [ "$1" = "start" ] && [ "$2" = "crewship-verify.service" ]; then
+  echo 'verify:{verify_rc}' >> {log_file}
+  exit {verify_rc}
+fi
+if [ "$1" = "list-dependencies" ]; then exit 0; fi
+if [ "$1" = "is-active" ]; then exit 0; fi
+exit 0
+""",
+    )
+
+    env = {
+        **os.environ,
+        "PATH": f"{stub_bin}:{os.environ['PATH']}",
+        "CREWSHIP_PULL_FLEET": "i098/fake-fleet",
+        "CREWSHIP_PULL_HOST": "test-host",
+        "CREWSHIP_PULL_USER": "crew",
+        "CREWSHIP_PULL_SETTLE": "0",
+        "STATE_DIRECTORY": str(state),
+        "CREWSHIP_PULL_SYSTEM_PROFILE": str(sys_profile),
+        "CREWSHIP_PULL_NIX_CONF": str(nix_conf),
+    }
+    return env, sys_profile, home_profile, log_file
+
+
+def test_crewship_pull_keeps_generation_when_verify_passes(tmp_path: Path) -> None:
+    env, sys_profile, home_profile, log_file = _setup_pull_env(tmp_path, verify_rc=0)
+    res = subprocess.run(["bash", str(PULL_BIN)], env=env, capture_output=True, text=True, check=False)
+    assert res.returncode == 0, res.stdout + res.stderr
+    assert sys_profile.resolve().name == "sys-gen-2"
+    assert home_profile.resolve().name == "home-gen-2"
+    assert "verify:0" in log_file.read_text(encoding="utf-8")
+
+
+def test_crewship_pull_rolls_back_and_does_not_retry_when_verify_fails(tmp_path: Path) -> None:
+    env, sys_profile, home_profile, log_file = _setup_pull_env(tmp_path, verify_rc=1)
+    res = subprocess.run(["bash", str(PULL_BIN)], env=env, capture_output=True, text=True, check=False)
+    assert res.returncode == 1
+    assert sys_profile.resolve().name == "sys-gen-1"
+    events = log_file.read_text(encoding="utf-8").splitlines()
+    assert "verify:1" in events
+    assert "rollback:system" in events
+    assert "activate:sys-old" in events
+    assert "activate:home-old" in events
+
+    # Second run on the same commit must be a no-op (Pull.tla NoRetry).
+    before = log_file.read_text(encoding="utf-8")
+    second = subprocess.run(["bash", str(PULL_BIN)], env=env, capture_output=True, text=True, check=False)
+    assert second.returncode == 0
+    assert log_file.read_text(encoding="utf-8") == before
+
+
+def _setup_bootstrap_env(tmp_path: Path, verify_rc: int) -> tuple[dict[str, str], Path, Path, Path]:
+    stub_bin = tmp_path / "bin"
+    log_file = tmp_path / "bootstrap.log"
+    home_dir = tmp_path / "home"
+    (home_dir / ".local/state/nix/profiles").mkdir(parents=True)
+    nix_store = tmp_path / "nix-store"
+    nix_store.mkdir()
+    nix_profile = tmp_path / "nix-daemon.sh"
+    nix_profile.write_text("# noop\n", encoding="utf-8")
+    os_release = tmp_path / "os-release"
+    os_release.write_text("ID=ubuntu\nID_LIKE=debian\n", encoding="utf-8")
+
+    sys_old = tmp_path / "sys-gen-1"
+    sys_new = tmp_path / "sys-gen-2"
+    home_old = tmp_path / "home-gen-1"
+    home_new = tmp_path / "home-gen-2"
+    for d, label in ((sys_old, "sys-old"), (sys_new, "sys-new")):
+        _write_exe(d / "bin/activate", f"#!/bin/sh\necho 'activate:{label}' >> {log_file}\n")
+    for d, label in ((home_old, "home-old"), (home_new, "home-new")):
+        _write_exe(d / "activate", f"#!/bin/sh\necho 'activate:{label}' >> {log_file}\n")
+
+    sys_profile = tmp_path / "system-manager"
+    sys_profile.symlink_to(sys_old)
+    home_profile = home_dir / ".local/state/nix/profiles/home-manager"
+    home_profile.symlink_to(home_old)
+
+    _write_exe(stub_bin / "id", "#!/bin/sh\necho 0\n")
+    _write_exe(stub_bin / "apt-get", "#!/bin/sh\nexit 0\n")
+    _write_exe(stub_bin / "getent", f"#!/bin/sh\necho 'crew:x:1000:1000::'{home_dir}':/bin/bash'\n")
+    _write_exe(
+        stub_bin / "sudo",
+        """#!/bin/sh
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -u) shift 2 ;;
+    -H) shift ;;
+    *) break ;;
+  esac
+done
+exec "$@"
+""",
+    )
+    _write_exe(
+        stub_bin / "nix",
+        f"""#!/bin/sh
+if [ "$1" = "flake" ] && [ "$2" = "archive" ]; then
+  echo '{{"path":"/nix/store/fake"}}'
+  exit 0
+fi
+case "$*" in
+  *system-manager*switch*)
+    ln -sfn {sys_new} {sys_profile}
+    echo 'switch:system' >> {log_file}
+    exit 0
+    ;;
+  *home-manager*switch*)
+    ln -sfn {home_new} {home_profile}
+    echo 'switch:home' >> {log_file}
+    exit 0
+    ;;
+esac
+exit 0
+""",
+    )
+    _write_exe(
+        stub_bin / "nix-env",
+        f"""#!/bin/sh
+ln -sfn {sys_old} {sys_profile}
+echo 'rollback:system' >> {log_file}
+exit 0
+""",
+    )
+    _write_exe(
+        stub_bin / "systemctl",
+        f"""#!/bin/sh
+if [ "$1" = "start" ] && [ "$2" = "crewship-verify.service" ]; then
+  echo 'verify:{verify_rc}' >> {log_file}
+  exit {verify_rc}
+fi
+exit 0
+""",
+    )
+
+    env = {
+        **os.environ,
+        "PATH": f"{stub_bin}:{os.environ['PATH']}",
+        "CREWSHIP_BOOTSTRAP_OS_RELEASE": str(os_release),
+        "CREWSHIP_BOOTSTRAP_NIX_STORE": str(nix_store),
+        "CREWSHIP_BOOTSTRAP_NIX_PROFILE": str(nix_profile),
+        "CREWSHIP_BOOTSTRAP_SYSTEM_PROFILE": str(sys_profile),
+    }
+    return env, sys_profile, home_profile, log_file
+
+
+def test_bootstrap_runs_verify_and_keeps_generation_on_pass(tmp_path: Path) -> None:
+    env, sys_profile, home_profile, log_file = _setup_bootstrap_env(tmp_path, verify_rc=0)
+    res = subprocess.run(
+        ["sh", str(BOOTSTRAP_BIN), "--flake", "path:/tmp/fake#test-host", "--user", "crew"],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res.returncode == 0, res.stdout + res.stderr
+    assert sys_profile.resolve().name == "sys-gen-2"
+    assert home_profile.resolve().name == "home-gen-2"
+    assert "verify:0" in log_file.read_text(encoding="utf-8")
+
+
+def test_bootstrap_rolls_back_when_verify_fails(tmp_path: Path) -> None:
+    env, sys_profile, home_profile, log_file = _setup_bootstrap_env(tmp_path, verify_rc=1)
+    res = subprocess.run(
+        ["sh", str(BOOTSTRAP_BIN), "--flake", "path:/tmp/fake#test-host", "--user", "crew"],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res.returncode == 1
+    assert sys_profile.resolve().name == "sys-gen-1"
+    events = log_file.read_text(encoding="utf-8").splitlines()
+    assert "verify:1" in events
+    assert "rollback:system" in events
+    assert "activate:sys-old" in events
+    assert "activate:home-old" in events
+    assert stat.S_IMODE(VERIFY_BIN.stat().st_mode) & 0o111
