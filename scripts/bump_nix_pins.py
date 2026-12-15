@@ -626,14 +626,6 @@ def _check_firstmate_patch_layer(archive_bytes: bytes, rev: str) -> None:
             )
 
 
-def _is_github_verified_commit(commit_obj: dict[str, Any]) -> bool:
-    """Return True iff GitHub itself committed and cryptographically signed the commit."""
-    commit = commit_obj.get("commit") or {}
-    committer = commit.get("committer") or {}
-    verification = commit.get("verification") or {}
-    return committer.get("email") == "noreply@github.com" and verification.get("verified") is True
-
-
 def _resolve_git_source(
     tool: str,
     now: dt.datetime,
@@ -644,25 +636,28 @@ def _resolve_git_source(
 ) -> dict[str, Any] | None:
     repo, mode, ref = GIT_SOURCES[tool]
     if mode == "branch":
-        commits = _fetch_json(
-            f"https://api.github.com/repos/{repo}/commits?sha={ref}&per_page=30",
-            f"{tool} commits",
+        # GitHub's repository activity API records server-side push/pr_merge timestamps
+        # that committers cannot backdate, and works for both PR merges and direct pushes.
+        activity = _fetch_json(
+            f"https://api.github.com/repos/{repo}/activity?ref=refs/heads/{ref}&direction=desc&per_page=30",
+            f"{tool} activity",
         )
         chosen = None
-        for c in commits:
-            date_str = ((c.get("commit") or {}).get("committer") or {}).get("date")
-            if not date_str:
+        for ev in activity:
+            if ev.get("activity_type") not in ("push", "pr_merge", "force_push"):
                 continue
-            # Trust committer.date directly only for GitHub-signed commits (noreply@github.com,
-            # verified=true), whose timestamp GitHub sets at merge time and cannot be backdated.
-            if not bootstrap_git and not _is_github_verified_commit(c):
+            sha = ev.get("after") or ""
+            ts_raw = ev.get("timestamp")
+            if not re.fullmatch(r"[0-9a-f]{40}", sha) or not ts_raw:
                 continue
-            pub = parse_iso8601(date_str)
-            if is_release_mature(pub, now, min_age_hours):
-                chosen = (c["sha"], pub)
+            pub = parse_iso8601(ts_raw)
+            if bootstrap_git or is_release_mature(pub, now, min_age_hours):
+                chosen = (sha, pub)
                 break
         if chosen is None:
-            return None
+            raise ValueError(
+                f"{tool}: no branch activity entry on refs/heads/{ref} at least {min_age_hours:g}h old"
+            )
         rev, pub = chosen
         version = rev[:12]
     else:
@@ -997,11 +992,14 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--tracking-issue",
         type=int,
-        default=1731,
-        help="Tracking issue number for Refs #N in PR body",
+        default=None,
+        help="Open tracking issue number for Refs #N in PR body (required with --pr-body-out)",
     )
     parser.add_argument("--now", help="Override current UTC time (ISO-8601) for deterministic runs")
     args = parser.parse_args(argv)
+
+    if args.pr_body_out and not args.tracking_issue:
+        parser.error("--tracking-issue is required when --pr-body-out is set")
 
     now = parse_iso8601(args.now) if args.now else dt.datetime.now(dt.timezone.utc)
     only = [t.strip() for t in args.only.split(",") if t.strip()] if args.only else None

@@ -55,8 +55,12 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ steps.app-token.outputs.token }}
           ONLY: ${{ github.event.inputs.only || '' }}
-          TRACKING_ISSUE: ${{ vars.BUMP_NIX_PINS_TRACKING_ISSUE || '1731' }}
+          TRACKING_ISSUE: ${{ vars.BUMP_NIX_PINS_TRACKING_ISSUE }}
         run: |
+          if [[ -z "$TRACKING_ISSUE" ]]; then
+            echo "BUMP_NIX_PINS_TRACKING_ISSUE repository variable must be set to an open tracking issue number." >&2
+            exit 1
+          fi
           args=(--min-age-hours 72 --pr-body-out "$RUNNER_TEMP/pr-body.md" --tracking-issue "$TRACKING_ISSUE")
           if [[ -n "$ONLY" ]]; then
             args+=(--only "$ONLY")
