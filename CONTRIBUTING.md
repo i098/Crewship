@@ -2,29 +2,34 @@
 
 ## How it works
 
-Crewship is an Ansible playbook with a Python CLI wrapper (`scripts/ship.py`). The source of truth is:
+Host setup is moving from Ansible (`scripts/ship.py` and `blueprint/ansible/`) to Nix (`flake.nix` and `nix/`).
+During the transition, `nix/render.py` renders file tasks from `blueprint/ansible/`, while run-time steps still run in Ansible until ported to `nix/system/`, `nix/home/`, and `nix/pkgs/`.
+The source of truth is:
 
-- `blueprint/config/default.yml` — ship defaults (every field the schema requires)
-- `blueprint/schemas/crewship.schema.json` — JSON Schema for the host config
-- `blueprint/ansible/group_vars/all/*.yml` — Jinja vars consumed by tasks, one file per topic
-- `blueprint/ansible/tasks/*.yml` — the tasks themselves (one file per concern)
-- `blueprint/ansible/templates/*.j2` — systemd unit templates
+- `flake.nix` and `nix/` - Nix system-manager modules (`nix/system/`), home-manager modules (`nix/home/`), pinned packages (`nix/pkgs/`), task renderer (`nix/render.py`), and golden checks (`nix/tests/`)
+- `blueprint/config/default.yml` - ship defaults (every field the schema requires)
+- `blueprint/schemas/crewship.schema.json` - JSON Schema for the host config
+- `blueprint/ansible/` - legacy playbook tasks, templates, and vars still being ported to Nix
 - `scripts/ship.py` - CLI; see [Commands](docs/configuration.md#commands)
-- `scripts/provisions.py` — latest-release tool installer (idempotent)
-- `blueprint/fleet/` — runtime scripts deployed to `~/oss-fleet/` on the target host
-- `blueprint/config/` — per-tool config templates deployed to Firstmate homes
+- `scripts/provisions.py` - latest-release tool installer (idempotent)
+- `blueprint/fleet/` - runtime scripts deployed to `~/oss-fleet/` on the target host
+- `blueprint/config/` - per-tool config templates deployed to Firstmate homes
 
 ## Design rules
+
+New host behavior goes in `nix/` modules (`nix/system/` or `nix/home/`) and packages in `nix/pkgs/`.
+`blueprint/ansible` gains no step that Nix lacks.
+`nix/tests/golden.py` includes each golden role's `<out>/unported` list, so `tests/test_nix_golden.py` (in the required `configuration and python checks` job) and `nix flake check` (when `nix/` or `flake.*` changes) fail on any change to the unported list; a pull request that changes the list updates `nix/tests/golden/` in the same pull request, and a new line is accepted only when Nix already has the step.
 
 Every task is idempotent.
 An unchanged `launch` reports `changed=0` when no upstream tool has published a new release or source update since the last apply.
 A newer release or source update shows as an expected change in the toolchain step.
 
-Keep every task check-mode safe; follow the [`chart` contract](docs/configuration.md#commands).
+Keep existing Ansible tasks check-mode safe while they remain; follow the [`chart` contract](docs/configuration.md#commands).
 Remote-source copies need existing parent directories even in check mode.
 
 Follow [Dependencies](docs/dependencies.md) for tool release selection, download verification, and exceptions.
-Only the repository's own development environments (`uv.lock`, `apps/crewboard/Cargo.lock`) stay locked.
+Only the repository's own development environments (`flake.lock`, `uv.lock`, `apps/crewboard/Cargo.lock`) stay locked.
 CI pins each GitHub Action to the commit SHA of its latest release, kept current by Dependabot.
 
 Do not add unconditional restarts or bare commands.
@@ -136,12 +141,11 @@ A test or smoke must never send a call to that session.
 
 ## Adding a new tool
 
-1. Add it to `GITHUB_LATEST` (a GitHub release whose assets carry a SHA-256 digest; when the release publishes its own `<asset>.sha256` files, also list it in `SHA256_FILE` to verify against those) or `NPM_LATEST` in `scripts/provisions.py`. A tool from elsewhere needs its own resolver in `resolve_release_group` that reads the checksum its publisher posts for the release.
-2. Register where it installs: `crewship_core_tools` in `blueprint/ansible/group_vars/all/tools.yml` for every host, `AGENT_TOOLS` in `scripts/provisions.py` for the `agents` profile's native tools (npm tools in `NPM_LATEST` need no step), or `crewship_installer_also` in `blueprint/ansible/group_vars/all/` for a source Ansible installs itself.
-3. If it needs a systemd unit, add a `.j2` template in `blueprint/ansible/templates/` and wire it in the relevant task file.
-4. If it needs environment variables, add them to `blueprint/ansible/group_vars/all/` (not to shell rc files).
-5. Update `docs/architecture.md` diagrams and `docs/agents/architecture.md` details if the tool changes the host's architecture.
-6. Add or update a test in `tests/`.
+1. Package the tool in `nix/pkgs/` and wire it in `nix/system/` or `nix/home/`.
+2. While `ship.sh launch` remains, also register it in `scripts/provisions.py` (`GITHUB_LATEST` or `NPM_LATEST`, plus `AGENT_TOOLS` if needed) or `blueprint/ansible/group_vars/all/tools.yml` without adding new run-time Ansible steps that Nix lacks.
+3. If it needs a systemd unit or environment variables, add them to `nix/` (and to `blueprint/ansible/templates/` or `blueprint/ansible/group_vars/all/` only while `ship.sh launch` remains).
+4. Update `docs/architecture.md` diagrams and `docs/agents/architecture.md` details if the tool changes the host's architecture.
+5. Add or update a test in `tests/`.
 
 ## Adding a new fleet guard
 

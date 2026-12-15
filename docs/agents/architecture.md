@@ -2,15 +2,14 @@
 
 ## Decision
 
-Use Ansible core for the native Ubuntu host and Docker Compose for isolated workloads. Keep Herdr, SSH, the user service manager, and browser lifecycle management on the host.
-
-The source machine already uses Ubuntu packages, user-level systemd services, home-directory tools, and SSH. Ansible manages those objects directly without moving the machine to a new package store or OS. The playbook consumes a validated host document; native tools are verified against publisher checksums, npm tools against registry integrity, and the provisioning Python environment has `uv.lock`.
+Host setup is moving to Nix (`system-manager` and Home Manager) for the native Ubuntu host, with Docker Compose for isolated workloads.
+Ansible is kept for `ship.sh launch` during the transition until the remaining run-time steps are ported and Ansible is removed.
 
 | Candidate | Fit here | Decision |
 | --- | --- | --- |
-| Ansible | Existing Ubuntu machines, apt, users, files, SSH, systemd | Primary configuration management |
+| Nix + Home Manager | Declarative package closure and system/user units on Ubuntu via `system-manager` and `home-manager` | Target configuration management (live on `agents` since Dec 9) |
+| Ansible | Existing Ubuntu machines, apt, users, files, SSH, systemd | Transitional (`ship.sh launch` kept until Nix migration completes) |
 | Docker / Compose | Bounded project processes, reproducible tool image, named data volumes | Optional worker and backing-service layer |
-| Nix + Home Manager | Strong declarative package closure; works on Ubuntu too | Not selected: adds a daemon/store/profile migration and packaging work for locally distributed tools |
 | chezmoi | Dotfile templates and per-machine configuration | Not selected: does not replace host package, user-manager, and service provisioning; a second template owner is unnecessary |
 | OpenTofu | Cloud instances, networks, DNS, resource lifecycle | Add when a provider/resource contract is chosen; no pretend provider configuration is shipped |
 | cloud-init | Initial VM prerequisites before configuration management | Small vendor-neutral bootstrap input only |

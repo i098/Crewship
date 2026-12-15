@@ -6,8 +6,9 @@ Usage: render.py <repo> <spec.json> <out>. Only the site.yml imports named in th
 `when`, `loop`, `vars`, `set_fact`, blocks and nested imports work as in Ansible. The file tasks write
 <out>/files/<path below spec root>: template, copy, file (directory, link) and the [Install] links of
 `systemd_service: enabled: true`. Paths outside the root or under `exclude` belong to the other config.
-Every task that only acts at run time (commands, downloads, package installs, service restarts), or that
-needs a run-time result, is listed in <out>/unported with the reason, so the golden files show it.
+Every non-file task reachable from site.yml (regardless of conditions, including direct site.yml tasks
+and handlers), any seed (`force: false`), any site.yml task file not in `crewship.tasks`, and any
+file task that needs a run-time result is listed in <out>/unported, so the golden files show it.
 """
 
 import ast
@@ -284,6 +285,41 @@ class Run:
                     link.symlink_to(f"../{unit.name}")
 
 
+def static_unported(repo, plays, wanted):
+    """Collect every non-file task, seed, and unlisted site.yml task file reachable from site.yml."""
+    out = []
+    seen_files = set()
+
+    def walk_tasks(tasks, file):
+        for t in tasks:
+            if not isinstance(t, dict):
+                continue
+            if "block" in t:
+                walk_tasks(t["block"] + t.get("rescue", []) + t.get("always", []), file)
+                continue
+            imp = target(t)
+            if imp:
+                if file == "site.yml" and imp not in wanted:
+                    out.append(f"{imp}: task file not in crewship.tasks")
+                if imp not in seen_files:
+                    seen_files.add(imp)
+                    p = repo / "blueprint/ansible/tasks" / imp
+                    if p.exists():
+                        walk_tasks(yaml.safe_load(p.read_text()) or [], imp)
+                continue
+            kind, args = module(t)
+            if kind not in ("template", "copy", "file", "set_fact") or str(args.get("force", True)).lower() in (
+                "false",
+                "no",
+            ):
+                out.append(f"{file}: {t.get('name', '?')}: {kind}")
+
+    for play in plays:
+        for section in ("pre_tasks", "tasks", "post_tasks", "handlers"):
+            walk_tasks(play.get(section, []), "site.yml")
+    return out
+
+
 def main():
     repo, spec, out = (
         Path(sys.argv[1]),
@@ -297,14 +333,16 @@ def main():
     )
     run.out.mkdir(parents=True)
     wanted = set(spec["tasks"])
-    for play in yaml.safe_load((repo / "blueprint/ansible/site.yml").read_text()):
+    plays = yaml.safe_load((repo / "blueprint/ansible/site.yml").read_text())
+    for play in plays:
         for section in ("pre_tasks", "tasks", "post_tasks"):
             for t in play.get(section, []):
                 imp = target(t)
                 if imp in wanted:
                     run.walk([t], [], {}, imp)
     run.links()
-    (out / "unported").write_text("".join(f"{line}\n" for line in run.unported))
+    unported = run.unported + static_unported(repo, plays, wanted)
+    (out / "unported").write_text("".join(f"{line}\n" for line in unported))
 
 
 if __name__ == "__main__":
