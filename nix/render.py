@@ -286,49 +286,51 @@ class Run:
                     link.symlink_to(f"../{unit.name}")
 
 
+def _is_unported_task(t):
+    kind, args = module(t)
+    if kind not in ("template", "copy", "file", "set_fact"):
+        return kind, True
+    return kind, str(args.get("force", True)).lower() in ("false", "no")
+
+
+def _walk_static_tasks(repo, tasks, file, wanted, ported, seen_files, out, only_imports=False):
+    for t in tasks:
+        if not isinstance(t, dict):
+            continue
+        if "block" in t:
+            nested = t["block"] + t.get("rescue", []) + t.get("always", [])
+            _walk_static_tasks(repo, nested, file, wanted, ported, seen_files, out, only_imports)
+            continue
+        imp = target(t)
+        if imp:
+            imp_ported = imp in ported
+            if file == "site.yml" and not imp_ported and imp not in wanted:
+                out.append(f"{imp}: task file not in crewship.tasks")
+            if imp not in seen_files:
+                seen_files.add(imp)
+                p = repo / "blueprint/ansible/tasks" / imp
+                if p.exists():
+                    loaded = yaml.safe_load(p.read_text()) or []
+                    _walk_static_tasks(
+                        repo, loaded, imp, wanted, ported, seen_files, out, imp_ported
+                    )
+            continue
+        if only_imports:
+            continue
+        kind, unported = _is_unported_task(t)
+        if unported:
+            out.append(f"{file}: {t.get('name', '?')}: {kind}")
+
+
 def static_unported(repo, plays, wanted, ported=frozenset()):
     """Collect every non-file task, seed, and unlisted site.yml task file reachable from site.yml."""
     out = []
     seen_files = set()
-
-    def walk_tasks(tasks, file, only_imports=False):
-        for t in tasks:
-            if not isinstance(t, dict):
-                continue
-            if "block" in t:
-                walk_tasks(
-                    t["block"] + t.get("rescue", []) + t.get("always", []),
-                    file,
-                    only_imports=only_imports,
-                )
-                continue
-            imp = target(t)
-            if imp:
-                imp_ported = imp in ported
-                if file == "site.yml" and not imp_ported and imp not in wanted:
-                    out.append(f"{imp}: task file not in crewship.tasks")
-                if imp not in seen_files:
-                    seen_files.add(imp)
-                    p = repo / "blueprint/ansible/tasks" / imp
-                    if p.exists():
-                        walk_tasks(
-                            yaml.safe_load(p.read_text()) or [], imp, only_imports=imp_ported
-                        )
-                continue
-            if only_imports:
-                continue
-            kind, args = module(t)
-            if kind not in ("template", "copy", "file", "set_fact") or str(
-                args.get("force", True)
-            ).lower() in (
-                "false",
-                "no",
-            ):
-                out.append(f"{file}: {t.get('name', '?')}: {kind}")
-
     for play in plays:
         for section in ("pre_tasks", "tasks", "post_tasks", "handlers"):
-            walk_tasks(play.get(section, []), "site.yml")
+            _walk_static_tasks(
+                repo, play.get(section, []), "site.yml", wanted, ported, seen_files, out
+            )
     return out
 
 
