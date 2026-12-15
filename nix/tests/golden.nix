@@ -40,6 +40,22 @@ let
     inherit pkgs;
     modules = [ ../home/crew.nix (host doc) ];
   }) roles;
+  # Evaluate host.nix directly via lib.evalModules so failed assertions are inspectable without throwing
+  # (system-manager's makeSystemConfig wraps toplevel in returnIfNoAssertions, which throws on config access).
+  evalHost = extraMod: lib.evalModules {
+    modules = [
+      {
+        options.assertions = lib.mkOption {
+          type = lib.types.listOf (lib.types.attrsOf lib.types.anything);
+          default = [ ];
+        };
+        config._module.args.pkgs = pkgs;
+      }
+      ../system/host.nix
+      (host { })
+      extraMod
+    ];
+  };
   badHosts = {
     bad-arch = { mod = { crewship.host.architecture = "mips"; }; expect = "crewship.host.architecture"; };
     bad-os = { mod = { crewship.host.distributionVersion = "20.04"; }; expect = "Ubuntu 24.04 / 26.04"; };
@@ -50,16 +66,18 @@ let
   badHostCheck = pkgs.runCommand "crewship-bad-host-assertions" { } (
     lib.concatStringsSep "\n" (lib.mapAttrsToList (name: spec:
       let
-        cfg = system-manager.lib.makeSystemConfig { modules = [ ../system/base.nix (host { }) spec.mod ]; };
-        failed = lib.filter (a: !a.assertion) cfg.config.assertions;
+        eval = evalHost spec.mod;
+        failed = lib.filter (a: !a.assertion) eval.config.assertions;
         matched = lib.any (a: lib.hasInfix spec.expect a.message) failed;
       in
       if !matched then
         throw "expected ${name} to fail assertion matching '${spec.expect}'"
       else
         "echo 'ok: ${name} rejected'"
-    ) badHosts) + "\n" + lib.concatStringsSep "\n" (lib.mapAttrsToList (role: _:
-      if !(lib.all (a: a.assertion) systemConfigs.${role}.config.assertions) then
+    ) badHosts) + "\n" + lib.concatStringsSep "\n" (lib.mapAttrsToList (role: doc:
+      let eval = evalHost { crewship.config = doc; };
+      in
+      if !(lib.all (a: a.assertion) eval.config.assertions) then
         throw "expected golden role ${role} assertions to pass"
       else
         "echo 'ok: golden ${role} assertions passed'"

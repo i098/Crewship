@@ -200,6 +200,27 @@ def _check_shell_env(root: Path, cfg: dict, failures: list[str]) -> None:
             failures.append(f"shell environment under {cfg['home']} has no default export for {key}")
 
 
+def _run_as_user(
+    cfg: dict,
+    cmd: list[str],
+    extra_env: dict[str, str] | None = None,
+) -> tuple[int, str, str]:
+    user = cfg["user"]
+    home = cfg["home"]
+    base_path = os.environ.get("PATH", "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin")
+    user_env = {
+        "HOME": home,
+        "USER": user,
+        "LOGNAME": user,
+        "PATH": f"{home}/.local/bin:{base_path}",
+        **(extra_env or {}),
+    }
+    if os.geteuid() == 0 or os.environ.get("CREWSHIP_VERIFY_FORCE_RUNUSER") == "1":
+        env_args = [f"{k}={v}" for k, v in user_env.items()]
+        return _run(["runuser", "-u", user, "--", "env", *env_args, *cmd])
+    return _run(cmd, env={**os.environ, **user_env})
+
+
 def _check_pruner_and_agents(root: Path, cfg: dict, failures: list[str]) -> None:
     profiles = cfg.get("profiles") or {}
     if not profiles.get("agents"):
@@ -213,7 +234,7 @@ def _check_pruner_and_agents(root: Path, cfg: dict, failures: list[str]) -> None
                 failures.append("chrome-autoprune.service does not pass --apply")
     omp_as_pi = home / ".no-mistakes/omp-as-pi/omp-as-pi"
     if omp_as_pi.is_file() and os.access(omp_as_pi, os.X_OK):
-        rc, _, stderr = _run([str(omp_as_pi), "--omp-as-pi-check"])
+        rc, _, stderr = _run_as_user(cfg, [str(omp_as_pi), "--omp-as-pi-check"])
         if rc != 0:
             failures.append(f"omp-as-pi preflight failed (rc={rc}): {stderr.strip()}")
 
@@ -228,7 +249,7 @@ def _check_firstmate(root: Path, cfg: dict, failures: list[str]) -> None:
     fm_dir = _rooted(root, fm_dir_str)
     if not (fm_dir / ".git").exists():
         return
-    rc, stdout, stderr = _run(["git", "-C", str(fm_dir), "config", "--get", "remote.origin.url"])
+    rc, stdout, stderr = _run_as_user(cfg, ["git", "-C", str(fm_dir), "config", "--get", "remote.origin.url"])
     actual = stdout.strip()
     if rc != 0 or actual != fm_url:
         failures.append(f"firstmate origin URL is {actual or stderr.strip()!r}, expected {fm_url!r}")

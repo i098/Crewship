@@ -165,9 +165,11 @@ in
     }) tuis);
 
   # account.yml: add missing native bulk defaults (treehouse max_trees, data_dir tool caches) without overwriting user settings.
+  # Include ~/.local/bin and /usr/bin on PATH so bulk-defaults.py finds pnpm as account.yml did.
   home.activation.bulkDefaults = lib.hm.dag.entryAfter [ "writeBoundary" ] ''
     if [ -z "''${DRY_RUN:-}" ]; then
-      ${pkgs.python3}/bin/python3 ${cs.repo}/scripts/bulk-defaults.py --home "$HOME" \
+      PATH="$HOME/.local/bin:/usr/local/bin:/usr/bin:/bin:$PATH" \
+        ${pkgs.python3}/bin/python3 ${cs.repo}/scripts/bulk-defaults.py --home "$HOME" \
         ${lib.optionalString (dataDir != "") "--data-dir ${lib.escapeShellArg dataDir}"} \
         ${lib.optionalString (maxTrees != null) "--max-trees ${lib.escapeShellArg (toString maxTrees)}"} >/dev/null
     fi

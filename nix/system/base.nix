@@ -28,7 +28,10 @@ let
   '';
 
   syslogDir = "${dataDir}/host-logs/rsyslog";
-  syslogRotate = pkgs.writeShellScript "crewship-syslog-rotate" ''
+  # Real /bin/sh file installed at /usr/local/libexec/crewship-syslog-rotate (not a Nix store symlink)
+  # so Ubuntu's rsyslogd AppArmor profile matches the fixed path and host /bin/sh.
+  syslogRotateSrc = pkgs.writeText "crewship-syslog-rotate" ''
+    #!/bin/sh
     set -eu
     [ "$#" -eq 0 ] || { [ "$#" -eq 1 ] && [ "$1" = '${syslogDir}/syslog' ]; } || exit 2
     /usr/bin/mountpoint -q -- '${dataMount}' || exit 1
@@ -55,8 +58,8 @@ let
     import os, pathlib, re, subprocess, sys
 
     syslog_dir = ${builtins.toJSON syslogDir}
-    data_mount = ${builtins.toJSON dataMount}
-    rotate_cmd = "/etc/crewship/syslog-rotate"
+    rotate_src = pathlib.Path(${builtins.toJSON "${syslogRotateSrc}"})
+    rotate_cmd = "/usr/local/libexec/crewship-syslog-rotate"
     action = (
         f'action(type="omfile" file="{syslog_dir}/syslog" '
         f'fileOwner="syslog" fileGroup="adm" fileCreateMode="0640" createDirs="off" '
@@ -64,9 +67,22 @@ let
         f'action.resumeRetryCount="-1") # crewship bounded syslog'
     )
 
+    changed = False
+    # 0. Install the /bin/sh rotation helper as a real regular file at the fixed AppArmor-allowed path.
+    rotate_dest = pathlib.Path(rotate_cmd)
+    rotate_dest.parent.mkdir(parents=True, exist_ok=True)
+    src_bytes = rotate_src.read_bytes()
+    if rotate_dest.is_symlink() or not rotate_dest.is_file() or rotate_dest.read_bytes() != src_bytes:
+        tmp = rotate_dest.with_suffix(".tmp")
+        tmp.write_bytes(src_bytes)
+        os.chmod(tmp, 0o755)
+        os.chown(tmp, 0, 0)
+        tmp.replace(rotate_dest)
+        changed = True
+    subprocess.run(["/bin/sh", "-n", rotate_cmd], check=True)
+
     # 1. AppArmor local policy if Ubuntu ships rsyslog confinement.
     aa_profile = pathlib.Path("/etc/apparmor.d/usr.sbin.rsyslogd")
-    changed = False
     if aa_profile.is_file():
         if "local/usr.sbin.rsyslogd" not in aa_profile.read_text(encoding="utf-8"):
             sys.exit("crewship-syslog: rsyslog AppArmor profile lacks local include")
@@ -311,9 +327,6 @@ in
     }
     // lib.optionalAttrs (startServices && cs.lockdown.sysctl) {
       "sysctl.d/98-crew-harden-2.conf".source = lockdownSysctlFile;
-    }
-    // lib.optionalAttrs (dataDir != "") {
-      "crewship/syslog-rotate".source = syslogRotate;
     };
 
   systemd.packages = [ units ];
@@ -351,7 +364,7 @@ in
   systemd.services.crewship-syslog = lib.mkIf (startServices && dataDir != "") {
     description = "Configure bounded rsyslog on data_dir (Crewship managed)";
     wantedBy = [ "system-manager.target" ];
-    restartTriggers = [ syslogRotate syslogConfigure ];
+    restartTriggers = [ syslogRotateSrc syslogConfigure ];
     serviceConfig = {
       Type = "oneshot";
       RemainAfterExit = true;

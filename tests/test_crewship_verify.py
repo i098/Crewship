@@ -101,8 +101,13 @@ exit 0
     return root, cfg_path, stub_bin
 
 
-def _run_verify(root: Path, cfg_path: Path, stub_bin: Path) -> subprocess.CompletedProcess[str]:
-    env = {**os.environ, "PATH": f"{stub_bin}:{os.environ['PATH']}"}
+def _run_verify(
+    root: Path,
+    cfg_path: Path,
+    stub_bin: Path,
+    extra_env: dict[str, str] | None = None,
+) -> subprocess.CompletedProcess[str]:
+    env = {**os.environ, "PATH": f"{stub_bin}:{os.environ['PATH']}", **(extra_env or {})}
     return subprocess.run(
         [sys.executable, str(VERIFY_BIN), "--config", str(cfg_path), "--root", str(root)],
         env=env,
@@ -211,6 +216,119 @@ exit 0
     assert bad_pruner.returncode == 1
     assert "--apply" in bad_pruner.stderr
     pruner.write_text("[Service]\nExecStart=/home/crew/pruner --apply\n", encoding="utf-8")
+
+    # Primary group mismatch fails
+    (root / "etc/group").write_text("staff:x:1000:\n", encoding="utf-8")
+    bad_gid = _run_verify(root, cfg_path, stub_bin)
+    assert bad_gid.returncode == 1
+    assert "primary group is 'staff', expected 'crew'" in bad_gid.stderr
+    (root / "etc/group").write_text("crew:x:1000:\n", encoding="utf-8")
+
+    # Missing bulk env key fails
+    profile = root / "home/crew/.profile"
+    orig_profile = profile.read_text(encoding="utf-8")
+    profile.write_text(
+        'export PATH="$HOME/.local/bin:$PATH"\n'
+        'export CHROME_DEVTOOLS_AXI_MCP_PATH="$HOME/.local/bin/chrome-devtools-mcp"\n',
+        encoding="utf-8",
+    )
+    bad_bulk = _run_verify(root, cfg_path, stub_bin)
+    assert bad_bulk.returncode == 1
+    assert "BLAZE_CACHE_MAX" in bad_bulk.stderr
+    profile.write_text(orig_profile, encoding="utf-8")
+
+    # Firstmate origin and omp-as-pi run through runuser when euid==0 (CREWSHIP_VERIFY_FORCE_RUNUSER=1)
+    runuser_log = tmp_path / "runuser.log"
+    _write_exe(
+        stub_bin / "runuser",
+        f"""#!/bin/sh
+echo "$*" >> {runuser_log}
+shift 3
+exec "$@"
+""",
+    )
+    fm_dir = root / "home/crew/Dev/firstmate"
+    fm_dir.mkdir(parents=True)
+    git_env = {
+        **os.environ,
+        "GIT_AUTHOR_NAME": "Test",
+        "GIT_AUTHOR_EMAIL": "test@example.invalid",
+        "GIT_COMMITTER_NAME": "Test",
+        "GIT_COMMITTER_EMAIL": "test@example.invalid",
+    }
+    subprocess.run(["git", "init", "-q", str(fm_dir)], env=git_env, check=True)
+    subprocess.run(
+        [
+            "git",
+            "-C",
+            str(fm_dir),
+            "remote",
+            "add",
+            "origin",
+            "https://example.invalid/firstmate.git",
+        ],
+        check=True,
+    )
+    omp_check = root / "home/crew/.no-mistakes/omp-as-pi/omp-as-pi"
+    _write_exe(
+        omp_check,
+        """#!/bin/sh
+case ":$PATH:" in
+  *":/home/crew/.local/bin:"*) exit 0 ;;
+  *) echo "missing ~/.local/bin on PATH" >&2; exit 1 ;;
+esac
+""",
+    )
+    cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
+    cfg["profiles"]["firstmate"] = True
+    cfg["firstmate_dir"] = "/home/crew/Dev/firstmate"
+    cfg["firstmate_url"] = "https://example.invalid/firstmate.git"
+    cfg_path.write_text(json.dumps(cfg), encoding="utf-8")
+
+    ok_ru = _run_verify(root, cfg_path, stub_bin, extra_env={"CREWSHIP_VERIFY_FORCE_RUNUSER": "1"})
+    assert ok_ru.returncode == 0, ok_ru.stderr
+    ru_lines = runuser_log.read_text(encoding="utf-8")
+    assert "-u crew -- env" in ru_lines
+    assert "omp-as-pi --omp-as-pi-check" in ru_lines
+    assert "remote.origin.url" in ru_lines
+
+    # Firstmate origin mismatch fails
+    subprocess.run(
+        [
+            "git",
+            "-C",
+            str(fm_dir),
+            "remote",
+            "set-url",
+            "origin",
+            "https://example.invalid/wrong.git",
+        ],
+        check=True,
+    )
+    bad_fm = _run_verify(root, cfg_path, stub_bin, extra_env={"CREWSHIP_VERIFY_FORCE_RUNUSER": "1"})
+    assert bad_fm.returncode == 1
+    assert "firstmate origin URL" in bad_fm.stderr
+    subprocess.run(
+        [
+            "git",
+            "-C",
+            str(fm_dir),
+            "remote",
+            "set-url",
+            "origin",
+            "https://example.invalid/firstmate.git",
+        ],
+        check=True,
+    )
+
+    # omp-as-pi preflight failure fails
+    _write_exe(omp_check, "#!/bin/sh\necho 'bad omp' >&2\nexit 1\n")
+    bad_omp = _run_verify(
+        root, cfg_path, stub_bin, extra_env={"CREWSHIP_VERIFY_FORCE_RUNUSER": "1"}
+    )
+    assert bad_omp.returncode == 1
+    assert "omp-as-pi preflight failed" in bad_omp.stderr
+    _write_exe(omp_check, "#!/bin/sh\nexit 0\n")
 
     # Missing host command returns clean failure instead of FileNotFoundError traceback
     (stub_bin / "ufw").unlink()
