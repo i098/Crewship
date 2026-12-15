@@ -225,7 +225,7 @@ crewship:
   #   repos:
   #     - { repo: owner/name, slots: 2, labels: [my-label] }
   # cloudflare_runner:   # Optional; one Cloudflare Container per GitHub Actions job. See cloudflare-runner.md
-  #   credentials_file: /home/you/super.env
+  #   credentials_file: /home/you/.config/cf-runner/cloudflare.env   # only the two Cloudflare values
   #   repos:
   #     - { repo: owner/name, label: cf-name }
   # signal:              # Optional; save secrets sent to Signal's Note to Self. See ../apps/signal/README.md
