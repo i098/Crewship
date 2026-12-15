@@ -36,6 +36,9 @@ At most `max_instances` jobs run at one time; the Worker's own limit is the same
 
 `cf-runner.py deploy` runs a deploy only when the Worker source or its settings changed, and refuses while a dispatched job is in flight, because a deploy replaces running containers.
 Credentials come from `credentials_file` and reach wrangler through its environment only.
+`npm install` runs the install scripts of every dependency, so it gets only `HOME`, `PATH`, `LANG` and `TMPDIR`: no credential, and no other variable of the shell or Ansible run that started the deploy.
+Set an npm registry or proxy in `~/.npmrc`, not in the environment.
+Install scripts still run as your account, so they can read the files it can read, `credentials_file` included.
 
 - The Worker is always `crewship-cf-runner` on `standard-4` (4 vCPU, 12 GiB, 20 GB disk).
 - The deploy runs `wrangler deploy`, then `wrangler secret put DISPATCH_TOKEN`. Until the secret exists, the Worker answers every request with 503.
