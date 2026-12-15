@@ -70,6 +70,16 @@
          | map(attribute='dest') | list | join(', ') | default('none', true) }}
       already exist and were not rewritten (first-write-only inputs).
 
+- name: Install the persistent omp profile helper
+  ansible.builtin.copy:
+    src: "{{ crewship_blueprint }}/maintenance/crewship-omp-profile"
+    dest: "{{ crewship_local_bin }}/crewship-omp-profile"
+    owner: "{{ crewship_cfg.user }}"
+    group: "{{ crewship_group }}"
+    mode: "0755"
+    remote_src: true
+  become: true
+
 - name: Merge the omp model overrides
   ansible.builtin.import_tasks: omp_models.yml
 

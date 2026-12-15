@@ -51,6 +51,29 @@ in
     find ${homeConfigurations.${role}.config.crewship.rendered} -name '*.json' -exec ${pkgs.jq}/bin/jq empty {} +
     # No firstmate/state file is a home.file link: the Firstmate watcher refuses a symlink check (#1738).
     [ -z "$(find ${homeConfigurations.${role}.config.home-files} -path '*/firstmate/state/*')" ]
+    ${lib.optionalString (roles.${role}.profiles.agents or true) ''
+      # Run the real profile activation in a throwaway home, without starting the user manager.
+      test -x ${homeConfigurations.${role}.config.home-files}/.local/bin/crewship-omp-profile
+      export HOME="$TMPDIR/home"
+      run() { "$@"; }
+      seed() {
+        ${homeConfigurations.${role}.config.home.activation.seedOmpProfile.data}
+      }
+      seed
+      for file in config.yml models.yml lsp.json; do
+        test -s "$HOME/.omp/agent/$file"
+        test ! -L "$HOME/.omp/agent/$file"
+        echo "custom-$file" > "$HOME/.omp/agent/$file"
+      done
+      seed
+      for file in config.yml models.yml lsp.json; do
+        grep -Fx "custom-$file" "$HOME/.omp/agent/$file"
+      done
+      mv "$HOME/.omp" "$HOME/relocated"
+      ln -s relocated "$HOME/.omp"
+      seed
+      grep -Fx "custom-config.yml" "$HOME/relocated/agent/config.yml"
+    ''}
     touch $out
   '')) roles;
 }
