@@ -1,0 +1,159 @@
+---
+# Safe host firewall setup (UFW).
+#
+# Runs only on hosts that start services (not container image builds).
+# Invariant: every SSH allow rule (and tailscale0 + 41641/udp when the
+# tailscale profile is enabled) must be applied and verified in `ufw show added`
+# before setting default-deny incoming or enabling UFW, so provisioning can
+# never lock out SSH.
+
+- name: Check whether ufw is installed
+  ansible.builtin.command:
+    argv: [sh, -c, "command -v ufw"]
+  register: crewship_ufw_bin
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: Install ufw
+  ansible.builtin.apt:
+    name: ufw
+    state: present
+  become: true
+  when:
+    - crewship_ufw_bin.rc != 0
+    - not ansible_check_mode or ((crewship_apt_indexes.matched | default(1)) | int > 0)
+
+# Query sshd -T so custom or multiple Port directives in sshd_config and
+# sshd_config.d drop-ins are preserved; fall back to 22 when sshd is absent.
+- name: Detect SSH ports from sshd configuration
+  ansible.builtin.command:
+    argv:
+      - sh
+      - -c
+      - "if command -v sshd >/dev/null 2>&1; then sshd -T 2>/dev/null | awk '$1 == \"port\" { print $2 }'; fi"
+  become: true
+  register: crewship_sshd_ports_cmd
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: Resolve SSH ports to allow before enabling the firewall
+  ansible.builtin.set_fact:
+    crewship_firewall_ssh_ports: >-
+      {{ (crewship_sshd_ports_cmd.stdout_lines | default([])
+          | map('trim')
+          | select('match', '^[1-9][0-9]*$')
+          | map('int')
+          | select('le', 65535)
+          | unique
+          | list)
+         or [22] }}
+
+- name: Assert at least one valid SSH port will be allowed
+  ansible.builtin.assert:
+    that:
+      - crewship_firewall_ssh_ports | length > 0
+    fail_msg: "Refusing to enable the firewall without at least one SSH allow rule."
+    quiet: true
+
+- name: Read current ufw status
+  ansible.builtin.command:
+    argv: [ufw, status, verbose]
+  become: true
+  register: crewship_ufw_status_before
+  changed_when: false
+  failed_when: false
+  check_mode: false
+  when: crewship_ufw_bin.rc == 0 or not ansible_check_mode
+
+- name: Report the firewall plan in check mode
+  ansible.builtin.debug:
+    msg: >-
+      check mode: would allow SSH port(s) {{ crewship_firewall_ssh_ports | join(', ') }}/tcp{{
+        ', allow in on tailscale0 and 41641/udp,' if (crewship_cfg.profiles.tailscale | bool) else ','
+      }} set default deny incoming and allow outgoing, and enable ufw.
+  when: ansible_check_mode
+
+- name: Configure and enable ufw safely
+  when: not ansible_check_mode
+  block:
+    - name: Allow SSH through ufw before enabling the firewall
+      ansible.builtin.command:
+        argv: [ufw, allow, "{{ item }}/tcp", comment, Crewship SSH]
+      become: true
+      loop: "{{ crewship_firewall_ssh_ports }}"
+      register: crewship_ufw_allow_ssh
+      changed_when: >-
+        'Rule added' in (crewship_ufw_allow_ssh.stdout | default(''))
+        or 'Rule updated' in (crewship_ufw_allow_ssh.stdout | default(''))
+
+    - name: Allow tailnet traffic on tailscale0 before enabling the firewall
+      ansible.builtin.command:
+        argv: [ufw, allow, in, "on", tailscale0, comment, Crewship Tailscale]
+      become: true
+      register: crewship_ufw_allow_tailscale0
+      changed_when: >-
+        'Rule added' in (crewship_ufw_allow_tailscale0.stdout | default(''))
+        or 'Rule updated' in (crewship_ufw_allow_tailscale0.stdout | default(''))
+      when: crewship_cfg.profiles.tailscale | bool
+
+    - name: Allow Tailscale direct WireGuard UDP port before enabling the firewall
+      ansible.builtin.command:
+        argv: [ufw, allow, 41641/udp, comment, Crewship Tailscale direct]
+      become: true
+      register: crewship_ufw_allow_tailscale_udp
+      changed_when: >-
+        'Rule added' in (crewship_ufw_allow_tailscale_udp.stdout | default(''))
+        or 'Rule updated' in (crewship_ufw_allow_tailscale_udp.stdout | default(''))
+      when: crewship_cfg.profiles.tailscale | bool
+
+    - name: Read configured ufw rules before enabling the firewall
+      ansible.builtin.command:
+        argv: [ufw, show, added]
+      become: true
+      register: crewship_ufw_added_verified
+      changed_when: false
+
+    - name: Assert every SSH port allow rule is recorded before enabling the firewall
+      ansible.builtin.assert:
+        that:
+          - crewship_ufw_added_verified.stdout is search('(?m)^\s*ufw allow ' ~ (item | string) ~ '(/tcp)?(\s|$)')
+        fail_msg: >-
+          Refusing to enable ufw: SSH allow rule for port {{ item }}/tcp was not found
+          in `ufw show added`.
+        quiet: true
+      loop: "{{ crewship_firewall_ssh_ports }}"
+
+    - name: Assert tailscale0 allow rule is recorded before enabling the firewall
+      ansible.builtin.assert:
+        that:
+          - crewship_ufw_added_verified.stdout is search('(?m)^\s*ufw allow in on tailscale0(\s|$)')
+        fail_msg: >-
+          Refusing to enable ufw: tailscale0 allow rule was not found in `ufw show added`.
+        quiet: true
+      when: crewship_cfg.profiles.tailscale | bool
+
+    - name: Set ufw default incoming policy to deny
+      ansible.builtin.command:
+        argv: [ufw, default, deny, incoming]
+      become: true
+      when: >-
+        crewship_ufw_status_before.stdout | default('')
+        is not search('Default:\s+deny \(incoming\)')
+
+    - name: Set ufw default outgoing policy to allow
+      ansible.builtin.command:
+        argv: [ufw, default, allow, outgoing]
+      become: true
+      when: >-
+        crewship_ufw_status_before.stdout | default('')
+        is not search('allow \(outgoing\)')
+
+    - name: Enable ufw
+      ansible.builtin.command:
+        argv: [ufw, --force, enable]
+      become: true
+      when: >-
+        crewship_ufw_status_before.stdout | default('')
+        is not search('(?m)^Status:\s+active$')

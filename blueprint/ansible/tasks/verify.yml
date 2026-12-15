@@ -6,7 +6,7 @@
 # change. Individual task files already assert their own outputs; this file
 # checks the wiring that crosses them - the Rex and omp releases this run
 # resolved, the static enablement symlinks, the managed shell environment, the pruner runtime, the
-# Firstmate revision this run resolved and the loopback-only desktop listeners.
+# Firstmate revision this run resolved, the loopback-only desktop listeners and the active host firewall.
 #
 # A check-mode run cannot observe files it did not create, so verification
 # reports what it would check instead of failing a plan.
@@ -16,7 +16,7 @@
     msg: >-
       check mode: skipping output verification. `./ship.sh launch` verifies the
       resolved Rex and omp releases, unit wiring, pruner runtime, the Firstmate revision it
-      resolved and the loopback-only desktop listeners.
+      resolved, the loopback-only desktop listeners and the active host firewall.
   when: ansible_check_mode or not (crewship_account_ready | bool)
 
 - name: Verify provisioning outputs
@@ -482,6 +482,29 @@
         - crewship_cfg.profiles.desktop | bool
         - crewship_manage_services | bool
 
+    - name: Check host firewall status
+      ansible.builtin.command:
+        argv: [ufw, status]
+      become: true
+      register: crewship_verify_ufw
+      changed_when: false
+      failed_when: false
+      check_mode: false
+      when: crewship_manage_services | bool
+
+    - name: Assert the host firewall is active
+      ansible.builtin.assert:
+        that:
+          - crewship_verify_ufw.rc == 0
+          - crewship_verify_ufw.stdout is search('(?m)^Status:\s+active$')
+        fail_msg: >-
+          No active host firewall detected (`ufw status` exited {{ crewship_verify_ufw.rc }}:
+          {{ (crewship_verify_ufw.stdout | default('') or crewship_verify_ufw.stderr | default('ufw unavailable')) | trim }}).
+          Run `./ship.sh launch --tags firewall` to allow SSH (and tailscale0 when enabled)
+          and enable ufw.
+        quiet: true
+      when: crewship_manage_services | bool
+
     # After the handlers ran, so a restarted tunnel reports its new URL.
     - name: Read the public URL of the password gateway
       ansible.builtin.command:
@@ -532,4 +555,4 @@
                 if (crewship_cfg.profiles.desktop | bool) else [])
              + (['Manual: Firstmate startup and fleet restore are never run by provisioning.']
                 if (crewship_cfg.profiles.firstmate | bool) else [])
-             + ['Unchanged by design: sshd configuration, firewall rules, existing credentials and unrelated account membership.'] }}
+             + ['Unchanged by design: sshd configuration, existing credentials and unrelated account membership.'] }}

@@ -2,10 +2,10 @@
 # Tailscale: installation only.
 #
 # No `tailscale up`, no auth key, no node identity, no tailnet ACL, no SSH
-# authorisation, no UFW or sshd change. Joining the tailnet and enabling
-# Tailscale SSH are separate, interactive, reviewed steps (docs/security.md,
-# "Remote access"). /etc/default/tailscaled is left exactly as the package
-# ships it.
+# authorisation, no sshd change. Joining the tailnet and enabling Tailscale SSH
+# are separate, interactive, reviewed steps (docs/security.md, "Remote access").
+# /etc/default/tailscaled is left exactly as the package ships it. The firewall
+# step (tasks/firewall.yml) allows tailscale0 and 41641/udp before enabling ufw.
 #
 # Source: the official Tailscale apt repository for this Ubuntu release,
 # https://pkgs.tailscale.com/{{ crewship_tailscale_track }}/ubuntu/
@@ -63,4 +63,4 @@
       - "Join interactively as an administrator: sudo tailscale up"
       - "Tailscale SSH is a separate decision: sudo tailscale set --ssh=true, and the tailnet ACL must also authorise it."
       - "Never use `tailscale up --reset` to change one setting on an existing node."
-      - "No firewall or sshd policy was modified by provisioning."
+      - "No sshd policy was modified by provisioning. The firewall step allows tailscale0 and 41641/udp before enabling ufw."

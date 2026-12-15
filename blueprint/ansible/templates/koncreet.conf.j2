@@ -1,10 +1,8 @@
 # Koncreet configuration for this host, rendered once by Crewship
 # (blueprint/ansible/templates/koncreet.conf.j2). Edit it here: apply never overwrites it.
-# Nothing runs koncreet automatically. Run it by hand, in this order; the full
-# steps and the lockout recovery are in docs/security.md (Host hardening):
-{% if crewship_cfg.profiles.tailscale | bool %}
-#   sudo ufw allow in on tailscale0
-{% endif %}
+# Crewship's firewall step already allows SSH{% if crewship_cfg.profiles.tailscale | bool %}, tailscale0, and 41641/udp{% endif %} and enables ufw;
+# koncreet keeps existing ufw rules. Nothing runs koncreet automatically. Run it by hand,
+# in this order; the full steps and lockout recovery are in docs/security.md (Host hardening):
 #   sudo koncreet doctor
 #   sudo koncreet --dry-run apply -c {{ crewship_koncreet_config }}
 #   sudo koncreet apply -c {{ crewship_koncreet_config }}
