@@ -546,7 +546,10 @@ def test_refresh_npm_lock_passes_before_cutoff(tmp_path: Path) -> None:
         )
         return subprocess.CompletedProcess(cmd, 0, "", "")
 
-    with mock.patch.object(subprocess, "run", side_effect=fake_run):
+    with (
+        mock.patch.object(bmp.shutil, "which", return_value="/usr/bin/npm"),
+        mock.patch.object(subprocess, "run", side_effect=fake_run),
+    ):
         bmp._refresh_npm_lock(tmp_path, "gh-axi", {"gh-axi": "0.1.53"}, cutoff=cutoff)
 
     assert "--before=2026-12-12T12:00:00Z" in captured_cmd

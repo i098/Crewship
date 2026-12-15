@@ -26,6 +26,11 @@ jobs:
         run: |
           # Data, skill, library, and non-CLI packages excused from --help checks.
           no_cli=" ca-bundle compact-adviser crewship-skills firstmate imessage-deps kun-skill opentui-deps rtk-hook vphone-linux "
+          # Executables that do not support --help (TUI/daemons or strict arg-checked wrapper):
+          # concord (TUI requires TTY), fm-gh-webhook (daemon requires GH_WEBHOOK_SECRET),
+          # fm-token-accel (HTTP daemon blocks on --help), omp-as-pi (strict wrapper refuses --help),
+          # rex (interactive/daemon binary blocks on --help without TTY/subcommand).
+          no_help=" concord fm-gh-webhook fm-token-accel omp-as-pi rex "
           for p in $(nix eval --raw .#packages.x86_64-linux --apply 'p: builtins.concatStringsSep " " (builtins.attrNames p)'); do
             out=$(nix build ".#$p" --no-link --print-out-paths --print-build-logs)
             test -e "$out"
@@ -35,7 +40,10 @@ jobs:
             fi
             prog=$(nix eval --raw ".#packages.x86_64-linux.$p.meta.mainProgram")
             test -x "$out/bin/$prog"
-            help_out=$("$out/bin/$prog" --help 2>&1)
+            if [[ "$no_help" == *" $p "* ]]; then
+              continue
+            fi
+            help_out=$(timeout 15s "$out/bin/$prog" --help </dev/null 2>&1)
             printf '%s\n' "$help_out" | head -n 3
           done
 
