@@ -46,6 +46,9 @@ KVZ_DEFAULTS = {"namespace": "crewship-ci", "max": 1, "cpu": "2", "memory": "4Gi
 KVZ_NEVER_EVENTS = {"pull_request_target", "workflow_run"}
 IDLE_CHECK = Path(__file__).with_name("kvz-idle-check.sh")
 RUNNER_COMMAND = ["sh", "-c", 'exec /home/runner/run.sh --jitconfig "$JITCONFIG"']
+# `npm install` runs the install scripts of every dependency, so it gets only these: never the credentials
+# file or the rest of the caller's environment. npm reads its registry and proxy settings from ~/.npmrc.
+NPM_ENV = ("HOME", "PATH", "LANG", "TMPDIR")
 
 
 def load_config(path=CONFIG):
@@ -470,8 +473,9 @@ def deploy(config):
     shutil.copytree(config["source_dir"], build)
     (build / "wrangler.jsonc").write_text(json.dumps(wrangler_config(config), indent=2))
     token_file = state_dir / "dispatch-token"
-    for step in (["npm", "install", "--no-audit", "--no-fund"], ["npx", "wrangler", "deploy"]):
-        subprocess.run(step, cwd=build, env=env, check=True)
+    npm_env = {key: os.environ[key] for key in NPM_ENV if key in os.environ}
+    subprocess.run(["npm", "install", "--no-audit", "--no-fund"], cwd=build, env=npm_env, check=True)
+    subprocess.run(["npx", "wrangler", "deploy"], cwd=build, env=env, check=True)
     subprocess.run(
         ["npx", "wrangler", "secret", "put", "DISPATCH_TOKEN", "--name", WORKER],
         cwd=build, env=env, check=True, input=token_file.read_text().strip(), text=True,

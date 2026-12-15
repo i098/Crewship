@@ -3,6 +3,7 @@ import json
 import shutil
 import subprocess
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 import yaml
@@ -141,6 +142,58 @@ def test_deploy_refuses_while_a_dispatched_job_is_in_flight(monkeypatch, tmp_pat
         cf.deploy(config)
     (state_dir / "deployed").write_text(cf.source_hash(config))
     cf.deploy(config)  # unchanged source and settings: nothing to do, no listing needed
+
+
+# What an operator's shell or Ansible passes to the deploy, and a credentials file shaped like the
+# documented super.env example. Only the first four reach npm install (docs/cloudflare-runner.md).
+CALLER_ENV = {
+    "HOME": "/home/crew",
+    "PATH": "/home/crew/.local/bin:/usr/bin:/bin",
+    "LANG": "C.UTF-8",
+    "TMPDIR": "/tmp/crew",
+    "USER": "crew",
+    "GH_TOKEN": "gho_caller",
+    "AWS_SECRET_ACCESS_KEY": "aws-caller",
+    "NODE_OPTIONS": "--require=/tmp/crew/hook.js",
+}
+NPM_NEEDS = {"HOME", "PATH", "LANG", "TMPDIR"}
+CREDENTIAL_EXTRAS = [
+    {},
+    {"OPENAI_API_KEY": "sk-file"},
+    {"HOME": "/home/file"},
+    {"OPENAI_API_KEY": "sk-file", "PATH": "/file/bin"},
+]
+
+
+def test_npm_install_gets_only_the_variables_npm_needs(monkeypatch, tmp_path):
+    """npm install runs every dependency's install scripts: no credential or other caller variable reaches it (#1771).
+
+    Bounded check: every subset of CALLER_ENV (256) with each credentials file in CREDENTIAL_EXTRAS.
+    """
+    state_dir, source = tmp_path / "state", tmp_path / "src"
+    state_dir.mkdir()
+    source.mkdir()
+    (state_dir / "dispatch-token").write_text("dispatch\n")
+    credentials = tmp_path / "super.env"
+    config = {**CONFIG, "state_dir": str(state_dir), "source_dir": str(source), "credentials_file": str(credentials)}
+    calls = []
+    monkeypatch.setattr(cf.subprocess, "run", lambda argv, **kwargs: calls.append((argv, kwargs.get("env"))))
+    monkeypatch.setattr(cf, "in_flight", lambda config, state: 0)
+    monkeypatch.setattr(cf, "account_api", lambda path, env: {"subdomain": "crew"})
+    names = sorted(CALLER_ENV)
+    for extras in CREDENTIAL_EXTRAS:
+        file_env = {"CLOUDFLARE_API_TOKEN": "cf-token", "CLOUDFLARE_ACCOUNT_ID": "cf-account", **extras}
+        credentials.write_text("".join(f"export {key}='{value}'\n" for key, value in file_env.items()))
+        for mask in range(1 << len(names)):
+            caller = {name: CALLER_ENV[name] for bit, name in enumerate(names) if mask >> bit & 1}
+            (state_dir / "deployed").unlink(missing_ok=True)
+            calls.clear()
+            with patch.dict(cf.os.environ, caller, clear=True):
+                cf.deploy(config)
+            npm = [env for argv, env in calls if argv[0] == "npm"]
+            assert npm == [{name: value for name, value in caller.items() if name in NPM_NEEDS}], (caller, file_env)
+            wrangler = next(env for argv, env in calls if argv[:3] == ["npx", "wrangler", "deploy"])
+            assert wrangler["CLOUDFLARE_API_TOKEN"] == "cf-token"
 
 
 def test_repo_jobs_reads_a_run_without_our_label_once(monkeypatch):
