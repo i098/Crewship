@@ -143,7 +143,7 @@ A test or smoke must never send a call to that session.
 ## Adding a new tool
 
 1. Register the release source in `scripts/bump_nix_pins.py` (or `scripts/provisions.py` when `ship.sh launch` also installs it) and run `uv run python scripts/bump_nix_pins.py --only <tool>` to add its pinned version, URL, `published_at` timestamp, and publisher SHA-256 to `nix/pkgs/pins.json`.
-   Every new pin must be at least 72 hours old and verified against a publisher checksum (or a locked `Cargo.lock` / `bun.lock` for source and JS builds).
+   Every new pin must be at least 72 hours old and verified against a publisher checksum (or a locked `Cargo.lock`, `bun.lock`, or `nix/pkgs/locks/npm/<tool>.json` for source and JS builds).
 2. Add `nix/pkgs/<tool>.nix` using `nix/pkgs/lib/mk-pinned.nix` (for prebuilt binaries or npm packages) or `rustPlatform.buildRustPackage` (for Rust crates).
    Wire it into `nix/system/` or `nix/home/`, and use `ca-bundle` for any tool that makes TLS connections.
 3. Verify the package builds cleanly with `nix build .#<tool>` and passes `nix flake check`.

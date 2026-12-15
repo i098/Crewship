@@ -55,8 +55,9 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ steps.app-token.outputs.token }}
           ONLY: ${{ github.event.inputs.only || '' }}
+          TRACKING_ISSUE: ${{ vars.BUMP_NIX_PINS_TRACKING_ISSUE || '1731' }}
         run: |
-          args=(--min-age-hours 72)
+          args=(--min-age-hours 72 --pr-body-out "$RUNNER_TEMP/pr-body.md" --tracking-issue "$TRACKING_ISSUE")
           if [[ -n "$ONLY" ]]; then
             args+=(--only "$ONLY")
           fi
@@ -84,30 +85,6 @@ jobs:
           fi
           git commit -m "chore(nix): bump pinned tool releases"
           git push --force origin "$branch"
-
-          summary=$(python3 - "$RUNNER_TEMP/bump.json" <<'PY'
-          import json, sys
-          data = json.load(open(sys.argv[1]))
-          lines = [f"- `{c['tool']}`: `{c['from']}` -> `{c['to']}`" for c in data["changed"]]
-          print("\n".join(lines))
-          PY
-          )
-
-          cat > "$RUNNER_TEMP/pr-body.md" <<EOF
-          ## Summary
-          Bumps pinned tool releases in \`nix/pkgs/pins.json\` that are at least 72 hours old and pass publisher checksum verification (plus Forgejo OpenPGP release-key verification).
-
-          ## What changed and why
-          $summary
-
-          ## Test evidence
-          - \`uv run --locked python scripts/bump_nix_pins.py --min-age-hours 72\` verified publisher checksums and the 72-hour maturity delay.
-          - Required pull request checks run automatically via the GitHub App token.
-
-          ## Checklist
-          - [x] Publisher checksums verified for every bumped release
-          - [x] Every bumped release is at least 72 hours old
-          EOF
 
           existing=$(gh pr list --head "$branch" --state open --json number --jq '.[0].number // empty')
           if [[ -n "$existing" ]]; then

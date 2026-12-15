@@ -586,25 +586,76 @@ def _resolve_npm_tool(
     }
 
 
+def _check_firstmate_patch_layer(archive_bytes: bytes, rev: str) -> None:
+    """Verify blueprint/patches/firstmate/ still applies cleanly to a candidate Firstmate archive."""
+    patch_script = ROOT / "scripts/firstmate-patch-layer.sh"
+    patch_dir = ROOT / "blueprint/patches/firstmate"
+    git = shutil.which("git")
+    bash = shutil.which("bash")
+    if not git or not bash:
+        raise RuntimeError("git and bash are required to check the Firstmate patch layer")
+    with tempfile.TemporaryDirectory(prefix="cs-fm-check-") as tmp:
+        tmp_path = Path(tmp)
+        arc = tmp_path / "firstmate.tar.gz"
+        arc.write_bytes(archive_bytes)
+        src = tmp_path / "src"
+        src.mkdir()
+        with tarfile.open(arc) as tf:
+            members = tf.getmembers()
+            prefix = members[0].name.split("/", 1)[0] + "/" if members else ""
+            for m in members:
+                if prefix and m.name.startswith(prefix):
+                    m.name = m.name[len(prefix) :]
+                if m.name and not m.name.startswith("/") and ".." not in Path(m.name).parts:
+                    tf.extract(m, src, filter="data")
+        subprocess.run([git, "init", "-q", "-b", "main"], cwd=src, check=True)
+        subprocess.run([git, "config", "user.name", "Crewship Bump"], cwd=src, check=True)
+        subprocess.run([git, "config", "user.email", "crewship@localhost"], cwd=src, check=True)
+        subprocess.run([git, "add", "-A"], cwd=src, check=True)
+        subprocess.run([git, "commit", "-q", "-m", f"firstmate {rev}"], cwd=src, check=True)
+        res = subprocess.run(
+            [bash, str(patch_script), "check", str(src), "HEAD", str(patch_dir)],
+            capture_output=True,
+            text=True,
+        )
+        if res.returncode != 0:
+            detail = (res.stderr or res.stdout).strip().splitlines()[-1:]
+            raise ValueError(
+                f"firstmate {rev[:12]}: carried patch layer no longer applies "
+                f"({detail[0] if detail else 'check failed'})"
+            )
+
+
+def _is_github_verified_commit(commit_obj: dict[str, Any]) -> bool:
+    """Return True iff GitHub itself committed and cryptographically signed the commit."""
+    commit = commit_obj.get("commit") or {}
+    committer = commit.get("committer") or {}
+    verification = commit.get("verification") or {}
+    return committer.get("email") == "noreply@github.com" and verification.get("verified") is True
+
+
 def _resolve_git_source(
     tool: str,
     now: dt.datetime,
     min_age_hours: float,
     existing: dict[str, Any] | None,
-    pending_git: dict[str, Any],
     *,
     bootstrap_git: bool,
 ) -> dict[str, Any] | None:
     repo, mode, ref = GIT_SOURCES[tool]
     if mode == "branch":
         commits = _fetch_json(
-            f"https://api.github.com/repos/{repo}/commits?sha={ref}&per_page=20",
+            f"https://api.github.com/repos/{repo}/commits?sha={ref}&per_page=30",
             f"{tool} commits",
         )
         chosen = None
         for c in commits:
             date_str = ((c.get("commit") or {}).get("committer") or {}).get("date")
             if not date_str:
+                continue
+            # Trust committer.date directly only for GitHub-signed commits (noreply@github.com,
+            # verified=true), whose timestamp GitHub sets at merge time and cannot be backdated.
+            if not bootstrap_git and not _is_github_verified_commit(c):
                 continue
             pub = parse_iso8601(date_str)
             if is_release_mature(pub, now, min_age_hours):
@@ -614,23 +665,6 @@ def _resolve_git_source(
             return None
         rev, pub = chosen
         version = rev[:12]
-
-        # Guard against backdated committer dates on branch-tracked repos by tracking first_seen_at
-        # whenever a new commit differs from the currently pinned rev.
-        if existing and existing.get("rev") != rev and not bootstrap_git:
-            prev_pending = pending_git.get(tool)
-            if not prev_pending or prev_pending.get("rev") != rev:
-                pending_git[tool] = {
-                    "rev": rev,
-                    "first_seen_at": now.astimezone(dt.timezone.utc)
-                    .isoformat()
-                    .replace("+00:00", "Z"),
-                }
-                return None
-            first_seen = parse_iso8601(prev_pending["first_seen_at"])
-            if not is_release_mature(first_seen, now, min_age_hours):
-                return None
-            pending_git.pop(tool, None)
     else:
         releases = _fetch_json(
             f"https://api.github.com/repos/{repo}/releases?per_page=20", f"{tool} releases"
@@ -648,6 +682,8 @@ def _resolve_git_source(
         return existing
     tarball_url = f"https://github.com/{repo}/archive/{rev}.tar.gz"
     data = provisions.fetch(tarball_url, f"{tool} archive {rev}")
+    if tool == "firstmate":
+        _check_firstmate_patch_layer(data, rev)
     sha256 = hashlib.sha256(data).hexdigest()
     return {
         "kind": "git",
@@ -660,10 +696,17 @@ def _resolve_git_source(
     }
 
 
-def _refresh_npm_lock(locks_dir: Path, name: str, deps_map: dict[str, str]) -> None:
+def _refresh_npm_lock(
+    locks_dir: Path,
+    name: str,
+    deps_map: dict[str, str],
+    *,
+    cutoff: dt.datetime,
+) -> None:
     npm = shutil.which("npm")
     if not npm:
         raise RuntimeError(f"npm is required to refresh lockfile for {name}")
+    before_iso = cutoff.astimezone(dt.timezone.utc).isoformat().replace("+00:00", "Z")
     with tempfile.TemporaryDirectory(prefix=f"npmlock-{name}-") as tmp:
         tp = Path(tmp)
         (tp / "package.json").write_text(
@@ -678,6 +721,7 @@ def _refresh_npm_lock(locks_dir: Path, name: str, deps_map: dict[str, str]) -> N
                 "--ignore-scripts",
                 "--os=linux",
                 "--cpu=x64",
+                f"--before={before_iso}",
                 "--no-audit",
                 "--no-fund",
             ],
@@ -731,7 +775,6 @@ def resolve_one(
     verify_gpg: bool,
     ignore_pin_lock: bool,
     dry_run: bool = False,
-    pending_git: dict[str, Any] | None = None,
     bootstrap_git: bool = False,
 ) -> dict[str, Any] | None:
     if tool in provisions.GITHUB_LATEST:
@@ -758,10 +801,38 @@ def resolve_one(
             now,
             min_age_hours,
             existing,
-            pending_git if pending_git is not None else {},
             bootstrap_git=bootstrap_git,
         )
     raise ValueError(f"unknown pinned tool: {tool}")
+
+
+def format_bump_pr_body(changed: list[dict[str, str]], tracking_issue: int) -> str:
+    """Format a bump pull request body conforming to .github/PULL_REQUEST_TEMPLATE.md."""
+    bullets = (
+        "\n".join(f"- `{c['tool']}`: `{c['from']}` -> `{c['to']}`" for c in changed)
+        or "- No tool pins changed."
+    )
+    return (
+        f"Refs #{tracking_issue}: automated 3-day-delayed Nix tool pin bump.\n\n"
+        "## Summary\n\n"
+        "Updates pinned Nix tool releases in `nix/pkgs/pins.json` and their locked dependency trees "
+        "once each release is at least 72 hours old and passes publisher checksum verification.\n\n"
+        "## What changed and why\n\n"
+        f"{bullets}\n\n"
+        "## Test evidence\n\n"
+        "- `uv run --locked python scripts/bump_nix_pins.py --min-age-hours 72` verified publisher "
+        "checksums, the 72-hour maturity delay, Forgejo OpenPGP release signatures, and Firstmate patch-layer fit.\n"
+        "- Required CI checks run on this pull request via the GitHub App token.\n\n"
+        "## Checklist\n\n"
+        "- [x] One concern in this PR.\n"
+        "- [x] The title uses the commit format, for example `fix(provisions): check the digest before install`.\n"
+        "- [ ] Tests pass (`uv run pytest`). Not applicable: CI runs the full pytest suite on this pull request.\n"
+        "- [ ] Lint clean (`uv run ruff check`). Not applicable: no Python files changed in this pin bump.\n"
+        "- [ ] Ansible syntax clean (`--syntax-check`). Not applicable: no Ansible files changed in this pin bump.\n"
+        "- [ ] Idempotent: `launch` → `launch` = `changed=0` on the second run. Not applicable: no Ansible tasks changed.\n"
+        "- [x] A changelog fragment, `changelog.d/<issue>.<type>.md` (not a `CHANGELOG.md` edit), or the `no changelog` label.\n"
+        "- [x] `/no-mistakes` run on the branch, or left for a maintainer to run.\n"
+    )
 
 
 def bump_pins(
@@ -787,8 +858,6 @@ def bump_pins(
         }
 
     tools_map: dict[str, Any] = dict(doc.get("tools") or {})
-    pending_git: dict[str, Any] = dict(doc.get("pending_git") or {})
-    orig_pending = json.dumps(pending_git, sort_keys=True)
     targets = only if only else all_tool_names()
     changed: list[dict[str, str]] = []
     unchanged: list[str] = []
@@ -806,7 +875,6 @@ def bump_pins(
                 verify_gpg=verify_gpg,
                 ignore_pin_lock=ignore_pin_lock,
                 dry_run=dry_run,
-                pending_git=pending_git,
                 bootstrap_git=bootstrap_git,
             )
             return name, res, None
@@ -853,22 +921,20 @@ def bump_pins(
             )
             tools_map[name] = resolved
 
-    pending_changed = json.dumps(pending_git, sort_keys=True) != orig_pending
     new_doc: dict[str, Any] = {
         "schema_version": 1,
         "min_age_hours": int(min_age_hours),
         "platform": platform_key,
         "tools": dict(sorted(tools_map.items())),
     }
-    if pending_git:
-        new_doc["pending_git"] = dict(sorted(pending_git.items()))
 
-    if (changed or pending_changed) and not dry_run:
+    if changed and not dry_run:
         pins_path.parent.mkdir(parents=True, exist_ok=True)
         pins_path.write_text(
             json.dumps(new_doc, indent=2, sort_keys=False) + "\n", encoding="utf-8"
         )
         locks_dir = pins_path.parent / "locks"
+        cutoff = now - dt.timedelta(hours=min_age_hours)
         imessage_changed = False
         for item in changed:
             t = item["tool"]
@@ -886,7 +952,9 @@ def bump_pins(
                                 tf.extractfile(member).read()
                             )
             elif t in provisions.NPM_LATEST:
-                _refresh_npm_lock(locks_dir / "npm", t, {entry["package"]: entry["version"]})
+                _refresh_npm_lock(
+                    locks_dir / "npm", t, {entry["package"]: entry["version"]}, cutoff=cutoff
+                )
             elif t in EXTRA_NPM_PACKAGES:
                 imessage_changed = True
         if imessage_changed and "spectrum-ts" in tools_map and "tz-lookup" in tools_map:
@@ -897,6 +965,7 @@ def bump_pins(
                     "spectrum-ts": tools_map["spectrum-ts"]["version"],
                     "tz-lookup": tools_map["tz-lookup"]["version"],
                 },
+                cutoff=cutoff,
             )
 
     return {
@@ -918,7 +987,18 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("--ignore-pin-lock", action="store_true")
     parser.add_argument(
-        "--bootstrap-git", action="store_true", help="Skip first-seen wait for initial git pin"
+        "--bootstrap-git",
+        action="store_true",
+        help="Allow non-GitHub-signed commits for initial git pin",
+    )
+    parser.add_argument(
+        "--pr-body-out", type=Path, help="Write a template-compliant PR body to this path"
+    )
+    parser.add_argument(
+        "--tracking-issue",
+        type=int,
+        default=1731,
+        help="Tracking issue number for Refs #N in PR body",
     )
     parser.add_argument("--now", help="Override current UTC time (ISO-8601) for deterministic runs")
     args = parser.parse_args(argv)
@@ -935,6 +1015,11 @@ def main(argv: list[str] | None = None) -> int:
         ignore_pin_lock=args.ignore_pin_lock,
         bootstrap_git=args.bootstrap_git,
     )
+    if args.pr_body_out and report["changed"]:
+        args.pr_body_out.parent.mkdir(parents=True, exist_ok=True)
+        args.pr_body_out.write_text(
+            format_bump_pr_body(report["changed"], args.tracking_issue), encoding="utf-8"
+        )
     print(json.dumps(report, indent=2))
 
     summary_path = os.environ.get("GITHUB_STEP_SUMMARY")

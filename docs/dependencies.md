@@ -143,7 +143,9 @@ During the transition, legacy `./ship.sh launch` still clones `crewship.firstmat
 ### Firstmate patch layer
 
 `blueprint/patches/firstmate/` holds fixes that upstream Firstmate does not have yet.
-Both `nix/pkgs/firstmate.nix` and legacy apply build the patch layer in file-name order, skipping patches that upstream has already merged.
+Apply builds one local commit per patch on top of `origin/main` (or the verified revision, when the layer no longer applies to it), in file-name order.
+Each commit takes its author, date, and message from the patch file, plus a `Crewship-Patch: <file name>` trailer, so an unchanged host gets the same commits again and the apply changes nothing.
+`nix/pkgs/firstmate.nix` applies the same patch layer via `scripts/firstmate-patch-layer.sh` at build time.
 
 | Patch                                           | What it does                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
 | ----------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -169,9 +171,49 @@ Both `nix/pkgs/firstmate.nix` and legacy apply build the patch layer in file-nam
 | `0021-pending-reply-unknown-delivery.patch`     | A record escalated with no delivery proof can now end. Once the request is 30 minutes old and the endpoint of the mate answers a backend probe, the recovery send runs once with the same body; a confirmed send proves delivery. After 6 hours with no delivery marker the record closes with one `resolved [key=pending-reply-<id>]` line whose `via=` names the cause, `delivery-unknown-expired`.                                                                                                                                                                       |
 | `0022-session-start-memory-budget.patch`        | The CONTEXT section of `fm-session-start.sh`, on startup and on `--reemit`, counts `data/captain.md`, `data/captain-shared.md`, and `data/learnings.md` against `config/startup-memory-budget` (estimate: bytes / 3, rounded up). The first file that does not fit prints its leading whole lines up to the budget, then one `TRUNCATED` line that names the file to read in full; later files then print only that line. An unreadable setting prints every file in full and says so.                                                                                      |
 
-The layer is verified against `blueprint/patches/firstmate/verified-revision`.
+Carried patches never change a test file Firstmate owns unless the change itself requires it; new tests ship as new files:
+
+| Patch  | Test files it adds (new)                                                                 | Firstmate-owned test files it changes           |
+| ------ | ---------------------------------------------------------------------------------------- | ----------------------------------------------- |
+| `0001` | `tests/fm-inbox-surface.test.sh`                                                         | -                                               |
+| `0002` | `tests/fm-watch-queue-wait.test.sh`                                                      | -                                               |
+| `0003` | -                                                                                        | -                                               |
+| `0004` | `tests/fm-board-bridge.test.sh`                                                          | -                                               |
+| `0005` | `tests/fm-herdr-closed-pane.test.sh`                                                     | -                                               |
+| `0006` | `tests/fm-decision-queue.test.sh`                                                        | -                                               |
+| `0007` | `tests/fm-pr-poll-webhook.test.sh`                                                       | `tests/fm-pr-check-security.test.sh`            |
+| `0008` | -                                                                                        | -                                               |
+| `0009` | `tests/fm-decision-queue-parent.test.sh`, `tests/test_firstmate_decision_close_patch.py` | -                                               |
+| `0010` | `tests/fm-pr-approval.test.sh`                                                           | -                                               |
+| `0011` | `tests/test_firstmate_wake_steer_patch.py`                                               | -                                               |
+| `0012` | `tests/fm-watch-signal-new-lines.test.sh`                                                | -                                               |
+| `0013` | `tests/test_firstmate_restart_allowlist_patch.py`                                        | -                                               |
+| `0014` | `tests/test_firstmate_mate_model_check_patch.py`                                         | -                                               |
+| `0015` | `tests/test_firstmate_control_relaunch_patch.py`                                         | -                                               |
+| `0016` | `tests/test_firstmate_doorbell_composer_patch.py`                                        | -                                               |
+| `0017` | `tests/test_firstmate_relaunch_meta_patch.py`                                            | -                                               |
+| `0018` | `tests/test_firstmate_failed_relaunch_patch.py`                                          | -                                               |
+| `0019` | `tests/test_firstmate_status_stamp_patch.py`                                             | -                                               |
+| `0020` | `tests/test_firstmate_pending_reply_tokenless_patch.py`                                  | -                                               |
+| `0021` | `tests/test_firstmate_pending_reply_unknown_delivery_patch.py`                           | -                                               |
+| `0022` | -                                                                                        | `tests/fm-session-start.test.sh` (one new test) |
+
+Patch 0008 changes only `bin/fm-spawn.sh`, so its coverage lives in this repository: `tests/test_firstmate_patches.py` drives it through `tests/fm-spawn-quota-check.test.sh` against a clone of upstream.
+
+The layer is verified against one upstream revision per release; its full sha is in `blueprint/patches/firstmate/verified-revision`.
 A scheduled workflow (`.github/workflows/firstmate-patch-drift.yml`) checks daily that the layer still fits live `origin/main` and files a bug issue when it stops.
-See [Fork homes](../blueprint/patches/firstmate/README.md#fork-homes) for fork checkout rules.
+
+How apply handles each case:
+
+- Upstream moved: apply builds the layer again on the new `origin/main`. It applies each patch three-way, so upstream edits near a patch do not break it.
+- Upstream already has a patch's change: apply prints `skipped, upstream already has it: <file>` and makes no commit for it.
+- A patch no longer applies: the play checks the layer on the live target first. When it refuses, it warns and installs the verified revision in `verified-revision` instead; with no verified revision or when it is not in the clone, the play still stops.
+- Local commits: every commit on `main` that is not upstream must carry the `Crewship-Patch` trailer. Apply replaces all of them with the rebuilt layer, so an edited, added, or dropped patch needs no manual step. Apply refuses any commit without the trailer, and a dirty tree or another branch, and never resets, stashes, or cleans. A fork home keeps its own commits and layers on its own HEAD with `--local`; see [Fork homes](../blueprint/patches/firstmate/README.md#fork-homes).
+
+Verification requires `main` to be exactly the revision this run installed (`origin/main`, or the verified revision after a fallback) plus the patch layer.
+To update a patch, edit its file in a pull request.
+To drop a patch, delete its file, once upstream has it or when it is no longer needed.
+On the next apply, each host rebuilds the layer from the files.
 
 ## Container images
 

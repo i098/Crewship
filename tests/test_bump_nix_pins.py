@@ -307,10 +307,18 @@ def test_bump_pins_end_to_end_rejects_young_asset_tampered_hash_and_backdated_gi
                     }
                 ]
             ).encode()
-        # kun: new commit with backdated committer date (100h ago) -> must be held in pending_git, not promoted!
+        # kun: unsigned commit with backdated committer date (100h ago) -> held (not promoted).
         if "kunchenguid/kun/commits" in url:
             return json.dumps(
-                [{"sha": "2" * 40, "commit": {"committer": {"date": old_ts}}}]
+                [
+                    {
+                        "sha": "2" * 40,
+                        "commit": {
+                            "committer": {"email": "attacker@example.invalid", "date": old_ts},
+                            "verification": {"verified": False},
+                        },
+                    }
+                ]
             ).encode()
         raise AssertionError(f"unexpected fetch URL: {url}")
 
@@ -331,7 +339,173 @@ def test_bump_pins_end_to_end_rejects_young_asset_tampered_hash_and_backdated_gi
     assert saved["tools"]["gh"]["version"] == "2.100.0"
     assert saved["tools"]["jj"]["sha256"] == good_sha
     assert saved["tools"]["kun"]["rev"] == "1" * 40
-    assert saved["pending_git"]["kun"]["rev"] == "2" * 40
+
+
+def test_active_git_branch_with_daily_github_signed_commits_moves_after_3_days(
+    tmp_path: Path,
+) -> None:
+    """An active branch gaining a GitHub-signed commit daily still advances once commits reach 72h."""
+    day0 = dt.datetime(2026, 12, 10, 12, 0, 0, tzinfo=UTC)
+    day4 = day0 + dt.timedelta(days=4)
+    old_rev = "1" * 40
+    # 5 daily GitHub-signed commits (day4..day0); idx=3 (72h old at day4) must be selected.
+    daily_commits = [
+        {
+            "sha": f"{idx}" * 40,
+            "commit": {
+                "committer": {
+                    "email": "noreply@github.com",
+                    "date": (day4 - dt.timedelta(days=idx)).isoformat().replace("+00:00", "Z"),
+                },
+                "verification": {"verified": True},
+            },
+        }
+        for idx in range(5)
+    ]
+    pins_file = tmp_path / "pins.json"
+    pins_file.write_text(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "min_age_hours": 72,
+                "platform": "linux-x86_64",
+                "tools": {
+                    "kun": {
+                        "kind": "git",
+                        "repo": "kunchenguid/kun",
+                        "version": old_rev[:12],
+                        "rev": old_rev,
+                        "published_at": day0.isoformat().replace("+00:00", "Z"),
+                        "url": f"https://github.com/kunchenguid/kun/archive/{old_rev}.tar.gz",
+                        "sha256": "a" * 64,
+                    }
+                },
+            }
+        )
+    )
+
+    def fake_fetch(url: str, what: str) -> bytes:
+        if "commits" in url:
+            return json.dumps(daily_commits).encode()
+        return b"archive-bytes-for-day1"
+
+    with mock.patch.object(provisions, "fetch", side_effect=fake_fetch):
+        res = bmp.bump_pins(pins_file, now=day4, only=["kun"], min_age_hours=72.0)
+
+    assert res["errors"] == []
+    assert res["changed"] == [{"tool": "kun", "from": old_rev[:12], "to": "3" * 12}]
+    saved = json.loads(pins_file.read_text(encoding="utf-8"))
+    assert saved["tools"]["kun"]["rev"] == "3" * 40
+
+
+def test_bump_pr_body_passes_check_pr_body(tmp_path: Path) -> None:
+    """Generated bump PR body passes scripts/check_pr_body.py without errors."""
+    body = bmp.format_bump_pr_body([{"tool": "gh", "from": "2.100.0", "to": "2.107.0"}], 1731)
+    body_file = tmp_path / "pr-body.md"
+    body_file.write_text(body, encoding="utf-8")
+    res = subprocess.run(
+        [sys.executable, str(ROOT / "scripts/check_pr_body.py"), str(body_file)],
+        capture_output=True,
+        text=True,
+    )
+    assert res.returncode == 0, f"check_pr_body.py failed: {res.stdout}\n{res.stderr}"
+
+
+def test_refresh_npm_lock_passes_before_cutoff(tmp_path: Path) -> None:
+    """_refresh_npm_lock passes --before=<cutoff> to npm so transitive deps honor the 3-day delay."""
+    cutoff = dt.datetime(2026, 12, 12, 12, 0, 0, tzinfo=UTC)
+    captured_cmd: list[str] = []
+
+    def fake_run(
+        cmd: list[str], *, cwd: Path, **kwargs: object
+    ) -> subprocess.CompletedProcess[str]:
+        captured_cmd.extend(cmd)
+        (cwd / "package-lock.json").write_text(
+            json.dumps(
+                {
+                    "packages": {
+                        "": {},
+                        "node_modules/gh-axi": {
+                            "resolved": "https://registry.npmjs.org/gh-axi/-/gh-axi-0.1.53.tgz",
+                            "integrity": "sha512-abc==",
+                            "bin": {"gh-axi": "dist/cli.js"},
+                        },
+                    }
+                }
+            )
+        )
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+
+    with mock.patch.object(subprocess, "run", side_effect=fake_run):
+        bmp._refresh_npm_lock(tmp_path, "gh-axi", {"gh-axi": "0.1.53"}, cutoff=cutoff)
+
+    assert "--before=2026-12-12T12:00:00Z" in captured_cmd
+    lock = json.loads((tmp_path / "gh-axi.json").read_text(encoding="utf-8"))
+    assert lock["bins"] == {"gh-axi": "node_modules/gh-axi/dist/cli.js"}
+
+
+def test_firstmate_bump_rejects_candidate_when_patch_layer_conflicts(tmp_path: Path) -> None:
+    """Firstmate pin stays at verified revision and errors when carried patches no longer apply."""
+    import io
+    import tarfile as tf_mod
+
+    now = dt.datetime(2026, 12, 15, 12, 0, 0, tzinfo=UTC)
+    old_ts = (now - dt.timedelta(hours=100)).isoformat().replace("+00:00", "Z")
+    old_rev = "a" * 40
+    new_rev = "b" * 40
+    pins_file = tmp_path / "pins.json"
+    pins_file.write_text(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "min_age_hours": 72,
+                "platform": "linux-x86_64",
+                "tools": {
+                    "firstmate": {
+                        "kind": "git",
+                        "repo": "kunchenguid/firstmate",
+                        "version": old_rev[:12],
+                        "rev": old_rev,
+                        "published_at": old_ts,
+                        "url": f"https://github.com/kunchenguid/firstmate/archive/{old_rev}.tar.gz",
+                        "sha256": "c" * 64,
+                    }
+                },
+            }
+        )
+    )
+
+    buf = io.BytesIO()
+    with tf_mod.open(fileobj=buf, mode="w:gz") as tar:
+        info = tf_mod.TarInfo("firstmate-broken/bin/fm-watch.sh")
+        content = b"#!/usr/bin/env bash\n# conflicting upstream rewrite\n"
+        info.size = len(content)
+        tar.addfile(info, io.BytesIO(content))
+    bad_archive = buf.getvalue()
+
+    def fake_fetch(url: str, what: str) -> bytes:
+        if "commits" in url:
+            return json.dumps(
+                [
+                    {
+                        "sha": new_rev,
+                        "commit": {
+                            "committer": {"email": "noreply@github.com", "date": old_ts},
+                            "verification": {"verified": True},
+                        },
+                    }
+                ]
+            ).encode()
+        return bad_archive
+
+    with mock.patch.object(provisions, "fetch", side_effect=fake_fetch):
+        res = bmp.bump_pins(pins_file, now=now, only=["firstmate"], min_age_hours=72.0)
+
+    assert res["changed"] == []
+    assert len(res["errors"]) == 1
+    assert "patch layer no longer applies" in res["errors"][0]["error"]
+    saved = json.loads(pins_file.read_text(encoding="utf-8"))
+    assert saved["tools"]["firstmate"]["rev"] == old_rev
 
 
 def test_property_age_and_checksum_gate() -> None:
