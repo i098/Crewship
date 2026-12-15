@@ -135,8 +135,8 @@ def test_golden_py_includes_unported_only_when_not_live(tmp_path: Path) -> None:
         text=True,
     )
     assert non_live.stdout.splitlines() == [
-        "unported bar.yml: Other thing: stat acts at run time",
-        "unported foo.yml: Do thing: command acts at run time",
+        "unported bar.yml: Other thing",
+        "unported foo.yml: Do thing",
     ]
 
     live = subprocess.run(
@@ -154,20 +154,38 @@ def test_golden_roles_match_and_catch_new_runtime_ansible_step(tmp_path: Path) -
         actual = _render_golden(ROOT, role, tmp_path / f"clean-{role}")
         assert actual == expected
 
-    # Adding a run-time Ansible step without updating golden files must change golden.py output.
+    # Adding a run-time Ansible step (even in a gated file or unlisted site.yml import) must fail golden diff.
     dirty_repo = tmp_path / "dirty-repo"
-    for sub in ("blueprint", "nix", "apps", "tools", "scripts"):
-        shutil.copytree(ROOT / sub, dirty_repo / sub, symlinks=True)
-    (dirty_repo / "docs").mkdir()
-    shutil.copy2(ROOT / "docs/validation-postmortems.md", dirty_repo / "docs/validation-postmortems.md")
+    dirty_repo.mkdir()
+    shutil.copytree(ROOT / "blueprint", dirty_repo / "blueprint", symlinks=True)
+    for sub in ("nix", "apps", "tools", "scripts", "docs"):
+        (dirty_repo / sub).symlink_to(ROOT / sub)
 
-    account_yml = dirty_repo / "blueprint/ansible/tasks/account.yml"
-    account_yml.write_text(
-        account_yml.read_text()
-        + "\n- name: Synthetic unported runtime step\n  ansible.builtin.command: /bin/true\n"
+    # 1. Gated file (syslog.yml is off in both golden roles)
+    syslog_yml = dirty_repo / "blueprint/ansible/tasks/syslog.yml"
+    syslog_yml.write_text(
+        syslog_yml.read_text()
+        + "\n- name: Synthetic gated runtime step\n  ansible.builtin.command: /bin/true\n"
+    )
+
+    # 2. Unlisted task file imported from site.yml (not in crewship.tasks)
+    unlisted_yml = dirty_repo / "blueprint/ansible/tasks/unlisted_synthetic.yml"
+    unlisted_yml.write_text(
+        "- name: Synthetic unlisted task\n  ansible.builtin.command: /bin/true\n"
+    )
+    site_yml = dirty_repo / "blueprint/ansible/site.yml"
+    site_yml.write_text(
+        site_yml.read_text().replace(
+            "  post_tasks:",
+            "    - name: Synthetic unlisted import\n"
+            "      ansible.builtin.import_tasks: tasks/unlisted_synthetic.yml\n\n  post_tasks:",
+            1,
+        )
     )
 
     dirty_actual = _render_golden(dirty_repo, "agent", tmp_path / "dirty-agent")
     clean_expected = (ROOT / "nix/tests/golden/agent").read_text()
     assert dirty_actual != clean_expected
-    assert "unported account.yml: Synthetic unported runtime step: command acts at run time" in dirty_actual
+    assert "unported syslog.yml: Synthetic gated runtime step" in dirty_actual
+    assert "unported unlisted_synthetic.yml: task file not in crewship.tasks" in dirty_actual
+    assert "unported unlisted_synthetic.yml: Synthetic unlisted task" in dirty_actual

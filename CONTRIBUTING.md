@@ -3,7 +3,7 @@
 ## How it works
 
 Host setup is moving from Ansible (`scripts/ship.py` and `blueprint/ansible/`) to Nix (`flake.nix` and `nix/`).
-During the transition, `nix/render.py` renders file tasks from `blueprint/ansible/` while `nix/system/`, `nix/home/`, and `nix/pkgs/` replace the remaining run-time steps.
+During the transition, `nix/render.py` renders file tasks from `blueprint/ansible/`, while run-time steps still run in Ansible until ported to `nix/system/`, `nix/home/`, and `nix/pkgs/`.
 The source of truth is:
 
 - `flake.nix` and `nix/` - Nix system-manager modules (`nix/system/`), home-manager modules (`nix/home/`), pinned packages (`nix/pkgs/`), task renderer (`nix/render.py`), and golden checks (`nix/tests/`)
@@ -19,7 +19,7 @@ The source of truth is:
 
 New host behavior goes in `nix/` modules (`nix/system/` or `nix/home/`) and packages in `nix/pkgs/`.
 `blueprint/ansible` gains no step that Nix lacks.
-`nix/tests/golden.py` includes each golden role's `<out>/unported` list, so `nix flake check` fails if a pull request adds a run-time Ansible step without writing it in Nix.
+`nix/tests/golden.py` includes each golden role's `<out>/unported` list, so `tests/test_nix_golden.py` (in the required `configuration and python checks` job) and `nix flake check` (when `nix/` or `flake.*` changes) fail on any change to the unported list until the step is ported to Nix or the golden files (`nix/tests/golden/`) are updated.
 
 Every task is idempotent.
 An unchanged `launch` reports `changed=0` when no upstream tool has published a new release or source update since the last apply.
@@ -141,12 +141,11 @@ A test or smoke must never send a call to that session.
 
 ## Adding a new tool
 
-1. Add it to `GITHUB_LATEST` (a GitHub release whose assets carry a SHA-256 digest; when the release publishes its own `<asset>.sha256` files, also list it in `SHA256_FILE` to verify against those) or `NPM_LATEST` in `scripts/provisions.py`. A tool from elsewhere needs its own resolver in `resolve_release_group` that reads the checksum its publisher posts for the release.
-2. Register where it installs: `crewship_core_tools` in `blueprint/ansible/group_vars/all/tools.yml` for every host, `AGENT_TOOLS` in `scripts/provisions.py` for the `agents` profile's native tools (npm tools in `NPM_LATEST` need no step), or `crewship_installer_also` in `blueprint/ansible/group_vars/all/` for a source Ansible installs itself.
-3. If it needs a systemd unit, add a `.j2` template in `blueprint/ansible/templates/` and wire it in the relevant task file.
-4. If it needs environment variables, add them to `blueprint/ansible/group_vars/all/` (not to shell rc files).
-5. Update `docs/architecture.md` diagrams and `docs/agents/architecture.md` details if the tool changes the host's architecture.
-6. Add or update a test in `tests/`.
+1. Package the tool in `nix/pkgs/` and wire it in `nix/system/` or `nix/home/`.
+2. While `ship.sh launch` remains, also register it in `scripts/provisions.py` (`GITHUB_LATEST` or `NPM_LATEST`, plus `AGENT_TOOLS` if needed) or `blueprint/ansible/group_vars/all/tools.yml` without adding new run-time Ansible steps that Nix lacks.
+3. If it needs a systemd unit or environment variables, add them to `nix/` (and to `blueprint/ansible/templates/` or `blueprint/ansible/group_vars/all/` only while `ship.sh launch` remains).
+4. Update `docs/architecture.md` diagrams and `docs/agents/architecture.md` details if the tool changes the host's architecture.
+5. Add or update a test in `tests/`.
 
 ## Adding a new fleet guard
 

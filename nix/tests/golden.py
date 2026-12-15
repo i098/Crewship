@@ -51,7 +51,12 @@ def main():
             path = os.path.join(os.path.dirname(os.path.realpath(root)), "unported")
             if os.path.isfile(path):
                 with open(path, encoding="utf-8") as f:
-                    unported.update(line.rstrip("\n") for line in f if line.strip())
+                    for line in f:
+                        line = line.rstrip("\n")
+                        if not line:
+                            continue
+                        parts = line.split(": ", 2)
+                        unported.add(f"{parts[0]}: {parts[1]}" if len(parts) >= 2 else line)
         lines += [f"unported {line}" for line in unported]
     print("\n".join(sorted(lines)))
 
