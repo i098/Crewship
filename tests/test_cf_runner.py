@@ -1,6 +1,8 @@
 import importlib.util
 import json
+import random
 import shutil
+import string
 import subprocess
 from pathlib import Path
 from unittest.mock import patch
@@ -170,37 +172,94 @@ CREDENTIAL_EXTRAS = [
 ]
 
 
-def test_each_deploy_step_gets_only_the_variables_it_needs(monkeypatch, tmp_path):
-    """No credential or other caller variable reaches npm install (#1771) or the two Wrangler steps (#1775).
+CLOUDFLARE_NAMES = set(CLOUDFLARE_FILE)
+# Names that a host's shell, an Ansible run or a shared env file holds, and near misses of the names the
+# steps get. None of them may reach a step.
+OTHER_NAMES = [
+    "USER", "LOGNAME", "SHELL", "TERM", "XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS", "SSH_AUTH_SOCK",
+    "LC_ALL", "LANGUAGE", "TMP", "TEMP", "NODE_OPTIONS", "NODE_EXTRA_CA_CERTS", "NPM_CONFIG_REGISTRY",
+    "npm_config_userconfig", "HTTPS_PROXY", "https_proxy", "NO_PROXY", "WRANGLER_DOCKER_BIN",
+    "WRANGLER_DOCKER_HOST", "WRANGLER_SEND_METRICS", "CF_API_TOKEN_GLOBAL", "FLEET_SECRETS_ACCESS_CLIENT_SECRET",
+    "GH_TOKEN", "GITHUB_TOKEN", "AWS_SECRET_ACCESS_KEY", "OPENAI_API_KEY", "ANSIBLE_CONFIG", "DOCKER_TLS",
+    "DOCKER_API_VERSION", "DOCKER_BUILDKIT", "BUILDX_CONFIG", "home", "Path", "DOCKER_HOSTS", "DOCKER_HOST_",
+    "XDOCKER_HOST", "CLOUDFLARE_API_TOKEN_OLD", "CLOUDFLARE_API_KEY", "CLOUDFLARE_EMAIL", "HOMEBREW_PREFIX",
+    "PATHEXT", "TMPDIR2",
+]
 
-    npm install and Wrangler run code from npm packages, and Wrangler passes its environment to Docker.
-    Bounded check: every subset of CALLER_ENV (1,024) with each credentials file in CREDENTIAL_EXTRAS.
-    """
+
+def only(env, names):
+    return {name: value for name, value in env.items() if name in names}
+
+
+@pytest.fixture
+def run_deploy(monkeypatch, tmp_path):
+    """Runs the real deploy() with a caller environment and a credentials file; returns the env of each npm and Wrangler call."""
     state_dir, source = tmp_path / "state", tmp_path / "src"
     state_dir.mkdir()
     source.mkdir()
     (state_dir / "dispatch-token").write_text("dispatch\n")
-    credentials = tmp_path / "super.env"
+    credentials = tmp_path / "credentials.env"
     config = {**CONFIG, "state_dir": str(state_dir), "source_dir": str(source), "credentials_file": str(credentials)}
     calls = []
     monkeypatch.setattr(cf.subprocess, "run", lambda argv, **kwargs: calls.append((argv, kwargs.get("env"))))
     monkeypatch.setattr(cf, "in_flight", lambda config, state: 0)
     monkeypatch.setattr(cf, "account_api", lambda path, env: {"subdomain": "crew"})
+
+    def run(caller, file_env):
+        credentials.write_text("".join(f"export {key}='{value}'\n" for key, value in file_env.items()))
+        (state_dir / "deployed").unlink(missing_ok=True)
+        calls.clear()
+        with patch.dict(cf.os.environ, caller, clear=True):
+            cf.deploy(config)
+        npm = [env for argv, env in calls if argv[0] == "npm"]
+        return npm, [env for argv, env in calls if argv[:2] == ["npx", "wrangler"]]
+
+    return run
+
+
+def test_each_deploy_step_gets_only_the_variables_it_needs(run_deploy):
+    """No credential or other caller variable reaches npm install (#1771) or the two Wrangler steps (#1775).
+
+    npm install and Wrangler run code from npm packages, and Wrangler passes its environment to Docker.
+    Bounded check: every subset of CALLER_ENV (1,024) with each credentials file in CREDENTIAL_EXTRAS.
+    """
     names = sorted(CALLER_ENV)
     for extras in CREDENTIAL_EXTRAS:
         file_env = {**CLOUDFLARE_FILE, **extras}
-        credentials.write_text("".join(f"export {key}='{value}'\n" for key, value in file_env.items()))
         for mask in range(1 << len(names)):
             caller = {name: CALLER_ENV[name] for bit, name in enumerate(names) if mask >> bit & 1}
-            (state_dir / "deployed").unlink(missing_ok=True)
-            calls.clear()
-            with patch.dict(cf.os.environ, caller, clear=True):
-                cf.deploy(config)
-            npm = [env for argv, env in calls if argv[0] == "npm"]
-            assert npm == [{name: value for name, value in caller.items() if name in NPM_NEEDS}], (caller, file_env)
-            wrangler = [env for argv, env in calls if argv[:2] == ["npx", "wrangler"]]
-            expected = {name: value for name, value in caller.items() if name in WRANGLER_NEEDS} | CLOUDFLARE_FILE
+            npm, wrangler = run_deploy(caller, file_env)
+            assert npm == [only(caller, NPM_NEEDS)], (caller, file_env)
+            expected = only(caller, WRANGLER_NEEDS) | CLOUDFLARE_FILE
             assert wrangler == [expected, expected], (caller, file_env)
+
+
+def test_each_deploy_step_gets_only_its_variables_whatever_the_names(run_deploy):
+    """The same rule for any variable names (#1775), which no bounded check can list: a seeded property test.
+
+    Each case varies which of the allowed names the caller sets (all five Docker variables and both Cloudflare
+    values included), which OTHER_NAMES and made-up names it sets, and which names the credentials file sets,
+    with or without each Cloudflare value.
+    """
+    rng = random.Random("cf-runner deploy environment")
+    letters = string.ascii_letters + string.digits + "_"
+
+    def value():
+        return "".join(rng.choices(letters + "/:.-", k=rng.randint(1, 20)))
+
+    allowed = sorted(WRANGLER_NEEDS | CLOUDFLARE_NAMES)
+    for _ in range(2000):
+        made_up = ["".join(rng.choices(letters, k=rng.randint(1, 12))) for _ in range(rng.randint(0, 4))]
+        names = [name for name in allowed if rng.random() < 0.5] + rng.sample(OTHER_NAMES, rng.randint(0, len(OTHER_NAMES)))
+        caller = {name: value() for name in names + made_up}
+        file_env = {name: value() for name in rng.sample(OTHER_NAMES + allowed, rng.randint(0, 8))}
+        # The subdomain lookup after the Wrangler steps needs the account id from the file or the caller.
+        if "CLOUDFLARE_ACCOUNT_ID" not in caller:
+            file_env.setdefault("CLOUDFLARE_ACCOUNT_ID", value())
+        npm, wrangler = run_deploy(caller, file_env)
+        assert npm == [only(caller, NPM_NEEDS)], (caller, file_env)
+        expected = only(caller, WRANGLER_NEEDS | CLOUDFLARE_NAMES) | only(file_env, CLOUDFLARE_NAMES)
+        assert wrangler == [expected, expected], (caller, file_env)
 
 
 def test_repo_jobs_reads_a_run_without_our_label_once(monkeypatch):
