@@ -56,7 +56,7 @@ Loopback is shared by local accounts. The optional desktop therefore requires an
 
 Tailscale is the private-network option. Its installation, authentication, and SSH authorization are separate steps. Join the tailnet interactively, then use `tailscale set --ssh=true` only if Tailscale SSH is wanted. The tailnet must also authorize the connection in its SSH policy. Do not use `tailscale up --reset` to change one setting on an existing machine.
 
-This export does not rewrite the current host's firewall, SSH policy, account membership, or credentials. Review those changes separately before applying a new-host profile.
+On hosts that start services (`start_services: true`), `./ship.sh launch` installs and enables a default-deny UFW firewall in a lockout-safe order: it allows every SSH port from `sshd -T` (falling back to `22/tcp`) and, with `profiles.tailscale` enabled, allows `in on tailscale0` and `41641/udp`, verifies those rules are present in `ufw show added`, and only then sets default deny incoming, default allow outgoing, and enables UFW. Verification (`tasks/verify.yml`) fails when no UFW firewall is active on a host that starts services. Provisioning does not rewrite `sshd` policy, account membership, or credentials. Review those changes separately before applying a new-host profile.
 
 ### SSH to a Mac
 
@@ -278,13 +278,13 @@ Upstream supports Debian 12/13 and Ubuntu 22.04/24.04 only. `blueprint/patches/k
 `/etc/koncreet.conf` makes the account that ran `./ship.sh launch` the sudo user, installs the SSH keys it logs in with, and keeps SSH open (Koncreet always allows the ports sshd listens on). With the `tailscale` profile it also opens 41641/udp for Tailscale's direct connections. When apply ran as root, or as the Crewship account (which runs the agents and must not gain sudo), no sudo user is set: `user=` and `pubkey_file=` stay commented out until you fill in the operator's login. Apply never overwrites it; edit it there.
 
 Run these commands once, by hand, on the server.
-Keep the SSH session open until the last step works:
+Keep the SSH session open until the last step works.
+Crewship's firewall step already allowed SSH (and `tailscale0` plus `41641/udp` when `profiles.tailscale` is on) and enabled UFW, and Koncreet keeps existing UFW rules:
 
-1. With the `tailscale` profile: `sudo ufw allow in on tailscale0`, so the tailnet stays reachable once ufw denies incoming traffic. Koncreet keeps existing ufw rules.
-2. `sudo koncreet doctor`
-3. `sudo koncreet --dry-run apply -c /etc/koncreet.conf`, and read the plan.
-4. `sudo koncreet apply -c /etc/koncreet.conf`
-5. Open a new SSH session as that user and run `sudo true`. Only when it works: `sudo koncreet ssh apply`. Test one more new session before you close the first. Not `sudo -v`: once the account is in the `sudo` group, `sudo -v` asks for a password even when sudoers grants it NOPASSWD, and a cloud account has none.
+1. `sudo koncreet doctor`
+2. `sudo koncreet --dry-run apply -c /etc/koncreet.conf`, and read the plan.
+3. `sudo koncreet apply -c /etc/koncreet.conf`
+4. Open a new SSH session as that user and run `sudo true`. Only when it works: `sudo koncreet ssh apply`. Test one more new session before you close the first. Not `sudo -v`: once the account is in the `sudo` group, `sudo -v` asks for a password even when sudoers grants it NOPASSWD, and a cloud account has none.
 
 If something goes wrong (from upstream's README):
 

@@ -14,8 +14,9 @@
 #     access through your platform's own key mechanism before first boot
 #   * no account creation: `./ship.sh launch` creates crewship.user with the
 #     home and workspace from your configuration document
-#   * no sshd, firewall, UFW or Tailscale change - all of those stay manual
-#     and reviewed (docs/security.md)
+#   * no sshd, firewall, UFW or Tailscale change on first boot: `./ship.sh launch`
+#     enables UFW safely after allowing SSH (and tailscale0 when enabled), while
+#     sshd hardening and Tailscale join stay manual and reviewed (docs/security.md)
 #   * no clone of the private repository and no provisioning run: that needs
 #     your own credentials and an explicit decision
 #

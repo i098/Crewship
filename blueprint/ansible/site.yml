@@ -372,6 +372,16 @@
       when: crewship_cfg.profiles.tailscale | bool
       tags: [tailscale]
 
+    # After Tailscale so tailscale0 and 41641/udp are allowed alongside SSH
+    # before UFW sets default-deny incoming and enables.
+    - name: Host firewall setup (allow SSH and tailscale0 first, then enable ufw)
+      ansible.builtin.include_tasks:
+        file: tasks/firewall.yml
+        apply:
+          tags: [firewall]
+      when: crewship_manage_services | bool
+      tags: [firewall]
+
     # After Tailscale, so a new host can publish Forgejo with tailscale serve.
     - name: Optional self-hosted Forgejo, its nightly dump and the no-mistakes forge profile
       ansible.builtin.include_tasks:
