@@ -72,7 +72,7 @@ if [ "$(readlink -f "$P")" != "$old" ]; then nix-env -p "$P" --rollback; fi
 "$old/bin/activate"
 daemon
 if [ "$(readlink -f "$home_dir/.local/state/nix/profiles/home-manager")" != "$old_home" ]; then
-  runuser -u "$user" -- "$old_home/activate"
+  runuser -u "$user" -- sh -c 'if [ -r /nix/var/nix/profiles/default/etc/profile.d/nix-daemon.sh ]; then . /nix/var/nix/profiles/default/etc/profile.d/nix-daemon.sh; fi; exec "$1/activate"' sh "$old_home"
 fi
 log "rolled back to $old"
 exit 1

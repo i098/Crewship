@@ -76,7 +76,7 @@ if ! systemctl start crewship-verify.service; then
   fi
   home_dir=$(getent passwd "$user" 2>/dev/null | cut -d: -f6 || true)
   if [ -n "$old_home" ] && [ -n "$home_dir" ] && [ "$(readlink -f "$home_dir/.local/state/nix/profiles/home-manager" 2>/dev/null || true)" != "$old_home" ]; then
-    sudo -u "$user" -H "$old_home/activate"
+    sudo -u "$user" -H sh -c '. "$2" && exec "$1/activate"' sh "$old_home" "$nix_daemon_sh"
   fi
   exit 1
 fi
