@@ -626,13 +626,25 @@ def _check_firstmate_patch_layer(archive_bytes: bytes, rev: str) -> None:
             )
 
 
+def _is_commit_on_branch(repo: str, sha: str, ref: str, tool: str) -> bool:
+    """Confirm sha is still reachable from ref (skips commits removed by a later force_push)."""
+    try:
+        cmp_data = _fetch_json(
+            f"https://api.github.com/repos/{repo}/compare/{sha}...{ref}",
+            f"{tool} compare {sha[:12]}...{ref}",
+        )
+    except urllib.error.HTTPError as exc:
+        if exc.code == 404:
+            return False
+        raise
+    return cmp_data.get("status") in ("ahead", "identical")
+
+
 def _resolve_git_source(
     tool: str,
     now: dt.datetime,
     min_age_hours: float,
     existing: dict[str, Any] | None,
-    *,
-    bootstrap_git: bool,
 ) -> dict[str, Any] | None:
     repo, mode, ref = GIT_SOURCES[tool]
     if mode == "branch":
@@ -651,9 +663,12 @@ def _resolve_git_source(
             if not re.fullmatch(r"[0-9a-f]{40}", sha) or not ts_raw:
                 continue
             pub = parse_iso8601(ts_raw)
-            if bootstrap_git or is_release_mature(pub, now, min_age_hours):
-                chosen = (sha, pub)
-                break
+            if not is_release_mature(pub, now, min_age_hours):
+                continue
+            if not _is_commit_on_branch(repo, sha, ref, tool):
+                continue
+            chosen = (sha, pub)
+            break
         if chosen is None:
             raise ValueError(
                 f"{tool}: no branch activity entry on refs/heads/{ref} at least {min_age_hours:g}h old"
@@ -770,7 +785,6 @@ def resolve_one(
     verify_gpg: bool,
     ignore_pin_lock: bool,
     dry_run: bool = False,
-    bootstrap_git: bool = False,
 ) -> dict[str, Any] | None:
     if tool in provisions.GITHUB_LATEST:
         return _resolve_github_tool(
@@ -796,7 +810,6 @@ def resolve_one(
             now,
             min_age_hours,
             existing,
-            bootstrap_git=bootstrap_git,
         )
     raise ValueError(f"unknown pinned tool: {tool}")
 
@@ -840,7 +853,6 @@ def bump_pins(
     dry_run: bool = False,
     verify_gpg: bool = True,
     ignore_pin_lock: bool = False,
-    bootstrap_git: bool = False,
 ) -> dict[str, Any]:
     if pins_path.is_file():
         doc = json.loads(pins_path.read_text(encoding="utf-8"))
@@ -870,7 +882,6 @@ def bump_pins(
                 verify_gpg=verify_gpg,
                 ignore_pin_lock=ignore_pin_lock,
                 dry_run=dry_run,
-                bootstrap_git=bootstrap_git,
             )
             return name, res, None
         except Exception as exc:  # noqa: BLE001
@@ -982,11 +993,6 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("--ignore-pin-lock", action="store_true")
     parser.add_argument(
-        "--bootstrap-git",
-        action="store_true",
-        help="Allow non-GitHub-signed commits for initial git pin",
-    )
-    parser.add_argument(
         "--pr-body-out", type=Path, help="Write a template-compliant PR body to this path"
     )
     parser.add_argument(
@@ -1011,7 +1017,6 @@ def main(argv: list[str] | None = None) -> int:
         dry_run=args.dry_run,
         verify_gpg=not args.skip_gpg,
         ignore_pin_lock=args.ignore_pin_lock,
-        bootstrap_git=args.bootstrap_git,
     )
     if args.pr_body_out and report["changed"]:
         args.pr_body_out.parent.mkdir(parents=True, exist_ok=True)

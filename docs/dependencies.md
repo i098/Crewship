@@ -27,7 +27,7 @@ For Python environments managed by Ansible (`onboard.sh`, pruner, and `fdu`), th
 
 `nix/pkgs/pins.json` records each external tool's `version`, `published_at`, `url`, and lowercase 64-hex `sha256` (verified by Nix `fetchurl`).
 `nix/pkgs/lib/mk-pinned.nix` builds native binary and npm tool derivations from that manifest, unpacking each npm tool's full locked dependency tree from `nix/pkgs/locks/npm/<tool>.json` and wrapping Node-compatible CLIs under pinned `node` with emSign-free CA trust (and `omp` under pinned `bun`).
-Releases younger than 72 hours (measured by publication time and, for GitHub assets, `asset.updated_at`; and for branch-tracked git sources, GitHub's server-recorded repository activity `push` / `pr_merge` timestamps) are never promoted.
+Releases younger than 72 hours (measured by publication time and, for GitHub assets, `asset.updated_at`; and for branch-tracked git sources, GitHub's server-recorded repository activity `push` / `pr_merge` timestamps whose commit is confirmed still on the branch via `compare/{sha}...{ref}`, skipping commits removed by a later force push) are never promoted.
 
 ### Latest releases
 

@@ -380,6 +380,8 @@ def test_direct_push_branch_advances_after_3_days_via_activity_api(
     def fake_fetch(url: str, what: str) -> bytes:
         if "/activity?" in url:
             return json.dumps(activity_events).encode()
+        if "/compare/" in url:
+            return json.dumps({"status": "ahead"}).encode()
         return b"archive-bytes-for-day1"
 
     with mock.patch.object(provisions, "fetch", side_effect=fake_fetch):
@@ -389,6 +391,117 @@ def test_direct_push_branch_advances_after_3_days_via_activity_api(
     assert res["changed"] == [{"tool": "kun", "from": old_rev[:12], "to": "3" * 12}]
     saved = json.loads(pins_file.read_text(encoding="utf-8"))
     assert saved["tools"]["kun"]["rev"] == "3" * 40
+
+
+def test_force_push_removed_commit_is_skipped_via_compare(tmp_path: Path) -> None:
+    """A commit removed from main by a later force_push is skipped even once 72h old."""
+    now = dt.datetime(2026, 12, 15, 12, 0, 0, tzinfo=UTC)
+    old_rev = "1" * 40
+    retracted_rev = "2" * 40
+    surviving_rev = "3" * 40
+    activity_events = [
+        {
+            "activity_type": "force_push",
+            "after": "4" * 40,
+            "timestamp": (now - dt.timedelta(hours=12)).isoformat().replace("+00:00", "Z"),
+        },
+        {
+            "activity_type": "push",
+            "after": retracted_rev,
+            "timestamp": (now - dt.timedelta(hours=80)).isoformat().replace("+00:00", "Z"),
+        },
+        {
+            "activity_type": "push",
+            "after": surviving_rev,
+            "timestamp": (now - dt.timedelta(hours=96)).isoformat().replace("+00:00", "Z"),
+        },
+    ]
+    pins_file = tmp_path / "pins.json"
+    pins_file.write_text(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "min_age_hours": 72,
+                "platform": "linux-x86_64",
+                "tools": {
+                    "kun": {
+                        "kind": "git",
+                        "repo": "kunchenguid/kun",
+                        "version": old_rev[:12],
+                        "rev": old_rev,
+                        "published_at": (now - dt.timedelta(days=10))
+                        .isoformat()
+                        .replace("+00:00", "Z"),
+                        "url": f"https://github.com/kunchenguid/kun/archive/{old_rev}.tar.gz",
+                        "sha256": "a" * 64,
+                    }
+                },
+            }
+        )
+    )
+
+    def fake_fetch(url: str, what: str) -> bytes:
+        if "/activity?" in url:
+            return json.dumps(activity_events).encode()
+        if f"/compare/{retracted_rev}...main" in url:
+            return json.dumps({"status": "diverged"}).encode()
+        if f"/compare/{surviving_rev}...main" in url:
+            return json.dumps({"status": "ahead"}).encode()
+        return b"archive-bytes-for-surviving"
+
+    with mock.patch.object(provisions, "fetch", side_effect=fake_fetch):
+        res = bmp.bump_pins(pins_file, now=now, only=["kun"], min_age_hours=72.0)
+
+    assert res["errors"] == []
+    assert res["changed"] == [{"tool": "kun", "from": old_rev[:12], "to": surviving_rev[:12]}]
+    saved = json.loads(pins_file.read_text(encoding="utf-8"))
+    assert saved["tools"]["kun"]["rev"] == surviving_rev
+
+
+def test_branch_with_no_eligible_activity_reports_error(tmp_path: Path) -> None:
+    """A branch-tracked source with no eligible activity entry reports an error (not a silent skip)."""
+    now = dt.datetime(2026, 12, 15, 12, 0, 0, tzinfo=UTC)
+    young_ts = (now - dt.timedelta(hours=12)).isoformat().replace("+00:00", "Z")
+    old_rev = "1" * 40
+    pins_file = tmp_path / "pins.json"
+    pins_file.write_text(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "min_age_hours": 72,
+                "platform": "linux-x86_64",
+                "tools": {
+                    "kun": {
+                        "kind": "git",
+                        "repo": "kunchenguid/kun",
+                        "version": old_rev[:12],
+                        "rev": old_rev,
+                        "published_at": (now - dt.timedelta(days=10))
+                        .isoformat()
+                        .replace("+00:00", "Z"),
+                        "url": f"https://github.com/kunchenguid/kun/archive/{old_rev}.tar.gz",
+                        "sha256": "a" * 64,
+                    }
+                },
+            }
+        )
+    )
+
+    def fake_fetch(url: str, what: str) -> bytes:
+        if "/activity?" in url:
+            return json.dumps(
+                [{"activity_type": "push", "after": "2" * 40, "timestamp": young_ts}]
+            ).encode()
+        raise AssertionError(f"unexpected fetch URL: {url}")
+
+    with mock.patch.object(provisions, "fetch", side_effect=fake_fetch):
+        res = bmp.bump_pins(pins_file, now=now, only=["kun"], min_age_hours=72.0)
+
+    assert res["changed"] == []
+    assert res["skipped"] == []
+    assert len(res["errors"]) == 1
+    assert res["errors"][0]["tool"] == "kun"
+    assert "no branch activity entry" in res["errors"][0]["error"]
 
 
 def test_bump_pr_body_passes_check_pr_body(tmp_path: Path) -> None:
@@ -485,6 +598,8 @@ def test_firstmate_bump_rejects_candidate_when_patch_layer_conflicts(tmp_path: P
             return json.dumps(
                 [{"activity_type": "pr_merge", "after": new_rev, "timestamp": old_ts}]
             ).encode()
+        if "/compare/" in url:
+            return json.dumps({"status": "identical"}).encode()
         return bad_archive
 
     with mock.patch.object(provisions, "fetch", side_effect=fake_fetch):
@@ -541,6 +656,8 @@ def test_firstmate_bump_promotes_candidate_when_patch_layer_fits(tmp_path: Path)
             return json.dumps(
                 [{"activity_type": "pr_merge", "after": new_rev, "timestamp": old_ts}]
             ).encode()
+        if "/compare/" in url:
+            return json.dumps({"status": "identical"}).encode()
         return good_archive
 
     with mock.patch.object(provisions, "fetch", side_effect=fake_fetch):
