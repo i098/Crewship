@@ -1,5 +1,6 @@
 import importlib.util
 import json
+import os
 import shutil
 import subprocess
 from pathlib import Path
@@ -467,3 +468,190 @@ def test_idle_check_reads_millicores_and_decimal_memory_units():
     busy = idle_verdict(["2Ti"])
     assert busy.returncode != 0
     assert busy.stdout.startswith("BUSY: memory requested") and "unreadable" not in busy.stdout
+
+
+def _run_worker_bun(script: str) -> str:
+    worker = (ROOT / "blueprint/containers/cf-runner/src/index.ts").as_posix()
+    preamble = f"""
+import {{ mock }} from "bun:test";
+import {{ timingSafeEqual as nodeTimingSafeEqual }} from "node:crypto";
+
+let launched = [];
+mock.module("@cloudflare/containers", () => ({{
+  Container: class Container {{ async start() {{}} }},
+  getContainer: (_ns, id) => ({{
+    async launch(jit) {{ launched.push({{ id, jit }}); }},
+  }}),
+}}));
+
+const worker = (await import({json.dumps(worker)})).default;
+const calls = [];
+const realSubtle = crypto.subtle;
+
+function installTimingSafeEqual() {{
+  Object.defineProperty(realSubtle, "timingSafeEqual", {{
+    configurable: true,
+    writable: true,
+    value(a, b) {{
+      const bufA = ArrayBuffer.isView(a)
+        ? new Uint8Array(a.buffer, a.byteOffset, a.byteLength)
+        : new Uint8Array(a);
+      const bufB = ArrayBuffer.isView(b)
+        ? new Uint8Array(b.buffer, b.byteOffset, b.byteLength)
+        : new Uint8Array(b);
+      const ok = nodeTimingSafeEqual(bufA, bufB);
+      calls.push({{ lenA: bufA.byteLength, lenB: bufB.byteLength, ok }});
+      return ok;
+    }},
+  }});
+}}
+
+function removeTimingSafeEqual() {{
+  delete realSubtle.timingSafeEqual;
+}}
+
+async function send(header, token = "tok-9f8e7d6c5b4a3210") {{
+  const headers = header === null ? {{}} : {{ authorization: header }};
+  const req = new Request("https://runner.example/start?id=job-1", {{
+    method: "POST",
+    headers,
+    body: JSON.stringify({{ jit: "jit-payload" }}),
+  }});
+  return worker.fetch(req, {{ RUNNER: {{}}, DISPATCH_TOKEN: token }});
+}}
+"""
+    result = subprocess.run(
+        ["bun", "-e", preamble + script],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert result.returncode == 0, f"bun failed:\nstdout:\n{result.stdout}\nstderr:\n{result.stderr}"
+    return result.stdout
+
+
+@pytest.mark.skipif(shutil.which("bun") is None, reason="needs bun")
+def test_worker_compares_dispatch_token_in_constant_time():
+    # Intent: blueprint/containers/cf-runner/src/index.ts compares the Authorization header
+    # against Bearer <DISPATCH_TOKEN> using constant-time digest comparison, never !==.
+    out = _run_worker_bun("""
+installTimingSafeEqual();
+const token = "tok-9f8e7d6c5b4a3210";
+const cases = [
+  { name: "exact", header: `Bearer ${token}`, expectStatus: 200, expectOk: true },
+  { name: "single-char-diff", header: "Bearer tok-9f8e7d6c5b4a3211", expectStatus: 401, expectOk: false },
+  { name: "shorter", header: "Bearer short", expectStatus: 401, expectOk: false },
+  { name: "longer", header: `Bearer ${token}extra`, expectStatus: 401, expectOk: false },
+  { name: "empty", header: "", expectStatus: 401, expectOk: false },
+  { name: "missing", header: null, expectStatus: 401, expectOk: false },
+];
+
+for (const c of cases) {
+  calls.length = 0;
+  launched = [];
+  const res = await send(c.header, token);
+  if (res.status !== c.expectStatus) {
+    throw new Error(`${c.name}: expected status ${c.expectStatus}, got ${res.status}`);
+  }
+  if (calls.length !== 1) {
+    throw new Error(`${c.name}: expected 1 timingSafeEqual call, got ${calls.length}`);
+  }
+  if (calls[0].lenA !== 32 || calls[0].lenB !== 32 || calls[0].ok !== c.expectOk) {
+    throw new Error(`${c.name}: unexpected timingSafeEqual args ${JSON.stringify(calls[0])}`);
+  }
+  if (launched.length !== (c.expectOk ? 1 : 0)) {
+    throw new Error(`${c.name}: unexpected launch count ${launched.length}`);
+  }
+}
+
+calls.length = 0;
+const unconfigured = await send(`Bearer ${token}`, "");
+if (unconfigured.status !== 503 || calls.length !== 0) {
+  throw new Error(`unconfigured: status=${unconfigured.status} calls=${calls.length}`);
+}
+
+removeTimingSafeEqual();
+const fallbackOk = await send(`Bearer ${token}`, token);
+const fallbackBad = await send("Bearer wrong", token);
+if (fallbackOk.status !== 200 || fallbackBad.status !== 401) {
+  throw new Error(`fallback failed: ok=${fallbackOk.status} bad=${fallbackBad.status}`);
+}
+console.log("ok");
+""")
+    assert out.strip() == "ok"
+
+
+@pytest.mark.skipif(shutil.which("bun") is None, reason="needs bun")
+def test_worker_auth_property_holds_for_generated_tokens_and_headers():
+    # Rule: for any non-empty DISPATCH_TOKEN and any Authorization header, the Worker
+    # authorizes iff the header equals "Bearer " + DISPATCH_TOKEN byte-for-byte,
+    # rejecting all other requests with 401 via constant-time digest comparison.
+    out = _run_worker_bun("""
+let seed = 0x5eeda117 >>> 0;
+function nextU32() {
+  seed = (Math.imul(1664525, seed) + 1013904223) >>> 0;
+  return seed;
+}
+function randInt(max) {
+  return nextU32() % max;
+}
+const alphabet = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_.:/+=";
+function randToken(minLen, maxLen) {
+  const len = minLen + randInt(maxLen - minLen + 1);
+  let s = "";
+  for (let i = 0; i < len; i++) s += alphabet[randInt(alphabet.length)];
+  return s;
+}
+
+function makeHeader(token, kind) {
+  switch (kind) {
+    case 0: return `Bearer ${token}`;
+    case 1: return null;
+    case 2: return "";
+    case 3: return "Bearer ";
+    case 4: return `bearer ${token}`;
+    case 5: return `Basic ${token}`;
+    case 6: return token;
+    case 7: return `Bearer ${token.slice(0, Math.max(0, token.length - 1))}`;
+    case 8: return `Bearer ${token}${alphabet[randInt(alphabet.length)]}`;
+    case 9: {
+      const idx = randInt(token.length);
+      const orig = token[idx];
+      const repl = alphabet[(alphabet.indexOf(orig) + 1) % alphabet.length];
+      return `Bearer ${token.slice(0, idx)}${repl}${token.slice(idx + 1)}`;
+    }
+    default: return `Bearer ${randToken(1, 64)}`;
+  }
+}
+
+const CASES = Number(process.env.CF_RUNNER_PROP_CASES || "500");
+for (const mode of ["timingSafeEqual", "fallback"]) {
+  if (mode === "timingSafeEqual") installTimingSafeEqual();
+  else removeTimingSafeEqual();
+
+  for (let i = 0; i < CASES; i++) {
+    const token = randToken(1, 64);
+    const header = makeHeader(token, i % 11);
+    const expectedAuth =
+      header !== null &&
+      Buffer.compare(Buffer.from(header, "utf8"), Buffer.from(`Bearer ${token}`, "utf8")) === 0;
+    calls.length = 0;
+    launched = [];
+    const res = await send(header, token);
+    const expectedStatus = expectedAuth ? 200 : 401;
+    if (res.status !== expectedStatus) {
+      throw new Error(`mode=${mode} case=${i} token=${token} header=${JSON.stringify(header)} got=${res.status}`);
+    }
+    if (launched.length !== (expectedAuth ? 1 : 0)) {
+      throw new Error(`mode=${mode} case=${i} unexpected launch count ${launched.length}`);
+    }
+    if (mode === "timingSafeEqual" && (calls.length !== 1 || calls[0].lenA !== 32 || calls[0].lenB !== 32)) {
+      throw new Error(`mode=${mode} case=${i} bad timingSafeEqual calls ${JSON.stringify(calls)}`);
+    }
+  }
+}
+console.log(`checked ${CASES * 2}`);
+""")
+    expected_cases = int(os.environ.get("CF_RUNNER_PROP_CASES", "500")) * 2
+    assert out.strip() == f"checked {expected_cases}"
