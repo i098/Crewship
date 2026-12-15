@@ -19,7 +19,7 @@ The source of truth is:
 
 New host behavior goes in `nix/` modules (`nix/system/` or `nix/home/`) and packages in `nix/pkgs/`.
 `blueprint/ansible` gains no step that Nix lacks.
-`nix/tests/golden.py` includes each golden role's `<out>/unported` list, so `tests/test_nix_golden.py` (in the required `configuration and python checks` job) and `nix flake check` (when `nix/` or `flake.*` changes) fail on any change to the unported list until the step is ported to Nix or the golden files (`nix/tests/golden/`) are updated.
+`nix/tests/golden.py` includes each golden role's `<out>/unported` list, so `tests/test_nix_golden.py` (in the required `configuration and python checks` job) and `nix flake check` (when `nix/` or `flake.*` changes) fail on any change to the unported list; a pull request that changes the list updates `nix/tests/golden/` in the same pull request, and a new line is accepted only when Nix already has the step.
 
 Every task is idempotent.
 An unchanged `launch` reports `changed=0` when no upstream tool has published a new release or source update since the last apply.

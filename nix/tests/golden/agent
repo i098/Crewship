@@ -99,7 +99,6 @@ unported cloudflare_runner.yml: Start the dispatcher
 unported data_dir.yml: Look for a legacy worktree pool under the home
 unported data_dir.yml: Read the data disk recorded by an earlier apply
 unported data_dir.yml: Require the recorded data disk to stay mounted
-unported data_dir.yml: task file not in crewship.tasks
 unported dead_man_switch.yml: Check for the installed dead-man switch timer
 unported dead_man_switch.yml: Enable and start the dead-man switch timer
 unported desktop.yml: Check for an installed Chrome binary
@@ -254,14 +253,12 @@ unported mac_ssh.yml: Report the line to add on the Mac
 unported mac_ssh.yml: Write the managed Host mac entry
 unported nvim.yml: Check for an existing Neovim configuration
 unported nvim.yml: Check for entries in a real Neovim configuration directory
-unported nvim.yml: task file not in crewship.tasks
 unported omp_models.yml: Check for existing omp models
 unported omp_models.yml: Check for the omp model parser during preview
 unported omp_models.yml: Merge shipped overrides into omp models
 unported omp_models.yml: Parse existing omp models with the installed parser
 unported omp_models.yml: Read existing omp models
 unported omp_models.yml: Report the missing omp model parser installation
-unported omp_models.yml: task file not in crewship.tasks
 unported packages.yml: Check that apt package indexes exist
 unported packages.yml: Explain an incomplete package preview
 unported packages.yml: Install base prerequisites
@@ -309,9 +306,7 @@ unported rename.yml: Rewrite the pre-rename paths in user unit files
 unported rename.yml: Stop the chrome-devtools-axi bridges that run from the pre-rename directory
 unported rename.yml: Stop the units that use the pre-rename paths
 unported rename.yml: Stop when a pre-rename path and its new name both exist
-unported rename.yml: task file not in crewship.tasks
 unported retired.yml: Look for retired and switched-off assets
-unported retired.yml: task file not in crewship.tasks
 unported rex.yml: Install the Rex user socket and server
 unported rex.yml: Verify the Rex server accepts local connections
 unported runner_up.yml: Build the initial Docker-in-Docker image
