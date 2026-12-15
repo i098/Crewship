@@ -142,11 +142,14 @@ A test or smoke must never send a call to that session.
 
 ## Adding a new tool
 
-1. Package the tool in `nix/pkgs/` and wire it in `nix/system/` or `nix/home/`.
-2. While `ship.sh launch` remains, also register it in `scripts/provisions.py` (`GITHUB_LATEST` or `NPM_LATEST`, plus `AGENT_TOOLS` if needed) or `blueprint/ansible/group_vars/all/tools.yml` without adding new run-time Ansible steps that Nix lacks.
-3. If it needs a systemd unit or environment variables, add them to `nix/` (and to `blueprint/ansible/templates/` or `blueprint/ansible/group_vars/all/` only while `ship.sh launch` remains).
-4. Update `docs/architecture.md` diagrams and `docs/agents/architecture.md` details if the tool changes the host's architecture.
-5. Add or update a test in `tests/`.
+1. Register the release source in `scripts/bump_nix_pins.py` (or `scripts/provisions.py` when `ship.sh launch` also installs it) and run `uv run python scripts/bump_nix_pins.py --only <tool>` to add its pinned version, URL, `published_at` timestamp, and publisher SHA-256 to `nix/pkgs/pins.json`.
+   Every new pin must be at least 72 hours old and verified against a publisher checksum (or a locked `Cargo.lock` / `bun.lock` for source and JS builds).
+2. Add `nix/pkgs/<tool>.nix` using `nix/pkgs/lib/mk-pinned.nix` (for prebuilt binaries or npm packages) or `rustPlatform.buildRustPackage` (for Rust crates).
+   Wire it into `nix/system/` or `nix/home/`, and use `ca-bundle` for any tool that makes TLS connections.
+3. Verify the package builds cleanly with `nix build .#<tool>` and passes `nix flake check`.
+4. While `ship.sh launch` remains, do not add new run-time Ansible steps that Nix lacks; see the unported freeze rule above.
+5. Update `docs/dependencies.md` with the tool's source, pin policy, and verification method, and update `docs/architecture.md` if the tool changes the host's architecture.
+6. Add or update tests in `tests/`.
 
 ## Adding a new fleet guard
 

@@ -1,0 +1,517 @@
+{
+  "schema_version": 1,
+  "min_age_hours": 72,
+  "platform": "linux-x86_64",
+  "tools": {
+    "acpx": {
+      "kind": "npm",
+      "package": "acpx",
+      "version": "0.24.0",
+      "published_at": "2026-12-11T05:10:02.441000Z",
+      "url": "https://registry.npmjs.org/acpx/-/acpx-0.24.0.tgz",
+      "integrity": "sha512-kHKVKi9kfY2IpUt+VlLPS2Bqu0u3q3UNsHHbzzRs7zDpgbaTfzfU4OKi7FaJy/NQYolaU6EhTmgJc1T3SqK0oA==",
+      "sha256": "b84ad5aba8a12f715b7f047b3962a5fa5c456e62befea7762121e103cdf1ff5f"
+    },
+    "api-anything": {
+      "kind": "npm",
+      "package": "api-anything",
+      "version": "0.7.0",
+      "published_at": "2026-12-09T00:38:59.636000Z",
+      "url": "https://registry.npmjs.org/api-anything/-/api-anything-0.7.0.tgz",
+      "integrity": "sha512-ItF3pUz8PQixb0DVgtL+mFDGJZ6U6nSq1zctnKIsbWmsMNUVZeVPwuFjZ33cFiIEHkw7Ybf+6+XDqKfFjkH9JA==",
+      "sha256": "248197f9b097029f8ee29243b2296a2720311abb8f1f19ea2b79713ccf4e04f9"
+    },
+    "backpass": {
+      "kind": "npm",
+      "package": "backpass",
+      "version": "0.1.47",
+      "published_at": "2026-12-08T14:49:42.129000Z",
+      "url": "https://registry.npmjs.org/backpass/-/backpass-0.1.47.tgz",
+      "integrity": "sha512-QOaZbKV8EAPzkvT0PcF4HzyDXcdoZ+9//+J9/yjjYUdhuDqwxoczunRfIhSrBeV94i/xLcOiW7dH1QxnXw/Bgg==",
+      "sha256": "59197f57ebc94790466142b1fed3b789dea2584a2f29d49b81d81a5f3aaa8352"
+    },
+    "blaze": {
+      "kind": "github",
+      "repo": "indexable-inc/blaze",
+      "version": "0.20261105.4",
+      "published_at": "2026-11-05T20:03:00Z",
+      "url": "https://github.com/indexable-inc/blaze/releases/download/v0.20261105.4/blaze-v0.20261105.4-x86_64-unknown-linux-gnu.tar.gz",
+      "sha256": "a8b8f3b36b7397671d3a5bcf739e5e1407e5941ee2345aaf5dc2b0868d44d8e6",
+      "asset": "blaze-v0.20261105.4-x86_64-unknown-linux-gnu.tar.gz",
+      "binaries": {
+        "blaze-bin": "blaze-v*/blaze"
+      },
+      "pin_locked": true
+    },
+    "btop": {
+      "kind": "github",
+      "repo": "aristocratos/btop",
+      "version": "1.4.8",
+      "published_at": "2026-10-25T08:02:10Z",
+      "url": "https://github.com/aristocratos/btop/releases/download/v1.4.8/btop-x86_64-unknown-linux-musl.tar.gz",
+      "sha256": "af589cf82cc9ea9c29ce050b9239a13bef2d1492256d476156e1054a42ce89ad",
+      "asset": "btop-x86_64-unknown-linux-musl.tar.gz",
+      "binaries": {
+        "btop-bin": "btop/bin/btop"
+      }
+    },
+    "bun": {
+      "kind": "github",
+      "repo": "oven-sh/bun",
+      "version": "1.4.5",
+      "published_at": "2026-11-19T08:47:28Z",
+      "url": "https://github.com/oven-sh/bun/releases/download/bun-v1.4.5/bun-linux-x64-baseline.zip",
+      "sha256": "dcb23a18a1c2fff12d57bcef696dbbb42eb67fde29f43816ecb595459a24c463",
+      "asset": "bun-linux-x64-baseline.zip",
+      "binaries": {
+        "bun": "bun-linux-*/bun"
+      }
+    },
+    "chrome-devtools-axi": {
+      "kind": "npm",
+      "package": "chrome-devtools-axi",
+      "version": "0.1.46",
+      "published_at": "2026-10-29T13:48:28.090000Z",
+      "url": "https://registry.npmjs.org/chrome-devtools-axi/-/chrome-devtools-axi-0.1.46.tgz",
+      "integrity": "sha512-S6nFQu17hkjlBdI9eeKCzC7FVMzyAW9khVpN/jpmka6miG7CAb+MjaGW1N6HYraNpw8r8PsqD4UzNOpNHMSvFg==",
+      "sha256": "6213fdcfcee022ddc9d772c624d3c031287310b7855dd83d2bdadfa0e9b90df1"
+    },
+    "chrome-devtools-mcp": {
+      "kind": "npm",
+      "package": "chrome-devtools-mcp",
+      "version": "1.16.0",
+      "published_at": "2026-12-09T14:55:26.885000Z",
+      "url": "https://registry.npmjs.org/chrome-devtools-mcp/-/chrome-devtools-mcp-1.16.0.tgz",
+      "integrity": "sha512-0t1cGc7vJ/msIvAqCklLOA7APphfSSkwdzQiO7wYbLXoJD1aswPfiBpR3K271i/5/6Den7seXCnkeXGVO0G1aw==",
+      "sha256": "b83831e37c504c01b1d64ca030f05d6a2858f6f8518807a134f0174ee791aac5"
+    },
+    "cloudflared": {
+      "kind": "github",
+      "repo": "cloudflare/cloudflared",
+      "version": "2026.12.0",
+      "published_at": "2026-12-03T15:00:24Z",
+      "url": "https://github.com/cloudflare/cloudflared/releases/download/2026.12.0/cloudflared-linux-amd64",
+      "sha256": "55a73f40dfac9bee4a3bde83d8e8ff9364ba35816c4921adca949dc4fb9ba3ef",
+      "asset": "cloudflared-linux-amd64",
+      "binaries": {
+        "cloudflared": "cloudflared"
+      }
+    },
+    "compact-adviser": {
+      "kind": "npm",
+      "package": "compact-adviser",
+      "version": "0.1.15",
+      "published_at": "2026-11-30T15:19:00.263000Z",
+      "url": "https://registry.npmjs.org/compact-adviser/-/compact-adviser-0.1.15.tgz",
+      "integrity": "sha512-db0RBJ2SlT7htJ84EXlhX4UYm++px9Nu2b/v9tr4ZiQ/yTa5abOzcE41q5hfbwtrk8uJBh0jG7xrGwUoPO4zAw==",
+      "sha256": "2b4ca231420a666bc1e09e14dd261a1ba073764d551740b5623de7ea5dcd0151"
+    },
+    "concord": {
+      "kind": "github",
+      "repo": "chojs23/concord",
+      "version": "2.7.4",
+      "published_at": "2026-12-06T09:43:00Z",
+      "url": "https://github.com/chojs23/concord/releases/download/v2.7.4/concord-x86_64-unknown-linux-gnu.tar.xz",
+      "sha256": "39766c45622db96054fc0e0e60d7f8a6f4a5b7d537a08b8b194359fb8d6e918b",
+      "asset": "concord-x86_64-unknown-linux-gnu.tar.xz",
+      "binaries": {
+        "concord": "concord-*/concord"
+      }
+    },
+    "fallow": {
+      "kind": "github",
+      "repo": "fallow-rs/fallow",
+      "version": "3.57.0",
+      "published_at": "2026-12-11T15:49:27Z",
+      "url": "https://github.com/fallow-rs/fallow/releases/download/v3.57.0/fallow-linux-x64-musl",
+      "sha256": "55eabc1eee9698689edf57a1e2e8f596cf88cfafdd0dc1874992778c55b893af",
+      "asset": "fallow-linux-x64-musl",
+      "binaries": {
+        "fallow": "fallow"
+      }
+    },
+    "forgejo": {
+      "kind": "forgejo",
+      "version": "17.0.3",
+      "published_at": "2026-12-10T14:25:52+01:00",
+      "url": "https://codeberg.org/forgejo/forgejo/releases/download/v17.0.3/forgejo-17.0.3-linux-amd64",
+      "sha256": "f9188d197d6ec5100165100a12ba71612e86f3dba772ad99eebc897c439fe79a",
+      "signature_url": "https://codeberg.org/forgejo/forgejo/releases/download/v17.0.3/forgejo-17.0.3-linux-amd64.asc",
+      "signature_sha256": "abdddd5d9a5a7f7250fd5ae256919d943146d6ae613d7289e8c6530ee9174565",
+      "key_fingerprint": "EB114F5E6C0DC2BCDD183550A4B61A2DC5923710",
+      "asset": "forgejo-17.0.3-linux-amd64",
+      "binaries": {
+        "forgejo": "forgejo-17.0.3-linux-amd64"
+      }
+    },
+    "forgejo-axi": {
+      "kind": "npm",
+      "package": "forgejo-axi",
+      "version": "1.3.0",
+      "published_at": "2026-08-20T10:25:41.305000Z",
+      "url": "https://registry.npmjs.org/forgejo-axi/-/forgejo-axi-1.3.0.tgz",
+      "integrity": "sha512-AlIw2yLxstORP1QTuUVdB1KUD59NI/yCNX4e/VyqpBGgozs7Iythu92AnDqfjhyzPN3OZyIRxENMJ8n7dhcbLQ==",
+      "sha256": "e2567cd50f5956a2deb404fc187f076fbee8195604b3e82dfe12e8d1fa17c978"
+    },
+    "gh": {
+      "kind": "github",
+      "repo": "cli/cli",
+      "version": "2.107.0",
+      "published_at": "2026-12-10T22:12:56Z",
+      "url": "https://github.com/cli/cli/releases/download/v2.107.0/gh_2.107.0_linux_amd64.tar.gz",
+      "sha256": "3ff57ee1d323cf8ccb836f8fa4e59b9490aec0ebf596478e90f2ddd796bbb270",
+      "asset": "gh_2.107.0_linux_amd64.tar.gz",
+      "binaries": {
+        "gh": "gh_*/bin/gh"
+      }
+    },
+    "gh-axi": {
+      "kind": "npm",
+      "package": "gh-axi",
+      "version": "0.1.53",
+      "published_at": "2026-12-02T14:59:11.315000Z",
+      "url": "https://registry.npmjs.org/gh-axi/-/gh-axi-0.1.53.tgz",
+      "integrity": "sha512-YkJQwtv4SOE/OhMM9+EKGntfyYMjS5ziwFnJzo1P9pOzB7/jlf8Yt4bXyCHmleSQm1yzoYkprBBWk+bQHSZU1Q==",
+      "sha256": "aa176f65d17ee06735ac15102e1a7376a1596ae7f72340523fcc7bdf2060e6cc"
+    },
+    "gws": {
+      "kind": "github",
+      "repo": "googleworkspace/cli",
+      "version": "0.22.5",
+      "published_at": "2026-03-31T18:53:24Z",
+      "url": "https://github.com/googleworkspace/cli/releases/download/v0.22.5/google-workspace-cli-x86_64-unknown-linux-musl.tar.gz",
+      "sha256": "4db473dde4b1ab872e4ff35d769b0d4af1f1a6441a605e79d5cf8ada9c87e920",
+      "asset": "google-workspace-cli-x86_64-unknown-linux-musl.tar.gz",
+      "binaries": {
+        "gws": "gws"
+      }
+    },
+    "jj": {
+      "kind": "github",
+      "repo": "jj-vcs/jj",
+      "version": "0.48.0",
+      "published_at": "2026-12-03T19:08:55Z",
+      "url": "https://github.com/jj-vcs/jj/releases/download/v0.48.0/jj-v0.48.0-x86_64-unknown-linux-musl.tar.gz",
+      "sha256": "8b9f6a597d9c06a6e12cc4462438ce0b19c8bf493344423f8d66a099601ffd2e",
+      "asset": "jj-v0.48.0-x86_64-unknown-linux-musl.tar.gz",
+      "binaries": {
+        "jj": "jj"
+      }
+    },
+    "koncreet": {
+      "kind": "github",
+      "repo": "jimididit/koncreet",
+      "version": "0.2.5",
+      "published_at": "2026-11-06T22:46:16Z",
+      "url": "https://github.com/jimididit/koncreet/releases/download/v0.2.5/koncreet.tar.gz",
+      "sha256": "50a818343d2b623823aa2eb8952c7c042664e1941fdcc2afe658644678de3486",
+      "asset": "koncreet.tar.gz",
+      "binaries": {
+        "koncreet": "koncreet/koncreet"
+      }
+    },
+    "kun": {
+      "kind": "git",
+      "repo": "kunchenguid/kun",
+      "version": "2bdc9a6d8946",
+      "rev": "2bdc9a6d89464283ca360dabc105d268416a6dce",
+      "published_at": "2026-12-12T10:55:46Z",
+      "url": "https://github.com/kunchenguid/kun/archive/2bdc9a6d89464283ca360dabc105d268416a6dce.tar.gz",
+      "sha256": "1e0ec03aadcc3d7d090cda5f5c2eab7c484a5b457f34045e223d718ca4996b29"
+    },
+    "lavish-axi": {
+      "kind": "npm",
+      "package": "lavish-axi",
+      "version": "0.1.100",
+      "published_at": "2026-11-29T15:40:11.049000Z",
+      "url": "https://registry.npmjs.org/lavish-axi/-/lavish-axi-0.1.100.tgz",
+      "integrity": "sha512-fAYIEMFYVgLF8/MSarJ/hl6pkwmHi0AKNXc2xmi2CxdMGAQpcRLb81rBg1rnGzxY+7mx3i/p69cedFlzeK95Hg==",
+      "sha256": "6334dd84dde5cb83bb4bf07908af0b6e76fd46b9e0d59e8f40c94059d2cef923"
+    },
+    "no-mistakes": {
+      "kind": "github",
+      "repo": "kunchenguid/no-mistakes",
+      "version": "1.111.0",
+      "published_at": "2026-11-05T14:34:33Z",
+      "url": "https://github.com/kunchenguid/no-mistakes/releases/download/v1.111.0/no-mistakes-v1.111.0-linux-amd64.tar.gz",
+      "sha256": "61022147dece3ceb3936a6ef5538e6ac841b0be4a7080c039627238ae92da7ac",
+      "asset": "no-mistakes-v1.111.0-linux-amd64.tar.gz",
+      "binaries": {
+        "no-mistakes": "no-mistakes"
+      }
+    },
+    "node": {
+      "kind": "node",
+      "version": "26.15.0",
+      "published_at": "2026-12-07",
+      "url": "https://nodejs.org/dist/v26.15.0/node-v26.15.0-linux-x64.tar.xz",
+      "sha256": "8cca2e7a67e8e7d21ba7929638b18c5ad1c77a3229c1105b687dd1522b7c3fc6",
+      "asset": "node-v26.15.0-linux-x64.tar.xz",
+      "binaries": {
+        "node": "node-v*/bin/node",
+        "npm": "node-v*/bin/npm",
+        "npx": "node-v*/bin/npx"
+      }
+    },
+    "nvim": {
+      "kind": "github",
+      "repo": "neovim/neovim",
+      "version": "0.13.0",
+      "published_at": "2026-12-09T17:42:01Z",
+      "url": "https://github.com/neovim/neovim/releases/download/v0.13.0/nvim-linux-x86_64.tar.gz",
+      "sha256": "c5729f72f4e1928b5a986237f6b9e0751471724734389c3d6110dab857a805a0",
+      "asset": "nvim-linux-x86_64.tar.gz",
+      "binaries": {
+        "nvim": "nvim-linux-*/bin/nvim"
+      }
+    },
+    "obscura": {
+      "kind": "github",
+      "repo": "h4ckf0r0day/obscura",
+      "version": "0.2.9",
+      "published_at": "2026-12-10T13:15:33Z",
+      "url": "https://github.com/h4ckf0r0day/obscura/releases/download/v0.2.9/obscura-x86_64-linux.tar.gz",
+      "sha256": "c96b3997f6a9993b113d3f680d4c0799583dace51bc6329803b34d9ec9c71b25",
+      "asset": "obscura-x86_64-linux.tar.gz",
+      "binaries": {
+        "obscura": "obscura",
+        "obscura-worker": "obscura-worker"
+      }
+    },
+    "omp": {
+      "kind": "npm",
+      "package": "@oh-my-pi/pi-coding-agent",
+      "version": "19.5.1",
+      "published_at": "2026-12-11T18:17:04.179000Z",
+      "url": "https://registry.npmjs.org/@oh-my-pi/pi-coding-agent/-/pi-coding-agent-19.5.1.tgz",
+      "integrity": "sha512-/rW+hdAZSLNHojDiXDD0dqzej07iwqMIPgGRDY1xOQcMw7Qr8S7qRE/Oi/OL+Kkv8XSd4/aNui5gwTNgCjgf7A==",
+      "sha256": "2fff8c5d7bfd6eabd26ec83f0795fbcb8fc10808fb1b599f63d05bf2bdbcebbd"
+    },
+    "ondine": {
+      "kind": "npm",
+      "package": "ondine",
+      "version": "0.0.3",
+      "published_at": "2026-10-20T10:47:09.245000Z",
+      "url": "https://registry.npmjs.org/ondine/-/ondine-0.0.3.tgz",
+      "integrity": "sha512-O5lb0DvNhiQJQKitkTYEPRyR83uyGxB2SsLcyu1zD3zJeL+sWxAzW+kM+s8srliERxxx3fFUijEfs26EYXZ5OA==",
+      "sha256": "6d956507c137d8200cb7a4297e9d83ae28e268147e7dbcf8e2d814d7c4f965f6"
+    },
+    "pyrefly": {
+      "kind": "github",
+      "repo": "pyrefly-org/pyrefly",
+      "version": "1.5.3",
+      "published_at": "2026-12-08T22:15:16Z",
+      "url": "https://github.com/pyrefly-org/pyrefly/releases/download/1.5.3/pyrefly-linux-x86_64-musl.tar.gz",
+      "sha256": "702992b8053ddb8c671413fbb6d42e8374518013033858b6979758feb8c1a0c9",
+      "asset": "pyrefly-linux-x86_64-musl.tar.gz",
+      "binaries": {
+        "pyrefly": "pyrefly"
+      }
+    },
+    "quota-axi": {
+      "kind": "npm",
+      "package": "quota-axi",
+      "version": "0.1.73",
+      "published_at": "2026-12-11T15:19:02.996000Z",
+      "url": "https://registry.npmjs.org/quota-axi/-/quota-axi-0.1.73.tgz",
+      "integrity": "sha512-HysG5vfnerzkJYlzXfRbT7gaPZOSD6CnnEPlvZuzC14Dihx8VzgCr6y/XvMo06VzEQrWMARm6SBvPmC1XaqU8Q==",
+      "sha256": "1443a13f79ee96399f3889293006325189fa32f50b8757e2bd41cf1a28c754fd"
+    },
+    "rex": {
+      "kind": "rex",
+      "version": "1.0.1",
+      "published_at": "2026-12-03T16:50:04.649Z",
+      "url": "https://blob.superlogical.com/download/rex/stable/fd6318a2a8b1aeb29f554dc25d55aaaa8febbdb0/rex-linux-amd64.tar.gz",
+      "sha256": "5edbd023e837b88cc376b547ac0c8408091930ba61cb941e5b429da1e22a19ac",
+      "asset": "rex-linux-amd64.tar.gz",
+      "binaries": {
+        "rex": "rex"
+      }
+    },
+    "rtk": {
+      "kind": "github",
+      "repo": "rtk-ai/rtk",
+      "version": "1.3.0",
+      "published_at": "2026-11-30T08:01:25Z",
+      "url": "https://github.com/rtk-ai/rtk/releases/download/v1.3.0/rtk-x86_64-unknown-linux-musl.tar.gz",
+      "sha256": "cdef84131115926a1a9c42aa4ec24cdadfac430d757f90424d3c07876aa83163",
+      "asset": "rtk-x86_64-unknown-linux-musl.tar.gz",
+      "binaries": {
+        "rtk": "rtk"
+      }
+    },
+    "runner-up": {
+      "kind": "github",
+      "repo": "kunchenguid/runner-up",
+      "version": "0.1.13",
+      "published_at": "2026-11-15T02:25:00Z",
+      "url": "https://github.com/kunchenguid/runner-up/releases/download/v0.1.13/runner-up-v0.1.13-linux-amd64.tar.gz",
+      "sha256": "3e47a97b61cad1bc3c6966bafc4d9896ede3427acc632a1a9fd5f7512926c2ff",
+      "asset": "runner-up-v0.1.13-linux-amd64.tar.gz",
+      "binaries": {
+        "runner-up": "runner-up"
+      }
+    },
+    "rustup-init": {
+      "kind": "rustup-init",
+      "version": "1.29.3",
+      "published_at": "2026-11-03T14:17:11Z",
+      "url": "https://static.rust-lang.org/rustup/archive/1.29.3/x86_64-unknown-linux-gnu/rustup-init",
+      "sha256": "b1c8cb14e30889e7e2999e6b69e62d9e9b9ffc0f4df8180564d306d9680e6c55",
+      "asset": "rustup-init",
+      "binaries": {
+        "rustup-init": "rustup-init"
+      }
+    },
+    "sccache": {
+      "kind": "github",
+      "repo": "mozilla/sccache",
+      "version": "0.21.0",
+      "published_at": "2026-12-04T23:40:42Z",
+      "url": "https://github.com/mozilla/sccache/releases/download/v0.21.0/sccache-v0.21.0-x86_64-unknown-linux-musl.tar.gz",
+      "sha256": "178e37c0b0d48f8f95f72b6ea9e1f2c1327be93822dc98de36d25c851dc65c80",
+      "asset": "sccache-v0.21.0-x86_64-unknown-linux-musl.tar.gz",
+      "binaries": {
+        "sccache": "sccache-v*/sccache"
+      }
+    },
+    "sentrux": {
+      "kind": "github",
+      "repo": "sentrux/sentrux",
+      "version": "0.5.7",
+      "published_at": "2026-03-18T23:24:28Z",
+      "url": "https://github.com/sentrux/sentrux/releases/download/v0.5.7/sentrux-linux-x86_64",
+      "sha256": "3237f80fe20d54aad4deefa8a143f0d60543bb5d2d6ad891eb42432f155725a6",
+      "asset": "sentrux-linux-x86_64",
+      "binaries": {
+        "sentrux": "sentrux"
+      }
+    },
+    "sentrux-grammars": {
+      "kind": "github",
+      "repo": "sentrux/sentrux",
+      "version": "0.5.7",
+      "published_at": "2026-03-18T23:24:28Z",
+      "url": "https://github.com/sentrux/sentrux/releases/download/v0.5.7/grammars-linux-x86_64.tar.gz",
+      "sha256": "8849f1eb07df3f6d4ea1ed422d8dee4b9b79a250682fa5646675dae466554454",
+      "asset": "grammars-linux-x86_64.tar.gz",
+      "binaries": {}
+    },
+    "sgrep": {
+      "kind": "git",
+      "repo": "context-dot-dev/sgrep",
+      "version": "dec6122c05be",
+      "rev": "dec6122c05be553c5a60bd647d1350b221b7b9c3",
+      "published_at": "2026-10-16T03:56:02Z",
+      "url": "https://github.com/context-dot-dev/sgrep/archive/dec6122c05be553c5a60bd647d1350b221b7b9c3.tar.gz",
+      "sha256": "bae13655f7c65278b5aa55b7465544af5e4dadd899d13711ed758e6db20cb629"
+    },
+    "signal-cli": {
+      "kind": "github",
+      "repo": "AsamK/signal-cli",
+      "version": "0.14.11",
+      "published_at": "2026-12-07T18:15:15Z",
+      "url": "https://github.com/AsamK/signal-cli/releases/download/v0.14.11/signal-cli-0.14.11-Linux-native.tar.gz",
+      "sha256": "ec27e647a24fc308fa538bdedc5e47bb3029d4736993f3a067e5ffa3b834310a",
+      "asset": "signal-cli-0.14.11-Linux-native.tar.gz",
+      "binaries": {
+        "signal-cli": "signal-cli"
+      }
+    },
+    "slk": {
+      "kind": "github",
+      "repo": "gammons/slk",
+      "version": "0.61.0",
+      "published_at": "2026-12-11T12:00:44Z",
+      "url": "https://github.com/gammons/slk/releases/download/v0.61.0/slk_0.61.0_linux_x86_64.tar.gz",
+      "sha256": "e00f63b91e02b84b9422ee5ec0df0933c85180588d6ab0fdc5465d2cda40f303",
+      "asset": "slk_0.61.0_linux_x86_64.tar.gz",
+      "binaries": {
+        "slk": "slk"
+      }
+    },
+    "spectrum-ts": {
+      "kind": "npm",
+      "package": "spectrum-ts",
+      "version": "12.18.0",
+      "published_at": "2026-12-11T13:13:05.450000Z",
+      "url": "https://registry.npmjs.org/spectrum-ts/-/spectrum-ts-12.18.0.tgz",
+      "integrity": "sha512-BdU75/Wgw+KIStqHSTOod3Iae+q6jzXHq5SFOsZHS3Sbde9XFXgDsvme6X7U2apQGRXSRgWccWIJVgId7fbycg==",
+      "sha256": "4e4feb3b7305dc8c4161c3c902970cbcb88136d3e4fbb260d8a9056a1cab15a1"
+    },
+    "tasks-axi": {
+      "kind": "npm",
+      "package": "tasks-axi",
+      "version": "0.2.6",
+      "published_at": "2026-09-22T20:39:28.124000Z",
+      "url": "https://registry.npmjs.org/tasks-axi/-/tasks-axi-0.2.6.tgz",
+      "integrity": "sha512-LDXSSYB+yVwloxq1XGtZKeWamOf/oD9XFqnohJYlFrqalg5XEne1SpGcNZMQqNzQthsY+iyMvCUeGxOzrL5/9Q==",
+      "sha256": "93342fe6c81af51669bd8a273f9e889a363428848773cc907bae1f71a93909d9"
+    },
+    "treehouse": {
+      "kind": "github",
+      "repo": "kunchenguid/treehouse",
+      "version": "3.1.8",
+      "published_at": "2026-10-30T13:21:04Z",
+      "url": "https://github.com/kunchenguid/treehouse/releases/download/v3.1.8/treehouse-v3.1.8-linux-amd64.tar.gz",
+      "sha256": "bd6227d909ba8046263ae5d4e072ccbcf43010cac9d7289b1262126510edfeed",
+      "asset": "treehouse-v3.1.8-linux-amd64.tar.gz",
+      "binaries": {
+        "treehouse": "treehouse"
+      }
+    },
+    "tuios": {
+      "kind": "github",
+      "repo": "Gaurav-Gosain/tuios",
+      "version": "0.13.3",
+      "published_at": "2026-11-16T18:43:47Z",
+      "url": "https://github.com/Gaurav-Gosain/tuios/releases/download/v0.13.3/tuios_0.13.3_Linux_x86_64.tar.gz",
+      "sha256": "7bf679bf35c5585f4f4a21aa3f9e9a270c5143f19c6c0c15c851e4cb149e724c",
+      "asset": "tuios_0.13.3_Linux_x86_64.tar.gz",
+      "binaries": {
+        "tuios": "tuios"
+      }
+    },
+    "tz-lookup": {
+      "kind": "npm",
+      "package": "tz-lookup",
+      "version": "6.1.25",
+      "published_at": "2019-12-05T17:01:49.158000Z",
+      "url": "https://registry.npmjs.org/tz-lookup/-/tz-lookup-6.1.25.tgz",
+      "integrity": "sha512-fFewT9o1uDzsW1QnUU1ValqaihFnwiUiiHr1S79/fxOzKXYYvX+EHeRnpvQJ9B3Qg67wPXT6QF2Esc4pFOrvLg==",
+      "sha256": "9318cefa7a1e75f9c00f73b1457bceafb75e3e648b391be3951bc762f2ea3421"
+    },
+    "uv": {
+      "kind": "github",
+      "repo": "astral-sh/uv",
+      "version": "0.13.15",
+      "published_at": "2026-12-12T10:36:16Z",
+      "url": "https://github.com/astral-sh/uv/releases/download/0.13.15/uv-x86_64-unknown-linux-gnu.tar.gz",
+      "sha256": "0bfe1e1319fcf977189b2cae1e39de6525f9412714a580b5c6d209d03e7dceab",
+      "asset": "uv-x86_64-unknown-linux-gnu.tar.gz",
+      "binaries": {
+        "uv": "uv-*/uv",
+        "uvx": "uv-*/uvx"
+      }
+    },
+    "voxl": {
+      "kind": "github",
+      "repo": "tembo/voxl",
+      "version": "0.4.1",
+      "published_at": "2026-12-02T12:08:41Z",
+      "url": "https://github.com/tembo/voxl/releases/download/v0.4.1/voxl-server-0.4.1.crate",
+      "sha256": "61d637f1b40dd4b6e14ec10f3d4e4f0c820cb49a3c7d9d0fcc38d1a0f3e70099",
+      "asset": "voxl-server-0.4.1.crate",
+      "binaries": {}
+    },
+    "vphone-linux": {
+      "kind": "git",
+      "repo": "YahiaAngelo/vphone-linux",
+      "version": "0.6",
+      "rev": "v0.6",
+      "published_at": "2026-11-25T14:54:21Z",
+      "url": "https://github.com/YahiaAngelo/vphone-linux/archive/v0.6.tar.gz",
+      "sha256": "d159da32806c83307c6c896f58c45835035a4f87f2ebb104425b577e59f4fde8"
+    }
+  }
+}
