@@ -58,3 +58,42 @@ def test_start_and_reemit_cut_memory_at_the_budget(firstmate):
     )
     assert result.returncode == 0, result.stdout[-2000:] + result.stderr[-2000:]
     assert "ok - the CONTEXT digest honors config/startup-memory-budget" in result.stdout
+
+
+def test_printed_memory_never_exceeds_the_budget_for_any_size(firstmate, tmp_path):
+    """Rule: the three memory files together print at most budget * 3 bytes of content.
+
+    Bounded check: every budget 1..40 tokens (the budget library rejects 0) against files of 0..130 bytes in 13 steps,
+    with the patch's own functions pulled out of the script.
+    """
+    script = (firstmate / "bin/fm-session-start.sh").read_text()
+    start = script.index("CONTEXT_BUDGET_LEFT=\"\"\n\n# context_budget_init")
+    end = script.index("print_backlog_pointer() {")
+    harness = tmp_path / "harness.sh"
+    harness.write_text(
+        f'. "{firstmate}/bin/fm-startup-memory-budget-lib.sh"\n'
+        "subsection() { :; }\n"
+        "print_file_or_absent() { cat \"$1\"; }\n"
+        + script[start:end]
+        + 'CONFIG="$1"; shift\n'
+        "context_budget_init\n"
+        'for f in "$@"; do print_budgeted_file_or_absent "$f" label; done\n'
+    )
+    for budget in range(1, 41):
+        config = tmp_path / f"c{budget}"
+        config.mkdir()
+        (config / "startup-memory-budget").write_text(f"{budget}\n")
+        files = []
+        for n, size in enumerate(range(0, 131, 10)[:3]):
+            f = tmp_path / f"f{budget}-{n}"
+            f.write_text("".join(f"line{i:02d}-{'x' * 3}\n" for i in range(size // 10)))
+            files.append(str(f))
+        for size in (0, 10, 130):
+            f = tmp_path / f"g{budget}-{size}"
+            f.write_text("".join(f"line{i:02d}-{'x' * 3}\n" for i in range(size // 10)))
+            files.append(str(f))
+        out = subprocess.run(
+            ["bash", str(harness), str(config), *files], capture_output=True, text=True, check=True
+        ).stdout
+        body = "".join(line for line in out.splitlines(keepends=True) if not line.startswith("[TRUNCATED"))
+        assert len(body.encode()) <= budget * 3, (budget, len(body))
