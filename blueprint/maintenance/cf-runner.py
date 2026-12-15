@@ -435,6 +435,7 @@ def wrangler_config(config):
         "name": WORKER,
         "main": "src/index.ts",
         "compatibility_date": "2026-11-01",
+        "upload_source_maps": False,
         "containers": [{
             "class_name": "Runner", "image": "./Dockerfile",
             "instance_type": INSTANCE_TYPE, "max_instances": config["max_instances"],

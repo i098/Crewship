@@ -109,6 +109,11 @@ def test_wrangler_config_sets_instance_type_and_cap():
     assert (container["instance_type"], container["max_instances"]) == ("standard-4", 4)
 
 
+def test_wrangler_config_disables_source_map_upload():
+    # Prevent Wrangler from uploading Worker source maps on deploy.
+    assert cf.wrangler_config(CONFIG)["upload_source_maps"] is False
+
+
 @pytest.mark.parametrize(
     ("block", "error"),
     [
