@@ -144,31 +144,37 @@ def test_deploy_refuses_while_a_dispatched_job_is_in_flight(monkeypatch, tmp_pat
     cf.deploy(config)  # unchanged source and settings: nothing to do, no listing needed
 
 
-# What an operator's shell or Ansible passes to the deploy, and a credentials file shaped like the
-# documented super.env example. Only the first four reach npm install (docs/cloudflare-runner.md).
+# What an operator's shell or Ansible passes to the deploy, and credentials files that hold more than the
+# two Cloudflare values, as a shared env file such as super.env does. docs/cloudflare-runner.md lists what
+# each step gets.
 CALLER_ENV = {
     "HOME": "/home/crew",
     "PATH": "/home/crew/.local/bin:/usr/bin:/bin",
     "LANG": "C.UTF-8",
     "TMPDIR": "/tmp/crew",
+    "DOCKER_HOST": "unix:///run/user/1000/docker.sock",
     "USER": "crew",
     "GH_TOKEN": "gho_caller",
     "AWS_SECRET_ACCESS_KEY": "aws-caller",
     "NODE_OPTIONS": "--require=/tmp/crew/hook.js",
+    "CLOUDFLARE_API_TOKEN": "cf-caller",
 }
 NPM_NEEDS = {"HOME", "PATH", "LANG", "TMPDIR"}
+WRANGLER_NEEDS = NPM_NEEDS | {"DOCKER_HOST", "DOCKER_CONTEXT", "DOCKER_CONFIG", "DOCKER_CERT_PATH", "DOCKER_TLS_VERIFY"}
+CLOUDFLARE_FILE = {"CLOUDFLARE_API_TOKEN": "cf-token", "CLOUDFLARE_ACCOUNT_ID": "cf-account"}
 CREDENTIAL_EXTRAS = [
     {},
     {"OPENAI_API_KEY": "sk-file"},
-    {"HOME": "/home/file"},
+    {"HOME": "/home/file", "DOCKER_HOST": "tcp://file:2375"},
     {"OPENAI_API_KEY": "sk-file", "PATH": "/file/bin"},
 ]
 
 
-def test_npm_install_gets_only_the_variables_npm_needs(monkeypatch, tmp_path):
-    """npm install runs every dependency's install scripts: no credential or other caller variable reaches it (#1771).
+def test_each_deploy_step_gets_only_the_variables_it_needs(monkeypatch, tmp_path):
+    """No credential or other caller variable reaches npm install (#1771) or the two Wrangler steps (#1775).
 
-    Bounded check: every subset of CALLER_ENV (256) with each credentials file in CREDENTIAL_EXTRAS.
+    npm install and Wrangler run code from npm packages, and Wrangler passes its environment to Docker.
+    Bounded check: every subset of CALLER_ENV (1,024) with each credentials file in CREDENTIAL_EXTRAS.
     """
     state_dir, source = tmp_path / "state", tmp_path / "src"
     state_dir.mkdir()
@@ -182,7 +188,7 @@ def test_npm_install_gets_only_the_variables_npm_needs(monkeypatch, tmp_path):
     monkeypatch.setattr(cf, "account_api", lambda path, env: {"subdomain": "crew"})
     names = sorted(CALLER_ENV)
     for extras in CREDENTIAL_EXTRAS:
-        file_env = {"CLOUDFLARE_API_TOKEN": "cf-token", "CLOUDFLARE_ACCOUNT_ID": "cf-account", **extras}
+        file_env = {**CLOUDFLARE_FILE, **extras}
         credentials.write_text("".join(f"export {key}='{value}'\n" for key, value in file_env.items()))
         for mask in range(1 << len(names)):
             caller = {name: CALLER_ENV[name] for bit, name in enumerate(names) if mask >> bit & 1}
@@ -192,8 +198,9 @@ def test_npm_install_gets_only_the_variables_npm_needs(monkeypatch, tmp_path):
                 cf.deploy(config)
             npm = [env for argv, env in calls if argv[0] == "npm"]
             assert npm == [{name: value for name, value in caller.items() if name in NPM_NEEDS}], (caller, file_env)
-            wrangler = next(env for argv, env in calls if argv[:3] == ["npx", "wrangler", "deploy"])
-            assert wrangler["CLOUDFLARE_API_TOKEN"] == "cf-token"
+            wrangler = [env for argv, env in calls if argv[:2] == ["npx", "wrangler"]]
+            expected = {name: value for name, value in caller.items() if name in WRANGLER_NEEDS} | CLOUDFLARE_FILE
+            assert wrangler == [expected, expected], (caller, file_env)
 
 
 def test_repo_jobs_reads_a_run_without_our_label_once(monkeypatch):

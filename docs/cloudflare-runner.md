@@ -11,7 +11,7 @@ Add a `cloudflare_runner` block to `.local/host.yml`.
 ```yaml
 crewship:
   cloudflare_runner:
-    credentials_file: /home/you/super.env   # CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID
+    credentials_file: /home/you/.config/cf-runner/cloudflare.env   # only CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID
     repos:
       - { repo: owner/name, label: cf-name }   # workflows use `runs-on: cf-name`
   #   max_instances: 4                       # most containers at one time
@@ -35,10 +35,18 @@ At most `max_instances` jobs run at one time; the Worker's own limit is the same
 ## Deploying and changing it
 
 `cf-runner.py deploy` runs a deploy only when the Worker source or its settings changed, and refuses while a dispatched job is in flight, because a deploy replaces running containers.
-Credentials come from `credentials_file` and reach wrangler through its environment only.
-`npm install` runs the install scripts of every dependency, so it gets only `HOME`, `PATH`, `LANG` and `TMPDIR`: no credential, and no other variable of the shell or Ansible run that started the deploy.
+Each step of the deploy gets only the variables it needs, never the whole environment of the shell or Ansible run that started the deploy:
+
+- `npm install` runs the install scripts of every dependency, so it gets only `HOME`, `PATH`, `LANG` and `TMPDIR`, and no credential.
+- `wrangler deploy` and `wrangler secret put` also run code from npm packages, and Wrangler runs `docker build` and `docker push` with its own environment.
+  They get the same four variables, `DOCKER_HOST`, `DOCKER_CONTEXT`, `DOCKER_CONFIG`, `DOCKER_CERT_PATH` and `DOCKER_TLS_VERIFY` when they are set, and `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID`.
+  The two Cloudflare values come from `credentials_file`; a value the file does not have comes from the caller's environment.
+  No other line of `credentials_file` reaches any step.
+
 Set an npm registry or proxy in `~/.npmrc`, not in the environment.
-Install scripts still run as your account, so they can read the files it can read, `credentials_file` included.
+Wrangler gets no proxy variable, so the host must reach the Cloudflare API directly.
+Install scripts and Wrangler still run as your account, so they can read the files it can read, `credentials_file` included.
+Point `credentials_file` at a file of mode `600` that holds only the two Cloudflare values, not at a shared env file such as `~/super.env`.
 
 - The Worker is always `crewship-cf-runner` on `standard-4` (4 vCPU, 12 GiB, 20 GB disk).
 - The deploy runs `wrangler deploy`, then `wrangler secret put DISPATCH_TOKEN`. Until the secret exists, the Worker answers every request with 503.

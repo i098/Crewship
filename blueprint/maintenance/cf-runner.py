@@ -49,6 +49,11 @@ RUNNER_COMMAND = ["sh", "-c", 'exec /home/runner/run.sh --jitconfig "$JITCONFIG"
 # `npm install` runs the install scripts of every dependency, so it gets only these: never the credentials
 # file or the rest of the caller's environment. npm reads its registry and proxy settings from ~/.npmrc.
 NPM_ENV = ("HOME", "PATH", "LANG", "TMPDIR")
+# Wrangler is an npm package as well, and it runs `docker build` and `docker push` with its own environment.
+# So the Wrangler steps get only NPM_ENV, the variables that tell Docker which daemon to use and where its
+# config is, and the two Cloudflare values, which credentials_file overrides. Its other lines reach nothing.
+DOCKER_ENV = ("DOCKER_HOST", "DOCKER_CONTEXT", "DOCKER_CONFIG", "DOCKER_CERT_PATH", "DOCKER_TLS_VERIFY")
+CLOUDFLARE_ENV = ("CLOUDFLARE_API_TOKEN", "CLOUDFLARE_ACCOUNT_ID")
 
 
 def load_config(path=CONFIG):
@@ -467,7 +472,8 @@ def deploy(config):
     busy = in_flight(config, read_state(state_dir / "state.json"))
     if busy:
         raise SystemExit(f"cf-runner: {busy} job(s) in flight; deploy again when they end")
-    env = {**os.environ, **read_env_file(config["credentials_file"])}
+    env = {key: os.environ[key] for key in NPM_ENV + DOCKER_ENV + CLOUDFLARE_ENV if key in os.environ}
+    env |= {key: value for key, value in read_env_file(config["credentials_file"]).items() if key in CLOUDFLARE_ENV}
     build = Path(config["source_dir"]).parent / "build"
     shutil.rmtree(build, ignore_errors=True)
     shutil.copytree(config["source_dir"], build)
