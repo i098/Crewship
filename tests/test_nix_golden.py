@@ -71,7 +71,13 @@ def _collect_list(repo: Path, attr: str) -> list[str]:
 
 def _render_golden(repo: Path, role: str, out_dir: Path) -> str:
     out_dir.mkdir(parents=True, exist_ok=True)
-    doc = {"user": "crew", "home": "/home/crew", "workspace": "/home/crew/Dev", "data_dir": "", **ROLES[role]}
+    doc = {
+        "user": "crew",
+        "home": "/home/crew",
+        "workspace": "/home/crew/Dev",
+        "data_dir": "",
+        **ROLES[role],
+    }
     tasks = _collect_list(repo, "tasks")
     ported = _collect_list(repo, "ported")
     base_vars = {
@@ -112,7 +118,12 @@ def _render_golden(repo: Path, role: str, out_dir: Path) -> str:
             check=True,
         )
     res = subprocess.run(
-        [sys.executable, str(repo / "nix/tests/golden.py"), str(sys_out / "files"), str(home_out / "files")],
+        [
+            sys.executable,
+            str(repo / "nix/tests/golden.py"),
+            str(sys_out / "files"),
+            str(home_out / "files"),
+        ],
         check=True,
         capture_output=True,
         text=True,
@@ -127,12 +138,16 @@ def test_golden_py_includes_unported_only_when_not_live(tmp_path: Path) -> None:
     (home_out / "files/.config/systemd/user").mkdir(parents=True)
     (sys_out / "unported").write_text("foo.yml: Do thing: command acts at run time\n")
     (home_out / "unported").write_text(
-        "foo.yml: Do thing: command acts at run time\n"
-        "bar.yml: Other thing: stat acts at run time\n"
+        "foo.yml: Do thing: command acts at run time\nbar.yml: Other thing: stat acts at run time\n"
     )
 
     non_live = subprocess.run(
-        [sys.executable, str(ROOT / "nix/tests/golden.py"), str(sys_out / "files"), str(home_out / "files")],
+        [
+            sys.executable,
+            str(ROOT / "nix/tests/golden.py"),
+            str(sys_out / "files"),
+            str(home_out / "files"),
+        ],
         check=True,
         capture_output=True,
         text=True,
@@ -143,7 +158,13 @@ def test_golden_py_includes_unported_only_when_not_live(tmp_path: Path) -> None:
     ]
 
     live = subprocess.run(
-        [sys.executable, str(ROOT / "nix/tests/golden.py"), str(sys_out / "files"), str(home_out / "files"), "--live"],
+        [
+            sys.executable,
+            str(ROOT / "nix/tests/golden.py"),
+            str(sys_out / "files"),
+            str(home_out / "files"),
+            "--live",
+        ],
         check=True,
         capture_output=True,
         text=True,
@@ -186,9 +207,17 @@ def test_golden_roles_match_and_catch_new_runtime_ansible_step(tmp_path: Path) -
         )
     )
 
+    # 3. Unported nested import inside a ported parent file (data_dir.yml imported by preflight.yml)
+    data_dir_yml = dirty_repo / "blueprint/ansible/tasks/data_dir.yml"
+    data_dir_yml.write_text(
+        data_dir_yml.read_text()
+        + "\n- name: Synthetic nested unported step\n  ansible.builtin.command: /bin/true\n"
+    )
+
     dirty_actual = _render_golden(dirty_repo, "agent", tmp_path / "dirty-agent")
     clean_expected = (ROOT / "nix/tests/golden/agent").read_text()
     assert dirty_actual != clean_expected
     assert "unported tailscale.yml: Synthetic gated runtime step" in dirty_actual
     assert "unported unlisted_synthetic.yml: task file not in crewship.tasks" in dirty_actual
     assert "unported unlisted_synthetic.yml: Synthetic unlisted task" in dirty_actual
+    assert "unported data_dir.yml: Synthetic nested unported step" in dirty_actual

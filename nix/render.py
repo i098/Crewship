@@ -176,18 +176,16 @@ class Run:
     def tasks(self, name):
         return yaml.safe_load((self.repo / "blueprint/ansible/tasks" / name).read_text()) or []
 
-    def walk(self, tasks, whens, scope, file):
+    def walk(self, tasks, whens, scope, file, only_imports=False):
         for t in tasks:
             w, sc = whens + as_list(t.get("when")), {**scope, **t.get("vars", {})}
             if "block" in t:
-                self.walk(t["block"] + t.get("always", []), w, sc, file)
+                self.walk(t["block"] + t.get("always", []), w, sc, file, only_imports=only_imports)
                 continue
             imp = target(t)
             if imp and "loop" not in t:
-                if imp in self.ported:
-                    continue
-                self.walk(self.tasks(imp), w, sc, imp)
-            else:
+                self.walk(self.tasks(imp), w, sc, imp, only_imports=imp in self.ported)
+            elif not only_imports:
                 self.task(t, w, sc, file)
 
     def skip(self, file, t, why):
@@ -293,27 +291,36 @@ def static_unported(repo, plays, wanted, ported=frozenset()):
     out = []
     seen_files = set()
 
-    def walk_tasks(tasks, file):
+    def walk_tasks(tasks, file, only_imports=False):
         for t in tasks:
             if not isinstance(t, dict):
                 continue
             if "block" in t:
-                walk_tasks(t["block"] + t.get("rescue", []) + t.get("always", []), file)
+                walk_tasks(
+                    t["block"] + t.get("rescue", []) + t.get("always", []),
+                    file,
+                    only_imports=only_imports,
+                )
                 continue
             imp = target(t)
             if imp:
-                if imp in ported:
-                    continue
-                if file == "site.yml" and imp not in wanted:
+                imp_ported = imp in ported
+                if file == "site.yml" and not imp_ported and imp not in wanted:
                     out.append(f"{imp}: task file not in crewship.tasks")
                 if imp not in seen_files:
                     seen_files.add(imp)
                     p = repo / "blueprint/ansible/tasks" / imp
                     if p.exists():
-                        walk_tasks(yaml.safe_load(p.read_text()) or [], imp)
+                        walk_tasks(
+                            yaml.safe_load(p.read_text()) or [], imp, only_imports=imp_ported
+                        )
+                continue
+            if only_imports:
                 continue
             kind, args = module(t)
-            if kind not in ("template", "copy", "file", "set_fact") or str(args.get("force", True)).lower() in (
+            if kind not in ("template", "copy", "file", "set_fact") or str(
+                args.get("force", True)
+            ).lower() in (
                 "false",
                 "no",
             ):
@@ -344,8 +351,8 @@ def main():
         for section in ("pre_tasks", "tasks", "post_tasks"):
             for t in play.get(section, []):
                 imp = target(t)
-                if imp in wanted and imp not in ported:
-                    run.walk([t], [], {}, imp)
+                if imp in wanted or imp in ported:
+                    run.walk([t], [], {}, imp, only_imports=imp in ported)
     run.links()
     unported = run.unported + static_unported(repo, plays, wanted, ported)
     (out / "unported").write_text("".join(f"{line}\n" for line in unported))

@@ -56,7 +56,7 @@ Loopback is shared by local accounts. The optional desktop therefore requires an
 
 Tailscale is the private-network option. Its installation, authentication, and SSH authorization are separate steps. Join the tailnet interactively, then use `tailscale set --ssh=true` only if Tailscale SSH is wanted. The tailnet must also authorize the connection in its SSH policy. Do not use `tailscale up --reset` to change one setting on an existing machine.
 
-On hosts that start services (`start_services: true`), `./ship.sh launch` installs and enables a default-deny UFW firewall in a lockout-safe order: it allows every SSH port from `sshd -T` (falling back to `22/tcp`) and, with `profiles.tailscale` enabled, allows `in on tailscale0` and `41641/udp`, verifies those rules are present in `ufw show added`, and only then sets default deny incoming, default allow outgoing, and enables UFW. Verification (`tasks/verify.yml`) fails when no UFW firewall is active on a host that starts services. Provisioning does not rewrite `sshd` policy, account membership, or credentials. Review those changes separately before applying a new-host profile.
+On hosts that start services (`start_services: true`), `./ship.sh launch` installs and enables a default-deny UFW firewall in a lockout-safe order: it allows every SSH port from `sshd -T` (falling back to `22/tcp`) and, with `profiles.tailscale` enabled, allows `in on tailscale0` and `41641/udp`, verifies those rules are present in `ufw show added`, and only then sets default deny incoming, default allow outgoing, and enables UFW. Verification (`crewship-verify.service` on Nix hosts and `tasks/verify.yml` on Ansible runs) fails when no active host firewall is detected on a host that starts services. Provisioning does not rewrite `sshd` policy, account membership, or credentials. Review those changes separately before applying a new-host profile.
 
 ### SSH to a Mac
 
@@ -288,15 +288,15 @@ Crewship's firewall step already allowed SSH (and `tailscale0` plus `41641/udp` 
 
 If something goes wrong (from upstream's README):
 
-| Problem | Fix |
-|---------|-----|
-| Can't SSH after harden | `sudo koncreet ssh undo` |
-| Locked out by ufw | Console: `sudo ufw disable` |
-| Banned by fail2ban | `sudo koncreet fail2ban unban YOUR.IP` |
-| Undo baseline drop-ins | `sudo koncreet baseline undo` (keeps users/swap/timezone) |
-| Need the new user password | `cat /root/USER.koncreet-password` (as root - save it before `ssh apply`) |
-| Forced password change fails | `chage -d $(date -I) USER` then reconnect with your key |
-| Too many authentication failures | `ssh -o IdentitiesOnly=yes -i ~/.ssh/your_key user@host` |
+| Problem                          | Fix                                                                       |
+| -------------------------------- | ------------------------------------------------------------------------- |
+| Can't SSH after harden           | `sudo koncreet ssh undo`                                                  |
+| Locked out by ufw                | Console: `sudo ufw disable`                                               |
+| Banned by fail2ban               | `sudo koncreet fail2ban unban YOUR.IP`                                    |
+| Undo baseline drop-ins           | `sudo koncreet baseline undo` (keeps users/swap/timezone)                 |
+| Need the new user password       | `cat /root/USER.koncreet-password` (as root - save it before `ssh apply`) |
+| Forced password change fails     | `chage -d $(date -I) USER` then reconnect with your key                   |
+| Too many authentication failures | `ssh -o IdentitiesOnly=yes -i ~/.ssh/your_key user@host`                  |
 
 Logs: `/var/log/koncreet.log`. Backups: `*.koncreet.bak`. The provider's console, and `tailscale ssh` where Tailscale SSH is enabled, reach the host when sshd does not.
 

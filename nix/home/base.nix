@@ -1,6 +1,6 @@
 # Native home-manager module for the ported base task files:
-# account.yml (shell profile blocks, environment.d, cargo seed), tools.yml (cli, schedules, tui wrappers),
-# btop.yml (launcher and config), nvim.yml (first-write LazyVim seed), and omp_models.yml (models.yml merge).
+# account.yml (shell profile blocks, environment.d, bulk defaults, cargo seed), tools.yml (cli, schedules, tui wrappers,
+# blaze link), btop.yml (launcher and config), nvim.yml (first-write LazyVim seed), and omp_models.yml (models.yml merge).
 { lib, pkgs, config, cs, ... }:
 let
   inherit (cs.doc) home workspace;
@@ -49,6 +49,8 @@ let
     lib.concatStringsSep "\n" (lib.mapAttrsToList (k: v: "${k}=${v}") attrs) + "\n";
   renderDefaultEnvFile = attrs:
     lib.concatStringsSep "\n" (lib.mapAttrsToList (k: v: "${k}=\${${k}:-${v}}") attrs) + "\n";
+  renderDefaultShellExports = attrs:
+    lib.concatStringsSep "\n" (lib.mapAttrsToList (k: v: ''export ${k}="''${${k}:-${v}}"'') attrs) + "\n";
 
   tuis = [
     { dir = "usage-tui"; bin = "usage-tui"; }
@@ -58,6 +60,11 @@ let
     { dir = "runs-tui"; bin = "runs-tui"; }
     { dir = "lavish-tui"; bin = "lavish-tui"; }
   ];
+
+  # Default-only exports preserve any value the user already set (matching Ansible's ${KEY:-value}).
+  defaultShellBlock =
+    renderDefaultShellExports blazeCacheEnv
+    + lib.optionalString (cs.host.manageProfilePath && dataDir != "") (renderDefaultShellExports dataCacheEnv);
 
   nodeOptionsBlock = ''
     # Node rejects --use-openssl-ca beside an enabled --use-system-ca or --use-bundled-ca.
@@ -71,6 +78,8 @@ let
   pythonWithYaml = pkgs.python3.withPackages (p: [ p.pyyaml ]);
   ompModelsOverrides = ../../blueprint/config/omp-models.yml;
   nvimSeedDir = ../../blueprint/config/nvim;
+  maxTrees = (cs.doc.fleet or { }).max_trees or null;
+  runnerUpBuildGate = (cs.doc.runner_up or { }).build_gate or false;
 in
 {
   home.sessionPath = lib.mkIf cs.host.manageProfilePath [
@@ -80,13 +89,13 @@ in
 
   home.sessionVariables =
     trustEnv
-    // blazeCacheEnv
-    // lib.optionalAttrs cs.host.manageProfilePath (managedShellEnv // dataCacheEnv // boardEnv);
+    // lib.optionalAttrs cs.host.manageProfilePath (managedShellEnv // boardEnv);
 
   programs.bash = {
     enable = true;
-    profileExtra = nodeOptionsBlock;
+    profileExtra = defaultShellBlock + nodeOptionsBlock;
     initExtra = ''
+      ${defaultShellBlock}
       ${nodeOptionsBlock}
       # Interactive shells only: agents and omp's bash tool never get `z`.
       case $- in
@@ -155,23 +164,41 @@ in
       '';
     }) tuis);
 
+  # account.yml: add missing native bulk defaults (treehouse max_trees, data_dir tool caches) without overwriting user settings.
+  home.activation.bulkDefaults = lib.hm.dag.entryAfter [ "writeBoundary" ] ''
+    if [ -z "''${DRY_RUN:-}" ]; then
+      ${pkgs.python3}/bin/python3 ${cs.repo}/scripts/bulk-defaults.py --home "$HOME" \
+        ${lib.optionalString (dataDir != "") "--data-dir ${lib.escapeShellArg dataDir}"} \
+        ${lib.optionalString (maxTrees != null) "--max-trees ${lib.escapeShellArg (toString maxTrees)}"} >/dev/null
+    fi
+  '';
+
+  # tools.yml: link ~/.local/bin/blaze to blaze-bin when the runner-up build gate does not own the shim.
+  home.activation.linkBlaze = lib.mkIf (!(cs.doc ? runner_up) || !runnerUpBuildGate) (lib.hm.dag.entryAfter [ "writeBoundary" ] ''
+    if [ -z "''${DRY_RUN:-}" ] && [ -e "$HOME/.local/bin/blaze-bin" ]; then
+      ln -sfn "$HOME/.local/bin/blaze-bin" "$HOME/.local/bin/blaze"
+    fi
+  '');
+
   # nvim.yml: seed LazyVim once when ~/.config/nvim is absent or an empty real directory.
   home.activation.seedNvim = lib.hm.dag.entryAfter [ "writeBoundary" ] ''
-    nvim_dir="$HOME/.config/nvim"
-    if [ ! -e "$nvim_dir" ] && [ ! -L "$nvim_dir" ]; then
-      run mkdir -p "$nvim_dir"
-      run cp -r ${nvimSeedDir}/. "$nvim_dir/"
-      run chmod -R u+w "$nvim_dir"
-    elif [ -d "$nvim_dir" ] && [ ! -L "$nvim_dir" ] && [ -z "$(ls -A "$nvim_dir")" ]; then
-      run cp -r ${nvimSeedDir}/. "$nvim_dir/"
-      run chmod -R u+w "$nvim_dir"
+    if [ -z "''${DRY_RUN:-}" ]; then
+      nvim_dir="$HOME/.config/nvim"
+      if [ ! -e "$nvim_dir" ] && [ ! -L "$nvim_dir" ]; then
+        run mkdir -p "$nvim_dir"
+        run cp -r ${nvimSeedDir}/. "$nvim_dir/"
+        run chmod -R u+w "$nvim_dir"
+      elif [ -d "$nvim_dir" ] && [ ! -L "$nvim_dir" ] && [ -z "$(ls -A "$nvim_dir")" ]; then
+        run cp -r ${nvimSeedDir}/. "$nvim_dir/"
+        run chmod -R u+w "$nvim_dir"
+      fi
     fi
   '';
 
   # account.yml: seed ~/.cargo/config.toml once for development hosts without replacing a user's own file.
   home.activation.seedCargoConfig = lib.mkIf (cs.on "development") (lib.hm.dag.entryAfter [ "writeBoundary" ] ''
-    cargo_cfg="$HOME/.cargo/config.toml"
-    if [ ! -e "$cargo_cfg" ]; then
+    if [ -z "''${DRY_RUN:-}" ] && [ ! -e "$HOME/.cargo/config.toml" ]; then
+      cargo_cfg="$HOME/.cargo/config.toml"
       run mkdir -p "$HOME/.cargo"
       cat > "$cargo_cfg" <<'EOF'
 [build]

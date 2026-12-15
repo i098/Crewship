@@ -33,7 +33,8 @@ let
   };
   on = name: (doc.profiles.${name} or false);
   supportedUbuntu = [ "24.04" "26.04" ];
-  supportedArch = [ "x86_64" "amd64" "aarch64" "arm64" ];
+  archMap = { x86_64 = "x86_64"; amd64 = "x86_64"; aarch64 = "aarch64"; arm64 = "aarch64"; };
+  normalizedArch = archMap.${cfg.host.architecture} or cfg.host.architecture;
   canonicalPathRe = "^/([A-Za-z0-9_.-]+/)*[A-Za-z0-9_.-]+$";
 
   checks = [
@@ -86,7 +87,7 @@ let
       message = "crewship.host.group must be a non-empty string";
     }
     {
-      assertion = lib.elem cfg.host.architecture supportedArch;
+      assertion = archMap ? ${cfg.host.architecture};
       message = "crewship.host.architecture ${toString cfg.host.architecture} is not supported; use x86_64 or aarch64";
     }
     {
@@ -95,10 +96,6 @@ let
       message = "Crewship targets Ubuntu 24.04 / 26.04; host reports ${cfg.host.distribution} ${cfg.host.distributionVersion}. Set crewship.host.allowUnsupportedOs = true to override.";
     }
   ];
-
-  # Force every assertion before building any derivation, so both system-manager and home-manager fail fast.
-  assertValid = value:
-    lib.foldl' (acc: a: assert lib.assertMsg a.assertion a.message; acc) value checks;
 
   repo = lib.fileset.toSource {
     root = ../..;
@@ -199,13 +196,7 @@ in
     ported = mkOption {
       type = types.listOf types.str;
       default = [ ];
-      description = "Ansible task files ported to native Nix; nix/render.py skips reading them.";
-    };
-    assertions = mkOption {
-      type = types.listOf (types.attrsOf types.anything);
-      internal = true;
-      default = [ ];
-      description = "Host contract, architecture, and release assertions evaluated at build time.";
+      description = "Ansible task files ported to native Nix; nix/render.py skips their own tasks while still walking unported nested imports.";
     };
   };
 
@@ -222,15 +213,15 @@ in
     "omp_models.yml"
   ];
 
-  config.crewship.assertions = checks;
+  config.assertions = checks;
 
   config._module.args.cs = {
-    inherit doc on repo assertValid;
-    host = cfg.host;
+    inherit doc on repo;
+    host = cfg.host // { architecture = normalizedArch; };
     lockdown = cfg.lockdown;
     # The file tasks of `crewship.tasks` below `root` (minus `exclude`) as <out>/files, and the tasks that
     # stay at run time in <out>/unported.
-    render = name: root: exclude: assertValid (pkgs.runCommand "crewship-render-${name}" {
+    render = name: root: exclude: pkgs.runCommand "crewship-render-${name}" {
       spec = builtins.toJSON {
         inherit root exclude profileDefaults;
         tasks = lib.unique cfg.tasks;
@@ -239,7 +230,7 @@ in
           crewship = doc;
           crewship_repo = "${repo}";
           ansible_facts = {
-            architecture = cfg.host.architecture;
+            architecture = normalizedArch;
             distribution = cfg.host.distribution;
             distribution_version = cfg.host.distributionVersion;
             user_id = doc.user;
@@ -253,6 +244,6 @@ in
         } // cfg.vars;
       };
       passAsFile = [ "spec" ];
-    } "${python}/bin/python3 ${../render.py} ${repo} $specPath $out");
+    } "${python}/bin/python3 ${../render.py} ${repo} $specPath $out";
   };
 }

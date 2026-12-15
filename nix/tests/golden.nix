@@ -41,20 +41,29 @@ let
     modules = [ ../home/crew.nix (host doc) ];
   }) roles;
   badHosts = {
-    bad-arch = { crewship.host.architecture = "mips"; };
-    bad-os = { crewship.host.distributionVersion = "20.04"; };
-    bad-data-dir = { crewship.config.data_dir = "auto"; };
-    bad-home = { crewship.config.home = "/root"; };
-    bad-uid = { crewship.host.uid = 0; };
+    bad-arch = { mod = { crewship.host.architecture = "mips"; }; expect = "crewship.host.architecture"; };
+    bad-os = { mod = { crewship.host.distributionVersion = "20.04"; }; expect = "Ubuntu 24.04 / 26.04"; };
+    bad-data-dir = { mod = { crewship.config.data_dir = "auto"; }; expect = "crewship.config.data_dir"; };
+    bad-home = { mod = { crewship.config.home = "/root"; }; expect = "crewship.config.home"; };
+    bad-uid = { mod = { crewship.host.uid = 0; }; expect = "crewship.host.uid"; };
   };
   badHostCheck = pkgs.runCommand "crewship-bad-host-assertions" { } (
-    lib.concatStringsSep "\n" (lib.mapAttrsToList (name: mod:
+    lib.concatStringsSep "\n" (lib.mapAttrsToList (name: spec:
       let
-        cfg = system-manager.lib.makeSystemConfig { modules = [ ../system/base.nix (host { }) mod ]; };
-        res = builtins.tryEval (builtins.deepSeq cfg.config.crewship.rendered true);
+        cfg = system-manager.lib.makeSystemConfig { modules = [ ../system/base.nix (host { }) spec.mod ]; };
+        failed = lib.filter (a: !a.assertion) cfg.config.assertions;
+        matched = lib.any (a: lib.hasInfix spec.expect a.message) failed;
       in
-      if res.success then throw "expected ${name} to fail host assertions" else "echo 'ok: ${name} rejected'"
-    ) badHosts) + "\ntouch $out\n"
+      if !matched then
+        throw "expected ${name} to fail assertion matching '${spec.expect}'"
+      else
+        "echo 'ok: ${name} rejected'"
+    ) badHosts) + "\n" + lib.concatStringsSep "\n" (lib.mapAttrsToList (role: _:
+      if !(lib.all (a: a.assertion) systemConfigs.${role}.config.assertions) then
+        throw "expected golden role ${role} assertions to pass"
+      else
+        "echo 'ok: golden ${role} assertions passed'"
+    ) roles) + "\ntouch $out\n"
   );
 in
 {

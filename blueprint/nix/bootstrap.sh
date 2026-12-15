@@ -62,7 +62,7 @@ systemctl restart nix-daemon
 # which never comes from a cache (allowSubstitutes = false), so it gets one local job.
 nix build --max-jobs "$maxjobs" --no-link "$ref#homeConfigurations.\"$user@$host\".activationPackage" "$ref#home-manager"
 hjobs=$maxjobs; [ "$hjobs" != 0 ] || hjobs=1
-sudo -u "$user" -H sh -c '. "$5" && NIX_CONFIG="max-jobs = $4" exec nix run "$1#home-manager" -- switch --flake "$1#$2@$3" --max-jobs "$4"' \
+sudo -u "$user" -H sh -c '. "$5" && NIX_CONFIG="max-jobs = $4" exec nix run "$1#home-manager" -- switch -b crewship-bak --flake "$1#$2@$3" --max-jobs "$4"' \
   sh "$ref" "$user" "$host" "$hjobs" "$nix_daemon_sh"
 # The home switch's activation reloads the user manager and starts the enabled timers (nix/home/crew.nix).
 

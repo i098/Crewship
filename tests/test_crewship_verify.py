@@ -32,10 +32,21 @@ def _setup_valid_root(tmp_path: Path) -> tuple[Path, Path, Path]:
         d.mkdir(parents=True, exist_ok=True)
         d.chmod(0o700)
 
+    (root / "etc").mkdir(parents=True, exist_ok=True)
+    (root / "etc/passwd").write_text("crew:x:1000:1000::/home/crew:/bin/bash\n", encoding="utf-8")
+    (root / "etc/group").write_text("crew:x:1000:\n", encoding="utf-8")
+
     (home / ".local/bin").mkdir(parents=True)
     (home / ".local/bin/btop").write_text("#!/bin/sh\n", encoding="utf-8")
     (home / ".profile").write_text(
-        'export PATH="$HOME/.local/bin:$PATH"\nexport CHROME_DEVTOOLS_AXI_MCP_PATH="$HOME/.local/bin/chrome-devtools-mcp"\n',
+        'export PATH="$HOME/.local/bin:$PATH"\n'
+        'export CHROME_DEVTOOLS_AXI_MCP_PATH="$HOME/.local/bin/chrome-devtools-mcp"\n'
+        'export BLAZE_CACHE_MAX="${BLAZE_CACHE_MAX:-20G}"\n',
+        encoding="utf-8",
+    )
+    (home / ".config/systemd/user").mkdir(parents=True)
+    (home / ".config/systemd/user/chrome-autoprune.service").write_text(
+        "[Service]\nExecStart=/home/crew/pruner --apply\n",
         encoding="utf-8",
     )
 
@@ -73,9 +84,16 @@ exit 0
         "manage_profile_path": True,
         "lockdown_private_home": True,
         "lockdown_sysctl": True,
-        "profiles": {"agents": True, "desktop": True, "docker": False},
+        "profiles": {
+            "agents": True,
+            "desktop": True,
+            "docker": False,
+            "firstmate": False,
+            "browser_prune_enabled": True,
+        },
         "desktop_novnc_port": 6080,
         "desktop_vnc_rfb_port": 5901,
+        "bulk_env_keys": ["BLAZE_CACHE_MAX"],
         "expected_user_units": ["rex.socket"],
         "expected_paths": ["/home/crew/.local/bin/btop"],
     }
@@ -95,7 +113,10 @@ def _run_verify(root: Path, cfg_path: Path, stub_bin: Path) -> subprocess.Comple
 
 
 def test_crewship_verify_help_exits_zero() -> None:
-    res = subprocess.run([sys.executable, str(VERIFY_BIN), "--help"], capture_output=True, text=True, check=False)
+    assert stat.S_IMODE(VERIFY_BIN.stat().st_mode) & 0o111
+    res = subprocess.run(
+        [sys.executable, str(VERIFY_BIN), "--help"], capture_output=True, text=True, check=False
+    )
     assert res.returncode == 0
     assert "crewship-verify" in res.stdout
 
@@ -153,6 +174,57 @@ exit 0
     bad_unit = _run_verify(root, cfg_path, stub_bin)
     assert bad_unit.returncode == 1
     assert "rex.socket" in bad_unit.stderr
+    _write_exe(
+        stub_bin / "systemctl",
+        """#!/bin/sh
+if [ "$1" = "is-active" ] && [ "$2" = "--quiet" ]; then exit 0; fi
+if [ "$1" = "--user" ] && [ "$2" = "is-active" ]; then echo "active"; exit 0; fi
+exit 0
+""",
+    )
+
+    # Missing expected path fails
+    (root / "home/crew/.local/bin/btop").unlink()
+    bad_path = _run_verify(root, cfg_path, stub_bin)
+    assert bad_path.returncode == 1
+    assert "missing expected outputs" in bad_path.stderr
+    (root / "home/crew/.local/bin/btop").write_text("#!/bin/sh\n", encoding="utf-8")
+
+    # Inactive firewall fails
+    _write_exe(stub_bin / "ufw", "#!/bin/sh\necho 'Status: inactive'\n")
+    bad_fw = _run_verify(root, cfg_path, stub_bin)
+    assert bad_fw.returncode == 1
+    assert "host firewall is not active" in bad_fw.stderr
+    _write_exe(stub_bin / "ufw", "#!/bin/sh\necho 'Status: active'\n")
+
+    # UID mismatch fails
+    (root / "etc/passwd").write_text("crew:x:1001:1000::/home/crew:/bin/bash\n", encoding="utf-8")
+    bad_uid = _run_verify(root, cfg_path, stub_bin)
+    assert bad_uid.returncode == 1
+    assert "uid is 1001, expected 1000" in bad_uid.stderr
+    (root / "etc/passwd").write_text("crew:x:1000:1000::/home/crew:/bin/bash\n", encoding="utf-8")
+
+    # Missing --apply in pruner unit fails
+    pruner = root / "home/crew/.config/systemd/user/chrome-autoprune.service"
+    pruner.write_text("[Service]\nExecStart=/home/crew/pruner\n", encoding="utf-8")
+    bad_pruner = _run_verify(root, cfg_path, stub_bin)
+    assert bad_pruner.returncode == 1
+    assert "--apply" in bad_pruner.stderr
+    pruner.write_text("[Service]\nExecStart=/home/crew/pruner --apply\n", encoding="utf-8")
+
+    # Missing host command returns clean failure instead of FileNotFoundError traceback
+    (stub_bin / "ufw").unlink()
+    (stub_bin / "nft").unlink()
+    no_fw_cmd = subprocess.run(
+        [sys.executable, str(VERIFY_BIN), "--config", str(cfg_path), "--root", str(root)],
+        env={**os.environ, "PATH": str(stub_bin)},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert no_fw_cmd.returncode == 1
+    assert "Traceback" not in no_fw_cmd.stderr
+    assert "host firewall is not active" in no_fw_cmd.stderr
 
 
 def _setup_pull_env(tmp_path: Path, verify_rc: int) -> tuple[dict[str, str], Path, Path, Path]:
@@ -193,8 +265,12 @@ def _setup_pull_env(tmp_path: Path, verify_rc: int) -> tuple[dict[str, str], Pat
     (repo / "flake.nix").write_text("{}\n", encoding="utf-8")
     subprocess.run(["git", "-C", str(repo), "add", "flake.nix"], env=git_env, check=True)
     subprocess.run(["git", "-C", str(repo), "commit", "-q", "-m", "init"], env=git_env, check=True)
-    rev = subprocess.run(["git", "-C", str(repo), "rev-parse", "HEAD"], capture_output=True, text=True, check=True).stdout.strip()
-    subprocess.run(["git", "-C", str(repo), "update-ref", "refs/remotes/origin/release", rev], check=True)
+    rev = subprocess.run(
+        ["git", "-C", str(repo), "rev-parse", "HEAD"], capture_output=True, text=True, check=True
+    ).stdout.strip()
+    subprocess.run(
+        ["git", "-C", str(repo), "update-ref", "refs/remotes/origin/release", rev], check=True
+    )
 
     _write_exe(
         stub_bin / "git",
@@ -271,7 +347,9 @@ exit 0
 
 def test_crewship_pull_keeps_generation_when_verify_passes(tmp_path: Path) -> None:
     env, sys_profile, home_profile, log_file = _setup_pull_env(tmp_path, verify_rc=0)
-    res = subprocess.run(["bash", str(PULL_BIN)], env=env, capture_output=True, text=True, check=False)
+    res = subprocess.run(
+        ["bash", str(PULL_BIN)], env=env, capture_output=True, text=True, check=False
+    )
     assert res.returncode == 0, res.stdout + res.stderr
     assert sys_profile.resolve().name == "sys-gen-2"
     assert home_profile.resolve().name == "home-gen-2"
@@ -280,7 +358,9 @@ def test_crewship_pull_keeps_generation_when_verify_passes(tmp_path: Path) -> No
 
 def test_crewship_pull_rolls_back_and_does_not_retry_when_verify_fails(tmp_path: Path) -> None:
     env, sys_profile, home_profile, log_file = _setup_pull_env(tmp_path, verify_rc=1)
-    res = subprocess.run(["bash", str(PULL_BIN)], env=env, capture_output=True, text=True, check=False)
+    res = subprocess.run(
+        ["bash", str(PULL_BIN)], env=env, capture_output=True, text=True, check=False
+    )
     assert res.returncode == 1
     assert sys_profile.resolve().name == "sys-gen-1"
     events = log_file.read_text(encoding="utf-8").splitlines()
@@ -291,7 +371,9 @@ def test_crewship_pull_rolls_back_and_does_not_retry_when_verify_fails(tmp_path:
 
     # Second run on the same commit must be a no-op (Pull.tla NoRetry).
     before = log_file.read_text(encoding="utf-8")
-    second = subprocess.run(["bash", str(PULL_BIN)], env=env, capture_output=True, text=True, check=False)
+    second = subprocess.run(
+        ["bash", str(PULL_BIN)], env=env, capture_output=True, text=True, check=False
+    )
     assert second.returncode == 0
     assert log_file.read_text(encoding="utf-8") == before
 
@@ -421,4 +503,3 @@ def test_bootstrap_rolls_back_when_verify_fails(tmp_path: Path) -> None:
     assert "rollback:system" in events
     assert "activate:sys-old" in events
     assert "activate:home-old" in events
-    assert stat.S_IMODE(VERIFY_BIN.stat().st_mode) & 0o111

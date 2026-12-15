@@ -1,1 +1,0 @@
-Port host account, preflight, packages, syslog, tools, btop, nvim, omp models, retired checks, and post-switch verification with rollback to native Nix modules and add lockdown options for private home/token permissions and sysctl hardening.

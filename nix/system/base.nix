@@ -50,6 +50,83 @@ let
     let stripped = lib.removePrefix "/" dataMount;
     in "${lib.replaceStrings [ "/" ] [ "-" ] stripped}.mount";
 
+  syslogConfigure = pkgs.writeScript "crewship-syslog-configure" ''
+    #!${pkgs.python3}/bin/python3
+    import os, pathlib, re, subprocess, sys
+
+    syslog_dir = ${builtins.toJSON syslogDir}
+    data_mount = ${builtins.toJSON dataMount}
+    rotate_cmd = "/etc/crewship/syslog-rotate"
+    action = (
+        f'action(type="omfile" file="{syslog_dir}/syslog" '
+        f'fileOwner="syslog" fileGroup="adm" fileCreateMode="0640" createDirs="off" '
+        f'rotation.sizeLimit="134217728" rotation.sizeLimitCommand="{rotate_cmd}" '
+        f'action.resumeRetryCount="-1") # crewship bounded syslog'
+    )
+
+    # 1. AppArmor local policy if Ubuntu ships rsyslog confinement.
+    aa_profile = pathlib.Path("/etc/apparmor.d/usr.sbin.rsyslogd")
+    changed = False
+    if aa_profile.is_file():
+        if "local/usr.sbin.rsyslogd" not in aa_profile.read_text(encoding="utf-8"):
+            sys.exit("crewship-syslog: rsyslog AppArmor profile lacks local include")
+        exes = [os.path.realpath(p) for p in ("/bin/sh", "/usr/bin/mv", "/usr/bin/mountpoint") if os.path.exists(p)]
+        block_lines = [
+            "# BEGIN CREWSHIP BOUNDED SYSLOG",
+            f'"{syslog_dir}/" r,',
+            f'"{syslog_dir}/syslog{{,.[1-8]}}" rw,',
+            f"{rotate_cmd} rix,",
+            *[f'"{e}" rix,' for e in exes],
+            "/proc/*/mounts r,",
+            "/proc/*/mountinfo r,",
+            "# END CREWSHIP BOUNDED SYSLOG",
+        ]
+        block = "\n".join(block_lines) + "\n"
+        aa_local = pathlib.Path("/etc/apparmor.d/local/usr.sbin.rsyslogd")
+        old_aa = aa_local.read_text(encoding="utf-8") if aa_local.is_file() else ""
+        pat = re.compile(r"(?ms)^# BEGIN CREWSHIP BOUNDED SYSLOG\n.*?^# END CREWSHIP BOUNDED SYSLOG\n?")
+        new_aa = pat.sub(block, old_aa) if pat.search(old_aa) else (old_aa + ("\n" if old_aa and not old_aa.endswith("\n") else "") + block)
+        if new_aa != old_aa:
+            aa_local.parent.mkdir(parents=True, exist_ok=True)
+            aa_local.write_text(new_aa, encoding="utf-8")
+            os.chmod(aa_local, 0o644)
+            changed = True
+        subprocess.run(["/usr/sbin/apparmor_parser", "-Q", "-T", "-K", str(aa_profile)], check=True)
+
+    # 2. Replace the single general syslog action and validate with rsyslogd -N1.
+    conf = pathlib.Path("/etc/rsyslog.d/50-default.conf")
+    if not conf.is_file():
+        sys.exit(0)
+    orig = conf.read_text(encoding="utf-8")
+    rule_re = re.compile(
+        r'^([^#\s][^\n]*?[ \t]+)(?:-?/var/log/syslog[ \t]*|action\(type="omfile"[^\n]*# crewship bounded syslog)$',
+        re.M,
+    )
+    matches = rule_re.findall(orig)
+    if len(matches) != 1:
+        sys.exit(f"crewship-syslog: expected 1 general syslog action in {conf}, found {len(matches)}")
+    updated = rule_re.sub(lambda m: m.group(1) + action, orig, count=1)
+    if updated != orig:
+        conf.write_text(updated, encoding="utf-8")
+        res = subprocess.run(["/usr/sbin/rsyslogd", "-N1"], capture_output=True, text=True)
+        if res.returncode != 0:
+            conf.write_text(orig, encoding="utf-8")
+            sys.exit(f"crewship-syslog: rsyslogd -N1 failed; restored {conf}: {res.stderr}")
+        changed = True
+
+    if changed:
+        subprocess.run(["/usr/bin/systemctl", "daemon-reload"], check=True)
+        subprocess.run(["/usr/bin/systemctl", "restart", "rsyslog.service"], check=True)
+
+    # 3. Remove /var/log/syslog from distribution logrotate ownership once active.
+    lr = pathlib.Path("/etc/logrotate.d/rsyslog")
+    if lr.is_file():
+        lr_orig = lr.read_text(encoding="utf-8")
+        lr_new = re.sub(r"(?m)^[ \t]*/var/log/syslog[ \t]*\n", "", lr_orig)
+        if lr_new != lr_orig:
+            lr.write_text(lr_new, encoding="utf-8")
+  '';
+
   caTrustScript = pkgs.writeShellScript "crewship-ca-trust" ''
     set -eu
     conf=/etc/ca-certificates.conf
@@ -68,19 +145,56 @@ let
         changed=1
       fi
     done
-    if [ "$changed" = 1 ] && command -v update-ca-certificates >/dev/null 2>&1; then
-      update-ca-certificates --fresh
+    if [ "$changed" = 1 ]; then
+      if [ ! -x /usr/sbin/update-ca-certificates ]; then
+        echo "crewship-ca-trust: /usr/sbin/update-ca-certificates not found" >&2
+        exit 1
+      fi
+      /usr/sbin/update-ca-certificates --fresh
     fi
   '';
 
+  userUnitsDir = "${home}/.config/systemd/user";
+  firstmateDir = "${workspace}/firstmate";
   expectedUserUnits =
     [ "rex.socket" ]
     ++ lib.optionals (cs.on "agents" && (cs.doc.browser_prune.enabled or true)) [ "chrome-autoprune.timer" ]
     ++ lib.optionals (cs.on "desktop") [ "crewship-vnc.service" "crewship-novnc.service" ]
     ++ lib.optionals (cs.doc ? board) [ "crewboard.service" ];
 
+  expectedPaths =
+    [
+      "${home}/.local/bin/btop"
+      "${home}/.config/btop/btop.conf"
+      "${home}/.local/bin/crewship"
+      "${home}/.config/crewship/schedules.json"
+    ]
+    ++ lib.optionals (cs.on "agents") [
+      "${userUnitsDir}/no-mistakes-daemon-.service.d/crewship.conf"
+    ]
+    ++ lib.optionals (cs.on "agents" && (cs.doc.browser_prune.enabled or true)) [
+      "${userUnitsDir}/chrome-autoprune.service"
+      "${userUnitsDir}/chrome-autoprune.timer"
+      "${userUnitsDir}/timers.target.wants/chrome-autoprune.timer"
+    ]
+    ++ lib.optionals (cs.on "desktop") [
+      "${userUnitsDir}/crewship-vnc.service"
+      "${userUnitsDir}/crewship-novnc.service"
+      "${userUnitsDir}/default.target.wants/crewship-vnc.service"
+      "${userUnitsDir}/default.target.wants/crewship-novnc.service"
+    ]
+    ++ lib.optionals (cs.doc ? board) [
+      "${userUnitsDir}/crewboard.service"
+      "${userUnitsDir}/default.target.wants/crewboard.service"
+    ];
+
+  bulkEnvKeys =
+    [ "BLAZE_CACHE_MAX" "BLAZE_STORE_MAX_GB" ]
+    ++ lib.optionals (dataDir != "") [ "DENO_DIR" "BUN_RUNTIME_TRANSPILER_CACHE_PATH" "TMPDIR" "TMP" "TEMP" ]
+    ++ lib.optionals (dataDir != "" && cs.on "development") [ "RUSTC_WRAPPER" "SCCACHE_DIR" "SCCACHE_CACHE_SIZE" "CARGO_INCREMENTAL" ];
+
   verifyConfig = pkgs.writeText "crewship-verify.json" (builtins.toJSON {
-    inherit user group home workspace;
+    inherit user group home;
     uid = cs.host.uid;
     data_dir = dataDir;
     start_services = startServices;
@@ -92,18 +206,15 @@ let
       desktop = cs.on "desktop";
       docker = cs.on "docker";
       firstmate = cs.on "firstmate";
-      gateway = cs.on "gateway";
       browser_prune_enabled = cs.doc.browser_prune.enabled or true;
     };
+    firstmate_dir = firstmateDir;
+    firstmate_url = cs.doc.firstmate.url or "";
     desktop_novnc_port = cs.doc.desktop.novnc_port or 6080;
     desktop_vnc_rfb_port = 5900 + (cs.doc.desktop.display or 1);
+    bulk_env_keys = bulkEnvKeys;
     expected_user_units = expectedUserUnits;
-    expected_paths = [
-      "${home}/.local/bin/btop"
-      "${home}/.config/btop/btop.conf"
-      "${home}/.local/bin/crewship"
-      "${home}/.config/crewship/schedules.json"
-    ];
+    expected_paths = expectedPaths;
   });
 
   units = pkgs.runCommand "crewship-render-system-units" { } ''
@@ -121,7 +232,7 @@ EOF
     ''}
   '';
 
-  homeMode = if cs.lockdown.privateHomeAndTokens then "0700" else "0750";
+  homeMode = if cs.lockdown.privateHomeAndTokens then "0700" else ":0750";
   homeLayoutDirs = [
     "${home}/.config"
     "${home}/.config/environment.d"
@@ -143,7 +254,7 @@ in
   imports = [ ./host.nix ../cache.nix ];
 
   nixpkgs.hostPlatform = lib.mkDefault (
-    if lib.elem cs.host.architecture [ "aarch64" "arm64" ] then "aarch64-linux" else "x86_64-linux"
+    if cs.host.architecture == "aarch64" then "aarch64-linux" else "x86_64-linux"
   );
   system-manager.allowAnyDistro = true;
   nix.enable = true;
@@ -161,7 +272,8 @@ in
 
   systemd.tmpfiles.rules =
     [ "d ${home} ${homeMode} ${user} ${group} -" ]
-    ++ map (d: "d ${d} 0755 ${user} ${group} -") homeLayoutDirs
+    # ':' prefix sets the mode only when creating a missing directory, preserving existing modes.
+    ++ map (d: "d ${d} :0755 ${user} ${group} -") homeLayoutDirs
     ++ lib.optionals cs.lockdown.privateHomeAndTokens [
       "d ${home}/.config/crewship 0700 ${user} ${group} -"
       "z ${home}/.omp 0700 ${user} ${group} -"
@@ -173,10 +285,10 @@ in
       "f /var/lib/systemd/linger/${user} 0644 root root -"
     ]
     ++ lib.optionals (dataDir != "") [
-      "d ${dataDir}/cache 0700 ${user} ${group} -"
-      "d ${dataDir}/.treehouse 0700 ${user} ${group} -"
-      "d ${dataDir}/tmp 0700 ${user} ${group} -"
-      "d ${dataDir}/downloads 0700 ${user} ${group} -"
+      "d ${dataDir}/cache :0700 ${user} ${group} -"
+      "d ${dataDir}/.treehouse :0700 ${user} ${group} -"
+      "d ${dataDir}/tmp :0700 ${user} ${group} -"
+      "d ${dataDir}/downloads :0700 ${user} ${group} -"
       "d ${dataDir}/host-logs 0755 root adm -"
       "d ${syslogDir} 2750 syslog adm -"
     ];
@@ -235,12 +347,26 @@ in
     };
   };
 
+  # Bounded rsyslog action, AppArmor local policy, and logrotate cleanup on data_dir.
+  systemd.services.crewship-syslog = lib.mkIf (startServices && dataDir != "") {
+    description = "Configure bounded rsyslog on data_dir (Crewship managed)";
+    wantedBy = [ "system-manager.target" ];
+    restartTriggers = [ syslogRotate syslogConfigure ];
+    serviceConfig = {
+      Type = "oneshot";
+      RemainAfterExit = true;
+      ExecStart = "${syslogConfigure}";
+    };
+  };
+
   # Post-switch verification unit; bootstrap.sh and crewship-pull run it after every switch and roll back on failure.
   # No RemainAfterExit so every `systemctl start crewship-verify.service` re-runs the checks fresh.
+  # Include host sbin/bin in PATH so host tools (systemctl, runuser, ufw, nft, git) resolve under system-manager.
   systemd.services.crewship-verify = {
     description = "Verify Crewship host state after switch (Crewship managed)";
     serviceConfig = {
       Type = "oneshot";
+      Environment = "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:${pkgs.coreutils}/bin:${pkgs.iproute2}/bin:${pkgs.git}/bin";
       ExecStart = "${crewshipVerify}/bin/crewship-verify --config /etc/crewship/verify.json";
     };
   };

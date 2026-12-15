@@ -129,6 +129,9 @@ unported ci_pool_retired.yml: Stop the retired CI pool units
 unported cloudflare_runner.yml: Deploy the Worker and its container image
 unported cloudflare_runner.yml: Make the token that the dispatcher sends to the Worker
 unported cloudflare_runner.yml: Start the dispatcher
+unported data_dir.yml: Look for a legacy worktree pool under the home
+unported data_dir.yml: Read the data disk recorded by an earlier apply
+unported data_dir.yml: Require the recorded data disk to stay mounted
 unported dead_man_switch.yml: Check for the installed dead-man switch timer
 unported dead_man_switch.yml: Enable and start the dead-man switch timer
 unported desktop.yml: Check for an installed Chrome binary
@@ -290,6 +293,29 @@ unported mac_ssh.yml: Write the managed Host mac entry
 unported project_databases.yml: Check explicit target-account Docker access
 unported project_databases.yml: Record the projects directory for the project database seeder
 unported project_databases.yml: Start the project database seeder timer
+unported rename.yml: Check for the SSH directory
+unported rename.yml: Check for the user unit directory
+unported rename.yml: Delete the pre-rename units and their enablement links
+unported rename.yml: Find the command links into the pre-rename directory
+unported rename.yml: Find the koncreet link
+unported rename.yml: Find the pre-rename managed block markers
+unported rename.yml: Find the pre-rename paths and their new names
+unported rename.yml: Find the units to stop before the move
+unported rename.yml: Find user unit files that name the pre-rename paths
+unported rename.yml: List what the new share directory already holds
+unported rename.yml: Merge the pre-rename share directory into the one the installer made
+unported rename.yml: Move the pre-rename home paths to their new names
+unported rename.yml: Move the pre-rename system paths to their new names
+unported rename.yml: Point the command links at the new directory
+unported rename.yml: Point the koncreet link at the new directory
+unported rename.yml: Reload user systemd after the unit file rewrite
+unported rename.yml: Rename the managed block markers
+unported rename.yml: Report the stopped pre-rename bridges
+unported rename.yml: Restart the running user services whose units name the moved paths
+unported rename.yml: Rewrite the pre-rename paths in user unit files
+unported rename.yml: Stop the chrome-devtools-axi bridges that run from the pre-rename directory
+unported rename.yml: Stop the units that use the pre-rename paths
+unported rename.yml: Stop when a pre-rename path and its new name both exist
 unported rex.yml: Install the Rex user socket and server
 unported rex.yml: Verify the Rex server accepts local connections
 unported runner_up.yml: Build the initial Docker-in-Docker image

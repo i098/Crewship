@@ -9,8 +9,10 @@ or 1 with diagnostics on stderr so the caller rolls the switch back.
 from __future__ import annotations
 
 import argparse
+import grp
 import json
 import os
+import pwd
 import re
 import stat
 import subprocess
@@ -36,6 +38,59 @@ def _rooted(root: Path, path_str: str) -> Path:
     if root == Path("/"):
         return Path(path_str)
     return root / path_str.lstrip("/")
+
+
+def _run(cmd: list[str], env: dict[str, str] | None = None) -> tuple[int, str, str]:
+    try:
+        res = subprocess.run(cmd, env=env, capture_output=True, text=True, check=False)
+        return res.returncode, res.stdout, res.stderr
+    except OSError as err:
+        return 127, "", f"{cmd[0]}: {err}"
+
+
+def _check_account_uid_gid(root: Path, cfg: dict, failures: list[str]) -> None:
+    user = cfg["user"]
+    expected_uid = cfg.get("uid")
+    expected_group = cfg.get("group")
+    if expected_uid is None and expected_group is None:
+        return
+
+    if root == Path("/"):
+        try:
+            pw = pwd.getpwnam(user)
+            actual_uid = pw.pw_uid
+            actual_group = grp.getgrgid(pw.pw_gid).gr_name
+        except KeyError:
+            failures.append(f"account {user} does not exist in passwd/group")
+            return
+    else:
+        passwd_file = root / "etc/passwd"
+        group_file = root / "etc/group"
+        if not passwd_file.is_file():
+            return
+        entry = None
+        for line in passwd_file.read_text(encoding="utf-8").splitlines():
+            parts = line.split(":")
+            if len(parts) >= 4 and parts[0] == user:
+                entry = parts
+                break
+        if entry is None:
+            failures.append(f"account {user} does not exist in {passwd_file}")
+            return
+        actual_uid = int(entry[2])
+        gid = entry[3]
+        actual_group = gid
+        if group_file.is_file():
+            for line in group_file.read_text(encoding="utf-8").splitlines():
+                parts = line.split(":")
+                if len(parts) >= 3 and parts[2] == gid:
+                    actual_group = parts[0]
+                    break
+
+    if expected_uid is not None and actual_uid != int(expected_uid):
+        failures.append(f"account {user} uid is {actual_uid}, expected {expected_uid}")
+    if expected_group is not None and actual_group != expected_group:
+        failures.append(f"account {user} primary group is {actual_group!r}, expected {expected_group!r}")
 
 
 def _check_home_and_lockdown(root: Path, cfg: dict, failures: list[str]) -> None:
@@ -140,17 +195,51 @@ def _check_shell_env(root: Path, cfg: dict, failures: list[str]) -> None:
         failures.append(f"shell environment under {cfg['home']} does not export ~/.local/bin")
     if (cfg.get("profiles") or {}).get("agents") and "CHROME_DEVTOOLS_AXI_MCP_PATH" not in combined:
         failures.append(f"shell environment under {cfg['home']} does not export CHROME_DEVTOOLS_AXI_MCP_PATH")
+    for key in cfg.get("bulk_env_keys", []):
+        if f"export {key}=" not in combined:
+            failures.append(f"shell environment under {cfg['home']} has no default export for {key}")
+
+
+def _check_pruner_and_agents(root: Path, cfg: dict, failures: list[str]) -> None:
+    profiles = cfg.get("profiles") or {}
+    if not profiles.get("agents"):
+        return
+    home = _rooted(root, cfg["home"])
+    if profiles.get("browser_prune_enabled"):
+        unit = home / ".config/systemd/user/chrome-autoprune.service"
+        if unit.is_file():
+            text = unit.read_text(encoding="utf-8", errors="replace")
+            if not re.search(r"\s--apply(\s|$)", text):
+                failures.append("chrome-autoprune.service does not pass --apply")
+    omp_as_pi = home / ".no-mistakes/omp-as-pi/omp-as-pi"
+    if omp_as_pi.is_file() and os.access(omp_as_pi, os.X_OK):
+        rc, _, stderr = _run([str(omp_as_pi), "--omp-as-pi-check"])
+        if rc != 0:
+            failures.append(f"omp-as-pi preflight failed (rc={rc}): {stderr.strip()}")
+
+
+def _check_firstmate(root: Path, cfg: dict, failures: list[str]) -> None:
+    if not (cfg.get("profiles") or {}).get("firstmate"):
+        return
+    fm_dir_str = cfg.get("firstmate_dir") or ""
+    fm_url = cfg.get("firstmate_url") or ""
+    if not (fm_dir_str and fm_url):
+        return
+    fm_dir = _rooted(root, fm_dir_str)
+    if not (fm_dir / ".git").exists():
+        return
+    rc, stdout, stderr = _run(["git", "-C", str(fm_dir), "config", "--get", "remote.origin.url"])
+    actual = stdout.strip()
+    if rc != 0 or actual != fm_url:
+        failures.append(f"firstmate origin URL is {actual or stderr.strip()!r}, expected {fm_url!r}")
 
 
 def _check_units(cfg: dict, failures: list[str]) -> None:
     if not cfg.get("start_services", True):
         return
-    sys_active = subprocess.run(
-        ["systemctl", "is-active", "--quiet", "system-manager.target"],
-        check=False,
-    )
-    if sys_active.returncode != 0:
-        failures.append("system-manager.target is not active")
+    rc, _, err = _run(["systemctl", "is-active", "--quiet", "system-manager.target"])
+    if rc != 0:
+        failures.append(f"system-manager.target is not active{f' ({err.strip()})' if err.strip() else ''}")
 
     user = cfg["user"]
     uid = str(cfg.get("uid", 1000))
@@ -159,12 +248,18 @@ def _check_units(cfg: dict, failures: list[str]) -> None:
         cmd = ["systemctl", "--user", "is-active", unit]
         env = {**os.environ, "XDG_RUNTIME_DIR": runtime_dir, "DBUS_SESSION_BUS_ADDRESS": f"unix:path={runtime_dir}/bus"}
         if os.geteuid() == 0:
-            cmd = ["runuser", "-u", user, "--", "env", f"XDG_RUNTIME_DIR={runtime_dir}", f"DBUS_SESSION_BUS_ADDRESS=unix:path={runtime_dir}/bus", *cmd]
+            cmd = [
+                "runuser", "-u", user, "--", "env",
+                f"XDG_RUNTIME_DIR={runtime_dir}",
+                f"DBUS_SESSION_BUS_ADDRESS=unix:path={runtime_dir}/bus",
+                *cmd,
+            ]
             env = None
-        res = subprocess.run(cmd, env=env, capture_output=True, text=True, check=False)
-        state = res.stdout.strip()
+        rc, stdout, stderr = _run(cmd, env=env)
+        state = stdout.strip()
         if state not in ("active", "activating"):
-            failures.append(f"user unit {unit} is {state or 'unknown'} (expected active)")
+            detail = state or stderr.strip() or f"rc={rc}"
+            failures.append(f"user unit {unit} is {detail} (expected active)")
 
 
 def _check_desktop_loopback(cfg: dict, failures: list[str]) -> None:
@@ -172,13 +267,13 @@ def _check_desktop_loopback(cfg: dict, failures: list[str]) -> None:
         return
     rfb = cfg.get("desktop_vnc_rfb_port", 5901)
     novnc = cfg.get("desktop_novnc_port", 6080)
-    res = subprocess.run(["ss", "-H", "-l", "-t", "-n"], capture_output=True, text=True, check=False)
-    if res.returncode != 0:
-        failures.append(f"ss failed while checking desktop listeners: {res.stderr.strip()}")
+    rc, stdout, stderr = _run(["ss", "-H", "-l", "-t", "-n"])
+    if rc != 0:
+        failures.append(f"ss failed while checking desktop listeners: {stderr.strip()}")
         return
     port_re = re.compile(rf":({rfb}|{novnc})\s")
     loopback_re = re.compile(rf"(127\.0\.0\.1|\[::1\]):({rfb}|{novnc})\s")
-    public = [line for line in res.stdout.splitlines() if port_re.search(line) and not loopback_re.search(line)]
+    public = [line for line in stdout.splitlines() if port_re.search(line) and not loopback_re.search(line)]
     if public:
         failures.append("desktop listeners exposed outside loopback: " + " | ".join(public))
 
@@ -186,13 +281,13 @@ def _check_desktop_loopback(cfg: dict, failures: list[str]) -> None:
 def _check_firewall(cfg: dict, failures: list[str]) -> None:
     if not cfg.get("start_services", True):
         return
-    nft = subprocess.run(["nft", "list", "tables"], capture_output=True, text=True, check=False)
-    if nft.returncode == 0 and any(t in nft.stdout for t in ("crew_quarantine", "crewship")):
+    nft_rc, nft_out, _ = _run(["nft", "list", "tables"])
+    if nft_rc == 0 and any(t in nft_out for t in ("crew_quarantine", "crewship")):
         return
-    ufw = subprocess.run(["ufw", "status"], capture_output=True, text=True, check=False)
-    if ufw.returncode == 0 and re.search(r"(?m)^Status:\s+active$", ufw.stdout):
+    ufw_rc, ufw_out, ufw_err = _run(["ufw", "status"])
+    if ufw_rc == 0 and re.search(r"(?m)^Status:\s+active$", ufw_out):
         return
-    detail = (ufw.stdout or ufw.stderr or "neither nftables crewship table nor active ufw found").strip()
+    detail = (ufw_out or ufw_err or "neither nftables crewship table nor active ufw found").strip()
     failures.append(f"host firewall is not active: {detail}")
 
 
@@ -222,11 +317,14 @@ def main(argv: list[str] | None = None) -> int:
     root = Path(args.root)
     failures: list[str] = []
 
+    _check_account_uid_gid(root, cfg, failures)
     _check_home_and_lockdown(root, cfg, failures)
     _check_sysctl(root, cfg, failures)
     _check_data_dir(root, cfg, failures)
     _check_expected_paths(root, cfg, failures)
     _check_shell_env(root, cfg, failures)
+    _check_pruner_and_agents(root, cfg, failures)
+    _check_firstmate(root, cfg, failures)
     _check_units(cfg, failures)
     _check_desktop_loopback(cfg, failures)
     _check_firewall(cfg, failures)
