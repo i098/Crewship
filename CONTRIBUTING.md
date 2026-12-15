@@ -2,29 +2,34 @@
 
 ## How it works
 
-Crewship is an Ansible playbook with a Python CLI wrapper (`scripts/ship.py`). The source of truth is:
+Host setup is moving from Ansible (`scripts/ship.py` and `blueprint/ansible/`) to Nix (`flake.nix` and `nix/`).
+During the transition, `nix/render.py` renders file tasks from `blueprint/ansible/` while `nix/system/`, `nix/home/`, and `nix/pkgs/` replace the remaining run-time steps.
+The source of truth is:
 
-- `blueprint/config/default.yml` — ship defaults (every field the schema requires)
-- `blueprint/schemas/crewship.schema.json` — JSON Schema for the host config
-- `blueprint/ansible/group_vars/all/*.yml` — Jinja vars consumed by tasks, one file per topic
-- `blueprint/ansible/tasks/*.yml` — the tasks themselves (one file per concern)
-- `blueprint/ansible/templates/*.j2` — systemd unit templates
+- `flake.nix` and `nix/` - Nix system-manager modules (`nix/system/`), home-manager modules (`nix/home/`), pinned packages (`nix/pkgs/`), task renderer (`nix/render.py`), and golden checks (`nix/tests/`)
+- `blueprint/config/default.yml` - ship defaults (every field the schema requires)
+- `blueprint/schemas/crewship.schema.json` - JSON Schema for the host config
+- `blueprint/ansible/` - legacy playbook tasks, templates, and vars still being ported to Nix
 - `scripts/ship.py` - CLI; see [Commands](docs/configuration.md#commands)
-- `scripts/provisions.py` — latest-release tool installer (idempotent)
-- `blueprint/fleet/` — runtime scripts deployed to `~/oss-fleet/` on the target host
-- `blueprint/config/` — per-tool config templates deployed to Firstmate homes
+- `scripts/provisions.py` - latest-release tool installer (idempotent)
+- `blueprint/fleet/` - runtime scripts deployed to `~/oss-fleet/` on the target host
+- `blueprint/config/` - per-tool config templates deployed to Firstmate homes
 
 ## Design rules
+
+New host behavior goes in `nix/` modules (`nix/system/` or `nix/home/`) and packages in `nix/pkgs/`.
+`blueprint/ansible` gains no step that Nix lacks.
+`nix/tests/golden.py` includes each golden role's `<out>/unported` list, so `nix flake check` fails if a pull request adds a run-time Ansible step without writing it in Nix.
 
 Every task is idempotent.
 An unchanged `launch` reports `changed=0` when no upstream tool has published a new release or source update since the last apply.
 A newer release or source update shows as an expected change in the toolchain step.
 
-Keep every task check-mode safe; follow the [`chart` contract](docs/configuration.md#commands).
+Keep existing Ansible tasks check-mode safe while they remain; follow the [`chart` contract](docs/configuration.md#commands).
 Remote-source copies need existing parent directories even in check mode.
 
 Follow [Dependencies](docs/dependencies.md) for tool release selection, download verification, and exceptions.
-Only the repository's own development environments (`uv.lock`, `apps/crewboard/Cargo.lock`) stay locked.
+Only the repository's own development environments (`flake.lock`, `uv.lock`, `apps/crewboard/Cargo.lock`) stay locked.
 CI pins each GitHub Action to the commit SHA of its latest release, kept current by Dependabot.
 
 Do not add unconditional restarts or bare commands.

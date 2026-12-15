@@ -92,6 +92,7 @@ Rollback: first quiesce the new host's homes as in step 2, stop their agents and
 
 This keeps the host and its homes in place: Nix takes over the units and files that Ansible wrote, so no home moves and no second copy of a home starts.
 The fleet repository holds the host's config as `hosts/<name>/system.nix` and `hosts/<name>/home.nix`, and its build workflow puts both in the fleet cache.
+The one live host (`agents`; `ci`, `agent`, `edge`, and `photon` are role views of it in the fleet repository) was taken over on Dec 9 with `blueprint/nix/takeover.sh`.
 
 1. Wait until the host is idle: no runner-up job container, and no crew agent in a turn (`herdr agent list`).
 2. Record the state: `systemctl list-units 'crewship-*' --state=active --no-legend | awk '{print $1}' > /root/units.before`, and for a data disk, `find <data disk> -type f | sort | sha256sum`.

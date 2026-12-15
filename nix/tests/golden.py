@@ -1,6 +1,7 @@
-"""Print the Crewship systemd unit list and /etc tree of a host, or of the rendered trees of a config.
+"""Print the Crewship systemd unit list, /etc tree, and unported steps of a host or rendered config.
 
-Usage: golden.py <system root> <home root> [--live]. Each line is `unit system|user <path>` or `etc <path> <sha256>`.
+Usage: golden.py <system root> <home root> [--live]. Each line is `unit system|user <path>`,
+`etc <path> <sha256>`, or (without --live) `unported <step>`.
 With --live (a switched host: / and the crew home) only entries whose link chain passes through a
 `crewship-render-` store path count, so distro units and files stay out. Without it (the rendered trees)
 every entry counts, and absolute links into the crew home resolve inside <home root>.
@@ -44,6 +45,14 @@ def main():
     for p, real in entries(os.path.join(sys_root, "etc"), home_root, live):
         if not p.startswith("systemd/system/"):
             lines.append(f"etc {p} {hashlib.sha256(open(real, 'rb').read()).hexdigest()}")
+    if not live:
+        unported = set()
+        for root in (sys_root, home_root):
+            path = os.path.join(os.path.dirname(os.path.realpath(root)), "unported")
+            if os.path.isfile(path):
+                with open(path, encoding="utf-8") as f:
+                    unported.update(line.rstrip("\n") for line in f if line.strip())
+        lines += [f"unported {line}" for line in unported]
     print("\n".join(sorted(lines)))
 
 

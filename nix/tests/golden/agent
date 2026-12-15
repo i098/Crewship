@@ -6,3 +6,148 @@ unit user fm-main-dead-man-switch.timer
 unit user no-mistakes-daemon-.service.d/crewship.conf
 unit user timers.target.wants/chrome-autoprune.timer
 unit user timers.target.wants/fm-main-dead-man-switch.timer
+unported account.yml: Add missing native bulk defaults without replacing user settings: command acts at run time
+unported account.yml: Assert the user manager is reachable before managing user units: assert acts at run time
+unported account.yml: Cap the blaze stores in shell profiles: blockinfile acts at run time
+unported account.yml: Check for a usable user manager: stat acts at run time
+unported account.yml: Create the target account: user acts at run time
+unported account.yml: Create the target group: group acts at run time
+unported account.yml: Enable lingering for the account: command acts at run time
+unported account.yml: Ensure the home layout: loop needs a run-time value (the JSON object must be str, bytes or bytearray, not Undefined)
+unported account.yml: Fail when the account is absent and creation is disabled: assert acts at run time
+unported account.yml: Give interactive Bash the zoxide directory jump: blockinfile acts at run time
+unported account.yml: Inspect the home layout: command acts at run time
+unported account.yml: Keep the managed bin directory and environment on the interactive shell: blockinfile acts at run time
+unported account.yml: Load pending user-manager defaults before starting services: meta acts at run time
+unported account.yml: Look up the target account: getent acts at run time
+unported account.yml: Record account facts: needs a run-time value ('crewship_uid_probe' is undefined)
+unported account.yml: Reject unsafe home paths before privileged account operations: command acts at run time
+unported account.yml: Remove the retired managed Bash environment block: loop needs a run-time value ('dict object' has no attribute 'containing')
+unported account.yml: Resolve the account primary group: command acts at run time
+unported account.yml: Resolve the account uid: command acts at run time
+unported account.yml: Use system CA trust in shell profiles: blockinfile acts at run time
+unported account.yml: Wait for the user manager D-Bus socket: wait_for acts at run time
+unported agents.yml: Check for existing harness preference files: command acts at run time
+unported agents.yml: Check the pi adapter of the no-mistakes release this run installs: command acts at run time
+unported agents.yml: Find firstmate omp sessions without the stranded-wake load marker: command acts at run time
+unported agents.yml: Inspect the UniiChat memory module directory: stat acts at run time
+unported agents.yml: Inspect the harness preference directories: command acts at run time
+unported agents.yml: Inspect the omp extensions directory: stat acts at run time
+unported agents.yml: Install the Crewship skills for omp and Claude Code, and its omp rules: command acts at run time
+unported agents.yml: Install the compact-adviser omp extension: needs a run-time value ('blueprint/config/omp-compact-adviser.ts' not found in search path: 'blueprint/ansible/templates')
+unported agents.yml: Install the global agent instructions: command acts at run time
+unported agents.yml: Install the kun skill at the latest default-branch commit: shell acts at run time
+unported agents.yml: Read the acpx config for the default agent: slurp acts at run time
+unported agents.yml: Read the no-mistakes config for the pipeline agent: slurp acts at run time
+unported agents.yml: Read the omp config for the status row keys: slurp acts at run time
+unported agents.yml: Report harness preferences left untouched: debug acts at run time
+unported agents.yml: Report the global agent instructions backed up or left alone: loop needs a run-time value ('crewship_instructions_run' is undefined)
+unported agents.yml: Report why the no-mistakes pipeline agent stays acp:omp: loop needs a run-time value ('crewship_pi_adapter' is undefined)
+unported agents.yml: Set up api-anything for the agents: command acts at run time
+unported agents.yml: Warn that the no-mistakes pi adapter could not be verified: loop needs a run-time value ('crewship_pi_adapter' is undefined)
+unported agents.yml: Wire the rtk command-rewrite hook for Claude Code and omp: command acts at run time
+unported agents.yml: Write harness preferences that are absent: needs a run-time value (the JSON object must be str, bytes or bytearray, not Undefined)
+unported browser_prune.yml: Assert the runtime psutil is the resolved release: assert acts at run time
+unported browser_prune.yml: Assert uv is available for the pruner runtime: assert acts at run time
+unported browser_prune.yml: Confirm the runtime provides the resolved psutil: command acts at run time
+unported browser_prune.yml: Create the private pruner virtualenv: command acts at run time
+unported browser_prune.yml: Decide whether the runtime already matches the resolved psutil: needs a run-time value (No filter named 'b64decode'.)
+unported browser_prune.yml: Enable and start the Chrome pruner timer: systemd_service acts at run time
+unported browser_prune.yml: Install the hash-verified pruner requirements: loop needs a run-time value ('crewship_prune_runtime_current' is undefined)
+unported browser_prune.yml: Read the psutil release already installed in the runtime: command acts at run time
+unported browser_prune.yml: Read the runtime stamp of a previous apply: slurp acts at run time
+unported browser_prune.yml: Record the runtime stamp: needs a run-time value (No filter named 'hash'.)
+unported browser_prune.yml: Secure Python packages present in the pruner runtime: command acts at run time
+unported browser_prune.yml: Stat the managed uv the runtime is built with: stat acts at run time
+unported browser_prune.yml: Write the resolved pruner requirements: loop needs a run-time value ('crewship_prune_runtime_current' is undefined)
+unported btop.yml: Stat the btop configuration directory: stat acts at run time
+unported ci_pool_retired.yml: Stop the retired CI pool units: command acts at run time
+unported dead_man_switch.yml: Enable and start the dead-man switch timer: systemd_service acts at run time
+unported firewall.yml: Allow SSH through ufw before enabling the firewall: command acts at run time
+unported firewall.yml: Assert at least one valid SSH port will be allowed: assert acts at run time
+unported firewall.yml: Assert every SSH port allow rule is recorded before enabling the firewall: assert acts at run time
+unported firewall.yml: Check whether ufw is installed: command acts at run time
+unported firewall.yml: Detect SSH ports from sshd configuration: command acts at run time
+unported firewall.yml: Enable ufw: command acts at run time
+unported firewall.yml: Install ufw: loop needs a run-time value ('crewship_ufw_bin' is undefined)
+unported firewall.yml: Read configured ufw rules before enabling the firewall: command acts at run time
+unported firewall.yml: Read current ufw status: loop needs a run-time value ('crewship_ufw_bin' is undefined)
+unported firewall.yml: Set ufw default incoming policy to deny: command acts at run time
+unported firewall.yml: Set ufw default outgoing policy to allow: command acts at run time
+unported firstmate.yml: Check for an existing Firstmate checkout: stat acts at run time
+unported firstmate.yml: Clone Firstmate on its default branch: loop needs a run-time value ('crewship_fm_git' is undefined)
+unported firstmate.yml: Ensure the Firstmate config directory: loop needs a run-time value ('crewship_fm_git' is undefined)
+unported firstmate.yml: Fetch origin so origin/main is current: loop needs a run-time value ('crewship_fm_git' is undefined)
+unported firstmate.yml: Read the working tree status: loop needs a run-time value ('crewship_fm_git' is undefined)
+unported firstmate.yml: Refuse to touch a dirty checkout: loop needs a run-time value ('crewship_fm_git' is undefined)
+unported firstmate.yml: Resolve the target revision from origin/main: loop needs a run-time value ('crewship_fm_git' is undefined)
+unported firstmate.yml: Stat the Firstmate config destinations: loop needs a run-time value ('crewship_fm_git' is undefined)
+unported firstmate.yml: Stat the Firstmate config sources: loop needs a run-time value ('crewship_fm_git' is undefined)
+unported firstmate.yml: Write the Firstmate brief include: loop needs a run-time value ('crewship_fm_git' is undefined)
+unported firstmate.yml: Write the Firstmate dispatch settings: loop needs a run-time value ('crewship_fm_git' is undefined)
+unported nvim.yml: Check for an existing Neovim configuration: stat acts at run time
+unported omp_models.yml: Check for existing omp models: stat acts at run time
+unported omp_models.yml: Merge shipped overrides into omp models: needs a run-time value (<lambda>() got an unexpected keyword argument 'sort_keys')
+unported omp_models.yml: Read existing omp models: loop needs a run-time value ('crewship_omp_models_stat' is undefined)
+unported packages.yml: Check that apt package indexes exist: find acts at run time
+unported packages.yml: Install base prerequisites: apt acts at run time
+unported packages.yml: Install headless browser runtime libraries: apt acts at run time
+unported packages.yml: Refresh the apt cache: apt acts at run time
+unported preflight.yml: Assert the CPU architecture has toolchain assets: assert acts at run time
+unported preflight.yml: Assert the configuration document matches the contract: assert acts at run time
+unported preflight.yml: Assert the host is a supported Ubuntu release: assert acts at run time
+unported preflight.yml: Distrust the compromised emSign roots: lineinfile acts at run time
+unported preflight.yml: Fail when a contract input is missing: assert acts at run time
+unported preflight.yml: Inspect system CA trust before rebuilding: loop needs a run-time value (No test named 'changed'.)
+unported preflight.yml: Rebuild system CA trust after distrusting emSign: loop needs a run-time value (No test named 'changed'.)
+unported preflight.yml: Refresh signed apt metadata before updating CA trust: apt acts at run time
+unported preflight.yml: Reject compromised CA roots before network access: command acts at run time
+unported preflight.yml: Reject compromised CA roots before release lookups: command acts at run time
+unported preflight.yml: Resolve the latest tool releases: command acts at run time
+unported preflight.yml: Show the resolved provisioning plan: debug acts at run time
+unported preflight.yml: Stat every required input: command acts at run time
+unported preflight.yml: Update system CA trust before release lookups: apt acts at run time
+unported preflight.yml: Warn about optional tools skipped by the lookup: loop needs a run-time value ('crewship_latest_run' is undefined)
+unported retired.yml: Look for retired and switched-off assets: command acts at run time
+unported rex.yml: Install the Rex user socket and server: command acts at run time
+unported rex.yml: Verify the Rex server accepts local connections: command acts at run time
+unported token_suggestions.yml: Read the loaded token suggestion report state: command acts at run time
+unported token_suggestions.yml: Read the loaded token suggestion timer state: command acts at run time
+unported token_suggestions.yml: Stop any active token suggestion report: loop needs a run-time value ('crewship_token_suggestions_service' is undefined)
+unported token_suggestions.yml: Stop the timer before reading the report state: loop needs a run-time value ('crewship_token_suggestions_timer' is undefined)
+unported tools.yml: Assert the installer produced the resolved terminal executable: assert acts at run time
+unported tools.yml: Assert the managed symlink resolves to the resolved executable: assert acts at run time
+unported tools.yml: Detect subscriptions for the usage pane: command acts at run time
+unported tools.yml: Install the locked OpenTUI dependencies: command acts at run time
+unported tools.yml: Install the locked terminal pane dependencies: command acts at run time
+unported tools.yml: Install the toolchain as the target user: shell acts at run time
+unported tools.yml: Record the installer report: needs a run-time value ('crewship_installer_run' is undefined)
+unported tools.yml: Show the installer invocation: debug acts at run time
+unported tools.yml: Show the tools the installer reports: debug acts at run time
+unported tools.yml: Stat the managed terminal symlink: stat acts at run time
+unported tools.yml: Stat the resolved terminal executable: stat acts at run time
+unported usage.yml: Read the loaded usage exporter state: command acts at run time
+unported usage.yml: Read the loaded usage timer state: command acts at run time
+unported usage.yml: Stop any current usage export: loop needs a run-time value ('crewship_usage_service' is undefined)
+unported usage.yml: Stop the usage timer before inspecting the export: loop needs a run-time value ('crewship_usage_timer' is undefined)
+unported verify.yml: Assert Firstmate fetches the configured repository: assert acts at run time
+unported verify.yml: Assert every expected output exists: assert acts at run time
+unported verify.yml: Assert omp is the release this run resolved: assert acts at run time
+unported verify.yml: Assert the host firewall is active: assert acts at run time
+unported verify.yml: Assert the login shell has bulk environment defaults: assert acts at run time
+unported verify.yml: Assert the managed environment block is present: assert acts at run time
+unported verify.yml: Assert the managed user units are running: assert acts at run time
+unported verify.yml: Assert the pruner runs the private runtime with --apply: assert acts at run time
+unported verify.yml: Assert this run resolved a Firstmate target revision: assert acts at run time
+unported verify.yml: Check host firewall status: command acts at run time
+unported verify.yml: Read the Firstmate origin URL: command acts at run time
+unported verify.yml: Read the account profile: slurp acts at run time
+unported verify.yml: Read the installed omp package manifest: slurp acts at run time
+unported verify.yml: Read the pruner unit: slurp acts at run time
+unported verify.yml: Read the state of the managed user units: command acts at run time
+unported verify.yml: Report the Firstmate revision this run installed: debug acts at run time
+unported verify.yml: Report the manual prerequisites provisioning never performs: debug acts at run time
+unported verify.yml: Run the omp-as-pi preflight: command acts at run time
+unported verify.yml: Stat every expected output: command acts at run time
+unported verify.yml: Stat the managed omp symlink: stat acts at run time
+unported verify.yml: Verify Firstmate is on main at the resolved revision plus the patch layer: command acts at run time

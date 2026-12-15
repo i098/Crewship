@@ -187,6 +187,7 @@ class Run:
                 self.task(t, w, sc, file)
 
     def skip(self, file, t, why):
+        why = str(why).replace(str(self.repo) + "/", "").replace(str(self.repo), ".")
         self.unported.append(f"{file}: {t.get('name', '?')}: {why}")
 
     def task(self, t, whens, scope, file):
@@ -303,6 +304,8 @@ def main():
                 imp = target(t)
                 if imp in wanted:
                     run.walk([t], [], {}, imp)
+                elif imp:
+                    run.unported.append(f"{imp}: task file not in crewship.tasks")
     run.links()
     (out / "unported").write_text("".join(f"{line}\n" for line in run.unported))
 

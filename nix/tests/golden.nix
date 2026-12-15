@@ -1,5 +1,5 @@
-# Golden roles: the system and home configs of two example hosts, and a check that their unit list and
-# /etc tree (nix/tests/golden.py) equal nix/tests/golden/<role>. The container proof runs the same
+# Golden roles: the system and home configs of two example hosts, and a check that their unit list,
+# /etc tree, and unported steps (nix/tests/golden.py) equal nix/tests/golden/<role>. The container proof runs the same
 # listing with --live on a switched host. These roles are test fixtures with fake release pins and facts:
 # never a host's config, and never pushed to the cache.
 { pkgs, system-manager, home-manager }:
