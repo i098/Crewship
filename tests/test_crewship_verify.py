@@ -71,6 +71,13 @@ exit 0
     _write_exe(stub_bin / "ss", "#!/bin/sh\necho 'LISTEN 0 128 127.0.0.1:6080 0.0.0.0:*'\n")
     _write_exe(stub_bin / "nft", "#!/bin/sh\nexit 1\n")
     _write_exe(stub_bin / "ufw", "#!/bin/sh\necho 'Status: active'\n")
+    _write_exe(
+        stub_bin / "runuser",
+        """#!/bin/sh
+shift 3
+exec "$@"
+""",
+    )
 
     cfg_path = tmp_path / "verify.json"
     cfg = {
