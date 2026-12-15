@@ -21,7 +21,7 @@ command -v systemctl >/dev/null || { echo "bootstrap: no systemctl, not a system
 ref=${flake%#*} host=${flake##*#}
 
 # Base tools from the distro package manager.
-. /etc/os-release
+. "${CREWSHIP_BOOTSTRAP_OS_RELEASE:-/etc/os-release}"
 case " ${ID:-} ${ID_LIKE:-} " in
   *" debian "* | *" ubuntu "*) apt-get update -q && DEBIAN_FRONTEND=noninteractive apt-get install -y -q curl ca-certificates xz-utils sudo ;;
   *" fedora "* | *" rhel "*) dnf install -y -q curl ca-certificates xz sudo ;;
@@ -30,19 +30,29 @@ case " ${ID:-} ${ID_LIKE:-} " in
 esac
 
 # Multi-user Nix with flakes and the fleet cache (nix/cache.nix), so the first switch already substitutes.
-if [ ! -d /nix/store ]; then
+nix_store=${CREWSHIP_BOOTSTRAP_NIX_STORE:-/nix/store}
+nix_daemon_sh=${CREWSHIP_BOOTSTRAP_NIX_PROFILE:-/nix/var/nix/profiles/default/etc/profile.d/nix-daemon.sh}
+if [ ! -d "$nix_store" ]; then
   curl -sSfL https://artifacts.nixos.org/nix-installer -o /tmp/nix-installer
   sh /tmp/nix-installer install --no-confirm \
     --extra-conf "experimental-features = nix-command flakes" \
     --extra-conf "extra-substituters = https://pub-e320d05b07bb4ef7a14eb2b68889e382.r2.dev" \
     --extra-conf "extra-trusted-public-keys = crewship-nix-cache-1:ouFNR1IKQcR4oZ4UeI32Xc52pjdikveKCm5hiVNaJvw= crewship-nix-cache-2:nTks//ri3Ztbj2SOOSTmuknZLAekDhu22RSkPcozDVM="
 fi
-. /nix/var/nix/profiles/default/etc/profile.d/nix-daemon.sh
+. "$nix_daemon_sh"
 [ -z "$nixonly" ] || exit 0
 # Copy the flake to the store once: the account cannot open root's clone or a private repository.
 ref=path:$(nix flake archive --json "$ref" | sed 's/.*"path":"\(\/nix\/store\/[^"]*\)"}$/\1/')
 
 # System then home. nix.enable in the flake owns /etc/nix/nix.conf; the installer's nix-daemon reads it after a restart.
+P=${CREWSHIP_BOOTSTRAP_SYSTEM_PROFILE:-/nix/var/nix/profiles/system-manager-profiles/system-manager}
+old=$(readlink -f "$P" 2>/dev/null || true)
+home_dir=$(getent passwd "$user" 2>/dev/null | cut -d: -f6 || true)
+old_home=''
+if [ -n "$home_dir" ] && [ -e "$home_dir/.local/state/nix/profiles/home-manager" ]; then
+  old_home=$(readlink -f "$home_dir/.local/state/nix/profiles/home-manager" 2>/dev/null || true)
+fi
+
 switch() { nix --option max-jobs "$maxjobs" run "$ref#system-manager" -- --nix-option max-jobs "$maxjobs" switch --flake "$ref#$host"; }
 # system-manager waits 30 s for systemd jobs; a slow restart (journald on a loaded host) outlasts that.
 # Wait up to 10 min for the job queue to empty, then switch once more: the second switch reuses the generation.
@@ -52,6 +62,21 @@ systemctl restart nix-daemon
 # which never comes from a cache (allowSubstitutes = false), so it gets one local job.
 nix build --max-jobs "$maxjobs" --no-link "$ref#homeConfigurations.\"$user@$host\".activationPackage" "$ref#home-manager"
 hjobs=$maxjobs; [ "$hjobs" != 0 ] || hjobs=1
-sudo -u "$user" -H sh -c '. /nix/var/nix/profiles/default/etc/profile.d/nix-daemon.sh && NIX_CONFIG="max-jobs = $4" exec nix run "$1#home-manager" -- switch --flake "$1#$2@$3" --max-jobs "$4"' \
-  sh "$ref" "$user" "$host" "$hjobs"
+sudo -u "$user" -H sh -c '. "$5" && NIX_CONFIG="max-jobs = $4" exec nix run "$1#home-manager" -- switch -b crewship-bak --flake "$1#$2@$3" --max-jobs "$4"' \
+  sh "$ref" "$user" "$host" "$hjobs" "$nix_daemon_sh"
 # The home switch's activation reloads the user manager and starts the enabled timers (nix/home/crew.nix).
+
+# Run post-switch verification; roll back both generations if crewship-verify fails.
+if ! systemctl start crewship-verify.service; then
+  echo "bootstrap: crewship-verify failed; rolling back" >&2
+  if [ -n "$old" ] && [ "$(readlink -f "$P" 2>/dev/null || true)" != "$old" ]; then
+    nix-env -p "$P" --rollback
+    "$old/bin/activate"
+    systemctl restart nix-daemon
+  fi
+  home_dir=$(getent passwd "$user" 2>/dev/null | cut -d: -f6 || true)
+  if [ -n "$old_home" ] && [ -n "$home_dir" ] && [ "$(readlink -f "$home_dir/.local/state/nix/profiles/home-manager" 2>/dev/null || true)" != "$old_home" ]; then
+    sudo -u "$user" -H sh -c '. "$2" && exec "$1/activate"' sh "$old_home" "$nix_daemon_sh"
+  fi
+  exit 1
+fi
