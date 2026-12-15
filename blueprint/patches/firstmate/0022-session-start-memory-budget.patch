@@ -1,0 +1,150 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Crewship <noreply@example.invalid>
+Date: Tue, 15 Dec 2026 12:00:00 +0000
+Subject: [PATCH] fix(session-start): hold CONTEXT memory to
+ config/startup-memory-budget
+
+The CONTEXT section printed data/captain.md, captain-shared.md and
+learnings.md whole, so startup and --reemit ignored the budget that
+bin/fm-startup-memory-budget.sh reports. Charge each file against the
+budget, cut the first that does not fit at a line boundary, and name
+the file to read in full.
+---
+ bin/fm-session-start.sh        | 55 ++++++++++++++++++++++++++++++++--
+ tests/fm-session-start.test.sh | 36 ++++++++++++++++++++++
+ 2 files changed, 88 insertions(+), 3 deletions(-)
+
+diff --git a/bin/fm-session-start.sh b/bin/fm-session-start.sh
+index 1f194600..5a0e936f 100755
+--- a/bin/fm-session-start.sh
++++ b/bin/fm-session-start.sh
+@@ -363,6 +363,8 @@ fi
+ 
+ PRIMARY_HARNESS=$("$SCRIPT_DIR/fm-harness.sh" 2>/dev/null || printf unknown)
+ 
++# shellcheck source=bin/fm-startup-memory-budget-lib.sh
++. "$SCRIPT_DIR/fm-startup-memory-budget-lib.sh"
+ # shellcheck source=bin/fm-backend.sh
+ . "$SCRIPT_DIR/fm-backend.sh"
+ # shellcheck source=bin/fm-tasks-axi-lib.sh
+@@ -425,6 +427,52 @@ print_file_or_absent() {
+   fi
+ }
+ 
++# Startup-memory budget for the CONTEXT digest. Estimated tokens still
++# unprinted across captain.md, captain-shared.md and learnings.md (the files
++# bin/fm-startup-memory-budget.sh report accounts), or "" for no limit.
++CONTEXT_BUDGET_LEFT=""
++
++# context_budget_init: read config/startup-memory-budget once. An unreadable
++# setting prints everything and says so, rather than silently dropping memory.
++context_budget_init() {
++  local value
++  CONTEXT_BUDGET_LEFT=""
++  if value=$(fm_startup_memory_budget_read "$CONFIG" 2>/dev/null); then
++    # Past 12 digits no file can reach it, and bash arithmetic would overflow.
++    [ "${#value}" -le 12 ] && CONTEXT_BUDGET_LEFT=$value
++  else
++    printf 'startup-memory-budget unreadable (%s): memory files below are printed in full.\n' \
++      "${FM_STARTUP_MEMORY_BUDGET_ERROR:-unknown error}"
++  fi
++}
++
++# print_budgeted_file_or_absent <path> <label>: like print_file_or_absent, but
++# charges the file against CONTEXT_BUDGET_LEFT. A file that does not fit prints
++# its leading whole lines up to the remaining budget, then names the file to
++# read in full. Truncating here is safe: the content stays on disk.
++print_budgeted_file_or_absent() {
++  local path=$1 label=$2 tokens bytes keep
++  if [ -z "$CONTEXT_BUDGET_LEFT" ] || [ ! -s "$path" ] || [ -L "$path" ] || [ ! -f "$path" ] \
++    || ! fm_startup_memory_measure_file "$path" >/dev/null 2>&1; then
++    print_file_or_absent "$path" "$label"
++    return
++  fi
++  tokens=$FM_STARTUP_MEMORY_MEASURE_TOKENS
++  bytes=$FM_STARTUP_MEMORY_MEASURE_BYTES
++  if [ "$tokens" -le "$CONTEXT_BUDGET_LEFT" ]; then
++    CONTEXT_BUDGET_LEFT=$((CONTEXT_BUDGET_LEFT - tokens))
++    print_file_or_absent "$path" "$label"
++    return
++  fi
++  keep=$((CONTEXT_BUDGET_LEFT * 3))
++  subsection "$label"
++  # head -c can end mid-line; drop that partial line.
++  LC_ALL=C head -c "$keep" "$path" | sed '$d'
++  printf '[TRUNCATED by config/startup-memory-budget: %s of %s bytes shown; read %s for the rest]\n' \
++    "$keep" "$bytes" "$path"
++  CONTEXT_BUDGET_LEFT=0
++}
++
+ print_backlog_pointer() {
+   printf 'Full task bodies remain available on demand: bin/fm-tasks-axi.sh show <id> --full when compatible tasks-axi is available, or data/backlog.md.\n'
+ }
+@@ -1048,9 +1096,10 @@ stage context
+ section "CONTEXT"
+ print_file_or_absent "$DATA/projects.md" "data/projects.md"
+ print_file_or_absent "$DATA/secondmates.md" "data/secondmates.md"
+-print_file_or_absent "$DATA/captain.md" "data/captain.md"
+-print_file_or_absent "$DATA/captain-shared.md" "data/captain-shared.md (shared, main-authoritative, read-only in secondmate homes)"
+-print_file_or_absent "$DATA/learnings.md" "data/learnings.md"
++context_budget_init
++print_budgeted_file_or_absent "$DATA/captain.md" "data/captain.md"
++print_budgeted_file_or_absent "$DATA/captain-shared.md" "data/captain-shared.md (shared, main-authoritative, read-only in secondmate homes)"
++print_budgeted_file_or_absent "$DATA/learnings.md" "data/learnings.md"
+ 
+ # --- 9. closing reminder -----------------------------------------------
+ stage next-step
+diff --git a/tests/fm-session-start.test.sh b/tests/fm-session-start.test.sh
+index 76f27a0b..56b85424 100755
+--- a/tests/fm-session-start.test.sh
++++ b/tests/fm-session-start.test.sh
+@@ -2458,6 +2458,41 @@ EOF
+   pass "--reemit reprints the digest without repeating startup's mutating sweeps and still drains queued wakes"
+ }
+ 
++test_context_digest_honors_startup_memory_budget_on_start_and_reemit() {
++  local rec root home fakebin out reemit i
++  rec=$(new_world context-budget)
++  IFS='|' read -r root home fakebin <<EOF
++$rec
++EOF
++  make_fake_toolchain "$fakebin"
++  make_fake_ps_claude "$fakebin"
++  mkdir -p "$home/config"
++  # 30 tokens = 90 bytes: captain.md (3 lines, 36 bytes each) fits in 108 bytes
++  # only if the budget allows it, so cut it at 90 and starve learnings.md.
++  printf '%s\n' 30 > "$home/config/startup-memory-budget"
++  for i in 1 2 3; do printf 'captain-line-%s-xxxxxxxxxxxxxxxxxxxxx\n' "$i"; done > "$home/data/captain.md"
++  for i in $(seq 1 200); do printf 'learning-line-%s-padding-padding\n' "$i"; done > "$home/data/learnings.md"
++
++  out=$(run_session_start "$home" "$root" "$fakebin:$BASE_PATH")
++  assert_contains "$out" "captain-line-2-" "the budget cut a file before it ran out"
++  assert_not_contains "$out" "captain-line-3-" "captain.md printed past config/startup-memory-budget"
++  assert_not_contains "$out" "learning-line-100-" "learnings.md printed past config/startup-memory-budget"
++  assert_contains "$out" "TRUNCATED by config/startup-memory-budget" "the cut gave no pointer to the full file"
++
++  reemit=$(FM_HOME="$home" FM_ROOT_OVERRIDE="$root" PATH="$fakebin:$BASE_PATH" \
++    env -u CLAUDECODE -u PI_CODING_AGENT -u FM_PI_HARNESS -u GROK_AGENT \
++    "$SESSION_START" --reemit)
++  assert_not_contains "$reemit" "learning-line-100-" "--reemit printed learnings.md past the budget"
++  assert_contains "$reemit" "TRUNCATED by config/startup-memory-budget" "--reemit gave no truncation pointer"
++
++  printf '%s\n' 1000000 > "$home/config/startup-memory-budget"
++  out=$(run_session_start "$home" "$root" "$fakebin:$BASE_PATH")
++  assert_contains "$out" "learning-line-200-" "a budget that covers the memory still cut it"
++  assert_not_contains "$out" "TRUNCATED by config/startup-memory-budget" "a fitting budget printed a truncation notice"
++
++  pass "the CONTEXT digest honors config/startup-memory-budget on startup and --reemit"
++}
++
+ test_agents_baseline_stays_at_true_start_and_reemits_on_every_drifted_pi_compact() {
+   local rec root home fakebin startup compact_equal compact_first compact_second clear_out resume_out reset_out baseline baseline_after expected_hash refresh_line bootstrap_line
+   rec=$(new_world agents-refresh)
+@@ -3140,6 +3175,7 @@ test_runtime_bound_leaves_a_healthy_digest_untouched
+ test_runtime_bound_leaves_harness_ancestry_headroom
+ test_reemit_skips_startup_sweeps_but_keeps_the_wake_drain
+ test_reemit_cue_survives_the_hook_output_preview
++test_context_digest_honors_startup_memory_budget_on_start_and_reemit
+ test_agents_baseline_stays_at_true_start_and_reemits_on_every_drifted_pi_compact
+ test_read_only_pi_compact_refreshes_against_its_own_session_identity
+ test_codex_unreachable_reset_sources_do_not_claim_instruction_refresh
