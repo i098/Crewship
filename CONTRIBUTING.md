@@ -101,8 +101,9 @@ uv sync --group dev
 # Lint
 uv run ruff check .
 
-# Test, in parallel as CI runs it (the Koncreet apply tests need root or fakeroot; unprivileged without it they skip)
+# Test: runs only the tests your change touches (TEST_ALL=1 runs the full suite; the Koncreet apply tests need root or fakeroot and skip without it)
 uv run pytest -n auto --dist worksteal
+TEST_ALL=1 uv run pytest -n auto --dist worksteal
 
 # Only the tests that your change affects (pytest-testmon; the validation step runs this in cf-sandbox).
 # The first run on a host has no data and runs everything. A change that touches any other non-.py file
