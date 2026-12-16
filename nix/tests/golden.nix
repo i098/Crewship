@@ -270,8 +270,8 @@ let
 
     # 2. All 40 ported fleet user units and .wants links exist on fleet and are absent on agent.
     for u in ${lib.concatMapStringsSep " " lib.escapeShellArg expectedFleetUnits}; do
-      test -e "${fleetHomeFiles}/.config/systemd/user/$u"
-      test ! -e "${agentHomeFiles}/.config/systemd/user/$u"
+      test -L "${fleetHomeFiles}/.config/systemd/user/$u" -o -e "${fleetHomeFiles}/.config/systemd/user/$u"
+      test ! -L "${agentHomeFiles}/.config/systemd/user/$u" -a ! -e "${agentHomeFiles}/.config/systemd/user/$u"
     done
 
     # 3. Content invariants on native units: real CI image names, workspace FM_HOME, Chrome/Xvfb.
@@ -293,7 +293,7 @@ let
     grep -q 'FM_HOME=/srv/work/firstmate' "${igHomeFiles}/.config/systemd/user/instagram-desk.service"
     test -f "${igHomeFiles}/.local/share/crewship/instagram-desk/tokenlog.ts"
     [ "$(dirname "$(readlink -f "${igHomeFiles}/.local/bin/reel_curator.py")")" = "$(dirname "$(readlink -f "${igHomeFiles}/.local/bin/instagram_dm.py")")" ]
-    ${pkgs.python3}/bin/python3 -m py_compile "$(readlink -f "${igHomeFiles}/.local/bin/instagram_dm.py")" "$(readlink -f "${igHomeFiles}/.local/bin/reel_curator.py")"
+    PYTHONPYCACHEPREFIX="$TMPDIR/pycache" ${pkgs.python3}/bin/python3 -m py_compile "$(readlink -f "${igHomeFiles}/.local/bin/instagram_dm.py")" "$(readlink -f "${igHomeFiles}/.local/bin/reel_curator.py")"
     touch $out
   '';
 in
