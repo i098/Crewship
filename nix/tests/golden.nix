@@ -651,7 +651,20 @@ PY
     (assertTrue (lib.elem "crewship-seed-no-mistakes-config.service" allHome.systemd.user.services.crewship-no-mistakes-agent-setup.Unit.Wants) "no-mistakes-agent-setup must Want seed unit")
     (assertTrue (lib.elem "crewship-firstmate-checkout.service" allHome.systemd.user.services.crewship-gh-replies-register.Unit.Wants) "gh-replies-register must Want firstmate-checkout")
     (assertTrue (lib.elem "crewship-firstmate-checkout.service" allHome.systemd.user.services.crewship-firstmate-config-setup.Unit.Wants) "firstmate-config-setup must Want firstmate-checkout")
-    (assertTrue (lib.hasInfix "--check-cycle" allHome.systemd.user.services.crewship-token-suggestions.Service.ExecStartPre) "token-suggestions must gate on --check-cycle")
+    # The first manual report runs before any completed cycle exists, so only the schedule waits on --check-cycle.
+    (let
+      report = allHome.systemd.user.services.crewship-token-suggestions;
+      check = allHome.systemd.user.services.crewship-token-suggestions-check;
+      timer = allHome.systemd.user.timers.crewship-token-suggestions;
+    in assertTrue (
+      !(report.Service ? ExecStartPre)
+      && check.Service.ExecStart == map (cmd: "${cmd} --check-cycle") report.Service.ExecStart
+      && check.Service.RemainAfterExit
+      && check.Install.WantedBy == [ "default.target" ]
+      && lib.elem ''{"fm_home":"/home/crew/Dev/firstmate","snapshots":[]}'' check.Unit.X-Restart-Triggers
+      && (timer.Unit.Requires or [ ]) == [ "crewship-token-suggestions-check.service" ]
+      && (timer.Unit.After or [ ]) == [ "crewship-token-suggestions-check.service" ]
+    ) "token-suggestions: the report must run ungated, and the timer must require a --check-cycle unit that reruns on new inputs")
     (assertTrue (!(allHome.systemd.user.services.crewship-skills-setup.Service ? RemainAfterExit)) "skills-setup must not set RemainAfterExit so every switch refreshes skills")
     (assertTrue (!(allHome.home.file ? ".omp/agent/skills/break-it")) "public skills must not be in home.file (skills.py owns them uniformly)")
     (assertTrue (!(pubSkillsHome.home.file ? ".omp/agent/skills/break-it")) "public skills must not be in home.file even without private_source")
@@ -757,17 +770,30 @@ PY
     grep -q -- 'crewboard serve --socket %t/crewboard.sock' "${fleetHome.home-files}/.config/systemd/user/crewboard.service"
     grep -q -- 'crewboard github-sink --repo i098/board --issue 7' "${fleetHome.home-files}/.config/systemd/user/crewboard-github-sink.service"
 
-    # Run the token-suggestions unit's --check-cycle step as built, through the generation's links: with no completed
-    # cycle it refuses. Python looks for the script's sibling modules beside the resolved script.
-    ts_dir='${allHome.home-files}/.local/share/crewship/token-suggestions'
-    ts_pre="$(sed -n '/^ExecStartPre=/{s|^ExecStartPre=||;s|/home/crew/.local/share/crewship/token-suggestions|'"$ts_dir"'|g;p}' \
-      "${allHome.home-files}/.config/systemd/user/crewship-token-suggestions.service")"
-    if ts_out="$(eval "$ts_pre" 2>&1)"; then
-      echo "token-suggestions --check-cycle passed with no completed cycle" >&2
+    # Run the token-suggestions report and then the timer's --check-cycle unit as built. The scripts keep the
+    # generation's links (Python finds the sibling modules beside the resolved script), and config.json is a link,
+    # as home-manager installs it. Both print the same refusal for any error, so each must succeed.
+    ts_dir="$TMPDIR/token-suggestions"
+    mkdir -p "$ts_dir" "$TMPDIR/ts-home"
+    cp -P '${allHome.home-files}/.local/share/crewship/token-suggestions/'*.py "$ts_dir/"
+    cat > "$TMPDIR/ts-saved-report.json" <<'JSON'
+    {"schema": "caveman.learn.v1", "basis": "inferred", "window": {"from": "2026-10-19T07:00:00+00:00", "to": "2026-10-20T07:00:00+00:00"}, "caveats": [], "sinks": []}
+    JSON
+    printf '{"fm_home": "%s", "snapshots": ["%s"]}\n' "$TMPDIR/ts-home" "$TMPDIR/ts-saved-report.json" > "$TMPDIR/ts-config.json"
+    ln -s "$TMPDIR/ts-config.json" "$ts_dir/config.json"
+    ts_line() {
+      sed -n '/^ExecStart=/{s|^ExecStart=||;s|/home/crew/.local/share/crewship/token-suggestions|'"$ts_dir"'|g;p}' \
+        "${allHome.home-files}/.config/systemd/user/$1"
+    }
+    # The cutoff selects the Pacific day 2026-10-19 (07:00 to 07:00 UTC), which the saved report's window covers.
+    ts_out="$(eval "$(ts_line crewship-token-suggestions.service) --cutoff 2026-10-20T16:00:00+00:00" 2>&1)" || true
+    if [ "$ts_out" != "Token suggestions published." ]; then
+      printf 'token-suggestions report did not publish:\n%s\n' "$ts_out" >&2
       exit 1
     fi
-    if [ "$ts_out" != "A completed cycle for this configuration is required." ]; then
-      printf 'token-suggestions --check-cycle failed another way:\n%s\n' "$ts_out" >&2
+    ts_out="$(eval "$(ts_line crewship-token-suggestions-check.service)" 2>&1)" || true
+    if [ "$ts_out" != "Completed report cycle verified." ]; then
+      printf 'token-suggestions --check-cycle refused a completed cycle:\n%s\n' "$ts_out" >&2
       exit 1
     fi
 

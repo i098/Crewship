@@ -62,6 +62,8 @@ let
     { inherit (tsCfg) fm_home snapshots; }
     // lib.optionalAttrs (tsCfg.ledger != "") { inherit (tsCfg) ledger; }
     // lib.optionalAttrs (tsCfg.omp_sessions != "") { inherit (tsCfg) omp_sessions; };
+  tsRun = "${pkgs.python3}/bin/python3 -B -E \"${tsAssets}/token_suggestions.py\" --config \"${tsAssets}/config.json\"";
+  tsCheck = "crewship-token-suggestions-check.service";
 
   # GitHub replies settings
   ghRepliesCfg = { account = ""; interval = 60; } // (doc.gh_replies or { });
@@ -857,22 +859,35 @@ in
         };
       };
     }
-    # token_suggestions.yml: scheduled run gated on --check-cycle for these exact inputs.
+    # token_suggestions.yml: the report runs by hand or from the timer without a gate, so the first manual cycle and the
+    # day after a failed one still run. Only the schedule needs a completed cycle for these exact inputs: the timer
+    # requires the check unit, which reruns when the inputs change.
     // lib.optionalAttrs tsConfigured {
       crewship-token-suggestions = {
-        Unit = {
-          Description = "Write private metadata-only token suggestions (Crewship managed)";
-          X-Restart-Triggers = [ "${tsScripts}" (builtins.toJSON tsInputs) ];
-        };
+        Unit.Description = "Write private metadata-only token suggestions (Crewship managed)";
         Service = {
           Type = "oneshot";
-          ExecStartPre = "${pkgs.python3}/bin/python3 -B -E \"${tsAssets}/token_suggestions.py\" --config \"${tsAssets}/config.json\" --check-cycle";
-          ExecStart = "${pkgs.python3}/bin/python3 -B -E \"${tsAssets}/token_suggestions.py\" --config \"${tsAssets}/config.json\"";
+          ExecStart = tsRun;
           TimeoutStartSec = 60;
           Nice = 19;
           NoNewPrivileges = true;
           UMask = "0077";
         };
+      };
+    }
+    // lib.optionalAttrs (tsConfigured && tsCfg.enabled) {
+      crewship-token-suggestions-check = {
+        Unit = {
+          Description = "Require a completed token suggestions cycle for these inputs (Crewship managed)";
+          X-Restart-Triggers = [ "${tsScripts}" (builtins.toJSON tsInputs) ];
+        };
+        Service = {
+          Type = "oneshot";
+          RemainAfterExit = true;
+          ExecStart = "${tsRun} --check-cycle";
+          NoNewPrivileges = true;
+        };
+        Install.WantedBy = [ "default.target" ];
       };
     }
     # browser_prune.yml
@@ -1078,7 +1093,13 @@ in
     }
     // lib.optionalAttrs tsConfigured {
       crewship-token-suggestions = {
-        Unit.Description = "Write private token suggestions daily (Crewship managed)";
+        Unit = {
+          Description = "Write private token suggestions daily (Crewship managed)";
+        } // lib.optionalAttrs tsCfg.enabled {
+          # Requires with After: a failed check leaves the timer stopped, and a check restart restarts the timer.
+          Requires = [ tsCheck ];
+          After = [ tsCheck ];
+        };
         Timer = {
           OnCalendar = "*-*-* 09:00:00 America/Los_Angeles";
           RandomizedDelaySec = "15min";
