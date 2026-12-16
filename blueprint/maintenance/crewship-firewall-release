@@ -1,0 +1,23 @@
+#!/bin/sh
+# Take Crewship's nftables host firewall down: turn UFW back on when crewship-firewall-load turned it off,
+# then delete the table and the accepted copy, so no later boot loads a ruleset that nothing manages.
+# Rule: once the active system generation has no crewship-firewall.service, no Crewship firewall state
+# remains, and UFW is on again if the firewall turned it off.
+# Bounded check: tests/test_nix_firewall.py::test_firewall_load_bounded_event_sequences.
+# crewship-firewall.service runs it as ExecStop. A switch to a generation without that unit never runs
+# ExecStop: system-manager reloads systemd before it stops removed units, so systemd has forgotten the
+# command. bootstrap.sh, crewship-pull and takeover.sh --undo therefore run it with --if-unmanaged after
+# each system activation; it then acts only when /etc no longer has the unit.
+set -eu
+unit=${CREWSHIP_FIREWALL_UNIT:-/etc/systemd/system/crewship-firewall.service}
+if [ "${1-}" = --if-unmanaged ] && [ -e "$unit" ]; then exit 0; fi
+marker=${CREWSHIP_UFW_MARKER:-/var/lib/crewship/firewall-disabled-ufw}
+accepted=${CREWSHIP_FIREWALL_ACCEPTED:-/var/lib/crewship/firewall-accepted.nft}
+ufw=${CREWSHIP_UFW_BIN-/usr/sbin/ufw}
+# UFW first: when it fails to start, the table stays loaded and the host keeps a firewall.
+if [ -f "$marker" ] && [ -n "$ufw" ] && [ -x "$ufw" ]; then
+  "$ufw" --force enable
+  rm -f "$marker"
+fi
+"${CREWSHIP_NFT_BIN:-nft}" delete table inet crewship_firewall 2>/dev/null || true
+rm -f "$accepted"

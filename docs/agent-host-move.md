@@ -105,7 +105,7 @@ The one live host (`agents`; `ci`, `agent`, `edge`, and `photon` are role views 
 The Nix home writes the rules and the global instructions only when `public_skills` and `agent_instructions` are `true` in the host's config.
 With `instructions_mode: append`, it writes the Crewship block only: text that you added outside the block stays in the backup, so put it in a rule file.
 
-Undo: as root, run `blueprint/nix/takeover.sh --flake <fleet>#<name> --user <account> --undo`. It runs `system-manager deactivate`, puts the home paths moved aside to `~/.local/state/crewship/pre-nix-backup` back as the account in place of the Nix home's links, and then moves each file in `/var/lib/crewship/ansible-backup/` back to its path (so directories keep their owner). Then enable the Ansible units again with `./ship.sh launch`.
+Undo: as root, run `blueprint/nix/takeover.sh --flake <fleet>#<name> --user <account> --undo`. It runs `system-manager deactivate`, turns UFW back on if the Nix firewall turned it off, puts the home paths moved aside to `~/.local/state/crewship/pre-nix-backup` back as the account in place of the Nix home's links, and then moves each file in `/var/lib/crewship/ansible-backup/` back to its path (so directories keep their owner). Then enable the Ansible units again with `./ship.sh launch`.
 
 ### What a Nix switch keeps running
 
@@ -134,8 +134,8 @@ Read the result with `journalctl -u crewship-pull`: `healthy`, `wait: <reason>`,
 
 ### Roll back
 
-A failed pull or `blueprint/nix/bootstrap.sh` switch (including a failed `crewship-verify.service`) rolls back by itself. It returns the system profile and the home to the generations from before the run, activates them, restores any backed-up old paths from `~/.local/state/crewship/pre-nix-backup` as the account, and exits 1, so the unit shows failed.
-To go back by hand after a good switch, as root run `nix-env -p /nix/var/nix/profiles/system-manager-profiles/system-manager --rollback` and then `/nix/var/nix/profiles/system-manager-profiles/system-manager/bin/activate`. Run the home generation's `activate` as the account.
+A failed pull or `blueprint/nix/bootstrap.sh` switch (including a failed `crewship-verify.service`) rolls back by itself. It returns the system profile and the home to the generations from before the run, activates them, turns UFW back on when the older system has no Nix firewall, restores any backed-up old paths from `~/.local/state/crewship/pre-nix-backup` as the account, and exits 1, so the unit shows failed.
+To go back by hand after a good switch, as root run `nix-env -p /nix/var/nix/profiles/system-manager-profiles/system-manager --rollback` and then `/nix/var/nix/profiles/system-manager-profiles/system-manager/bin/activate`, then `blueprint/maintenance/crewship-firewall-release --if-unmanaged`, which turns UFW back on when that generation has no Nix firewall. Run the home generation's `activate` as the account.
 The pull does not retry a commit it handled, so push a fixed commit to `release` to move on.
 To leave Nix and go back to Ansible, use the undo step above.
 

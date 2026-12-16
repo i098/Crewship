@@ -36,14 +36,11 @@ let
     text = builtins.readFile ../../blueprint/maintenance/crewship-firewall-load;
   };
 
-  firewallStopScript = pkgs.writeShellScript "crewship-firewall-stop" ''
-    set -euo pipefail
-    if [ -f ${ufwMarker} ] && [ -x /usr/sbin/ufw ]; then
-      /usr/sbin/ufw --force enable || true
-      rm -f ${ufwMarker}
-    fi
-    ${pkgs.nftables}/bin/nft delete table inet crewship_firewall 2>/dev/null || true
-  '';
+  firewallReleasePkg = pkgs.writeShellApplication {
+    name = "crewship-firewall-release";
+    runtimeInputs = [ pkgs.coreutils pkgs.nftables ];
+    text = builtins.readFile ../../blueprint/maintenance/crewship-firewall-release;
+  };
 
   yesNo = b: if b then "yes" else "no";
   sortedSshdPorts = lib.sort (a: b: a < b) (lib.unique sshd.ports);
@@ -156,7 +153,7 @@ in
           ExecStartPre = "${pkgs.coreutils}/bin/mkdir -p -m 0755 /run/sshd";
           ExecStart = "${firewallLoadPkg}/bin/crewship-firewall-load";
           ExecReload = "${firewallLoadPkg}/bin/crewship-firewall-load";
-          ExecStop = firewallStopScript;
+          ExecStop = "${firewallReleasePkg}/bin/crewship-firewall-release";
         };
       };
     }

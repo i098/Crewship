@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Load Crewship's nftables host firewall ruleset with SSH lockout protection.
-# Rule: no boot and no switch loads a ruleset that misses a port SSH listens on,
-# and after the first accepted ruleset every boot and every switch has one loaded.
+# Rule: no boot and no switch loads a ruleset that misses a port SSH listens on, and from the
+# first accepted ruleset until a switch drops crewship-firewall.service, every boot and every switch has one loaded.
 # Bounded check: tests/test_nix_firewall.py::test_firewall_load_bounded_event_sequences
 # runs this script over every sequence of up to three boot and switch events.
 # A boot (network.target not active yet) loads the accepted copy unchecked: it passed

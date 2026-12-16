@@ -30,6 +30,7 @@ backup=/var/lib/crewship/ansible-backup
 if [ -n "$undo" ]; then
   . /nix/var/nix/profiles/default/etc/profile.d/nix-daemon.sh
   nix run "$ref#system-manager" -- deactivate
+  sh "$here/../maintenance/crewship-firewall-release" --if-unmanaged
   # First, so the loop below fills the old folders, not the Nix home's links into the store.
   runuser -u "$user" -- sh -s "$home" undo < "$here/../maintenance/crewship-restore-pre-nix-paths"
   (cd "$backup" && find . ! -type d) | while read -r p; do

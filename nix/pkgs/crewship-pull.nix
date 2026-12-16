@@ -1,4 +1,4 @@
-{ lib, stdenvNoCC, makeWrapper, git, openssh, jq, coreutils, gnused, gnugrep, findutils }:
+{ lib, stdenvNoCC, makeWrapper, git, openssh, jq, coreutils, gnused, gnugrep, findutils, nftables }:
 stdenvNoCC.mkDerivation {
   pname = "crewship-pull";
   version = "1";
@@ -9,9 +9,10 @@ stdenvNoCC.mkDerivation {
   installPhase = ''
     install -D $src $out/libexec/crewship-pull
     install -D ${../../blueprint/maintenance/crewship-restore-pre-nix-paths} $out/libexec/crewship-restore-pre-nix-paths
-    patchShebangs $out/libexec/crewship-pull $out/libexec/crewship-restore-pre-nix-paths
+    install -D ${../../blueprint/maintenance/crewship-firewall-release} $out/libexec/crewship-firewall-release
+    patchShebangs $out/libexec
     makeWrapper $out/libexec/crewship-pull $out/bin/crewship-pull \
-      --prefix PATH : ${lib.makeBinPath [ git openssh jq coreutils gnused gnugrep findutils ]}
+      --prefix PATH : ${lib.makeBinPath [ git openssh jq coreutils gnused gnugrep findutils nftables ]}
   '';
   meta.mainProgram = "crewship-pull";
 }

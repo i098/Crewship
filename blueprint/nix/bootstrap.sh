@@ -58,6 +58,8 @@ switch() { nix --option max-jobs "$maxjobs" run "$ref#system-manager" -- --nix-o
 # Wait up to 10 min for the job queue to empty, then switch once more: the second switch reuses the generation.
 switch || { timeout 600 sh -c 'while [ -n "$(systemctl list-jobs --no-legend)" ]; do sleep 5; done'; switch; }
 systemctl restart nix-daemon
+release() { sh "$(dirname "$0")/../maintenance/crewship-firewall-release" --if-unmanaged; }
+release
 # Fetch the home under the same max-jobs first. The switch then builds one thing: nix-env's user-environment,
 # which never comes from a cache (allowSubstitutes = false), so it gets one local job.
 nix build --max-jobs "$maxjobs" --no-link "$ref#homeConfigurations.\"$user@$host\".activationPackage" "$ref#home-manager"
@@ -73,6 +75,7 @@ if ! systemctl start crewship-verify.service; then
     nix-env -p "$P" --rollback
     "$old/bin/activate"
     systemctl restart nix-daemon
+    release || echo "bootstrap: firewall release failed" >&2
   fi
   home_dir=$(getent passwd "$user" 2>/dev/null | cut -d: -f6 || true)
   if [ -n "$old_home" ] && [ -n "$home_dir" ] && [ "$(readlink -f "$home_dir/.local/state/nix/profiles/home-manager" 2>/dev/null || true)" != "$old_home" ]; then
