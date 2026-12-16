@@ -140,11 +140,7 @@ let
     "runner-up-i098-crewship"
     "runner-up-i098-stargazing"
     "forgejo"
-    "forgejo-init-admin"
-    "forgejo-reset-admin-password"
-    "forgejo-init-no-mistakes-token"
     "forgejo-no-mistakes-token@"
-    "forgejo-dump"
     "cf-runner-deploy"
     "cf-runner-dispatch"
   ];
@@ -252,6 +248,33 @@ let
 
   dropInText = fullHome.home.file.".config/systemd/user/no-mistakes-daemon-.service.d/forgejo.conf".text;
   appIniText = fullSys.environment.etc."crewship/forgejo/app.ini".text;
+
+  caBundle = pkgs.callPackage ../pkgs/ca-bundle.nix { };
+  callCrewPkg = lib.callPackageWith (pkgs // { "ca-bundle" = caBundle; callPackage = callCrewPkg; });
+  forgejoPkg = callCrewPkg ../pkgs/forgejo.nix { };
+
+  # Live proof: Forgejo crash-looped with "Error saving internal token" because it ignores FORGEJO__* variables
+  # and tried to write its read-only app.ini. Run the module's app.ini read-only, moving only its paths into $TMPDIR.
+  forgejoSecretsCheck = pkgs.runCommand "crewship-ci-forgejo-reads-secrets-from-read-only-app-ini"
+    { nativeBuildInputs = [ forgejoPkg pkgs.git ]; } ''
+      export HOME=$TMPDIR/home
+      secrets=$TMPDIR/secrets work=$TMPDIR/work conf=$TMPDIR/conf
+      mkdir -p "$HOME" "$secrets" "$work" "$conf"
+      forgejo generate secret SECRET_KEY > "$secrets/secret-key"
+      forgejo generate secret INTERNAL_TOKEN > "$secrets/internal-token"
+      forgejo generate secret JWT_SECRET > "$secrets/jwt-secret"
+      sed -E -e 's#file:/[^ ]*/(secret-key|internal-token|jwt-secret)$#file:'"$secrets"'/\1#' \
+        -e "s|/var/lib/forgejo|$work|g" -e "s|^RUN_USER = .*|RUN_USER = $(id -un)|" \
+        ${pkgs.writeText "app.ini" appIniText} > "$conf/app.ini"
+      chmod 0444 "$conf/app.ini"
+      chmod 0555 "$conf"
+      fj() { forgejo --config "$conf/app.ini" --work-path "$work" "$@"; }
+      fj migrate
+      fj admin user create --admin --username crew --email crew@localhost --random-password > /dev/null
+      fj admin user list --admin | grep -Eq '^1[[:space:]]+crew[[:space:]]'
+      touch $out
+    '';
+
   cfConfig = builtins.fromJSON (builtins.unsafeDiscardStringContext fullSys.environment.etc."crewship/cf-runner/config.json".text);
   dockerJson = builtins.fromJSON (builtins.unsafeDiscardStringContext fullSys.environment.etc."docker/daemon.json".text);
   hostDockerJson = builtins.fromJSON (builtins.unsafeDiscardStringContext hostPathSys.environment.etc."docker/daemon.json".text);
@@ -355,15 +378,12 @@ let
         && builtins.any (c: lib.hasPrefix "ssh-key:" c) fullSys.systemd.services.runner-up-i098-crewship.serviceConfig.LoadCredentialEncrypted;
     }
     {
-      name = "forgejo-secrets-check-init-units-0711-socket-preactivation-and-push-cred";
+      name = "forgejo-secrets-check-socket-preactivation-and-push-cred";
       ok = (fullSys.systemd.services ? forgejo-check-secrets)
         && !(fullSys.systemd.services ? forgejo-init-secrets)
         && (fullSys.system-manager.preActivationAssertions ? crewship-forgejo-old-data)
         && (fullSys.systemd.services ? forgejo-reset-admin-password)
         && fullSys.systemd.services.forgejo-reset-admin-password.wantedBy == [ ]
-        && fullSys.systemd.services.forgejo-reset-admin-password.serviceConfig.RuntimeDirectoryMode == "0711"
-        && fullSys.systemd.services.forgejo-init-admin.serviceConfig.RuntimeDirectoryMode == "0711"
-        && fullSys.systemd.services.forgejo-init-no-mistakes-token.serviceConfig.RuntimeDirectoryMode == "0711"
         && fullSys.systemd.services.forgejo.serviceConfig.TimeoutStartSec == 900
         && builtins.any (c: lib.hasPrefix "github-push-token:" c) fullSys.systemd.services.forgejo.serviceConfig.LoadCredentialEncrypted
         && (fullSys.systemd.sockets ? forgejo-no-mistakes-token)
@@ -445,6 +465,7 @@ let
   failures = builtins.filter (c: !c.ok) checks;
 in
 {
+  ci-forgejo-secrets = forgejoSecretsCheck;
   ci-invariants =
     if failures != [ ] then
       throw "CI Nix invariant checks failed: ${lib.concatStringsSep ", " (map (f: f.name) failures)}"

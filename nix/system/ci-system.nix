@@ -222,6 +222,13 @@ EOF
   forgejoWork = if lockdown.serviceSandbox then "/var/lib/forgejo" else "${doc.home}/.local/share/forgejo";
   forgejoLegacyWork = "${doc.home}/.local/share/forgejo";
   forgejoDumpDir = if doc.data_dir != "" then "${doc.data_dir}/forgejo-dumps" else "${forgejoWork}/dumps";
+  # Forgejo reads secrets only from app.ini; FORGEJO__* variables apply only through environment-to-ini.
+  # So app.ini names file: URIs in forgejo.service's RuntimeDirectory, where ExecStartPre copies the decrypted
+  # credentials; the units that run the Forgejo CLI need forgejo.service running and read the same copies.
+  forgejoSecretsDir = "/run/forgejo/secrets";
+  # Host PID 1 decrypts LoadCredentialEncrypted, so encrypt with the host's own systemd-creds;
+  # system-manager's unit PATH carries systemd-minimal, which is built without encryption support.
+  systemdCreds = "/usr/bin/systemd-creds";
   forgejoPort = ciCfg.forgejoPort;
   forgejoRootUrl = ciCfg.forgejoRootUrl;
   forgejoAdmin = doc.user;
@@ -236,7 +243,7 @@ EOF
       "github-push-token:${ciCfg.forgejoGithubPushCred}"
     ];
 
-  # app.ini holds zero secrets; the wrapper passes file:$CREDENTIALS_DIRECTORY/* URIs at runtime.
+  # app.ini holds zero secrets, only file: URIs into forgejoSecretsDir.
   forgejoAppIni = ''
     # Managed by Crewship (Nix). Secrets arrive via systemd LoadCredentialEncrypted.
     APP_NAME = Forgejo
@@ -261,6 +268,11 @@ EOF
 
     [security]
     INSTALL_LOCK = true
+    SECRET_KEY_URI = file:${forgejoSecretsDir}/secret-key
+    INTERNAL_TOKEN_URI = file:${forgejoSecretsDir}/internal-token
+
+    [oauth2]
+    JWT_SECRET_URI = file:${forgejoSecretsDir}/jwt-secret
 
     [service]
     DISABLE_REGISTRATION = true
@@ -285,17 +297,17 @@ EOF
   '';
 
   forgejoWrapper = pkgs.writeShellScript "crewship-forgejo" ''
-    set -euo pipefail
-    : "''${CREDENTIALS_DIRECTORY:?systemd CREDENTIALS_DIRECTORY is required}"
-    export FORGEJO__security__SECRET_KEY_URI="file:''${CREDENTIALS_DIRECTORY}/secret-key"
-    export FORGEJO__security__INTERNAL_TOKEN_URI="file:''${CREDENTIALS_DIRECTORY}/internal-token"
-    export FORGEJO__oauth2__JWT_SECRET_URI="file:''${CREDENTIALS_DIRECTORY}/jwt-secret"
     exec ${forgejoPkg}/bin/forgejo --config /etc/crewship/forgejo/app.ini --work-path ${lib.escapeShellArg forgejoWork} "$@"
   '';
 
-  # Dump with the previous Forgejo binary before upgrades, logging if absent and pruning old preupgrade dumps.
+  # Copy the decrypted secrets to where app.ini names them, then dump with the previous Forgejo binary
+  # before upgrades, logging if absent and pruning old preupgrade dumps.
   forgejoPreStartScript = pkgs.writeShellScript "crewship-forgejo-prestart" ''
     set -euo pipefail
+    install -d -m 0700 ${forgejoSecretsDir}
+    for name in secret-key internal-token jwt-secret; do
+      install -m 0400 "''${CREDENTIALS_DIRECTORY}/$name" "${forgejoSecretsDir}/$name"
+    done
     work=${lib.escapeShellArg forgejoWork}
     stamp="$work/.installed-release"
     current="${forgejoPkg}/bin/forgejo"
@@ -308,9 +320,6 @@ EOF
           dump_tmp="${forgejoDumpDir}/forgejo-preupgrade-$t.tmp"
           trap 'rm -rf "$dump_tmp"' EXIT
           mkdir -p "$dump_tmp"
-          export FORGEJO__security__SECRET_KEY_URI="file:''${CREDENTIALS_DIRECTORY}/secret-key"
-          export FORGEJO__security__INTERNAL_TOKEN_URI="file:''${CREDENTIALS_DIRECTORY}/internal-token"
-          export FORGEJO__oauth2__JWT_SECRET_URI="file:''${CREDENTIALS_DIRECTORY}/jwt-secret"
           "$prev" --config /etc/crewship/forgejo/app.ini --work-path "$work" \
             dump --quiet --type tar.zst --tempdir "$dump_tmp" --file "$dump_tmp/dump.tar.zst"
           mv -f "$dump_tmp/dump.tar.zst" "${forgejoDumpDir}/forgejo-preupgrade-$t.tar.zst"
@@ -339,8 +348,7 @@ EOF
     [ "$missing" = 0 ] || exit 1
   '';
 
-  # Stages decrypted internal creds into systemd's tmpfs RuntimeDirectory (mode 0711 so forgejoUser traverses)
-  # so Forgejo CLI runs as RUN_USER (Forgejo 17 refuses root) while root encrypts output into credDir.
+  # The Forgejo CLI runs as RUN_USER (Forgejo 17 refuses root) while root encrypts its output into credDir.
   forgejoInitAdminScript = pkgs.writeShellScript "crewship-forgejo-init-admin" ''
     set -euo pipefail
     umask 077
@@ -368,14 +376,8 @@ EOF
     chmod 0755 "$hook_dir/crewship-github-push.new"
     mv -f "$hook_dir/crewship-github-push.new" "$hook_dir/crewship-github-push"
 
-    run_creds="''${RUNTIME_DIRECTORY}/creds"
-    install -d -o ${lib.escapeShellArg forgejoUser} -g ${lib.escapeShellArg forgejoUser} -m 0700 "$run_creds"
-    for f in secret-key internal-token jwt-secret; do
-      install -o ${lib.escapeShellArg forgejoUser} -g ${lib.escapeShellArg forgejoUser} -m 0400 "''${CREDENTIALS_DIRECTORY}/$f" "$run_creds/$f"
-    done
-
     admins="$(${pkgs.util-linux}/bin/runuser -u ${lib.escapeShellArg forgejoUser} -- \
-      env CREDENTIALS_DIRECTORY="$run_creds" ${forgejoWrapper} admin user list --admin)"
+      ${forgejoWrapper} admin user list --admin)"
     cred_path="${credDir}/forgejo-admin-password.cred"
     if printf '%s\n' "$admins" | grep -Eq '^[0-9]+[[:space:]]+${forgejoAdmin}[[:space:]]'; then
       if [ ! -f "$cred_path" ]; then
@@ -386,13 +388,13 @@ EOF
     fi
 
     out="$(${pkgs.util-linux}/bin/runuser -u ${lib.escapeShellArg forgejoUser} -- \
-      env CREDENTIALS_DIRECTORY="$run_creds" ${forgejoWrapper} admin user create --admin \
+      ${forgejoWrapper} admin user create --admin \
       --username ${lib.escapeShellArg forgejoAdmin} \
       --email ${lib.escapeShellArg "${forgejoAdmin}@localhost"} \
       --random-password --random-password-length 32 --must-change-password=false)"
     pw="$(printf '%s\n' "$out" | sed -n "s/^generated random password is '\(.*\)'$/\1/p")"
     [ -n "$pw" ] || { echo "forgejo: failed to parse generated admin password" >&2; exit 1; }
-    printf '%s' "$pw" | systemd-creds encrypt --with-key=auto --name=forgejo-admin-password - "$cred_path.new"
+    printf '%s' "$pw" | ${systemdCreds} encrypt --with-key=auto --name=forgejo-admin-password - "$cred_path.new"
     mv -f "$cred_path.new" "$cred_path"
     chmod 0600 "$cred_path"
   '';
@@ -404,18 +406,13 @@ EOF
     if [ -f "$cred_path" ]; then
       exit 0
     fi
-    run_creds="''${RUNTIME_DIRECTORY}/creds"
-    install -d -o ${lib.escapeShellArg forgejoUser} -g ${lib.escapeShellArg forgejoUser} -m 0700 "$run_creds"
-    for f in secret-key internal-token jwt-secret; do
-      install -o ${lib.escapeShellArg forgejoUser} -g ${lib.escapeShellArg forgejoUser} -m 0400 "''${CREDENTIALS_DIRECTORY}/$f" "$run_creds/$f"
-    done
     token="$(${pkgs.util-linux}/bin/runuser -u ${lib.escapeShellArg forgejoUser} -- \
-      env CREDENTIALS_DIRECTORY="$run_creds" ${forgejoWrapper} admin user generate-access-token --raw \
+      ${forgejoWrapper} admin user generate-access-token --raw \
       --username ${lib.escapeShellArg forgejoAdmin} \
       --token-name crewship-no-mistakes \
       --scopes write:repository,write:issue,read:user,read:organization)"
     [ -n "$token" ] || { echo "forgejo: generated empty no-mistakes access token" >&2; exit 1; }
-    printf '%s' "$token" | systemd-creds encrypt --with-key=auto --name=forgejo-no-mistakes-token - "$cred_path.new"
+    printf '%s' "$token" | ${systemdCreds} encrypt --with-key=auto --name=forgejo-no-mistakes-token - "$cred_path.new"
     mv -f "$cred_path.new" "$cred_path"
     chmod 0600 "$cred_path"
   '';
@@ -432,15 +429,10 @@ EOF
       sleep 2
     done
     [ "$ready" = 1 ] || { echo "forgejo did not answer /api/healthz" >&2; exit 1; }
-    run_creds="''${RUNTIME_DIRECTORY}/creds"
-    install -d -o ${lib.escapeShellArg forgejoUser} -g ${lib.escapeShellArg forgejoUser} -m 0700 "$run_creds"
-    for f in secret-key internal-token jwt-secret; do
-      install -o ${lib.escapeShellArg forgejoUser} -g ${lib.escapeShellArg forgejoUser} -m 0400 "''${CREDENTIALS_DIRECTORY}/$f" "$run_creds/$f"
-    done
     # Remove any leftover restore-tmp token row first so retries never fail on a duplicate name.
     ${pkgs.python3}/bin/python3 -c 'import sqlite3; c = sqlite3.connect("${forgejoWork}/data/forgejo.db"); c.execute("DELETE FROM access_token WHERE name = ?", ("restore-tmp",)); c.commit()'
     tok="$(${pkgs.util-linux}/bin/runuser -u ${lib.escapeShellArg forgejoUser} -- \
-      env CREDENTIALS_DIRECTORY="$run_creds" ${forgejoWrapper} admin user generate-access-token --raw \
+      ${forgejoWrapper} admin user generate-access-token --raw \
       --username ${lib.escapeShellArg forgejoAdmin} \
       --token-name restore-tmp \
       --scopes write:admin)"
@@ -465,7 +457,7 @@ try:
     with urllib.request.urlopen(req, timeout=30) as resp:
         assert resp.status == 200, f"unexpected status {resp.status}"
     subprocess.run(
-        ["systemd-creds", "encrypt", "--with-key=auto", "--name=forgejo-admin-password", "-", f"{cred_path}.new"],
+        ["${systemdCreds}", "encrypt", "--with-key=auto", "--name=forgejo-admin-password", "-", f"{cred_path}.new"],
         input=pw.encode("utf-8"),
         check=True,
     )
@@ -610,7 +602,7 @@ finally:
     fi
     val="$(head -c 32 /dev/urandom | base64 | tr -d '/+=\n')"
     [ -n "$val" ] || { echo "cf-runner: failed to generate dispatch token" >&2; exit 1; }
-    printf '%s' "$val" | systemd-creds encrypt --with-key=auto --name=dispatch-token - "$dest.new"
+    printf '%s' "$val" | ${systemdCreds} encrypt --with-key=auto --name=dispatch-token - "$dest.new"
     mv -f "$dest.new" "$dest"
     chmod 0600 "$dest"
   '';
@@ -1021,6 +1013,8 @@ in
               Type = "simple";
               Environment = [ "PATH=${forgejoPkg}/bin:${pkgs.git}/bin:/usr/local/bin:/usr/bin:/bin" ];
               LoadCredentialEncrypted = forgejoServiceCreds;
+              RuntimeDirectory = "forgejo";
+              RuntimeDirectoryMode = "0700";
               ExecStartPre = "${forgejoPreStartScript}";
               ExecStart = "${forgejoWrapper} web";
               TimeoutStartSec = 900;
@@ -1047,9 +1041,6 @@ in
           Type = "oneshot";
           RemainAfterExit = true;
           UMask = "0077";
-          RuntimeDirectory = "forgejo-init-admin";
-          RuntimeDirectoryMode = "0711";
-          LoadCredentialEncrypted = forgejoCreds;
           ExecStart = "${forgejoInitAdminScript}";
         };
       };
@@ -1060,21 +1051,19 @@ in
         serviceConfig = {
           Type = "oneshot";
           UMask = "0077";
-          RuntimeDirectory = "forgejo-reset-admin-password";
-          RuntimeDirectoryMode = "0711";
-          LoadCredentialEncrypted = forgejoCreds;
           ExecStart = "${forgejoResetAdminPasswordScript}";
         };
       };
       forgejo-dump = {
         description = "Forgejo nightly dump (Crewship managed, Nix)";
+        after = [ "forgejo.service" ];
+        requisite = [ "forgejo.service" ];
         serviceConfig =
           let
             baseSvc = {
               Type = "oneshot";
               WorkingDirectory = forgejoDumpDir;
               UMask = "0077";
-              LoadCredentialEncrypted = forgejoCreds;
               ExecStart = "${forgejoDumpScript}";
             };
           in
@@ -1099,9 +1088,6 @@ in
           Type = "oneshot";
           RemainAfterExit = true;
           UMask = "0077";
-          RuntimeDirectory = "forgejo-init-token";
-          RuntimeDirectoryMode = "0711";
-          LoadCredentialEncrypted = forgejoCreds;
           ExecStart = "${forgejoInitTokenScript}";
         };
       };

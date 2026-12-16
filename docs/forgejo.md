@@ -144,6 +144,8 @@ On Nix-managed hosts (`nix/system/ci.nix`, `nix/system/ci-system.nix`, `nix/home
 
 - **Encrypted credentials**: Forgejo's three internal secrets (`SECRET_KEY`, `INTERNAL_TOKEN`, `JWT_SECRET`) are generated once (`forgejo generate secret SECRET_KEY`, `INTERNAL_TOKEN`, `JWT_SECRET`), stored in Secrets, and provisioned encrypted per host into `/etc/credstore.encrypted/forgejo-{secret-key,internal-token,jwt-secret}.cred` via `systemd-creds encrypt --with-key=auto --name=<name> - /etc/credstore.encrypted/forgejo-<name>.cred`.
   `forgejo-check-secrets.service` verifies all three encrypted files exist before Forgejo starts.
+  Forgejo reads these secrets only through `file:` URIs in `app.ini`, so `forgejo.service` copies them at start into `/run/forgejo/secrets` (mode 0700, owned by `svc-forgejo`, removed when it stops).
+  `forgejo-dump.service` and the units that run the Forgejo command line therefore work only while `forgejo.service` runs.
   `forgejo-init-admin` and `forgejo-init-no-mistakes-token` create `forgejo-admin-password.cred` and `forgejo-no-mistakes-token.cred` once on first boot.
   Read the generated admin password with `sudo systemd-creds decrypt --name=forgejo-admin-password /etc/credstore.encrypted/forgejo-admin-password.cred -`.
   `no-mistakes` receives the token through the local socket `/run/crewship-forgejo/no-mistakes-token.sock` (mode 0600, owned by `crewship.config.user`), never a plaintext file.
