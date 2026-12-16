@@ -86,13 +86,13 @@ Bringing back a router or gateway is an explicit operator decision; the header o
 
 Each key under `modelRoles` picks the model for one kind of work. A role value is `provider/model-id`, optionally with a thinking suffix such as `:off`, `:high`, `:xhigh`, or `:auto`.
 
-| Role | Used for |
-| --- | --- |
-| `default` | The main session model. |
-| `smol`, `slow` | Fast and deep alternatives. `cycleOrder` sets the order the model switcher cycles through (`smol`, `default`, `slow`, `subagent` here). |
-| `task` | Subagents spawned from a session. |
-| `plan`, `commit`, `tiny`, `vision`, `memory` | Planning, commit messages, small helper calls, image input, and memory. |
-| `advisor` | The advisor model. See [Advisor](#advisor). |
+| Role                                         | Used for                                                                                                                                |
+| -------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
+| `default`                                    | The main session model.                                                                                                                 |
+| `smol`, `slow`                               | Fast and deep alternatives. `cycleOrder` sets the order the model switcher cycles through (`smol`, `default`, `slow`, `subagent` here). |
+| `task`                                       | Subagents spawned from a session.                                                                                                       |
+| `plan`, `commit`, `tiny`, `vision`, `memory` | Planning, commit messages, small helper calls, image input, and memory.                                                                 |
+| `advisor`                                    | The advisor model. See [Advisor](#advisor).                                                                                             |
 
 `blueprint/config/omp.yml` also defines custom roles (`designer`, `subagent`). The current model for each role is in [`blueprint/config/omp.yml`](../blueprint/config/omp.yml).
 
@@ -137,10 +137,10 @@ Assign a **good worker** to append status, acknowledge the steering inbox, edit 
 The director cannot perform these steps itself.
 The extension adds this requirement to the director's brief.
 
-| Session provider | Fast workers | Good workers |
-| --- | --- | --- |
-| Anthropic | `inception/mercury-3` (default, high) or `anthropic/claude-haiku-5-5`; medium, high, xhigh, or max | `anthropic/claude-sonnet-5-5` (default, medium); medium, high, xhigh, or max |
-| `openai-codex` or `openai` | Same provider, `gpt-6-luna` (default, high); low through xhigh | Same provider, `gpt-6.1-sol` (default, medium); low or medium; session-local `priority` for `openai-codex`, `ultrafast` for `openai` |
+| Session provider           | Fast workers                                                                                       | Good workers                                                                                                                         |
+| -------------------------- | -------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
+| Anthropic                  | `inception/mercury-3` (default, high) or `anthropic/claude-haiku-5-5`; medium, high, xhigh, or max | `anthropic/claude-sonnet-5-5` (default, medium); medium, high, xhigh, or max                                                         |
+| `openai-codex` or `openai` | Same provider, `gpt-6-luna` (default, high); low through xhigh                                     | Same provider, `gpt-6.1-sol` (default, medium); low or medium; session-local `priority` for `openai-codex`, `ultrafast` for `openai` |
 
 Vibe workers and their task/eval subagents use these bounds, including configured overrides, retry chains, and restored sessions.
 Saved worker models take precedence over saved role aliases.
@@ -267,10 +267,10 @@ A missing `sentrux` or `fallow`, a repository without a baseline, a timeout, or 
 
 Two environment variables change the gate. Set them in the environment that starts omp:
 
-| Variable | Effect |
-| --- | --- |
-| `SENTRUX_GATE=advisory` | Turns the block off. The advisory checks still run. |
-| `FM_QUALITY_MAX_DROP` | The quality drop, in points, that the gate tolerates. Default `250`. |
+| Variable                | Effect                                                               |
+| ----------------------- | -------------------------------------------------------------------- |
+| `SENTRUX_GATE=advisory` | Turns the block off. The advisory checks still run.                  |
+| `FM_QUALITY_MAX_DROP`   | The quality drop, in points, that the gate tolerates. Default `250`. |
 
 To turn the gate on for a repository, or to accept a structural change on purpose, save a new baseline and commit it:
 
@@ -365,7 +365,7 @@ The `board-phone-fit` rule (it fires when an agent opens a board with `lavish-ax
 Crewship keeps skills, not personal notes, in `blueprint/skills/`. `CLAUDE.md` and `AGENTS.md` stay free of personal content.
 
 - `blueprint/skills/public/<name>/SKILL.md`, with any helper files beside it: skills that ship with Crewship. A folder with no `SKILL.md` of its own is a group of skills, `<group>/<name>/SKILL.md`, that can share files kept once in the group folder.
-- `blueprint/skills/private/<name>/SKILL.md`: skills that stay on the host. Git ignores this folder except its README, and Docker builds leave it out.
+- `blueprint/skills/private/<name>/SKILL.md`: skills that stay on the host. Git ignores this folder except its README, and Docker builds leave it out. On a Nix-managed host, `crewship-skills-setup` stages the skills and rules tree under `~/.local/share/crewship/skills-repo/blueprint/{skills,rules}/private/` and preserves hand-placed private skills and rules on the first switch.
 
 The public skills and the public rules are opt-in. Set `profiles.public_skills: true` in `.local/host.yml` to install them. With `false`, apply installs none of the public skills and rules. With no key, apply installs them only on a host that already has them, so an update never takes them away. Turning the key off stops updates and deletes nothing: delete a skill from `~/.omp/agent/skills/` and `~/.claude/skills/` by hand to remove it. Private skills and private rules always install.
 
@@ -408,11 +408,11 @@ Turning them off deletes nothing.
 
 `instructions_mode` says what happens to a target file that already exists. A missing file is always written.
 
-| Mode | Existing file |
-| --- | --- |
+| Mode               | Existing file                                                                                                                                                                                                                                   |
+| ------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `append` (default) | One block between `<!-- crewship:begin -->` and `<!-- crewship:end -->` goes at the end. A re-run replaces that block in place and never adds a second. Text outside the markers stays. A file with only one marker is left alone and reported. |
-| `overwrite` | The file moves to `<file>.<UTC time>.bak` in the same folder, then the text is written. The apply prints the backup paths. |
-| `skip` | The file stays as it is. |
+| `overwrite`        | The file moves to `<file>.<UTC time>.bak` in the same folder, then the text is written. The apply prints the backup paths.                                                                                                                      |
+| `skip`             | The file stays as it is.                                                                                                                                                                                                                        |
 
 The installer records the SHA-256 of each whole file it wrote in `~/.local/share/crewship/instructions.json`. A file that still matches is Crewship's own, so `overwrite` replaces it without a backup and `append` turns it into a block. An unchanged apply changes nothing.
 

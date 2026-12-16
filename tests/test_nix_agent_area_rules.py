@@ -9,6 +9,9 @@ Formal verification rules covered here (and in nix/tests/golden.nix for Nix modu
    (Sampled check across 4 evaluated Nix host configs in nix/tests/golden.nix.)
 3. A Nix switch never stops or restarts a running Blaze build.
    (Checked via restartIfChanged = false in nix/tests/golden.nix and live system-manager switch proof.)
+4. A Firstmate checkout update never loses a person's edit or file, and an update stopped at any step
+   finishes on the next run.
+   (Bounded check across every stop point and refusal case in test_firstmate_checkout_preserves_untracked_and_ignored_files_on_pin_bump.)
 """
 
 from __future__ import annotations
@@ -19,6 +22,7 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
 import textwrap
 from pathlib import Path
 
@@ -301,22 +305,80 @@ def test_firstmate_checkout_preserves_untracked_and_ignored_files_on_pin_bump(
     assert (fm_dir / ".omp/mcp.json").read_text(encoding="utf-8") == '{"mcp": true}\n'
     assert (fm_dir / ".tools/helper").read_text(encoding="utf-8") == "keep\n"
 
-    # Untracked file colliding with newly tracked path in src_v3 must be refused without overwriting,
-    # even if an earlier interrupted-update marker is present for an older stamp.
-    (fm_dir / ".git/crewship-updating").write_text("/nix/store/fm-v2\n", encoding="utf-8")
+    # Untracked file colliding with newly tracked path in src_v3 must be refused without overwriting
+    # AND must remove .git/crewship-updating so a subsequent tracked edit by the user is NOT discarded.
     (fm_dir / "notes.md").write_text("user-notes\n", encoding="utf-8")
     r_collision = run_checkout(src_v3, "/nix/store/fm-v3", "rev3")
     assert r_collision.returncode != 0
     assert (fm_dir / "notes.md").read_text(encoding="utf-8") == "user-notes\n"
+    assert not (fm_dir / ".git/crewship-updating").exists()
     (fm_dir / "notes.md").unlink()
-    (fm_dir / ".git/crewship-updating").unlink(missing_ok=True)
 
-    # Interrupted update (.git/crewship-updating matching exact target stamp with half-written file) recovers cleanly
-    (fm_dir / ".git/crewship-updating").write_text("/nix/store/fm-v3\n", encoding="utf-8")
+    # User edits a tracked file after the refused merge -> next run must refuse and keep the edit
+    (fm_dir / "bin/run").write_text("user-edit-after-refusal\n", encoding="utf-8")
+    r_after_refusal = run_checkout(src_v3, "/nix/store/fm-v3", "rev3")
+    assert r_after_refusal.returncode != 0
+    assert (fm_dir / "bin/run").read_text(encoding="utf-8") == "user-edit-after-refusal\n"
+    subprocess.run(["git", "-C", str(fm_dir), "checkout", "--", "bin/run"], check=True)
+
+    # Stop point 2: merge killed halfway (marker holds the target commit SHA, working tree has
+    # half-written tracked file + half-written new file from target commit) -> next run finishes cleanly.
+    head_sha = subprocess.run(
+        ["git", "-C", str(fm_dir), "rev-parse", "HEAD"], capture_output=True, text=True, check=True
+    ).stdout.strip()
+    # Build target commit for src_v3 on top of head_sha (same as the script before git merge)
+    with tempfile.TemporaryDirectory() as td:
+        idx = str(Path(td) / "index")
+        git_env = {
+            **os.environ,
+            "GIT_INDEX_FILE": idx,
+            "GIT_AUTHOR_NAME": "Crewship Nix",
+            "GIT_AUTHOR_EMAIL": "crewship@localhost",
+            "GIT_COMMITTER_NAME": "Crewship Nix",
+            "GIT_COMMITTER_EMAIL": "crewship@localhost",
+        }
+        subprocess.run(
+            ["git", f"--git-dir={fm_dir / '.git'}", f"--work-tree={src_v3}", "add", "-A", "-f"],
+            check=True,
+            env=git_env,
+        )
+        tree_v3 = subprocess.run(
+            ["git", f"--git-dir={fm_dir / '.git'}", "write-tree"],
+            capture_output=True,
+            text=True,
+            check=True,
+            env=git_env,
+        ).stdout.strip()
+        commit_v3 = subprocess.run(
+            [
+                "git",
+                f"--git-dir={fm_dir / '.git'}",
+                "commit-tree",
+                tree_v3,
+                "-p",
+                head_sha,
+                "-m",
+                "firstmate rev3 (Crewship pinned)",
+            ],
+            capture_output=True,
+            text=True,
+            check=True,
+            env=git_env,
+        ).stdout.strip()
+    (fm_dir / ".git/crewship-updating").write_text(f"{commit_v3}\n", encoding="utf-8")
     (fm_dir / "bin/run").write_text("half-written\n", encoding="utf-8")
+    (fm_dir / "notes.md").write_text("partial-new-file\n", encoding="utf-8")
     assert run_checkout(src_v3, "/nix/store/fm-v3", "rev3").returncode == 0
     assert (fm_dir / "bin/run").read_text(encoding="utf-8") == "v3\n"
+    assert (fm_dir / "notes.md").read_text(encoding="utf-8") == "tracked-new\n"
     assert not (fm_dir / ".git/crewship-updating").exists()
+
+    # Stop point 3: killed after merge before stamp written -> next run finishes cleanly
+    (fm_dir / ".crewship-store-path").write_text("/nix/store/fm-v2\n", encoding="utf-8")
+    assert run_checkout(src_v3, "/nix/store/fm-v3", "rev3").returncode == 0
+    assert (fm_dir / ".crewship-store-path").read_text(
+        encoding="utf-8"
+    ).strip() == "/nix/store/fm-v3"
 
     # Dirty tracked file without an interrupted update marker must be refused
     (fm_dir / "bin/run").write_text("dirty-edit\n", encoding="utf-8")

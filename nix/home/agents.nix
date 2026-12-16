@@ -387,71 +387,39 @@ let
                 env=git_env,
             ).stdout.strip()
 
-    has_git = (dest / ".git").is_dir()
-    has_head = (
-        has_git
-        and subprocess.run(
-            [git, "-C", str(dest), "rev-parse", "--verify", "-q", "HEAD"],
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-        ).returncode
-        == 0
-    )
+    def ask(*args):
+        return subprocess.run([git, "-C", str(dest), *args], capture_output=True, text=True).stdout.strip()
 
-    if not has_git or not has_head:
+    if not (dest / ".git").is_dir():
         dest.mkdir(parents=True, exist_ok=True)
-        if not has_git:
-            run_git("init", "-q", "-b", "main")
+        run_git("init", "-q", "-b", "main")
         run_git("config", "user.name", "Crewship Nix")
         run_git("config", "user.email", "crewship@localhost")
+    if not (stamp_file.is_file() and stamp_file.read_text(encoding="utf-8").strip() == store_stamp):
         ensure_info_exclude()
-        commit = build_tree_and_commit(parent=None)
-        run_git("update-ref", "refs/heads/main", commit)
-        run_git("symbolic-ref", "HEAD", "refs/heads/main")
-        run_git("checkout", "-q", "main")
-        sha_file.write_text(f"{pin_rev}\n", encoding="utf-8")
-        stamp_file.write_text(f"{store_stamp}\n", encoding="utf-8")
-    elif not (stamp_file.is_file() and stamp_file.read_text(encoding="utf-8").strip() == store_stamp):
-        ensure_info_exclude()
-        updating_marker = dest / ".git/crewship-updating"
-        branch = run_git("rev-parse", "--abbrev-ref", "HEAD", capture=True).stdout.strip()
+        branch = ask("symbolic-ref", "-q", "--short", "HEAD")
         if branch != "main":
-            sys.exit(f"refusing to update Firstmate checkout on branch {branch} (expected main)")
-        has_origin = subprocess.run(
-            [git, "-C", str(dest), "rev-parse", "--verify", "-q", "origin/main"],
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-        ).returncode == 0
-        if has_origin:
-            revs = run_git("rev-list", "origin/main..HEAD", capture=True).stdout.splitlines()
-            for sha in revs:
-                msg = run_git("log", "-1", "--format=%B", sha, capture=True).stdout
+            sys.exit(f"refusing to update Firstmate checkout on branch {branch or 'none'} (expected main)")
+        marker = dest / ".git/crewship-updating"
+        if marker.is_file():  # an earlier merge passed Git's own checks and was killed: finish it
+            run_git("reset", "-q", "--hard", marker.read_text(encoding="utf-8").strip())
+            marker.unlink()
+        head = ask("rev-parse", "-q", "--verify", "HEAD") or None
+        if head:
+            if ask("status", "--porcelain", "--untracked-files=no"):
+                sys.exit(f"refusing to update dirty Firstmate checkout at {dest}")
+            local = ["origin/main..HEAD"] if ask("rev-parse", "-q", "--verify", "origin/main") else ["-1", "HEAD"]
+            for sha in ask("rev-list", *local).splitlines():
+                msg = ask("log", "-1", "--format=%B", sha)
                 if "Crewship-Patch:" not in msg and "(Crewship pinned)" not in msg:
                     sys.exit(f"refusing to overwrite unknown local commit {sha} in {dest}")
-        else:
-            head_msg = run_git("log", "-1", "--format=%B", "HEAD", capture=True).stdout
-            if "(Crewship pinned)" not in head_msg:
-                sys.exit(f"refusing to overwrite unknown local commit in {dest}")
-
-        # Build the new commit first; only recover tracked dirt when the marker names this exact target.
-        head_sha = run_git("rev-parse", "HEAD", capture=True).stdout.strip()
-        new_commit = build_tree_and_commit(parent=head_sha)
-        marker_text = updating_marker.read_text(encoding="utf-8").strip() if updating_marker.is_file() else ""
-        if marker_text == store_stamp:
-            # Reset only tracked files from an interrupted merge of this exact stamp; untracked files stay
-            # untouched so git merge --no-overwrite-ignore still refuses any untracked collision.
-            run_git("reset", "--quiet", "HEAD")
-            run_git("checkout", "--", ".")
-        else:
-            dirty = run_git("status", "--porcelain", "--untracked-files=no", capture=True).stdout.strip()
-            if dirty:
-                sys.exit(f"refusing to update dirty Firstmate checkout at {dest}")
-
-        if new_commit is not None:
-            updating_marker.write_text(f"{store_stamp}\n", encoding="utf-8")
-            run_git("merge", "-q", "--ff-only", "--no-overwrite-ignore", new_commit)
-        updating_marker.unlink(missing_ok=True)
-        # Write stamps last so an interrupted update never looks complete.
+        commit = build_tree_and_commit(parent=head)
+        if commit:
+            marker.write_text(f"{commit}\n", encoding="utf-8")
+            merged = subprocess.run([git, "-C", str(dest), "merge", "-q", "--ff-only", "--no-overwrite-ignore", commit])
+            marker.unlink()
+            if merged.returncode:
+                sys.exit(f"refusing to update Firstmate checkout at {dest}: see the Git message above")
         sha_file.write_text(f"{pin_rev}\n", encoding="utf-8")
         stamp_file.write_text(f"{store_stamp}\n", encoding="utf-8")
 
@@ -499,14 +467,15 @@ let
     exec ${lib.escapeShellArg "${firstmateDir}/bin/fm-check-register.sh"} gh-replies
   '';
 
-  # Stage a writable repo layout under ~/.cache/crewship/skills-repo so scripts/skills.py
+  # Stage a writable repo layout under ~/.local/share/crewship/skills-repo so scripts/skills.py
   # owns both public and private skills/rules uniformly (preserving executable bits via cp -r + chmod u+w,
+  # seeding hand-placed private skills/rules on first switch when private folders do not exist yet,
   # installing grouped skills, letting private skills win, and cleaning up private items on removal).
   skillsSetupScript = pkgs.writeShellScript "crewship-skills-setup" ''
     set -euo pipefail
-    stage="$HOME/.cache/crewship/skills-repo"
+    stage="$HOME/.local/share/crewship/skills-repo"
     rm -rf "$stage/blueprint/skills/public" "$stage/blueprint/rules/public"
-    mkdir -p "$stage/scripts" "$stage/blueprint/skills/private" "$stage/blueprint/rules/private"
+    mkdir -p "$stage/scripts" "$stage/blueprint/skills" "$stage/blueprint/rules"
     cp -r ${lib.escapeShellArg "${localPkgs.crewship-skills}/share/crewship/skills/public"} "$stage/blueprint/skills/public"
     chmod -R u+w "$stage/blueprint/skills/public"
     cp -r ${lib.escapeShellArg "${localPkgs.crewship-skills}/share/crewship/rules/public"} "$stage/blueprint/rules/public"
@@ -516,7 +485,7 @@ let
     exec ${pkgs.python3}/bin/python3 "$stage/scripts/skills.py" \
       --home "$HOME" \
       ${lib.optionalString privateSkillsOn "--private-source ${lib.escapeShellArg (privateSkillsCfg.private_source or "")} --private-ref ${lib.escapeShellArg (privateSkillsCfg.private_ref or "HEAD")}"} \
-      --public ${if on "public_skills" then "yes" else "no"} \
+      --public ${if (doc.profiles or { }) ? public_skills then (if on "public_skills" then "yes" else "no") else "auto"} \
       ${lib.optionalString (!on "fleet_browsers") "--skip-rule drive-the-browser-yourself.md --skip-rule fleet-browser-default-tier.md"} \
       --no-upstream
   '';
@@ -586,7 +555,10 @@ in
   home.file =
     # rex.yml: pinned rex binary in ~/.local/bin for scripts referencing %h/.local/bin/rex
     {
-      ".local/bin/rex".source = "${localPkgs.rex}/bin/rex";
+      ".local/bin/rex" = {
+        source = "${localPkgs.rex}/bin/rex";
+        force = true;
+      };
     }
     # chat.yml: headless discord script
     // lib.optionalAttrs chatOn {
@@ -638,7 +610,10 @@ in
       ".omp/agent/extensions/rtk.ts".source = "${localPkgs.rtk-hook}/share/rtk-hook/omp/agent/extensions/rtk.ts";
 
       # Pinned compact-adviser module tree for compact-adviser.ts relative imports
-      ".local/share/crewship/compact-adviser/current".source = "${localPkgs.compact-adviser}/lib";
+      ".local/share/crewship/compact-adviser/current" = {
+        source = "${localPkgs.compact-adviser}/lib";
+        force = true;
+      };
 
       # omp-as-pi and no-mistakes daemon overlay drop-in
       ".no-mistakes/omp-as-pi" = { source = "${localPkgs.omp-as-pi}/libexec/omp-as-pi"; recursive = true; };

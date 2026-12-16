@@ -38,9 +38,14 @@ def find_skills(d):
     for p in sorted(d.glob("*/*/SKILL.md")):
         group = p.parent.parent
         if not (group / "SKILL.md").exists():
-            for name, path in ((group.name, group), (p.parent.name, PurePosixPath(group.name, p.parent.name))):
+            for name, path in (
+                (group.name, group),
+                (p.parent.name, PurePosixPath(group.name, p.parent.name)),
+            ):
                 old = found.get(name, path)
-                if old != path and not (isinstance(old, Path) and old.is_symlink() and old.readlink() == Path(path)):
+                if old != path and not (
+                    isinstance(old, Path) and old.is_symlink() and old.readlink() == Path(path)
+                ):
                     raise ValueError(f"skill name {name} is used by both {old} and {path}")
                 found[name] = path
     return found
@@ -78,7 +83,10 @@ def fetch_upstream(upstream, cache):
     for name, (url, folder) in upstream.items():
         checkout = fetch(url, "HEAD", cache / name)
         shas[name] = subprocess.run(
-            ["git", "-C", str(checkout), "rev-parse", "HEAD"], check=True, capture_output=True, text=True
+            ["git", "-C", str(checkout), "rev-parse", "HEAD"],
+            check=True,
+            capture_output=True,
+            text=True,
         ).stdout.strip()
         found[name] = checkout / folder
         if not (found[name] / "SKILL.md").is_file():
@@ -127,7 +135,11 @@ def sync(wanted, base, mine, skipped, keep=()):
             continue
         mine.add(name)  # claimed before the copy, so a failed copy is retried
         link = not isinstance(source, Path)
-        same = target.is_symlink() and target.readlink() == Path(source) if link else tree(target) == tree(source)
+        same = (
+            target.is_symlink() and target.readlink() == Path(source)
+            if link
+            else tree(target) == tree(source)
+        )
         if same:
             continue
         remove(target)
@@ -147,7 +159,15 @@ def sync(wanted, base, mine, skipped, keep=()):
     return changed
 
 
-def install(home, repo=REPO, private_source=None, private_ref="HEAD", skip_rules=(), public="yes", upstream=None):
+def install(
+    home,
+    repo=REPO,
+    private_source=None,
+    private_ref="HEAD",
+    skip_rules=(),
+    public="yes",
+    upstream=None,
+):
     record = home / MANIFEST
     blueprint = repo / "blueprint"
     owned = json.loads(record.read_text()) if record.is_file() else {}
@@ -155,8 +175,24 @@ def install(home, repo=REPO, private_source=None, private_ref="HEAD", skip_rules
     owned = {key: set(owned.get(key, [])) for key in keys}
     before = json.dumps({r: sorted(n) for r, n in owned.items()}, sort_keys=True) + "\n"
     publics = {kind: find(blueprint / kind / "public") for kind, (find, _, _) in KINDS.items()}
+    for kind, (_, _, roots) in KINDS.items():
+        private = blueprint / kind / "private"
+        if not private.is_dir():  # a Nix stage starts empty; a checkout always has this folder
+            private.mkdir(parents=True)
+            for name in (
+                owned[roots[0]] - owned[f"{kind}/private"] - publics[kind].keys() - UPSTREAM.keys()
+            ):
+                old = home / roots[0] / name
+                if old.is_dir():
+                    shutil.copytree(old, private / name)
+                elif old.is_file():
+                    shutil.copy(old, private / name)
     if public == "auto":  # a host that has public items keeps them current
-        has = any(owned[root] & publics[kind].keys() for kind, (_, _, roots) in KINDS.items() for root in roots)
+        has = any(
+            owned[root] & publics[kind].keys()
+            for kind, (_, _, roots) in KINDS.items()
+            for root in roots
+        )
         public = "yes" if has else "no"
     changed, installed, skipped = False, {}, []
     try:
@@ -167,15 +203,27 @@ def install(home, repo=REPO, private_source=None, private_ref="HEAD", skip_rules
             filled = find(private / folder) if private else {}
             changed |= sync(filled, blueprint / kind / "private", owned[f"{kind}/private"], skipped)
             mine = find(blueprint / kind / "private")
-            stale = {n for n, p in publics[kind].items() if not isinstance(p, Path) and p.parts[0] in mine}
+            stale = {
+                n
+                for n, p in publics[kind].items()
+                if not isinstance(p, Path) and p.parts[0] in mine
+            }
             # private last, so it wins a name clash
             extra = fetched if kind == "skills" else {}
-            wanted = {**{n: p for n, p in publics[kind].items() if n not in stale and public == "yes"}, **extra, **mine}
+            wanted = {
+                **{n: p for n, p in publics[kind].items() if n not in stale and public == "yes"},
+                **extra,
+                **mine,
+            }
             if kind == "rules":
                 wanted = {name: path for name, path in wanted.items() if name not in skip_rules}
             installed[kind] = sorted(wanted)
             # public items already on the host stay when public is off, except a skipped rule
-            keep = set() if public == "yes" else publics[kind].keys() - stale - (set(skip_rules) if kind == "rules" else set())
+            keep = (
+                set()
+                if public == "yes"
+                else publics[kind].keys() - stale - (set(skip_rules) if kind == "rules" else set())
+            )
             # an upstream skill whose fetch was skipped stays as it is, like a public item with public off
             keep = keep | (unfetched if kind == "skills" else set())
             for root in roots:
@@ -195,7 +243,23 @@ if __name__ == "__main__":
     parser.add_argument("--private-ref", default="HEAD")
     parser.add_argument("--skip-rule", action="append", default=[])
     parser.add_argument("--public", choices=("yes", "no", "auto"), default="yes")
-    parser.add_argument("--no-upstream", action="store_true", help="skip the UPSTREAM fetch and keep installed copies (they are fetched from GitHub)")
+    parser.add_argument(
+        "--no-upstream",
+        action="store_true",
+        help="skip the UPSTREAM fetch and keep installed copies (they are fetched from GitHub)",
+    )
     args = parser.parse_args()
     home = args.home.resolve(strict=True)
-    print(json.dumps(install(home, REPO, args.private_source, args.private_ref, args.skip_rule, args.public, {} if args.no_upstream else UPSTREAM)))
+    print(
+        json.dumps(
+            install(
+                home,
+                REPO,
+                args.private_source,
+                args.private_ref,
+                args.skip_rule,
+                args.public,
+                {} if args.no_upstream else UPSTREAM,
+            )
+        )
+    )

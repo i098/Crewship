@@ -645,6 +645,8 @@ PY
     (assertTrue (!(allHome.systemd.user.services.crewship-skills-setup.Service ? RemainAfterExit)) "skills-setup must not set RemainAfterExit so every switch refreshes skills")
     (assertTrue (!(allHome.home.file ? ".omp/agent/skills/break-it")) "public skills must not be in home.file (skills.py owns them uniformly)")
     (assertTrue (!(pubSkillsHome.home.file ? ".omp/agent/skills/break-it")) "public skills must not be in home.file even without private_source")
+    (assertTrue (allHome.home.file.".local/bin/rex".force == true) ".local/bin/rex must set force = true to replace Ansible symlinks")
+    (assertTrue (allHome.home.file.".local/share/crewship/compact-adviser/current".force == true) "compact-adviser/current must set force = true to replace Ansible symlinks")
     # #1738: no firstmate/state/* symlink in home.file
     (assertTrue (!(lib.any (k: lib.hasInfix "firstmate/state/" k) (lib.attrNames allHome.home.file))) "firstmate/state/* must not be in home.file")
   ];
@@ -727,11 +729,20 @@ PY
     grep -q -- 'crewboard serve --socket %t/crewboard.sock' "${fleetHome.home-files}/.config/systemd/user/crewboard.service"
     grep -q -- 'crewboard github-sink --repo i098/board --issue 7' "${fleetHome.home-files}/.config/systemd/user/crewboard-github-sink.service"
 
-    # 4. Run the built crewship-skills-setup script with a private source (override + executable public script + grouped skills),
-    # then run the public-only crewship-skills-setup (simulating private_source removal) and verify private items are cleaned up.
+    # 4. Run the built crewship-skills-setup script starting from an Ansible-seeded home with a hand-placed
+    # private skill (`mine`) and rule (`mine.md`), plus a private source override + executable public script + grouped skills,
+    # then run the public-only crewship-skills-setup (simulating private_source removal) and verify private_source items are
+    # cleaned up while hand-placed private items survive and public break-it is restored.
     fixture="$TMPDIR/private-skills-fixture"
     fake_home="$TMPDIR/fake-home"
-    mkdir -p "$fixture/demo-priv" "$fixture/break-it" "$fixture/rules" "$fake_home"
+    mkdir -p "$fixture/demo-priv" "$fixture/break-it" "$fixture/rules" \
+      "$fake_home/.omp/agent/skills/mine" "$fake_home/.claude/skills/mine" \
+      "$fake_home/.omp/agent/rules" "$fake_home/.local/share/crewship"
+    printf '# Hand-placed private skill\n' > "$fake_home/.omp/agent/skills/mine/SKILL.md"
+    printf '# Hand-placed private skill\n' > "$fake_home/.claude/skills/mine/SKILL.md"
+    printf '# Hand-placed private rule\n' > "$fake_home/.omp/agent/rules/mine.md"
+    printf '{"skills/private":[],"rules/private":[],".omp/agent/skills":["mine"],".claude/skills":["mine"],".omp/agent/rules":["mine.md"]}\n' \
+      > "$fake_home/.local/share/crewship/skills.json"
     printf '# Demo private skill\n' > "$fixture/demo-priv/SKILL.md"
     printf '# Private override of break-it\n' > "$fixture/break-it/SKILL.md"
     printf '# Demo private rule\n' > "$fixture/rules/demo-priv.md"
@@ -740,6 +751,9 @@ PY
     sed "s|/tmp/crewship-private-skills-fixture|$fixture|g" "$priv_script" > "$TMPDIR/run-priv.sh"
     chmod +x "$TMPDIR/run-priv.sh"
     HOME="$fake_home" "$TMPDIR/run-priv.sh"
+    test -f "$fake_home/.omp/agent/skills/mine/SKILL.md"
+    test -f "$fake_home/.claude/skills/mine/SKILL.md"
+    test -f "$fake_home/.omp/agent/rules/mine.md"
     test -f "$fake_home/.omp/agent/skills/demo-priv/SKILL.md"
     test -f "$fake_home/.claude/skills/demo-priv/SKILL.md"
     test -f "$fake_home/.omp/agent/rules/demo-priv.md"
@@ -752,9 +766,12 @@ PY
     pub_script="$(sed -n 's/^ExecStart=//p' "${pubSkillsHome.home-files}/.config/systemd/user/crewship-skills-setup.service")"
     test -x "$pub_script"
     HOME="$fake_home" "$pub_script"
+    test -f "$fake_home/.omp/agent/skills/mine/SKILL.md"
+    test -f "$fake_home/.omp/agent/rules/mine.md"
     test ! -e "$fake_home/.omp/agent/skills/demo-priv"
     test ! -e "$fake_home/.claude/skills/demo-priv"
     test ! -e "$fake_home/.omp/agent/rules/demo-priv.md"
+    test -f "$fake_home/.omp/agent/skills/break-it/SKILL.md"
     if grep -q 'Private override of break-it' "$fake_home/.omp/agent/skills/break-it/SKILL.md"; then
       echo "removing private_source must restore public break-it skill" >&2
       exit 1
