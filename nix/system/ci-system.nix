@@ -74,7 +74,11 @@ let
 #!/bin/sh
 exec ${pkgs.python3}/bin/python3 ${ciDockerHelperScript} --client --socket ${ciDockerHelperSock} "$@"
 EOF
-    chmod 0755 $out/docker
+    cat > $out/cf-build-and-push <<'EOF'
+#!/bin/sh
+exec ${pkgs.python3}/bin/python3 ${ciDockerHelperScript} --build-and-push --socket ${ciDockerHelperSock} "$@"
+EOF
+    chmod 0755 $out/docker $out/cf-build-and-push
   '';
   useDockerHelper = ru.enabled || (cfEnabled && dockerEnabled);
 
@@ -834,6 +838,7 @@ in
               ++ lib.concatMap (img: [ "--allowed-image" img ]) allowedImages
               ++ lib.optionals cfEnabled [
                 "--cf-builder-user" cfUser
+                "--cf-source-dir" "${../../blueprint/containers/cf-runner}"
               ]
             );
           Restart = "always";
@@ -1102,6 +1107,8 @@ in
               Environment = [
                 "CF_RUNNER_CONFIG=/etc/crewship/cf-runner/config.json"
                 "PATH=${lib.optionalString dockerEnabled "${ciDockerClientDir}:"}${ghPkg}/bin:${pkgs.python3}/bin:${pkgs.nodejs}/bin:${pkgs.bubblewrap}/bin:${pkgs.docker}/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+              ] ++ lib.optionals dockerEnabled [
+                "CF_RUNNER_DOCKER_HELPER=${ciDockerClientDir}/cf-build-and-push"
               ];
               LoadCredentialEncrypted = [
                 "dispatch-token:${credDir}/cf-runner-dispatch-token.cred"

@@ -319,6 +319,7 @@ let
         && lib.hasInfix "--runner-up-bin " helperExec
         && lib.hasInfix ".runner-up-wrapped" helperExec
         && lib.hasInfix "--cf-builder-user svc-cf-runner" helperExec
+        && lib.hasInfix "--cf-source-dir " helperExec
         && lib.hasInfix "--allowed-image ghcr.io/i098/kvz-runner:latest" helperExec
         && builtins.elem "d /var/cache/runner-up/ci-shared-cache 0750 root ci-docker -" fullSys.systemd.tmpfiles.rules
         && (fullSys.environment.etc ? "crewship/runner-up/known_hosts")
@@ -376,6 +377,7 @@ let
         && fullSys.systemd.services.cf-runner-deploy.serviceConfig.RestrictNamespaces == false
         && fullSys.systemd.services.cf-runner-deploy.serviceConfig.ProtectKernelTunables == false
         && builtins.elem "@mount" fullSys.systemd.services.cf-runner-deploy.serviceConfig.SystemCallFilter
+        && builtins.any (e: lib.hasPrefix "CF_RUNNER_DOCKER_HELPER=" e && lib.hasInfix "cf-build-and-push" e) fullSys.systemd.services.cf-runner-deploy.serviceConfig.Environment
         && builtins.any (e: lib.hasPrefix "PATH=" e && lib.hasInfix "gh-" e) fullSys.systemd.services.cf-runner-dispatch.serviceConfig.Environment
         && builtins.any (c: lib.hasPrefix "kvz-ssh-key:" c) fullSys.systemd.services.cf-runner-dispatch.serviceConfig.LoadCredentialEncrypted
         && cfConfig.credentials_file == "/run/credentials/cf-runner-deploy.service/cloudflare-creds"

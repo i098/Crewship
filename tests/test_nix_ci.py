@@ -263,7 +263,7 @@ def test_ci_docker_helper_builds_fixed_command_and_blocks_escalation(
             "/bin/sh",
             "crewship-ci-runner:latest",
             "-c",
-            'cfg=$(cat); exec "$1" --jitconfig "$cfg"',
+            'read -r ACTIONS_RUNNER_INPUT_JITCONFIG && export ACTIONS_RUNNER_INPUT_JITCONFIG && exec "$@"',
             "runner-up",
             "/home/runner/run.sh",
         ]
@@ -682,3 +682,117 @@ exit 1
         finally:
             server.shutdown()
             server.server_close()
+
+
+def test_cf_runner_nix_deploy_helper_build_and_push_and_read_only_source(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """Intent: cf-runner deploy works from a read-only Nix store source via build-and-push helper (password on stdin) and CREDENTIALS_DIRECTORY."""
+    import tempfile
+    import threading
+
+    helper = _load_docker_helper()
+    cf = _load_cf_runner()
+
+    # 1. poll() skips Worker jobs cleanly when worker-url is not yet deployed.
+    state_dir = tmp_path / "state"
+    state_dir.mkdir()
+    cfg = {
+        "state_dir": str(state_dir),
+        "repos": [{"repo": "o/a", "label": "cf-a"}],
+        "max_instances": 2,
+        "poll_seconds": 60,
+        "retry_after_seconds": 900,
+        "max_tries": 3,
+    }
+    monkeypatch.setattr(cf, "all_jobs", lambda c: [{"id": 1, "repo": "o/a", "status": "queued"}])
+    new_state = cf.poll(cfg, {}, now=1000)
+    assert new_state["1"]["failed"] is True
+
+    # 2. build-and-push helper step works for svc-cf-runner UID (password on stdin, never argv) and refuses other UIDs.
+    cf_src = tmp_path / "ro-src"
+    cf_src.mkdir()
+    (cf_src / "Dockerfile").write_text("FROM scratch\n")
+    pw_log = tmp_path / "login-pw.txt"
+    argv_log = tmp_path / "docker-argv.log"
+    fake_docker = tmp_path / "fake-docker"
+    fake_docker.write_text(
+        f"""#!/bin/sh
+printf '%s\\n' "$*" >> "{argv_log}"
+case "$1" in
+  build) echo "built"; exit 0 ;;
+  login) cat > "{pw_log}"; exit 0 ;;
+  push) echo "pushed"; exit 0 ;;
+  logout) exit 0 ;;
+esac
+exit 1
+"""
+    )
+    fake_docker.chmod(0o755)
+    policy = helper.HelperPolicy(
+        docker_bin=str(fake_docker),
+        cf_builder_uids=frozenset({2001}),
+        cf_source_dir=str(cf_src),
+    )
+
+    with tempfile.TemporaryDirectory(dir="/tmp", prefix="ci-bp-") as td:
+        sock_path = str(Path(td) / "helper.sock")
+        uid_box = [2001]
+        server = helper.ThreadingUnixStreamServer(
+            sock_path, helper.make_handler(policy, peer_uid_override=lambda: uid_box[0])
+        )
+        t = threading.Thread(target=server.serve_forever, daemon=True)
+        t.start()
+        try:
+            bp_wrapper = Path(td) / "cf-build-and-push"
+            bp_wrapper.write_text(
+                f'#!/bin/sh\nexec "{sys.executable}" "{ROOT / "blueprint/maintenance/ci-docker-helper.py"}" --build-and-push --socket "{sock_path}" "$@"\n'
+            )
+            bp_wrapper.chmod(0o755)
+
+            # Call cf-runner.py push_image() directly with CF_RUNNER_DOCKER_HELPER set.
+            monkeypatch.setenv("CF_RUNNER_DOCKER_HELPER", str(bp_wrapper))
+            monkeypatch.setattr(
+                cf,
+                "account_api",
+                lambda path, env, payload=None: (
+                    {"external_account_id": "acct123"}
+                    if path.endswith("/containers/me")
+                    else {"username": "reguser", "password": "secret-reg-password"}
+                ),
+            )
+            ref = cf.push_image(
+                str(cf_src), "deadbeef1234", {"CLOUDFLARE_ACCOUNT_ID": "acct"}, dict(os.environ)
+            )
+            assert ref == "registry.cloudflare.com/acct123/crewship-cf-runner-runner:deadbeef1234"
+            assert pw_log.read_text().strip() == "secret-reg-password"
+            assert "secret-reg-password" not in argv_log.read_text()
+
+            # Non-builder UID must be refused.
+            uid_box[0] = 1001
+            r_bad = subprocess.run(
+                [
+                    str(bp_wrapper),
+                    "--namespace",
+                    "acct123",
+                    "--tag",
+                    "deadbeef1234",
+                    "--username",
+                    "reguser",
+                ],
+                input=b"secret-reg-password",
+                capture_output=True,
+                timeout=10,
+            )
+            assert r_bad.returncode == 125 and b"only allowed for svc-cf-runner" in r_bad.stderr
+        finally:
+            server.shutdown()
+            server.server_close()
+
+    # 3. read_dispatch_token prefers CREDENTIALS_DIRECTORY/dispatch-token over state_dir/dispatch-token.
+    cred_dir = tmp_path / "creds"
+    cred_dir.mkdir()
+    (cred_dir / "dispatch-token").write_text("from-cred\n")
+    (state_dir / "dispatch-token").write_text("from-state\n")
+    monkeypatch.setenv("CREDENTIALS_DIRECTORY", str(cred_dir))
+    assert cf.read_dispatch_token(state_dir) == "from-cred"
