@@ -105,6 +105,7 @@ let
       message = "crewship.rustRamDisk.uid must be a positive non-root integer (got ${toString cfg.rustRamDisk.uid})";
     }
   ];
+
   repo = lib.fileset.toSource {
     root = ../..;
     fileset = lib.fileset.unions [ ../../blueprint ../../apps ../../tools ../../scripts ../../docs/validation-postmortems.md ];

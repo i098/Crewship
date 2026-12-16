@@ -76,7 +76,11 @@ exec ${pkgs.python3}/bin/python3 ${ciDockerHelperScript} --client --socket ${ciD
 EOF
     cat > $out/cf-build-and-push <<'EOF'
 #!/bin/sh
-exec ${pkgs.python3}/bin/python3 ${ciDockerHelperScript} --build-and-push --socket ${ciDockerHelperSock} "$@"
+case "''${1-}" in
+  build) shift; exec ${pkgs.python3}/bin/python3 ${ciDockerHelperScript} --cf-build --socket ${ciDockerHelperSock} "$@" ;;
+  push) shift; exec ${pkgs.python3}/bin/python3 ${ciDockerHelperScript} --cf-push --socket ${ciDockerHelperSock} "$@" ;;
+  *) echo "usage: cf-build-and-push <build|push> ..." >&2; exit 2 ;;
+esac
 EOF
     chmod 0755 $out/docker $out/cf-build-and-push
   '';

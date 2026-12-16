@@ -694,7 +694,7 @@ def test_cf_runner_nix_deploy_helper_build_and_push_and_read_only_source(
     helper = _load_docker_helper()
     cf = _load_cf_runner()
 
-    # 1. poll() skips Worker jobs cleanly when worker-url is not yet deployed.
+    # 1. poll() skips Worker jobs without recording a state entry so in_flight() stays 0 before first deploy.
     state_dir = tmp_path / "state"
     state_dir.mkdir()
     cfg = {
@@ -706,19 +706,47 @@ def test_cf_runner_nix_deploy_helper_build_and_push_and_read_only_source(
         "max_tries": 3,
     }
     monkeypatch.setattr(cf, "all_jobs", lambda c: [{"id": 1, "repo": "o/a", "status": "queued"}])
+    monkeypatch.setattr(cf, "repo_jobs", lambda r, lbl: [{"id": 1, "repo": r, "status": "queued"}])
     new_state = cf.poll(cfg, {}, now=1000)
-    assert new_state["1"]["failed"] is True
+    assert new_state == {}
+    assert cf.in_flight(cfg, new_state) == 0
 
-    # 2. build-and-push helper step works for svc-cf-runner UID (password on stdin, never argv) and refuses other UIDs.
+    # 1b. kvz_kubectl passes UserKnownHostsFile when ssh_known_hosts is configured.
+    seen_ssh: list[list[str]] = []
+
+    def fake_ssh(cmd, **kwargs):
+        seen_ssh.append(list(cmd))
+        return subprocess.CompletedProcess(cmd, 0, stdout="ok", stderr="")
+
+    monkeypatch.setattr(cf.subprocess, "run", fake_ssh)
+    out = cf.kvz_kubectl(
+        {
+            "ssh": "kvz-host",
+            "ssh_key": "/run/credentials/cf-runner-dispatch.service/kvz-ssh-key",
+            "ssh_known_hosts": "/etc/crewship/cf-runner/known_hosts",
+        },
+        "get",
+        "nodes",
+    )
+    assert out == "ok" and seen_ssh
+    assert (
+        "-o" in seen_ssh[0]
+        and "UserKnownHostsFile=/etc/crewship/cf-runner/known_hosts" in seen_ssh[0]
+    )
+    monkeypatch.undo()
+
+    # 2. cf-build runs BEFORE registry credentials are minted, and cf-push sends password on stdin only (svc-cf-runner only).
     cf_src = tmp_path / "ro-src"
     cf_src.mkdir()
     (cf_src / "Dockerfile").write_text("FROM scratch\n")
     pw_log = tmp_path / "login-pw.txt"
     argv_log = tmp_path / "docker-argv.log"
+    events_log = tmp_path / "events.log"
     fake_docker = tmp_path / "fake-docker"
     fake_docker.write_text(
         f"""#!/bin/sh
 printf '%s\\n' "$*" >> "{argv_log}"
+printf 'docker-%s\\n' "$1" >> "{events_log}"
 case "$1" in
   build) echo "built"; exit 0 ;;
   login) cat > "{pw_log}"; exit 0 ;;
@@ -746,33 +774,53 @@ exit 1
         try:
             bp_wrapper = Path(td) / "cf-build-and-push"
             bp_wrapper.write_text(
-                f'#!/bin/sh\nexec "{sys.executable}" "{ROOT / "blueprint/maintenance/ci-docker-helper.py"}" --build-and-push --socket "{sock_path}" "$@"\n'
+                f"""#!/bin/sh
+case "${{1-}}" in
+  build) shift; exec "{sys.executable}" "{ROOT / "blueprint/maintenance/ci-docker-helper.py"}" --cf-build --socket "{sock_path}" "$@" ;;
+  push) shift; exec "{sys.executable}" "{ROOT / "blueprint/maintenance/ci-docker-helper.py"}" --cf-push --socket "{sock_path}" "$@" ;;
+  *) exit 2 ;;
+esac
+"""
             )
             bp_wrapper.chmod(0o755)
 
             # Call cf-runner.py push_image() directly with CF_RUNNER_DOCKER_HELPER set.
             monkeypatch.setenv("CF_RUNNER_DOCKER_HELPER", str(bp_wrapper))
-            monkeypatch.setattr(
-                cf,
-                "account_api",
-                lambda path, env, payload=None: (
-                    {"external_account_id": "acct123"}
-                    if path.endswith("/containers/me")
-                    else {"username": "reguser", "password": "secret-reg-password"}
-                ),
-            )
+
+            def fake_api(path, env, payload=None):
+                if path.endswith("/containers/me"):
+                    return {"external_account_id": "acct123"}
+                with open(events_log, "a") as fh:
+                    fh.write("mint-credentials\n")
+                return {"username": "reguser", "password": "secret-reg-password"}
+
+            monkeypatch.setattr(cf, "account_api", fake_api)
             ref = cf.push_image(
                 str(cf_src), "deadbeef1234", {"CLOUDFLARE_ACCOUNT_ID": "acct"}, dict(os.environ)
             )
             assert ref == "registry.cloudflare.com/acct123/crewship-cf-runner-runner:deadbeef1234"
             assert pw_log.read_text().strip() == "secret-reg-password"
             assert "secret-reg-password" not in argv_log.read_text()
+            events = events_log.read_text().splitlines()
+            assert (
+                events.index("docker-build")
+                < events.index("mint-credentials")
+                < events.index("docker-login")
+                < events.index("docker-push")
+            )
 
-            # Non-builder UID must be refused.
+            # Non-builder UID must be refused for both build and push.
             uid_box[0] = 1001
-            r_bad = subprocess.run(
+            r_bad_b = subprocess.run(
+                [str(bp_wrapper), "build", "--namespace", "acct123", "--tag", "deadbeef1234"],
+                capture_output=True,
+                timeout=10,
+            )
+            assert r_bad_b.returncode == 125 and b"only allowed for svc-cf-runner" in r_bad_b.stderr
+            r_bad_p = subprocess.run(
                 [
                     str(bp_wrapper),
+                    "push",
                     "--namespace",
                     "acct123",
                     "--tag",
@@ -784,7 +832,7 @@ exit 1
                 capture_output=True,
                 timeout=10,
             )
-            assert r_bad.returncode == 125 and b"only allowed for svc-cf-runner" in r_bad.stderr
+            assert r_bad_p.returncode == 125 and b"only allowed for svc-cf-runner" in r_bad_p.stderr
         finally:
             server.shutdown()
             server.server_close()

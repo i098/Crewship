@@ -6,8 +6,9 @@ Instead, CI units invoke this script in --client mode over a Unix domain socket
 (/run/crewship-ci-docker/helper.sock, group ci-docker, mode 0660). The root daemon:
 - Identifies the caller via kernel SO_PEERCRED (refuses unknown UIDs).
 - Accepts only a small, strictly validated JSON request (<= 64 KiB, with a read timeout
-  and concurrency cap) for one of 7 fixed operations: run, inspect-container, rm-container,
-  image-inspect, info, network-create, network-rm.
+  and per-UID concurrency cap) for one of 9 fixed operations: run, inspect-container,
+  rm-container, image-inspect, info, network-create, network-rm, plus cf-build and cf-push
+  exclusively for the configured svc-cf-runner builder UID.
 - Constructs a fixed `docker` argv itself: CI callers cannot pass --privileged,
   --cap-add, --security-opt, host namespaces, devices, or arbitrary host bind paths.
 - Supplies all host bind paths from its own startup arguments (fixed root-owned shared
@@ -487,14 +488,45 @@ def _run_streaming(
     return rc
 
 
-def _handle_build_and_push(
+def _handle_cf_build(conn: socket.socket, req: dict, peer_uid: int, policy: HelperPolicy) -> None:
+    """Build the Cloudflare runner image exclusively for svc-cf-runner (before registry login)."""
+    if peer_uid not in policy.cf_builder_uids and peer_uid != 0:
+        _send_frame(conn, CH_ERR, b"ci-docker-helper: cf-build is only allowed for svc-cf-runner\n")
+        _send_frame(conn, CH_EXIT, struct.pack("!i", 125))
+        return
+    tag, ns = req.get("tag"), req.get("namespace")
+    if not (isinstance(tag, str) and TAG_RE.match(tag) and isinstance(ns, str) and NS_RE.match(ns)):
+        _send_frame(conn, CH_ERR, b"ci-docker-helper: invalid tag or namespace\n")
+        _send_frame(conn, CH_EXIT, struct.pack("!i", 125))
+        return
+    if not policy.cf_source_dir:
+        _send_frame(conn, CH_ERR, b"ci-docker-helper: missing cf-runner source dir\n")
+        _send_frame(conn, CH_EXIT, struct.pack("!i", 125))
+        return
+    image = f"registry.cloudflare.com/{ns}/crewship-cf-runner-runner:{tag}"
+    _run_streaming(
+        conn,
+        [
+            policy.docker_bin,
+            "build",
+            "--load",
+            "--platform",
+            "linux/amd64",
+            "--provenance=false",
+            "-t",
+            image,
+            policy.cf_source_dir,
+        ],
+        use_stdin=False,
+    )
+
+
+def _handle_cf_push(
     conn: socket.socket, req: dict, peer_uid: int, policy: HelperPolicy, req_timeout: float
 ) -> None:
-    """Build and push the Cloudflare runner image exclusively for svc-cf-runner, reading password on stdin."""
+    """Login (password on stdin), push the built Cloudflare runner image, and logout (svc-cf-runner only)."""
     if peer_uid not in policy.cf_builder_uids and peer_uid != 0:
-        _send_frame(
-            conn, CH_ERR, b"ci-docker-helper: build-and-push is only allowed for svc-cf-runner\n"
-        )
+        _send_frame(conn, CH_ERR, b"ci-docker-helper: cf-push is only allowed for svc-cf-runner\n")
         _send_frame(conn, CH_EXIT, struct.pack("!i", 125))
         return
     tag, ns, user = req.get("tag"), req.get("namespace"), req.get("username")
@@ -546,17 +578,8 @@ def _handle_build_and_push(
     with tempfile.TemporaryDirectory(prefix="cf-docker-cfg-") as cfg_dir:
         env = {**os.environ, "DOCKER_CONFIG": cfg_dir}
         r1 = subprocess.run(
-            [
-                policy.docker_bin,
-                "build",
-                "--load",
-                "--platform",
-                "linux/amd64",
-                "--provenance=false",
-                "-t",
-                image,
-                policy.cf_source_dir,
-            ],
+            [policy.docker_bin, "login", "--password-stdin", "--username", user, reg],
+            input=pw_bytes,
             env=env,
             capture_output=True,
         )
@@ -564,25 +587,15 @@ def _handle_build_and_push(
             _send_frame(conn, CH_ERR, r1.stderr)
             _send_frame(conn, CH_EXIT, struct.pack("!i", r1.returncode))
             return
-        r2 = subprocess.run(
-            [policy.docker_bin, "login", "--password-stdin", "--username", user, reg],
-            input=pw_bytes,
-            env=env,
-            capture_output=True,
-        )
-        if r2.returncode != 0:
-            _send_frame(conn, CH_ERR, r2.stderr)
-            _send_frame(conn, CH_EXIT, struct.pack("!i", r2.returncode))
-            return
         try:
-            r3 = subprocess.run([policy.docker_bin, "push", image], env=env, capture_output=True)
+            r2 = subprocess.run([policy.docker_bin, "push", image], env=env, capture_output=True)
         finally:
             subprocess.run([policy.docker_bin, "logout", reg], env=env, capture_output=True)
-        if r3.stdout:
-            _send_frame(conn, CH_OUT, r3.stdout)
-        if r3.stderr:
-            _send_frame(conn, CH_ERR, r3.stderr)
-        _send_frame(conn, CH_EXIT, struct.pack("!i", r3.returncode))
+        if r2.stdout:
+            _send_frame(conn, CH_OUT, r2.stdout)
+        if r2.stderr:
+            _send_frame(conn, CH_ERR, r2.stderr)
+        _send_frame(conn, CH_EXIT, struct.pack("!i", r2.returncode))
 
 
 class ThreadingUnixStreamServer(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
@@ -657,8 +670,11 @@ def make_handler(
                 except OSError:
                     pass
 
-            if isinstance(req, dict) and req.get("op") == "build-and-push":
-                _handle_build_and_push(self.request, req, peer_uid, policy, req_timeout)
+            if isinstance(req, dict) and req.get("op") == "cf-build":
+                _handle_cf_build(self.request, req, peer_uid, policy)
+                return
+            if isinstance(req, dict) and req.get("op") == "cf-push":
+                _handle_cf_push(self.request, req, peer_uid, policy, req_timeout)
                 return
 
             argv, extra_env, err = build_docker_command(req, peer_uid, policy)
@@ -876,16 +892,12 @@ def run_client(sock_path: str, docker_args: list[str]) -> int:
     return rc
 
 
-def run_build_and_push_client(sock_path: str, namespace: str, tag: str, username: str) -> int:
-    pw_bytes = sys.stdin.buffer.read()
-    payload = json.dumps(
-        {"op": "build-and-push", "namespace": namespace, "tag": tag, "username": username}
-    ).encode("utf-8")
+def _send_and_read(sock_path: str, payload: bytes, extra_stdin: bytes = b"") -> int:
     conn = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     conn.connect(sock_path)
     signal.signal(signal.SIGTERM, lambda *_: conn.close() or sys.exit(143))
     try:
-        conn.sendall(struct.pack("!I", len(payload)) + payload + pw_bytes)
+        conn.sendall(struct.pack("!I", len(payload)) + payload + extra_stdin)
         conn.shutdown(socket.SHUT_WR)
     except OSError:
         pass
@@ -912,16 +924,32 @@ def run_build_and_push_client(sock_path: str, namespace: str, tag: str, username
 
 def main(argv: list[str] | None = None) -> int:
     args_list = list(sys.argv[1:] if argv is None else argv)
-    if args_list and args_list[0] == "--build-and-push":
-        p = argparse.ArgumentParser(prog="ci-docker-helper.py --build-and-push")
+    if args_list and args_list[0] == "--cf-build":
+        p = argparse.ArgumentParser(prog="ci-docker-helper.py --cf-build")
+        p.add_argument("--socket", required=True)
+        p.add_argument("--namespace", required=True)
+        p.add_argument("--tag", required=True)
+        ns_args = p.parse_args(args_list[1:])
+        payload = json.dumps(
+            {"op": "cf-build", "namespace": ns_args.namespace, "tag": ns_args.tag}
+        ).encode("utf-8")
+        return _send_and_read(ns_args.socket, payload)
+    if args_list and args_list[0] == "--cf-push":
+        p = argparse.ArgumentParser(prog="ci-docker-helper.py --cf-push")
         p.add_argument("--socket", required=True)
         p.add_argument("--namespace", required=True)
         p.add_argument("--tag", required=True)
         p.add_argument("--username", required=True)
         ns_args = p.parse_args(args_list[1:])
-        return run_build_and_push_client(
-            ns_args.socket, ns_args.namespace, ns_args.tag, ns_args.username
-        )
+        payload = json.dumps(
+            {
+                "op": "cf-push",
+                "namespace": ns_args.namespace,
+                "tag": ns_args.tag,
+                "username": ns_args.username,
+            }
+        ).encode("utf-8")
+        return _send_and_read(ns_args.socket, payload, sys.stdin.buffer.read())
     if args_list and args_list[0] == "--client":
         if len(args_list) < 4 or args_list[1] != "--socket":
             print(
