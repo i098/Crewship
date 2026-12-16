@@ -38,18 +38,45 @@ let
     pkgs.jq
   ];
 
+  agentStateHome = "${agentCfg.workDir}/.agent-home";
+
   agentSessionWrapper = pkgs.writeShellScriptBin "crewship-agent-session" ''
     set -euo pipefail
     if [ "$#" -eq 0 ]; then
       echo "usage: crewship-agent-session <command> [args...]" >&2
       exit 2
     fi
-    exec systemd-run \
+    cmd="$1"
+    shift
+    if [ "''${cmd#*/}" = "$cmd" ]; then
+      resolved="$(PATH=${lib.escapeShellArg "${agentSessionPath}:/usr/bin:/bin"} command -v -- "$cmd" || true)"
+      if [ -n "$resolved" ]; then
+        cmd="$resolved"
+      fi
+    fi
+    prefix=()
+    if [ "$(id -u)" -ne 0 ]; then
+      prefix=(sudo --)
+    fi
+    # Ensure writable harness state directory exists inside the single bound work folder,
+    # while /srv/agent/.npmrc and /srv/agent/.config/uv/uv.toml stay outside it, read-only.
+    "''${prefix[@]}" install -d -o ${lib.escapeShellArg agentUser} -g ${lib.escapeShellArg agentUser} -m 0700 \
+      ${lib.escapeShellArg agentStateHome} \
+      ${lib.escapeShellArg "${agentStateHome}/.config"} \
+      ${lib.escapeShellArg "${agentStateHome}/.local/share"} \
+      ${lib.escapeShellArg "${agentStateHome}/.local/state"} \
+      ${lib.escapeShellArg "${agentStateHome}/.cache"}
+    exec "''${prefix[@]}" systemd-run \
       --uid=${lib.escapeShellArg agentUser} \
       --gid=${lib.escapeShellArg agentUser} \
       --pty \
       --working-directory=${lib.escapeShellArg agentCfg.workDir} \
-      --setenv=HOME=${lib.escapeShellArg agentHome} \
+      -p ExecSearchPath=${lib.escapeShellArg "${agentSessionPath}:/usr/bin:/bin"} \
+      --setenv=HOME=${lib.escapeShellArg agentStateHome} \
+      --setenv=XDG_CONFIG_HOME=${lib.escapeShellArg "${agentStateHome}/.config"} \
+      --setenv=XDG_DATA_HOME=${lib.escapeShellArg "${agentStateHome}/.local/share"} \
+      --setenv=XDG_STATE_HOME=${lib.escapeShellArg "${agentStateHome}/.local/state"} \
+      --setenv=XDG_CACHE_HOME=${lib.escapeShellArg "${agentStateHome}/.cache"} \
       --setenv=PATH=${lib.escapeShellArg "${agentSessionPath}:/usr/bin:/bin"} \
       ${lib.optionalString pkgGuard.enable "--setenv=NPM_CONFIG_USERCONFIG=${lib.escapeShellArg "${agentHome}/.npmrc"}"} \
       ${lib.optionalString pkgGuard.enable "--setenv=UV_CONFIG_FILE=${lib.escapeShellArg "${agentHome}/.config/uv/uv.toml"}"} \
@@ -57,10 +84,11 @@ let
       -p ProtectSystem=strict \
       -p ProtectHome=tmpfs \
       -p BindPaths=${lib.escapeShellArg agentCfg.workDir} \
+      ${lib.optionalString pkgGuard.enable "-p ReadOnlyPaths=${lib.escapeShellArg "${agentHome}/.npmrc"} -p ReadOnlyPaths=${lib.escapeShellArg "${agentHome}/.config/uv/uv.toml"}"} \
       -p PrivateTmp=yes \
       -p IPAddressDeny=any \
       -p IPAddressAllow=localhost \
-      -- "$@"
+      -- "$cmd" "$@"
   '';
 
   blazeCleanBin = pkgs.writeShellScript "crewship-blaze-xfs-clean" (

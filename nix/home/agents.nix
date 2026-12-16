@@ -318,79 +318,124 @@ let
   '';
 
   # Firstmate pinned git checkout updater: keeps a real git checkout on branch `main`,
-  # advances to new pinned revisions when bumped, and refuses dirty trees or unknown local commits.
-  firstmateCheckoutScript = pkgs.writeShellScript "crewship-firstmate-checkout" ''
-    set -euo pipefail
-    export PATH="${lib.makeBinPath [ pkgs.git pkgs.rsync pkgs.coreutils pkgs.gnugrep ]}:$PATH"
-    dest=${lib.escapeShellArg firstmateDir}
-    src=${lib.escapeShellArg "${localPkgs.firstmate}/share/crewship/firstmate"}
-    pin_rev=${lib.escapeShellArg pins.firstmate.rev}
-    backend=${lib.escapeShellArg fmBackend}
+  # updates ONLY git-tracked files when the pinned store path (rev + patch layer) changes,
+  # preserves all untracked and ignored files, writes the store-path stamp last, and refuses
+  # dirty tracked trees, non-main branches, or unknown local commits.
+  firstmateCheckoutScript = pkgs.writeScript "crewship-firstmate-checkout" ''
+    #!${pkgs.python3}/bin/python3
+    import os
+    import pathlib
+    import shutil
+    import subprocess
+    import sys
 
-    if [ ! -d "$dest/.git" ]; then
-      mkdir -p "$dest"
-      cp -a "$src/." "$dest/"
-      chmod -R u+w "$dest"
-      git -C "$dest" init -q -b main
-      git -C "$dest" config user.name "Crewship Nix"
-      git -C "$dest" config user.email "crewship@localhost"
-      git -C "$dest" add -A
-      git -C "$dest" commit -q -m "firstmate $pin_rev (Crewship pinned)"
-    else
-      if [ "$(cat "$dest/.crewship-sha" 2>/dev/null || true)" = "$pin_rev" ]; then
-        :
-      else
-        if [ -n "$(git -C "$dest" status --porcelain --untracked-files=no)" ]; then
-          echo "refusing to update dirty Firstmate checkout at $dest" >&2
-          exit 1
-        fi
-        branch="$(git -C "$dest" rev-parse --abbrev-ref HEAD)"
-        if [ "$branch" != "main" ]; then
-          echo "refusing to update Firstmate checkout on branch $branch (expected main)" >&2
-          exit 1
-        fi
-        # Refuse unknown local commits that are neither upstream origin/main nor Crewship-managed commits.
-        if git -C "$dest" rev-parse --verify -q origin/main >/dev/null; then
-          base_ref="origin/main"
-        else
-          base_ref=""
-        fi
-        if [ -n "$base_ref" ]; then
-          for sha in $(git -C "$dest" rev-list "$base_ref..HEAD"); do
-            msg="$(git -C "$dest" log -1 --format=%B "$sha")"
-            if ! printf '%s' "$msg" | grep -qE '(^Crewship-Patch:|\(Crewship pinned\))'; then
-              echo "refusing to overwrite unknown local commit $sha in $dest" >&2
-              exit 1
-            fi
-          done
-        else
-          head_msg="$(git -C "$dest" log -1 --format=%B HEAD)"
-          if ! printf '%s' "$head_msg" | grep -q '(Crewship pinned)'; then
-            echo "refusing to overwrite unknown local commit in $dest" >&2
-            exit 1
-          fi
-        fi
-        rsync -a --delete \
-          --exclude '.git' \
-          --exclude 'config/' \
-          --exclude 'data/' \
-          --exclude 'state/' \
-          --exclude 'projects/' \
-          "$src/" "$dest/"
-        chmod -R u+w "$dest"
-        git -C "$dest" add -A
-        if ! git -C "$dest" diff --cached --quiet; then
-          git -C "$dest" -c user.name="Crewship Nix" -c user.email="crewship@localhost" \
-            commit -q -m "firstmate $pin_rev (Crewship pinned)"
-        fi
-      fi
-    fi
+    git = ${builtins.toJSON "${pkgs.git}/bin/git"}
+    dest = pathlib.Path(${builtins.toJSON firstmateDir})
+    src = pathlib.Path(${builtins.toJSON "${localPkgs.firstmate}/share/crewship/firstmate"})
+    store_stamp = ${builtins.toJSON "${localPkgs.firstmate}"}
+    pin_rev = ${builtins.toJSON pins.firstmate.rev}
+    backend = ${builtins.toJSON fmBackend}
+    stamp_file = dest / ".crewship-store-path"
+    sha_file = dest / ".crewship-sha"
 
-    if [ ! -e "$dest/config/backend" ]; then
-      mkdir -p "$dest/config"
-      printf '%s\n' "$backend" > "$dest/config/backend"
-      chmod 0600 "$dest/config/backend"
-    fi
+    def run_git(*args, capture=False):
+        return subprocess.run(
+            [git, "-C", str(dest), *args],
+            check=True,
+            capture_output=capture,
+            text=capture,
+        )
+
+    def copy_tree_preserving_untracked():
+        src_files = set()
+        for root, _, files in os.walk(src):
+            rel_root = pathlib.Path(root).relative_to(src)
+            for fname in files:
+                rel = rel_root / fname
+                if rel.as_posix() in (".crewship-sha", ".crewship-store-path"):
+                    continue
+                src_files.add(rel.as_posix())
+        return src_files
+
+    if not (dest / ".git").is_dir():
+        dest.mkdir(parents=True, exist_ok=True)
+        src_files = copy_tree_preserving_untracked()
+        for rel in sorted(src_files):
+            target = dest / rel
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(src / rel, target)
+            os.chmod(target, (os.stat(target).st_mode | 0o200))
+        run_git("init", "-q", "-b", "main")
+        run_git("config", "user.name", "Crewship Nix")
+        run_git("config", "user.email", "crewship@localhost")
+        run_git("add", "--", *sorted(src_files))
+        run_git("commit", "-q", "-m", f"firstmate {pin_rev} (Crewship pinned)")
+        sha_file.write_text(f"{pin_rev}\n", encoding="utf-8")
+        stamp_file.write_text(f"{store_stamp}\n", encoding="utf-8")
+    elif not (stamp_file.is_file() and stamp_file.read_text(encoding="utf-8").strip() == store_stamp):
+        dirty = run_git("status", "--porcelain", "--untracked-files=no", capture=True).stdout.strip()
+        if dirty:
+            sys.exit(f"refusing to update dirty Firstmate checkout at {dest}")
+        branch = run_git("rev-parse", "--abbrev-ref", "HEAD", capture=True).stdout.strip()
+        if branch != "main":
+            sys.exit(f"refusing to update Firstmate checkout on branch {branch} (expected main)")
+        has_origin = subprocess.run(
+            [git, "-C", str(dest), "rev-parse", "--verify", "-q", "origin/main"],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        ).returncode == 0
+        if has_origin:
+            revs = run_git("rev-list", "origin/main..HEAD", capture=True).stdout.splitlines()
+            for sha in revs:
+                msg = run_git("log", "-1", "--format=%B", sha, capture=True).stdout
+                if "Crewship-Patch:" not in msg and "(Crewship pinned)" not in msg:
+                    sys.exit(f"refusing to overwrite unknown local commit {sha} in {dest}")
+        else:
+            head_msg = run_git("log", "-1", "--format=%B", "HEAD", capture=True).stdout
+            if "(Crewship pinned)" not in head_msg:
+                sys.exit(f"refusing to overwrite unknown local commit in {dest}")
+
+        # Update ONLY git-tracked files; leave every untracked or ignored file untouched.
+        tracked_raw = subprocess.run(
+            [git, "-C", str(dest), "ls-files", "-z"],
+            check=True,
+            capture_output=True,
+        ).stdout
+        old_tracked = {p.decode("utf-8") for p in tracked_raw.split(b"\x00") if p}
+        src_files = copy_tree_preserving_untracked()
+
+        removed = sorted(old_tracked - src_files)
+        for rel in removed:
+            target = dest / rel
+            if target.exists() or target.is_symlink():
+                target.unlink()
+
+        for rel in sorted(src_files):
+            target = dest / rel
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(src / rel, target)
+            os.chmod(target, (os.stat(target).st_mode | 0o200))
+
+        if removed:
+            run_git("rm", "-q", "--ignore-unmatch", "--", *removed)
+        if src_files:
+            run_git("add", "--", *sorted(src_files))
+        diff_rc = subprocess.run([git, "-C", str(dest), "diff", "--cached", "--quiet"]).returncode
+        if diff_rc != 0:
+            run_git(
+                "-c", "user.name=Crewship Nix",
+                "-c", "user.email=crewship@localhost",
+                "commit", "-q", "-m", f"firstmate {pin_rev} (Crewship pinned)",
+            )
+        # Write stamps last so an interrupted update never looks complete.
+        sha_file.write_text(f"{pin_rev}\n", encoding="utf-8")
+        stamp_file.write_text(f"{store_stamp}\n", encoding="utf-8")
+
+    backend_file = dest / "config/backend"
+    if not backend_file.exists():
+        backend_file.parent.mkdir(parents=True, exist_ok=True)
+        backend_file.write_text(f"{backend}\n", encoding="utf-8")
+        os.chmod(backend_file, 0o600)
   '';
 
   # Firstmate dispatch settings seed: checks each of the 8 files individually so a partial host never misses the rest.
@@ -430,13 +475,22 @@ let
     exec ${lib.escapeShellArg "${firstmateDir}/bin/fm-check-register.sh"} gh-replies
   '';
 
+  # Stage a writable repo layout under ~/.cache/crewship/skills-repo so scripts/skills.py
+  # finds the packaged public skills/rules and writes private skills/rules without touching /nix.
   privateSkillsScript = pkgs.writeShellScript "crewship-private-skills-setup" ''
     set -euo pipefail
-    exec ${pkgs.python3}/bin/python3 ${lib.escapeShellArg "${../../scripts/skills.py}"} \
-      --home ${lib.escapeShellArg home} \
+    stage="$HOME/.cache/crewship/skills-repo"
+    mkdir -p "$stage/scripts" "$stage/blueprint/skills/private" "$stage/blueprint/rules/private"
+    ln -sfn ${lib.escapeShellArg "${localPkgs.crewship-skills}/share/crewship/skills/public"} "$stage/blueprint/skills/public"
+    ln -sfn ${lib.escapeShellArg "${localPkgs.crewship-skills}/share/crewship/rules/public"} "$stage/blueprint/rules/public"
+    # Copy (not symlink) skills.py so Path(__file__).resolve().parents[1] resolves to $stage, not /nix/store.
+    cp -f ${lib.escapeShellArg "${../../scripts/skills.py}"} "$stage/scripts/skills.py"
+    exec ${pkgs.python3}/bin/python3 "$stage/scripts/skills.py" \
+      --home "$HOME" \
       --private-source ${lib.escapeShellArg (privateSkillsCfg.private_source or "")} \
       --private-ref ${lib.escapeShellArg (privateSkillsCfg.private_ref or "HEAD")} \
-      --public no \
+      --public ${if on "public_skills" then "yes" else "no"} \
+      ${lib.optionalString (!on "fleet_browsers") "--skip-rule drive-the-browser-yourself.md --skip-rule fleet-browser-default-tier.md"} \
       --no-upstream
   '';
 
@@ -742,12 +796,12 @@ in
       crewship-no-mistakes-agent-setup = {
         Unit = {
           Description = "Select no-mistakes pipeline agent from pinned pi adapter check (Crewship managed)";
+          Wants = [ "crewship-seed-no-mistakes-config.service" ];
           After = [ "crewship-seed-no-mistakes-config.service" ];
           X-Restart-Triggers = [ "${localPkgs.no-mistakes}" "${localPkgs.omp-as-pi}" ];
         };
         Service = {
           Type = "oneshot";
-          RemainAfterExit = true;
           ExecStart = "${noMistakesAgentScript}";
         };
         Install.WantedBy = [ "default.target" ];
@@ -784,6 +838,7 @@ in
       crewship-firstmate-config-setup = {
         Unit = {
           Description = "Seed missing Firstmate dispatch settings (Crewship managed)";
+          Wants = [ "crewship-firstmate-checkout.service" ];
           After = [ "crewship-firstmate-checkout.service" ];
         };
         Service = {
@@ -821,6 +876,7 @@ in
       crewship-gh-replies-register = {
         Unit = {
           Description = "Install and register Firstmate GitHub reply check (Crewship managed)";
+          Wants = [ "crewship-firstmate-checkout.service" ];
           After = [ "crewship-firstmate-checkout.service" ];
           X-Restart-Triggers = [ "${ghRepliesCheck}" "${localPkgs.firstmate}" ];
         };

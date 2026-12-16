@@ -1,8 +1,9 @@
 # The crew account: home-manager links the home half of the rendered tasks (user units, scripts, configs).
 # No sd-switch: its first run stopped every active user unit while the account's login sessions closed.
-# Instead, manageUserUnits reloads the user manager, starts enabled timers and oneshot setup units,
-# restarts long-running services whose unit text (including X-Restart-Triggers) changed, and stops
-# previously managed units that left the generation.
+# Instead, manageUserUnits reloads the user manager and manages ONLY Crewship-owned units whose symlinks
+# resolve into /nix/store (leaving foreign units such as no-mistakes-daemon-* alone): it starts enabled
+# timers and new oneshot setup units in batch so After=/Wants= ordering holds, restarts changed oneshots
+# and long-running services (including X-Restart-Triggers changes), and stops removed managed units.
 { lib, cs, config, pkgs, ... }:
 let
   inherit (cs.doc) user home;
@@ -28,10 +29,10 @@ let
     import os
     import pathlib
     import subprocess
-    import sys
 
     home_dir = pathlib.Path(os.environ["HOME"])
     systemctl = os.environ.get("CREWSHIP_SYSTEMCTL", ${builtins.toJSON config.systemd.user.systemctlPath})
+    managed_prefix = os.environ.get("CREWSHIP_MANAGED_PREFIX", "/nix/store/")
     unit_dir = home_dir / ".config/systemd/user"
     state_file = home_dir / ".local/state/crewship/managed-user-units.json"
 
@@ -50,6 +51,9 @@ let
                     continue
                 target = entry.resolve()
                 if not target.is_file():
+                    continue
+                # Manage only units from the Nix home-manager generation; leave foreign units alone.
+                if not str(target).startswith(managed_prefix):
                     continue
                 raw = target.read_bytes()
                 digest = hashlib.sha256(raw).hexdigest()
@@ -70,19 +74,32 @@ let
     current = collect_enabled()
     run_ctl("daemon-reload")
 
-    # Stop units that were managed in the previous generation and removed from this one.
+    # Stop managed units that left the generation.
     for old_name in sorted(set(prev) - set(current)):
         run_ctl("stop", old_name)
 
     # Start enabled timers.
-    for name in sorted(n for n in current if n.endswith(".timer")):
-        run_ctl("start", "--no-block", name)
+    timers = sorted(n for n in current if n.endswith(".timer"))
+    if timers:
+        run_ctl("start", "--no-block", *timers)
 
-    # Run enabled oneshot setup units so ConditionPathExists and ordering take effect immediately.
+    # Batch oneshot units so systemd honors After=/Wants= ordering across them;
+    # restart oneshots whose recorded unit text or X-Restart-Triggers changed so RemainAfterExit units re-run.
+    oneshot_start = []
+    oneshot_restart = []
     for name in sorted(n for n, meta in current.items() if n.endswith(".service") and meta["oneshot"]):
-        run_ctl("start", name)
+        old_meta = prev.get(name)
+        old_hash = old_meta["sha256"] if isinstance(old_meta, dict) else old_meta
+        if old_hash is not None and old_hash != current[name]["sha256"]:
+            oneshot_restart.append(name)
+        else:
+            oneshot_start.append(name)
+    if oneshot_start:
+        run_ctl("start", *oneshot_start)
+    if oneshot_restart:
+        run_ctl("restart", *oneshot_restart)
 
-    # Start new long-running services and restart ones whose unit text or X-Restart-Triggers changed.
+    # Start new long-running managed services and restart ones whose unit text or X-Restart-Triggers changed.
     for name in sorted(n for n, meta in current.items() if n.endswith(".service") and not meta["oneshot"]):
         old_meta = prev.get(name)
         old_hash = old_meta["sha256"] if isinstance(old_meta, dict) else old_meta
