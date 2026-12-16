@@ -141,6 +141,8 @@ def apply(home, runner_up, *flags, facts=None, docker_stub=None):
         socket.touch()
         bin_dir, log = docker_stub
         shutil.copy2(bin_dir / "cat", home / ".local/share/runner-up/shim/cat")
+        if (bin_dir / "dpkg").exists():
+            shutil.copy2(bin_dir / "dpkg", home / ".local/share/runner-up/shim/dpkg")
         systemctl = home / ".local/bin/systemctl"
         systemctl.write_text(
             "#!/bin/sh\n"
@@ -595,6 +597,16 @@ def stubs(tmp_path):
     runtime = bin_dir / "sysbox-runc"
     runtime.write_text('#!/bin/sh\nprintf "version:\\t%s\\n" "${SYSBOX_VERSION:-0.7.2}"\n')
     runtime.chmod(0o755)
+    if not shutil.which("dpkg", path="/usr/bin:/bin"):
+        # runner-up-docker checks the Sysbox version with `dpkg --compare-versions`. An Ubuntu
+        # host has dpkg; a NixOS host has none, so this stand-in compares with `sort -V`, which
+        # orders the x.y.z versions these tests use as dpkg does. Other calls exit 2, as dpkg does.
+        dpkg = bin_dir / "dpkg"
+        dpkg.write_text(
+            '#!/bin/sh\n[ "$1 $3" = "--compare-versions ge" ] || exit 2\n'
+            '[ "$(printf "%s\\n" "$2" "$4" | sort -V | head -n 1)" = "$4" ]\n'
+        )
+        dpkg.chmod(0o755)
     for name in ("docker", "sudo"):
         stub = bin_dir / name
         stub.write_text(
@@ -650,10 +662,19 @@ def stubs(tmp_path):
     return bin_dir, log
 
 
+def script_path(*first):
+    # The scripts take their locks with flock (util-linux). A NixOS host links coreutils into
+    # /usr/bin and /bin but not util-linux, so flock's own folder comes last. On Ubuntu that
+    # folder is /usr/bin, already listed, so the PATH is the given folders, then /usr/bin:/bin.
+    flock = shutil.which("flock")
+    folders = [*map(str, first), "/usr/bin", "/bin", *([str(Path(flock).parent)] if flock else [])]
+    return ":".join(dict.fromkeys(folders))
+
+
 def run_script(script, stubs, *args, env=None, code=0, **kwargs):
     bin_dir, log = stubs
     environment = {
-        "PATH": f"{bin_dir}:/usr/bin:/bin",
+        "PATH": script_path(bin_dir),
         "RUNNER_UP_DOCKER": str(bin_dir / "docker"),
         "XDG_RUNTIME_DIR": str(log.parent),
         "IMAGES": str(log.parent / "images"),
@@ -837,7 +858,7 @@ def test_coordinator_start_requires_the_daemon_only_for_local_dind_places(
         )
     )
     env = {
-        "PATH": f"{shim}:{bin_dir}:/usr/bin:/bin",
+        "PATH": script_path(shim, bin_dir),
         "RUNNER_UP_DOCKER_SOCK": str(sock),
         "RUNNER_UP_GUARD_PATH": str(tmp_path),
         "RUNNER_UP_DOCKERFILE": str(recipe),
@@ -1469,7 +1490,7 @@ def test_dind_image_maintenance_uses_the_base_without_rebuilding_it(stubs, tmp_p
     guard_path = tmp_path / "guard"
     guard_path.symlink_to("/proc", target_is_directory=True)
     env = {
-        "PATH": f"{shim}:{bin_dir}:/usr/bin:/bin",
+        "PATH": script_path(shim, bin_dir),
         "RUNNER_UP_DOCKER_SOCK": str(sock),
         "DOCKER_CGROUP_DRIVER": "systemd",
         "RUNNER_UP_GUARD_PATH": str(guard_path),
@@ -1512,15 +1533,6 @@ def test_dind_image_maintenance_uses_the_base_without_rebuilding_it(stubs, tmp_p
     ]
 
 
-def gate_path(*first):
-    # build-gate takes its slot with flock (util-linux). A NixOS host links coreutils into
-    # /usr/bin and /bin but not util-linux, so without flock's folder the gate waits for a
-    # slot forever. On Ubuntu that folder is /usr/bin, already listed, so the PATH is unchanged.
-    flock = shutil.which("flock")
-    folders = [*map(str, first), "/usr/bin", "/bin", *([str(Path(flock).parent)] if flock else [])]
-    return ":".join(dict.fromkeys(folders))
-
-
 def gate(tmp_path, *args, env=None, timeout=20, stdin=None):
     if not (tmp_path / "slots").exists():
         (tmp_path / "slots").write_text("4\n")
@@ -1530,7 +1542,7 @@ def gate(tmp_path, *args, env=None, timeout=20, stdin=None):
             "some avg10=0.00 avg60=0.00 avg300=0.00 total=0\nfull avg10=0.00 avg60=1.00 avg300=0.00 total=0\n"
         )
     environment = {
-        "PATH": gate_path(),
+        "PATH": script_path(),
         "BUILD_GATE_DIR": str(tmp_path / "gate"),
         "BUILD_GATE_SLOTS_FILE": str(tmp_path / "slots"),
         "BUILD_GATE_PRESSURE_FILE": str(pressure),
@@ -1690,7 +1702,7 @@ def shim(tmp_path, tool, *args, io="99.00", wrap=False):
     pressure = tmp_path / "pressure"
     pressure.write_text(f"full avg10=0.00 avg60={io} avg300=0.00 total=0\n")
     environment = {
-        "PATH": gate_path(bindir, realdir),
+        "PATH": script_path(bindir, realdir),
         "BUILD_GATE_WORKER": "1",
         "BUILD_GATE_WORKER_DIR": str(tmp_path / "worker-gate"),
         "BUILD_GATE_WORKER_SLOTS_FILE": str(tmp_path / "worker-slots"),
