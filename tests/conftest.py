@@ -10,6 +10,13 @@ import subprocess
 import tempfile
 from pathlib import Path
 
+from changed_tests import (
+    pytest_collection_modifyitems as _changed_only,
+)
+from changed_tests import (
+    pytest_configure_node,  # noqa: F401
+    pytest_report_header,  # noqa: F401
+)
 from sharding import assign, load_durations
 
 REFUSE = Path(tempfile.mkdtemp(prefix="crewship-no-herdr-")) / "herdr"
@@ -50,6 +57,7 @@ if _SCALE != 1:
 
 def pytest_collection_modifyitems(config, items):
     """CI shards the suite: CREWSHIP_TEST_SHARD=K/N keeps the tests assigned to shard K of N (see tests/sharding.py)."""
+    _changed_only(config, items)
     shard = os.environ.get("CREWSHIP_TEST_SHARD")
     if not shard:
         return
