@@ -39,10 +39,10 @@ let
     def run_ctl(*args):
         subprocess.run([systemctl, "--user", *args], check=False)
 
-    def collect_enabled():
+    def collect_from_dir(base_dir, require_prefix):
         units = {}
         for wants in ("default.target.wants", "timers.target.wants"):
-            wdir = unit_dir / wants
+            wdir = base_dir / wants
             if not wdir.is_dir():
                 continue
             for entry in sorted(wdir.iterdir()):
@@ -52,8 +52,7 @@ let
                 target = entry.resolve()
                 if not target.is_file():
                     continue
-                # Manage only units from the Nix home-manager generation; leave foreign units alone.
-                if not str(target).startswith(managed_prefix):
+                if require_prefix and not str(target).startswith(managed_prefix):
                     continue
                 raw = target.read_bytes()
                 digest = hashlib.sha256(raw).hexdigest()
@@ -70,8 +69,16 @@ let
             prev = json.loads(state_file.read_text(encoding="utf-8"))
         except Exception:
             prev = {}
+    else:
+        # First switch with this script on an existing Nix host: compare against oldGenPath
+        # so changed services and oneshots restart while unchanged services stay running.
+        old_gen = os.environ.get("CREWSHIP_OLD_GEN_PATH", "").strip()
+        if old_gen:
+            old_units = pathlib.Path(old_gen) / "home-files/.config/systemd/user"
+            if old_units.is_dir():
+                prev = collect_from_dir(old_units, require_prefix=False)
 
-    current = collect_enabled()
+    current = collect_from_dir(unit_dir, require_prefix=True)
     run_ctl("daemon-reload")
 
     # Stop managed units that left the generation.
@@ -131,6 +138,7 @@ in
     xdg_runtime="''${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
     if [ -z "''${DRY_RUN:-}" ] && [ -S "$xdg_runtime/bus" ]; then
       export XDG_RUNTIME_DIR="$xdg_runtime"
+      export CREWSHIP_OLD_GEN_PATH="''${oldGenPath:-}"
       ${manageUserUnitsScript}
     fi
   '';

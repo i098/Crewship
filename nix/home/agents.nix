@@ -37,6 +37,19 @@ let
   publicSkillNames = lib.attrNames (
     lib.filterAttrs (_: t: t == "directory") (builtins.readDir skillsDir)
   );
+  # Grouped skills (e.g. ui-ux/app-dashboard, ui-ux/landing-marketing): folders without a SKILL.md
+  # of their own whose child folders each hold a SKILL.md get top-level links in both skill roots.
+  groupedSkills = lib.flatten (map (group:
+    if builtins.pathExists (skillsDir + "/${group}/SKILL.md") then [ ]
+    else
+      let
+        children = lib.attrNames (
+          lib.filterAttrs (n: t: t == "directory" && builtins.pathExists (skillsDir + "/${group}/${n}/SKILL.md"))
+            (builtins.readDir (skillsDir + "/${group}"))
+        );
+      in
+      map (name: { inherit group name; }) children
+  ) publicSkillNames);
 
   instructionsMode = doc.instructions_mode or "append";
   instructionsBlock = t:
@@ -318,9 +331,10 @@ let
   '';
 
   # Firstmate pinned git checkout updater: keeps a real git checkout on branch `main`,
-  # updates ONLY git-tracked files when the pinned store path (rev + patch layer) changes,
-  # preserves all untracked and ignored files, writes the store-path stamp last, and refuses
-  # dirty tracked trees, non-main branches, or unknown local commits.
+  # updates ONLY git-tracked files and symlinks (both file and directory symlinks) when the
+  # pinned store path (rev + patch layer) changes, preserves all untracked and ignored files,
+  # refuses untracked collisions / dirty trees / unknown local commits, excludes its stamp files
+  # via .git/info/exclude, and recovers cleanly if an earlier update stopped mid-copy.
   firstmateCheckoutScript = pkgs.writeScript "crewship-firstmate-checkout" ''
     #!${pkgs.python3}/bin/python3
     import os
@@ -346,36 +360,77 @@ let
             text=capture,
         )
 
-    def copy_tree_preserving_untracked():
-        src_files = set()
-        for root, _, files in os.walk(src):
+    def ensure_info_exclude():
+        exclude = dest / ".git/info/exclude"
+        exclude.parent.mkdir(parents=True, exist_ok=True)
+        existing = exclude.read_text(encoding="utf-8").splitlines() if exclude.is_file() else []
+        needed = [".crewship-sha", ".crewship-store-path"]
+        added = [item for item in needed if item not in existing]
+        if added:
+            with exclude.open("a", encoding="utf-8") as fh:
+                if existing and not exclude.read_text(encoding="utf-8").endswith("\n"):
+                    fh.write("\n")
+                for item in added:
+                    fh.write(f"{item}\n")
+
+    def collect_src_entries():
+        entries = set()
+        for root, dirs, files in os.walk(src, followlinks=False):
             rel_root = pathlib.Path(root).relative_to(src)
+            for dname in list(dirs):
+                full_d = pathlib.Path(root) / dname
+                if full_d.is_symlink():
+                    rel = (rel_root / dname).as_posix()
+                    entries.add(rel)
+                    dirs.remove(dname)
             for fname in files:
-                rel = rel_root / fname
-                if rel.as_posix() in (".crewship-sha", ".crewship-store-path"):
+                rel = (rel_root / fname).as_posix()
+                if rel in (".crewship-sha", ".crewship-store-path"):
                     continue
-                src_files.add(rel.as_posix())
-        return src_files
+                entries.add(rel)
+        return entries
+
+    def remove_path(target):
+        if target.is_symlink() or target.is_file():
+            target.unlink()
+        elif target.is_dir():
+            shutil.rmtree(target)
+
+    def install_entry(rel):
+        src_path = src / rel
+        target = dest / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        if src_path.is_symlink():
+            link_target = os.readlink(src_path)
+            if target.exists() or target.is_symlink():
+                remove_path(target)
+            os.symlink(link_target, target)
+        else:
+            if target.is_symlink() or target.is_dir():
+                remove_path(target)
+            shutil.copy2(src_path, target)
+            os.chmod(target, (os.stat(target).st_mode | 0o200))
 
     if not (dest / ".git").is_dir():
         dest.mkdir(parents=True, exist_ok=True)
-        src_files = copy_tree_preserving_untracked()
-        for rel in sorted(src_files):
-            target = dest / rel
-            target.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(src / rel, target)
-            os.chmod(target, (os.stat(target).st_mode | 0o200))
+        src_entries = collect_src_entries()
+        for rel in sorted(src_entries):
+            install_entry(rel)
         run_git("init", "-q", "-b", "main")
         run_git("config", "user.name", "Crewship Nix")
         run_git("config", "user.email", "crewship@localhost")
-        run_git("add", "--", *sorted(src_files))
+        ensure_info_exclude()
+        run_git("add", "--", *sorted(src_entries))
         run_git("commit", "-q", "-m", f"firstmate {pin_rev} (Crewship pinned)")
         sha_file.write_text(f"{pin_rev}\n", encoding="utf-8")
         stamp_file.write_text(f"{store_stamp}\n", encoding="utf-8")
     elif not (stamp_file.is_file() and stamp_file.read_text(encoding="utf-8").strip() == store_stamp):
-        dirty = run_git("status", "--porcelain", "--untracked-files=no", capture=True).stdout.strip()
-        if dirty:
-            sys.exit(f"refusing to update dirty Firstmate checkout at {dest}")
+        ensure_info_exclude()
+        updating_marker = dest / ".git/crewship-updating"
+        if not updating_marker.exists():
+            dirty = run_git("status", "--porcelain", "--untracked-files=no", capture=True).stdout.strip()
+            if dirty:
+                sys.exit(f"refusing to update dirty Firstmate checkout at {dest}")
         branch = run_git("rev-parse", "--abbrev-ref", "HEAD", capture=True).stdout.strip()
         if branch != "main":
             sys.exit(f"refusing to update Firstmate checkout on branch {branch} (expected main)")
@@ -395,31 +450,37 @@ let
             if "(Crewship pinned)" not in head_msg:
                 sys.exit(f"refusing to overwrite unknown local commit in {dest}")
 
-        # Update ONLY git-tracked files; leave every untracked or ignored file untouched.
+        # Update ONLY git-tracked files and symlinks; leave every untracked or ignored file untouched.
         tracked_raw = subprocess.run(
             [git, "-C", str(dest), "ls-files", "-z"],
             check=True,
             capture_output=True,
         ).stdout
         old_tracked = {p.decode("utf-8") for p in tracked_raw.split(b"\x00") if p}
-        src_files = copy_tree_preserving_untracked()
+        src_entries = collect_src_entries()
 
-        removed = sorted(old_tracked - src_files)
+        # Refuse if a newly tracked path would overwrite an existing untracked file.
+        if not updating_marker.exists():
+            collisions = [
+                rel for rel in sorted(src_entries - old_tracked)
+                if (dest / rel).exists() or (dest / rel).is_symlink()
+            ]
+            if collisions:
+                sys.exit(f"refusing to overwrite untracked path(s) in {dest}: {', '.join(collisions)}")
+
+        updating_marker.write_text(f"{store_stamp}\n", encoding="utf-8")
+
+        removed = sorted(old_tracked - src_entries)
         for rel in removed:
-            target = dest / rel
-            if target.exists() or target.is_symlink():
-                target.unlink()
+            remove_path(dest / rel)
 
-        for rel in sorted(src_files):
-            target = dest / rel
-            target.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(src / rel, target)
-            os.chmod(target, (os.stat(target).st_mode | 0o200))
+        for rel in sorted(src_entries):
+            install_entry(rel)
 
         if removed:
             run_git("rm", "-q", "--ignore-unmatch", "--", *removed)
-        if src_files:
-            run_git("add", "--", *sorted(src_files))
+        if src_entries:
+            run_git("add", "--", *sorted(src_entries))
         diff_rc = subprocess.run([git, "-C", str(dest), "diff", "--cached", "--quiet"]).returncode
         if diff_rc != 0:
             run_git(
@@ -427,6 +488,7 @@ let
                 "-c", "user.email=crewship@localhost",
                 "commit", "-q", "-m", f"firstmate {pin_rev} (Crewship pinned)",
             )
+        updating_marker.unlink(missing_ok=True)
         # Write stamps last so an interrupted update never looks complete.
         sha_file.write_text(f"{pin_rev}\n", encoding="utf-8")
         stamp_file.write_text(f"{store_stamp}\n", encoding="utf-8")
@@ -476,13 +538,15 @@ let
   '';
 
   # Stage a writable repo layout under ~/.cache/crewship/skills-repo so scripts/skills.py
-  # finds the packaged public skills/rules and writes private skills/rules without touching /nix.
+  # gets writable copies of the packaged public skills/rules and writes private skills/rules
+  # without touching /nix or preserving read-only /nix/store directory modes.
   privateSkillsScript = pkgs.writeShellScript "crewship-private-skills-setup" ''
     set -euo pipefail
     stage="$HOME/.cache/crewship/skills-repo"
+    rm -rf "$stage/blueprint/skills/public" "$stage/blueprint/rules/public"
     mkdir -p "$stage/scripts" "$stage/blueprint/skills/private" "$stage/blueprint/rules/private"
-    ln -sfn ${lib.escapeShellArg "${localPkgs.crewship-skills}/share/crewship/skills/public"} "$stage/blueprint/skills/public"
-    ln -sfn ${lib.escapeShellArg "${localPkgs.crewship-skills}/share/crewship/rules/public"} "$stage/blueprint/rules/public"
+    cp -r --no-preserve=mode ${lib.escapeShellArg "${localPkgs.crewship-skills}/share/crewship/skills/public"} "$stage/blueprint/skills/public"
+    cp -r --no-preserve=mode ${lib.escapeShellArg "${localPkgs.crewship-skills}/share/crewship/rules/public"} "$stage/blueprint/rules/public"
     # Copy (not symlink) skills.py so Path(__file__).resolve().parents[1] resolves to $stage, not /nix/store.
     cp -f ${lib.escapeShellArg "${../../scripts/skills.py}"} "$stage/scripts/skills.py"
     exec ${pkgs.python3}/bin/python3 "$stage/scripts/skills.py" \
@@ -568,8 +632,9 @@ in
         executable = true;
       };
     }
-    # agents.yml: rules, skills, global instructions, maintenance scripts, omp extensions, omp-as-pi
-    // lib.optionalAttrs (on "public_skills") (
+    # agents.yml: rules, skills, global instructions, maintenance scripts, omp extensions, omp-as-pi.
+    # When private_source is configured, skills.py alone owns public + private skills/rules so private overrides win.
+    // lib.optionalAttrs (on "public_skills" && !privateSkillsOn) (
       lib.listToAttrs (
         map (n: lib.nameValuePair ".omp/agent/rules/${n}" {
           source = "${localPkgs.crewship-skills}/share/crewship/rules/public/${n}";
@@ -582,6 +647,14 @@ in
           source = "${localPkgs.crewship-skills}/share/crewship/skills/public/${n}";
           recursive = true;
         }) publicSkillNames
+        ++ map (g: lib.nameValuePair ".omp/agent/skills/${g.name}" {
+          source = "${localPkgs.crewship-skills}/share/crewship/skills/public/${g.group}/${g.name}";
+          recursive = true;
+        }) groupedSkills
+        ++ map (g: lib.nameValuePair ".claude/skills/${g.name}" {
+          source = "${localPkgs.crewship-skills}/share/crewship/skills/public/${g.group}/${g.name}";
+          recursive = true;
+        }) groupedSkills
       )
     )
     // lib.optionalAttrs (on "agent_instructions" && instructionsMode != "skip") {
@@ -808,6 +881,7 @@ in
       };
     }
     // lib.optionalAttrs privateSkillsOn {
+      # No RemainAfterExit so every switch refreshes skills from the private source.
       crewship-private-skills-setup = {
         Unit = {
           Description = "Sync private Crewship skills and rules (Crewship managed)";
@@ -815,7 +889,6 @@ in
         };
         Service = {
           Type = "oneshot";
-          RemainAfterExit = true;
           ExecStart = "${privateSkillsScript}";
         };
         Install.WantedBy = [ "default.target" ];

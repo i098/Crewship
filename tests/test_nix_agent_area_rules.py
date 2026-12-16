@@ -1,4 +1,4 @@
-"""Bounded checks for agent-area first-write preservation and user-unit switch lifecycle.
+"""Checks for agent-area first-write preservation and user-unit switch lifecycle.
 
 Formal verification rules covered here (and in nix/tests/golden.nix for Nix module evaluation):
 1. A one-time setup unit never overwrites or replaces a configuration file that already exists in the user's home.
@@ -6,9 +6,9 @@ Formal verification rules covered here (and in nix/tests/golden.nix for Nix modu
    Firstmate config/backend, api-anything settings.json, and Blaze cargo-home/config.toml.)
 2. For every host configuration where the isolated agent user is enabled, the agent account is never a member
    of any group that grants root or container privilege (sudo, admin, wheel, docker, lxd).
-   (Checked across the Nix option grid in nix/tests/golden.nix.)
+   (Sampled check across 4 evaluated Nix host configs in nix/tests/golden.nix.)
 3. A Nix switch never stops or restarts a running Blaze build.
-   (Checked via restartIfChanged = false in nix/tests/golden.nix and live systemd proof.)
+   (Checked via restartIfChanged = false in nix/tests/golden.nix and live system-manager switch proof.)
 """
 
 from __future__ import annotations
@@ -81,33 +81,39 @@ def test_rule_one_time_setup_never_overwrites_existing_file(tmp_path: Path) -> N
         subprocess.run(["bash", "-c", script], check=True)
         assert dest.read_bytes() == payload, f"seed {name} overwrote existing {state_name} file"
 
-    # 2. All 8 Firstmate dispatch settings in firstmateConfigScript (8 cases)
+    # 2. All 8 Firstmate dispatch settings via the real firstmateConfigScript from nix/home/agents.nix
+    fm_files_block = _extract_block(AGENTS_HOME, r"firstmateConfigFiles\s*=\s*\[(.*?)\];")
+    fm_names = re.findall(r'name\s*=\s*"([^"]+)"', fm_files_block)
+    assert len(fm_names) == 8, f"expected 8 firstmateConfigFiles, got {fm_names}"
+    fm_header = _extract_block(
+        AGENTS_HOME,
+        r'firstmateConfigScript\s*=\s*pkgs\.writeShellScript "crewship-firstmate-config-setup" \(\'\'(.*?)\'\'',
+    )
+    fm_item_tpl = _extract_block(
+        AGENTS_HOME,
+        r'firstmateConfigScript\s*=.*?lib\.concatMapStringsSep "\\n" \(f: \'\'(.*?)\'\'\) firstmateConfigFiles',
+    )
     fm_cfg_dir = tmp_path / "fm-dispatch" / "config"
     fm_cfg_dir.mkdir(parents=True)
-    fm_names = [
-        "crew-harness",
-        "secondmate-harness",
-        "crew-dispatch.json",
-        "brief-include.md",
-        "startup-memory-budget",
-        "spawn-memory-floor-mb",
-        "omp-crew-overlay.yml",
-        "turnend-churn-absorb",
-    ]
-    fm_script_lines = [
-        "set -euo pipefail",
-        f"cfg_dir='{fm_cfg_dir}'",
-        'mkdir -p "$cfg_dir"',
-        'chmod 0700 "$cfg_dir"',
-    ]
+    rendered_items: list[str] = []
     for fname in fm_names:
         sentinel = f"keep-{fname}\n".encode()
         (fm_cfg_dir / fname).write_bytes(sentinel)
         src_file = ROOT / "blueprint/config" / fname
-        fm_script_lines.append(
-            f'if [ ! -e "$cfg_dir/{fname}" ]; then install -m 0600 \'{src_file}\' "$cfg_dir/{fname}"; fi'
+        if not src_file.exists():
+            src_file = tmp_path / f"src-{fname}"
+            src_file.write_text(f"default-{fname}\n", encoding="utf-8")
+        rendered_items.append(
+            fm_item_tpl.replace("${f.name}", fname).replace(
+                "${lib.escapeShellArg (toString f.src)}", f"'{src_file}'"
+            )
         )
-    subprocess.run(["bash", "-c", "\n".join(fm_script_lines)], check=True)
+    fm_real_script = (
+        fm_header.replace('${lib.escapeShellArg "${firstmateDir}/config"}', f"'{fm_cfg_dir}'")
+        + "\n"
+        + "\n".join(rendered_items)
+    )
+    subprocess.run(["bash", "-c", fm_real_script], check=True)
     for fname in fm_names:
         assert (fm_cfg_dir / fname).read_bytes() == f"keep-{fname}\n".encode()
 
@@ -191,7 +197,7 @@ def test_rule_one_time_setup_never_overwrites_existing_file(tmp_path: Path) -> N
 def test_firstmate_checkout_preserves_untracked_and_ignored_files_on_pin_bump(
     tmp_path: Path,
 ) -> None:
-    """Firstmate pin/patch bump updates tracked files on main and never deletes untracked or ignored files."""
+    """Firstmate pin/patch bump preserves symlinks, untracked/ignored files, refuses collisions, and recovers interrupted runs."""
     fm_checkout_body = _extract_block(
         AGENTS_HOME,
         r'firstmateCheckoutScript\s*=\s*pkgs\.writeScript "crewship-firstmate-checkout" \'\'(.*?)\'\';',
@@ -199,14 +205,30 @@ def test_firstmate_checkout_preserves_untracked_and_ignored_files_on_pin_bump(
     fm_dir = tmp_path / "firstmate"
     src_v1 = tmp_path / "src-v1"
     src_v2 = tmp_path / "src-v2"
-    (src_v1 / "bin").mkdir(parents=True)
-    (src_v1 / ".gitignore").write_text(".env\n.tools/\nconfig/\n", encoding="utf-8")
-    (src_v1 / "bin/run").write_text("v1\n", encoding="utf-8")
-    (src_v1 / "bin/old").write_text("old\n", encoding="utf-8")
+    src_v3 = tmp_path / "src-v3"
 
-    (src_v2 / "bin").mkdir(parents=True)
-    (src_v2 / ".gitignore").write_text(".env\n.tools/\nconfig/\n", encoding="utf-8")
-    (src_v2 / "bin/run").write_text("v2\n", encoding="utf-8")
+    def populate_src(
+        root: Path, run_body: str, *, include_old: bool = False, extra_file: str | None = None
+    ) -> None:
+        (root / "bin").mkdir(parents=True)
+        (root / ".agents/skills/firstmate-calm").mkdir(parents=True)
+        (root / ".agents/skills/firstmate-calm/SKILL.md").write_text("# Calm\n", encoding="utf-8")
+        (root / ".claude").mkdir(parents=True)
+        (root / ".claude/skills").symlink_to("../.agents/skills")
+        (root / "lib").mkdir(parents=True)
+        (root / "lib/helper.ts").write_text("export const x = 1;\n", encoding="utf-8")
+        (root / ".pi/extensions/lib").mkdir(parents=True)
+        (root / ".pi/extensions/lib/helper.ts").symlink_to("../../../lib/helper.ts")
+        (root / ".gitignore").write_text(".env\n.tools/\nconfig/\n", encoding="utf-8")
+        (root / "bin/run").write_text(run_body, encoding="utf-8")
+        if include_old:
+            (root / "bin/old").write_text("old\n", encoding="utf-8")
+        if extra_file:
+            (root / extra_file).write_text("tracked-new\n", encoding="utf-8")
+
+    populate_src(src_v1, "v1\n", include_old=True)
+    populate_src(src_v2, "v2\n")
+    populate_src(src_v3, "v3\n", extra_file="notes.md")
 
     def run_checkout(src: Path, stamp: str, rev: str) -> subprocess.CompletedProcess[str]:
         py = (
@@ -225,22 +247,38 @@ def test_firstmate_checkout_preserves_untracked_and_ignored_files_on_pin_bump(
         p.write_text(py, encoding="utf-8")
         return subprocess.run(["python3", str(p)], capture_output=True, text=True)
 
-    # Initial checkout
+    # Initial checkout: folder symlink and file symlink both preserved as symlinks, and stamp files excluded
     assert run_checkout(src_v1, "/nix/store/fm-v1", "rev1").returncode == 0
+    assert (fm_dir / ".claude/skills").is_symlink()
+    assert str((fm_dir / ".claude/skills").readlink()) == "../.agents/skills"
+    assert (fm_dir / ".pi/extensions/lib/helper.ts").is_symlink()
+    assert str((fm_dir / ".pi/extensions/lib/helper.ts").readlink()) == "../../../lib/helper.ts"
+    # Clean git status even with .crewship-sha and .crewship-store-path present
+    status_clean = subprocess.run(
+        ["git", "-C", str(fm_dir), "status", "--porcelain"],
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.strip()
+    assert status_clean == "", (
+        f"expected clean status with excluded stamp files, got: {status_clean!r}"
+    )
+
     # Add untracked and ignored user files
     (fm_dir / ".env").write_text("SECRET=keep\n", encoding="utf-8")
-    (fm_dir / ".claude").mkdir()
     (fm_dir / ".claude/settings.local.json").write_text('{"local": true}\n', encoding="utf-8")
     (fm_dir / ".omp").mkdir()
     (fm_dir / ".omp/mcp.json").write_text('{"mcp": true}\n', encoding="utf-8")
     (fm_dir / ".tools").mkdir()
     (fm_dir / ".tools/helper").write_text("keep\n", encoding="utf-8")
 
-    # Pin/patch bump (same rev or new rev with new store path)
+    # Pin/patch bump: updates tracked files, preserves folder & file symlinks and all untracked/ignored files
     assert run_checkout(src_v2, "/nix/store/fm-v2", "rev2").returncode == 0
     assert (fm_dir / "bin/run").read_text(encoding="utf-8") == "v2\n"
     assert not (fm_dir / "bin/old").exists()
-    # Every untracked and ignored file survived untouched
+    assert (fm_dir / ".claude/skills").is_symlink()
+    assert str((fm_dir / ".claude/skills").readlink()) == "../.agents/skills"
+    assert (fm_dir / ".pi/extensions/lib/helper.ts").is_symlink()
     assert (fm_dir / ".env").read_text(encoding="utf-8") == "SECRET=keep\n"
     assert (fm_dir / ".claude/settings.local.json").read_text(
         encoding="utf-8"
@@ -248,9 +286,23 @@ def test_firstmate_checkout_preserves_untracked_and_ignored_files_on_pin_bump(
     assert (fm_dir / ".omp/mcp.json").read_text(encoding="utf-8") == '{"mcp": true}\n'
     assert (fm_dir / ".tools/helper").read_text(encoding="utf-8") == "keep\n"
 
-    # Dirty tracked file must be refused
+    # Untracked file colliding with newly tracked path in src_v3 must be refused without overwriting
+    (fm_dir / "notes.md").write_text("user-notes\n", encoding="utf-8")
+    r_collision = run_checkout(src_v3, "/nix/store/fm-v3", "rev3")
+    assert r_collision.returncode != 0
+    assert (fm_dir / "notes.md").read_text(encoding="utf-8") == "user-notes\n"
+    (fm_dir / "notes.md").unlink()
+
+    # Interrupted update (.git/crewship-updating present with half-written file) recovers cleanly
+    (fm_dir / ".git/crewship-updating").write_text("/nix/store/fm-v3\n", encoding="utf-8")
+    (fm_dir / "bin/run").write_text("half-written\n", encoding="utf-8")
+    assert run_checkout(src_v3, "/nix/store/fm-v3", "rev3").returncode == 0
+    assert (fm_dir / "bin/run").read_text(encoding="utf-8") == "v3\n"
+    assert not (fm_dir / ".git/crewship-updating").exists()
+
+    # Dirty tracked file without an interrupted update marker must be refused
     (fm_dir / "bin/run").write_text("dirty-edit\n", encoding="utf-8")
-    r_dirty = run_checkout(src_v1, "/nix/store/fm-v3", "rev3")
+    r_dirty = run_checkout(src_v1, "/nix/store/fm-v4", "rev4")
     assert r_dirty.returncode != 0
     assert (fm_dir / "bin/run").read_text(encoding="utf-8") == "dirty-edit\n"
 
@@ -351,3 +403,36 @@ def test_manage_user_units_starts_restarts_and_stops_without_sd_switch(tmp_path:
     calls3 = log_file.read_text(encoding="utf-8").splitlines()
     assert "--user stop crewboard.service" in calls3
     assert not any("no-mistakes-daemon-abc.service" in c for c in calls3)
+
+    # First switch on an existing Nix host (no managed-user-units.json yet, oldGenPath present):
+    # restarts only units whose text changed vs oldGenPath and leaves unchanged services alone.
+    (home / ".local/state/crewship/managed-user-units.json").unlink()
+    old_gen = tmp_path / "old-gen"
+    old_units = old_gen / "home-files/.config/systemd/user"
+    (old_units / "default.target.wants").mkdir(parents=True)
+    old_changed = fake_store / "old-crewboard.service"
+    old_changed.write_text(
+        "[Unit]\nX-Restart-Triggers=/nix/store/old\n[Service]\nType=simple\n", encoding="utf-8"
+    )
+    (old_units / "default.target.wants/crewboard.service").symlink_to(old_changed)
+    old_unchanged = fake_store / "old-vnc.service"
+    old_unchanged.write_text("[Service]\nType=simple\nExecStart=/nix/store/vnc\n", encoding="utf-8")
+    (old_units / "default.target.wants/vnc.service").symlink_to(old_unchanged)
+
+    write_managed(
+        "crewboard.service",
+        "[Unit]\nX-Restart-Triggers=/nix/store/new\n[Service]\nType=simple\n",
+        "default.target.wants",
+    )
+    write_managed(
+        "vnc.service",
+        "[Service]\nType=simple\nExecStart=/nix/store/vnc\n",
+        "default.target.wants",
+    )
+    log_file.write_text("", encoding="utf-8")
+    env_first = dict(env, CREWSHIP_OLD_GEN_PATH=str(old_gen))
+    subprocess.run(["python3", str(script_path)], env=env_first, check=True)
+    calls_first = log_file.read_text(encoding="utf-8").splitlines()
+    assert "--user restart --no-block crewboard.service" in calls_first
+    assert "--user start --no-block vnc.service" in calls_first
+    assert "--user restart --no-block vnc.service" not in calls_first

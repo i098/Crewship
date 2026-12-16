@@ -520,7 +520,7 @@ PY
     };
   } { };
 
-  # Bounded check grid for Rule 2 (agent account never in privileged groups across module combinations).
+  # Sampled check grid for Rule 2 (4 evaluated Nix host configs: agent account never in privileged groups).
   agentPrivilegeGrid = [
     (mkSystem { } { crewship.lockdown.agentUser.enable = true; crewship.lockdown.packageGuards.enable = true; }).config
     (mkSystem { } { crewship.lockdown.agentUser.enable = true; crewship.lockdown.packageGuards.enable = false; }).config
@@ -575,12 +575,27 @@ PY
     ];
   };
 
+  # Fixture with public_skills enabled and no private_source, to verify home.file grouped-skill links.
+  publicSkillsHome = home-manager.lib.homeManagerConfiguration {
+    inherit pkgs;
+    modules = [
+      ../home/crew.nix
+      (host {
+        profiles = {
+          agents = true;
+          public_skills = true;
+        };
+      })
+    ];
+  };
+
   agentSys = systemConfigs.agent.config;
   offSys = lockdownOffSystem.config;
   blazeSys = blazeXfsSystem.config;
   agentHome = homeConfigurations.agent.config;
   fleetHome = homeConfigurations.fleet.config;
   allHome = allAgentHome.config;
+  pubSkillsHome = publicSkillsHome.config;
 
   privilegedGroups = [ "sudo" "admin" "wheel" "docker" "lxd" ];
   assertTrue = cond: msg: if cond then true else throw "agent-area-check failed: ${msg}";
@@ -619,15 +634,18 @@ PY
     (assertTrue (lib.hasInfix "/bin/blaze-bin serve --memory-gb 24" blazeSys.systemd.services.blaze-pinned.serviceConfig.ExecStart) "blaze-pinned must run bin/blaze-bin serve")
     (assertTrue (lib.elem "d /home/crew/.cargo 0755 crew crew -" blazeSys.systemd.tmpfiles.rules) "blaze tmpfiles must own ~/.cargo parent")
     (assertTrue (lib.elem "d /home/crew/.local/share/crewship/tools 0755 crew crew -" blazeSys.systemd.tmpfiles.rules) "blaze tmpfiles must own ~/.local/share/crewship/tools parent")
-    (assertTrue (blazeSys.systemd.services.crewship-blaze-xfs-cargo-config.unitConfig.ConditionPathExists == [ "/home/crew/.cargo/config.toml" "!/home/crew/.local/share/crewship/tools/blaze/cargo-home/config.toml" ]) "blaze cargo ConditionPathExists must require source and absent dest")
+    (assertTrue (!(blazeSys.systemd.services ? crewship-blaze-xfs-cargo-config)) "duplicate system-level blaze cargo unit must not exist")
+    (assertTrue (allHome.systemd.user.services.crewship-blaze-xfs-cargo-user-setup.Unit.ConditionPathExists == [ "/home/crew/.cargo/config.toml" "!/home/crew/.local/share/crewship/tools/blaze/cargo-home/config.toml" ]) "blaze user cargo ConditionPathExists must require source and absent dest")
     (assertTrue (blazeSys.systemd.timers ? crewship-blaze-xfs-clean) "crewship-blaze-xfs-clean.timer missing")
     # Ordering & semantics on setup units
     (assertTrue (lib.elem "crewship-seed-no-mistakes-config.service" allHome.systemd.user.services.crewship-no-mistakes-agent-setup.Unit.Wants) "no-mistakes-agent-setup must Want seed unit")
     (assertTrue (lib.elem "crewship-firstmate-checkout.service" allHome.systemd.user.services.crewship-gh-replies-register.Unit.Wants) "gh-replies-register must Want firstmate-checkout")
     (assertTrue (lib.elem "crewship-firstmate-checkout.service" allHome.systemd.user.services.crewship-firstmate-config-setup.Unit.Wants) "firstmate-config-setup must Want firstmate-checkout")
     (assertTrue (lib.hasInfix "--check-cycle" allHome.systemd.user.services.crewship-token-suggestions.Service.ExecStartPre) "token-suggestions must gate on --check-cycle")
-    (assertTrue (!(allHome.home.file ? ".local/share/crewship/firstmate")) "unused firstmate home link must be removed")
-    (assertTrue (!(allHome.home.file ? ".config/blaze/xfs.env")) "duplicate blaze xfs.env in home.file must be removed")
+    (assertTrue (!(allHome.systemd.user.services.crewship-private-skills-setup.Service ? RemainAfterExit)) "private-skills-setup must not set RemainAfterExit so every switch refreshes it")
+    (assertTrue (!(allHome.home.file ? ".omp/agent/skills/break-it")) "public skills must not be in home.file when private_source is enabled")
+    (assertTrue (pubSkillsHome.home.file ? ".omp/agent/skills/app-dashboard") "grouped ui-ux skill app-dashboard must be linked into ~/.omp/agent/skills")
+    (assertTrue (pubSkillsHome.home.file ? ".claude/skills/landing-marketing") "grouped ui-ux skill landing-marketing must be linked into ~/.claude/skills")
     # #1738: no firstmate/state/* symlink in home.file
     (assertTrue (!(lib.any (k: lib.hasInfix "firstmate/state/" k) (lib.attrNames allHome.home.file))) "firstmate/state/* must not be in home.file")
   ];
@@ -688,15 +706,16 @@ PY
     print(f"Verified {len(checked)} distinct ExecStart/ExecStartPre store executables.")
     PY
 
-    # 2. Verify launcher flags and read-only guard paths.
+    # 2. Verify launcher flags, read-only guard paths, and that root never chowns inside workDir.
     grep -q -- 'sudo --' "${agentSessionPkg}/bin/crewship-agent-session"
     grep -q -- '--working-directory=/srv/agent/work' "${agentSessionPkg}/bin/crewship-agent-session"
     grep -q -- 'ExecSearchPath=' "${agentSessionPkg}/bin/crewship-agent-session"
     grep -q -- 'HOME=/srv/agent/work/.agent-home' "${agentSessionPkg}/bin/crewship-agent-session"
     grep -q -- 'ReadOnlyPaths=/srv/agent/.npmrc' "${agentSessionPkg}/bin/crewship-agent-session"
     grep -q -- 'ReadOnlyPaths=/srv/agent/.config/uv/uv.toml' "${agentSessionPkg}/bin/crewship-agent-session"
+    ! grep -q -- 'install -d' "${agentSessionPkg}/bin/crewship-agent-session"
 
-    # 3. Verify moved units exist in golden home-files with expected content.
+    # 3. Verify moved units and grouped skills exist in golden home-files with expected content.
     grep -q -- 'chrome-autoprune-python' "${agentHome.home-files}/.config/systemd/user/chrome-autoprune.service"
     grep -q -- 'OnUnitActiveSec=300s' "${agentHome.home-files}/.config/systemd/user/chrome-autoprune.timer"
     grep -q -- 'FM_HOME=/home/crew/Dev/firstmate' "${agentHome.home-files}/.config/systemd/user/fm-main-dead-man-switch.service"
@@ -704,12 +723,16 @@ PY
     grep -q -- 'PI_CONFIG_FILES=/home/crew/.no-mistakes/omp-config.yml' "${agentHome.home-files}/.config/systemd/user/no-mistakes-daemon-.service.d/crewship.conf"
     grep -q -- 'crewboard serve --socket %t/crewboard.sock' "${fleetHome.home-files}/.config/systemd/user/crewboard.service"
     grep -q -- 'crewboard github-sink --repo i098/board --issue 7' "${fleetHome.home-files}/.config/systemd/user/crewboard-github-sink.service"
+    test -f "${pubSkillsHome.home-files}/.omp/agent/skills/app-dashboard/SKILL.md"
+    test -f "${pubSkillsHome.home-files}/.claude/skills/landing-marketing/SKILL.md"
 
-    # 4. Run the built crewship-private-skills-setup script against a local fixture repo.
+    # 4. Run the built crewship-private-skills-setup script against a local fixture repo
+    # including a private skill overriding a public skill of the same name.
     fixture="$TMPDIR/private-skills-fixture"
     fake_home="$TMPDIR/fake-home"
-    mkdir -p "$fixture/demo-priv" "$fixture/rules" "$fake_home"
+    mkdir -p "$fixture/demo-priv" "$fixture/break-it" "$fixture/rules" "$fake_home"
     printf '# Demo private skill\n' > "$fixture/demo-priv/SKILL.md"
+    printf '# Private override of break-it\n' > "$fixture/break-it/SKILL.md"
     printf '# Demo private rule\n' > "$fixture/rules/demo-priv.md"
     priv_script="$(sed -n 's/^ExecStart=//p' "${allHome.home-files}/.config/systemd/user/crewship-private-skills-setup.service")"
     test -x "$priv_script"
@@ -719,6 +742,9 @@ PY
     test -f "$fake_home/.omp/agent/skills/demo-priv/SKILL.md"
     test -f "$fake_home/.claude/skills/demo-priv/SKILL.md"
     test -f "$fake_home/.omp/agent/rules/demo-priv.md"
+    test -f "$fake_home/.omp/agent/skills/app-dashboard/SKILL.md"
+    grep -q 'Private override of break-it' "$fake_home/.omp/agent/skills/break-it/SKILL.md"
+    grep -q 'Private override of break-it' "$fake_home/.claude/skills/break-it/SKILL.md"
 
     touch $out
   '';

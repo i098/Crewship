@@ -58,14 +58,8 @@ let
     if [ "$(id -u)" -ne 0 ]; then
       prefix=(sudo --)
     fi
-    # Ensure writable harness state directory exists inside the single bound work folder,
-    # while /srv/agent/.npmrc and /srv/agent/.config/uv/uv.toml stay outside it, read-only.
-    "''${prefix[@]}" install -d -o ${lib.escapeShellArg agentUser} -g ${lib.escapeShellArg agentUser} -m 0700 \
-      ${lib.escapeShellArg agentStateHome} \
-      ${lib.escapeShellArg "${agentStateHome}/.config"} \
-      ${lib.escapeShellArg "${agentStateHome}/.local/share"} \
-      ${lib.escapeShellArg "${agentStateHome}/.local/state"} \
-      ${lib.escapeShellArg "${agentStateHome}/.cache"}
+    # Create writable harness state folders as `agent` INSIDE the sandbox so root never
+    # touches paths inside the agent-owned work folder (preventing symlink chown attacks).
     exec "''${prefix[@]}" systemd-run \
       --uid=${lib.escapeShellArg agentUser} \
       --gid=${lib.escapeShellArg agentUser} \
@@ -88,26 +82,12 @@ let
       -p PrivateTmp=yes \
       -p IPAddressDeny=any \
       -p IPAddressAllow=localhost \
-      -- "$cmd" "$@"
+      -- ${pkgs.bash}/bin/bash -c 'umask 077 && mkdir -p "$HOME/.config" "$HOME/.local/share" "$HOME/.local/state" "$HOME/.cache" && exec "$@"' -- "$cmd" "$@"
   '';
 
   blazeCleanBin = pkgs.writeShellScript "crewship-blaze-xfs-clean" (
     builtins.readFile ../../blueprint/maintenance/blaze-xfs-clean
   );
-
-  blazeCargoSetupScript = pkgs.writeShellScript "crewship-blaze-xfs-cargo-setup" ''
-    set -euo pipefail
-    src="${home}/.cargo/config.toml"
-    dest="${blazeXfsCargoHome}/config.toml"
-    if [ ! -f "$src" ] || [ -e "$dest" ]; then
-      exit 0
-    fi
-    mkdir -p "${blazeXfsCargoHome}"
-    ${pkgs.gnugrep}/bin/grep -Ev '^[[:space:]]*rustc-(workspace-)?wrapper[[:space:]]*=' "$src" > "$dest.tmp" || true
-    chmod 0644 "$dest.tmp"
-    chown ${lib.escapeShellArg "${user}:${group}"} "$dest.tmp"
-    mv -f "$dest.tmp" "$dest"
-  '';
 
   npmrcText = ''
     # Managed by Crewship (Nix): package install guard for the agent account.
@@ -185,29 +165,10 @@ in
     ];
 
   systemd.services = lib.mkIf blazeXfsEnabled {
-    # Runs only once the account's ~/.cargo/config.toml exists and Blaze's own config is still absent.
-    crewship-blaze-xfs-cargo-config = {
-      description = "Seed Blaze cargo config without rustc wrappers (Crewship managed)";
-      wantedBy = [ "multi-user.target" ];
-      before = [ "blaze-pinned.service" ];
-      unitConfig = {
-        ConditionPathExists = [
-          "${home}/.cargo/config.toml"
-          "!${blazeXfsCargoHome}/config.toml"
-        ];
-      };
-      serviceConfig = {
-        Type = "oneshot";
-        RemainAfterExit = true;
-        ExecStart = "${blazeCargoSetupScript}";
-      };
-    };
-
     # Never restarted on switch: a restart terminates in-flight builds (docs/runner-up.md).
     blaze-pinned = {
       description = "Pinned Blaze daemon (Crewship managed)";
       wantedBy = [ "multi-user.target" ];
-      after = [ "crewship-blaze-xfs-cargo-config.service" ];
       restartIfChanged = false;
       unitConfig = {
         RequiresMountsFor = blazeXfsMount;
