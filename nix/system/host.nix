@@ -226,27 +226,27 @@ in
       enable = mkOption {
         type = types.bool;
         default = normalizedArch == "x86_64";
-        description = "Install Blaze 0.20261202.1, mount its capped 16 GiB tmpfs store on hosts meeting minMemory, and seed toolchain records offline at boot.";
+        description = "Install Blaze 0.20261105.4, mount a 16 GiB RAM-backed XFS (reflink=1) cache on hosts meeting minMemory, link the offline toolchain at boot, and prune stale cache entries hourly.";
       };
       home = mkOption {
         type = types.str;
         default = doc.home;
-        description = "Home directory of the crew-session account whose ~/.blaze/store and ~/.blaze/toolchain are managed.";
+        description = "Home directory of the crew-session account whose ~/.cache/blaze and ~/.blaze/toolchains are managed.";
       };
       uid = mkOption {
         type = types.int;
         default = cfg.host.uid;
-        description = "Numeric UID of the crew-session account owning the Blaze store tmpfs and running the boot seed service.";
+        description = "Numeric UID of the crew-session account owning the Blaze cache and running the boot seed and prune services.";
       };
       group = mkOption {
         type = types.str;
         default = cfg.host.group;
-        description = "Primary group of the crew-session account owning the Blaze store and toolchain directories.";
+        description = "Primary group of the crew-session account owning the Blaze cache and toolchain directories.";
       };
       minMemory = mkOption {
         type = types.str;
         default = "240G";
-        description = "Minimum host RAM for systemd ConditionMemory=>= on the Blaze store tmpfs mount.";
+        description = "Minimum host RAM for systemd ConditionMemory=>= on the Blaze RAM-backed XFS cache.";
       };
     };
     facts = mkOption {

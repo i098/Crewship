@@ -187,63 +187,93 @@ let
       };
       disabledUnits = disabledCfg.config.environment.etc."systemd/system".source;
       aarch64Eval = evalHost { crewship.host.architecture = "aarch64"; };
-      defaultMount = "home-crew-.blaze-store.mount";
-      customMount = "var-lib-infinitary\\x2dworker-.blaze-store.mount";
+      ramMount = "run-infinitary\\x2dblaze\\x2dram.mount";
       assertUnit = cond: msg: if cond then true else throw "blaze check failed: ${msg}";
       evalOk =
-        assertUnit (systemConfigs.agent.config.systemd.units ? ${defaultMount}) "default blaze mount unit missing"
-        && assertUnit (lib.hasInfix "ConditionMemory=>=240G" systemConfigs.agent.config.systemd.units.${defaultMount}.text) "default blaze mount missing ConditionMemory"
-        && assertUnit (lib.hasInfix "size=16G,nr_inodes=2M,mode=0700,uid=1000,nosuid,nodev" systemConfigs.agent.config.systemd.units.${defaultMount}.text) "default blaze mount options mismatch"
+        assertUnit (systemConfigs.agent.config.systemd.units ? ${ramMount}) "default blaze RAM backing mount unit missing"
+        && assertUnit (lib.hasInfix "ConditionMemory=>=240G" systemConfigs.agent.config.systemd.units.${ramMount}.text) "default blaze RAM mount missing ConditionMemory"
+        && assertUnit (lib.hasInfix "size=17G,mode=0700,nosuid,nodev" systemConfigs.agent.config.systemd.units.${ramMount}.text) "default blaze RAM mount options mismatch"
+        && assertUnit (systemConfigs.agent.config.systemd.units ? "infinitary-blaze-ram-xfs.service") "default blaze RAM XFS service missing"
+        && assertUnit (lib.hasInfix "ConditionMemory=>=240G" systemConfigs.agent.config.systemd.units."infinitary-blaze-ram-xfs.service".text) "default blaze RAM XFS service missing ConditionMemory"
+        && assertUnit (lib.hasInfix "RequiresMountsFor=/run/infinitary-blaze-ram" systemConfigs.agent.config.systemd.units."infinitary-blaze-ram-xfs.service".text) "default blaze RAM XFS service missing RequiresMountsFor"
+        && assertUnit (lib.hasInfix "infinitary-blaze-mount-ram-xfs" systemConfigs.agent.config.systemd.units."infinitary-blaze-ram-xfs.service".text) "default blaze RAM XFS service missing mount helper"
         && assertUnit (lib.hasInfix "User=1000" systemConfigs.agent.config.systemd.units."infinitary-blaze-seed.service".text) "default blaze seed missing User=1000"
-        && assertUnit (lib.hasInfix "RequiresMountsFor=/home/crew/.blaze/store" systemConfigs.agent.config.systemd.units."infinitary-blaze-seed.service".text) "default blaze seed missing RequiresMountsFor"
         && assertUnit (lib.hasInfix "Environment=HOME=/home/crew" systemConfigs.agent.config.systemd.units."infinitary-blaze-seed.service".text) "default blaze seed missing HOME"
-        && assertUnit (lib.hasInfix "infinitary-blaze-stage-clang" systemConfigs.agent.config.systemd.units."infinitary-blaze-seed.service".text) "default blaze seed missing clang shelf staging"
-        && assertUnit (!(lib.hasInfix "ln -sfn" systemConfigs.agent.config.systemd.units."infinitary-blaze-seed.service".text)) "default blaze seed must not symlink clang shelf outside HOME"
-        && assertUnit (lib.hasInfix "warm-toolchain --offline" systemConfigs.agent.config.systemd.units."infinitary-blaze-seed.service".text) "default blaze seed missing warm-toolchain --offline"
-        && assertUnit (customCfg.config.systemd.units ? ${customMount}) "custom blaze mount unit missing"
-        && assertUnit (lib.hasInfix "uid=987" customCfg.config.systemd.units.${customMount}.text) "custom blaze mount missing uid=987"
+        && assertUnit (lib.hasInfix "nightly-2026-10-27-x86_64-unknown-linux-gnu" systemConfigs.agent.config.systemd.units."infinitary-blaze-seed.service".text) "default blaze seed missing pinned toolchain link"
+        && assertUnit (lib.hasInfix "blaze toolchain --json" systemConfigs.agent.config.systemd.units."infinitary-blaze-seed.service".text) "default blaze seed missing offline toolchain check"
+        && assertUnit (lib.hasInfix "User=1000" systemConfigs.agent.config.systemd.units."infinitary-blaze-prune.service".text) "default blaze prune missing User=1000"
+        && assertUnit (lib.hasInfix "blaze cache gc" systemConfigs.agent.config.systemd.units."infinitary-blaze-prune.service".text) "default blaze prune missing blaze cache gc"
+        && assertUnit (lib.hasInfix "OnCalendar=hourly" systemConfigs.agent.config.systemd.units."infinitary-blaze-prune.timer".text) "default blaze prune timer missing OnCalendar=hourly"
         && assertUnit (lib.hasInfix "User=987" customCfg.config.systemd.units."infinitary-blaze-seed.service".text) "custom blaze seed missing User=987"
         && assertUnit (lib.hasInfix "Group=infworker" customCfg.config.systemd.units."infinitary-blaze-seed.service".text) "custom blaze seed missing Group=infworker"
-        && assertUnit (lib.hasInfix "RequiresMountsFor=/var/lib/infinitary-worker/.blaze/store" customCfg.config.systemd.units."infinitary-blaze-seed.service".text) "custom blaze seed missing RequiresMountsFor"
-        && assertUnit (!(disabledCfg.config.systemd.units ? ${defaultMount})) "disabled config still emits blaze mount"
+        && assertUnit (lib.hasInfix "Environment=HOME=/var/lib/infinitary-worker" customCfg.config.systemd.units."infinitary-blaze-seed.service".text) "custom blaze seed missing custom HOME"
+        && assertUnit (lib.hasInfix "User=987" customCfg.config.systemd.units."infinitary-blaze-prune.service".text) "custom blaze prune missing User=987"
+        && assertUnit (lib.hasInfix "Environment=HOME=/var/lib/infinitary-worker" customCfg.config.systemd.units."infinitary-blaze-prune.service".text) "custom blaze prune missing custom HOME"
+        && assertUnit (!(disabledCfg.config.systemd.units ? ${ramMount})) "disabled config still emits blaze RAM mount"
+        && assertUnit (!(disabledCfg.config.systemd.units ? "infinitary-blaze-ram-xfs.service")) "disabled config still emits blaze RAM XFS service"
         && assertUnit (!(disabledCfg.config.systemd.units ? "infinitary-blaze-seed.service")) "disabled config still emits blaze seed service"
+        && assertUnit (!(disabledCfg.config.systemd.units ? "infinitary-blaze-prune.service")) "disabled config still emits blaze prune service"
+        && assertUnit (!(disabledCfg.config.systemd.units ? "infinitary-blaze-prune.timer")) "disabled config still emits blaze prune timer"
         && assertUnit (!aarch64Eval.config.crewship.blaze.enable) "aarch64 host must default crewship.blaze.enable to false";
     in
     assert evalOk;
     pkgs.runCommand "crewship-blaze-check" { } ''
-      # Default agent host: 16 GiB tmpfs at /home/crew/.blaze/store gated by ConditionMemory=>=240G and offline boot seed.
-      mount_file='${defaultUnits}/${defaultMount}'
+      # Default agent host: 17 GiB RAM backing tmpfs + 16 GiB XFS reflink loopback mount, offline seed, and hourly prune timer.
+      mount_file='${defaultUnits}/${ramMount}'
       test -e "$mount_file"
       grep -q 'ConditionMemory=>=240G' "$mount_file"
       grep -q 'What=tmpfs' "$mount_file"
-      grep -q 'Where=/home/crew/.blaze/store' "$mount_file"
+      grep -q 'Where=/run/infinitary-blaze-ram' "$mount_file"
       grep -q 'Type=tmpfs' "$mount_file"
-      grep -q 'Options=size=16G,nr_inodes=2M,mode=0700,uid=1000,nosuid,nodev' "$mount_file"
-      test -L '${defaultUnits}/system-manager.target.wants/${defaultMount}'
-      test -L '${defaultUnits}/local-fs.target.wants/${defaultMount}'
+      grep -q 'Options=size=17G,mode=0700,nosuid,nodev' "$mount_file"
+      test -L '${defaultUnits}/system-manager.target.wants/${ramMount}'
+      test -L '${defaultUnits}/local-fs.target.wants/${ramMount}'
+
+      xfs_svc='${defaultUnits}/infinitary-blaze-ram-xfs.service'
+      test -e "$xfs_svc"
+      grep -q 'ConditionMemory=>=240G' "$xfs_svc"
+      grep -q 'RequiresMountsFor=/run/infinitary-blaze-ram' "$xfs_svc"
+      grep -q 'infinitary-blaze-mount-ram-xfs' "$xfs_svc"
+      grep -q 'infinitary-blaze-unmount-ram-xfs' "$xfs_svc"
+      test -L '${defaultUnits}/system-manager.target.wants/infinitary-blaze-ram-xfs.service'
 
       seed_svc='${defaultUnits}/infinitary-blaze-seed.service'
       test -e "$seed_svc"
-      grep -q 'RequiresMountsFor=/home/crew/.blaze/store' "$seed_svc"
+      grep -q 'After=infinitary-blaze-ram-xfs.service' "$seed_svc"
       grep -q 'User=1000' "$seed_svc"
       grep -q 'NoNewPrivileges=true' "$seed_svc"
       grep -q 'Environment=HOME=/home/crew' "$seed_svc"
-      grep -q -- 'cp -r --update=none --no-preserve=mode' "$seed_svc"
-      grep -q -- 'infinitary-blaze-stage-clang' "$seed_svc"
-      grep -q -- 'warm-toolchain --offline' "$seed_svc"
+      grep -q -- 'ln -sfn' "$seed_svc"
+      grep -q -- 'nightly-2026-10-27-x86_64-unknown-linux-gnu' "$seed_svc"
+      grep -q -- 'blaze toolchain --json' "$seed_svc"
       test -L '${defaultUnits}/system-manager.target.wants/infinitary-blaze-seed.service'
 
+      prune_svc='${defaultUnits}/infinitary-blaze-prune.service'
+      prune_timer='${defaultUnits}/infinitary-blaze-prune.timer'
+      test -e "$prune_svc"
+      test -e "$prune_timer"
+      grep -q 'User=1000' "$prune_svc"
+      grep -q 'NoNewPrivileges=true' "$prune_svc"
+      grep -q 'Environment=HOME=/home/crew' "$prune_svc"
+      grep -q -- 'blaze cache gc' "$prune_svc"
+      grep -q 'OnCalendar=hourly' "$prune_timer"
+      test -L '${defaultUnits}/timers.target.wants/infinitary-blaze-prune.timer'
+      test -L '${defaultUnits}/system-manager.target.wants/infinitary-blaze-prune.timer'
+
       # Custom crew-session worker override (uid 987, /var/lib/infinitary-worker).
-      grep -q 'Where=/var/lib/infinitary-worker/.blaze/store' '${customUnits}/${customMount}'
-      grep -q 'Options=size=16G,nr_inodes=2M,mode=0700,uid=987,nosuid,nodev' '${customUnits}/${customMount}'
-      grep -q 'RequiresMountsFor=/var/lib/infinitary-worker/.blaze/store' '${customUnits}/infinitary-blaze-seed.service'
       grep -q 'User=987' '${customUnits}/infinitary-blaze-seed.service'
       grep -q 'Group=infworker' '${customUnits}/infinitary-blaze-seed.service'
       grep -q 'Environment=HOME=/var/lib/infinitary-worker' '${customUnits}/infinitary-blaze-seed.service'
+      grep -q 'User=987' '${customUnits}/infinitary-blaze-prune.service'
+      grep -q 'Group=infworker' '${customUnits}/infinitary-blaze-prune.service'
+      grep -q 'Environment=HOME=/var/lib/infinitary-worker' '${customUnits}/infinitary-blaze-prune.service'
 
-      # Disabled omits both units.
-      test ! -e '${disabledUnits}/${defaultMount}'
+      # Disabled omits all five units.
+      test ! -e '${disabledUnits}/${ramMount}'
+      test ! -e '${disabledUnits}/infinitary-blaze-ram-xfs.service'
       test ! -e '${disabledUnits}/infinitary-blaze-seed.service'
+      test ! -e '${disabledUnits}/infinitary-blaze-prune.service'
+      test ! -e '${disabledUnits}/infinitary-blaze-prune.timer'
       touch $out
     '';
 in

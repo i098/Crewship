@@ -1,34 +1,43 @@
-# Blaze 0.20261202.1 system package, capped tmpfs store (>= 240 GiB RAM), and offline boot-time toolchain seeding.
-# Smaller hosts fail ConditionMemory cleanly on the mount and keep ~/.blaze/store on disk.
+# Blaze 0.20261105.4 system package, RAM-backed XFS (reflink=1) cache (>= 240 GiB RAM),
+# offline boot-time toolchain link, and periodic cache pruning timer.
+# Smaller hosts fail ConditionMemory cleanly on the RAM mount and keep ~/.cache/blaze on disk.
 { lib, pkgs, cs, ... }:
 let
   b = cs.blaze;
   blazePkg = pkgs.callPackage ../pkgs/blaze.nix { };
-  storePath = "${b.home}/.blaze/store";
-  toolchainPath = "${b.home}/.blaze/toolchain";
-  clangShelfDir = "${toolchainPath}/clang";
-  clangSha256 = blazePkg.clangSha256;
-  # 16G tmpfs gives headroom above blaze's built-in 12 GiB default GC budget (DEFAULT_MAX_STORE_BYTES).
-  mountOptions = "size=16G,nr_inodes=2M,mode=0700,uid=${toString b.uid},nosuid,nodev";
+  toolchainName = blazePkg.toolchainName;
+  toolchainsDir = "${b.home}/.blaze/toolchains";
+  cachePath = "${b.home}/.cache/blaze";
+  ramBackingDir = "/run/infinitary-blaze-ram";
+  ramImagePath = "${ramBackingDir}/cache.xfs";
 
-  # Blaze's Linux C compiler probe opens bin/clang-23 with openat2(RESOLVE_BENEATH) under HOME,
-  # which rejects symlinks pointing outside HOME into /nix/store (EXDEV). Stage a real directory
-  # copy preserving execute bits and internal relative links, then publish via atomic rename.
-  stageClangShelf = pkgs.writeShellScript "infinitary-blaze-stage-clang" ''
+  # Blaze 0.20261105.4 requires FICLONE reflinks on ~/.cache/blaze, which bare tmpfs does not
+  # support (EOPNOTSUPP). Format a 16 GiB sparse XFS (reflink=1) image inside a 17 GiB tmpfs
+  # (1 GiB headroom for sparse metadata) and loopback-mount it at ~/.cache/blaze on boot.
+  mountRamXfs = pkgs.writeShellScript "infinitary-blaze-mount-ram-xfs" ''
     set -eu
-    dest=${lib.escapeShellArg "${clangShelfDir}/${clangSha256}"}
-    if [ -d "$dest" ] && [ ! -L "$dest" ] && [ -x "$dest/bin/clang-23" ]; then
+    cache_dir=${lib.escapeShellArg cachePath}
+    img=${lib.escapeShellArg ramImagePath}
+    ${pkgs.coreutils}/bin/mkdir -p "$cache_dir"
+    if [ "$(${pkgs.util-linux}/bin/findmnt -n -o FSTYPE --mountpoint "$cache_dir" 2>/dev/null || true)" = "xfs" ]; then
       exit 0
     fi
-    if [ -L "$dest" ]; then
-      ${pkgs.coreutils}/bin/rm -f "$dest"
+    ${pkgs.coreutils}/bin/rm -f "$img"
+    ${pkgs.coreutils}/bin/truncate -s 16G "$img"
+    ${pkgs.xfsprogs}/bin/mkfs.xfs -q -m reflink=1,crc=1 "$img"
+    ${pkgs.util-linux}/bin/mount -o loop,nosuid,nodev "$img" "$cache_dir"
+    ${pkgs.coreutils}/bin/chown ${lib.escapeShellArg "${toString b.uid}:${b.group}"} "$cache_dir"
+    ${pkgs.coreutils}/bin/chmod 0700 "$cache_dir"
+  '';
+
+  unmountRamXfs = pkgs.writeShellScript "infinitary-blaze-unmount-ram-xfs" ''
+    set -eu
+    cache_dir=${lib.escapeShellArg cachePath}
+    img=${lib.escapeShellArg ramImagePath}
+    if ${pkgs.util-linux}/bin/findmnt -n --mountpoint "$cache_dir" >/dev/null 2>&1; then
+      ${pkgs.util-linux}/bin/umount "$cache_dir"
     fi
-    stage="$(${pkgs.coreutils}/bin/mktemp -d ${lib.escapeShellArg "${clangShelfDir}/.stage-${clangSha256}.XXXXXX"})"
-    trap '${pkgs.coreutils}/bin/rm -rf "$stage"' EXIT
-    ${pkgs.coreutils}/bin/cp -a ${lib.escapeShellArg "${blazePkg}/share/blaze/clang/${clangSha256}/."} "$stage/"
-    ${pkgs.coreutils}/bin/chmod -R u+w "$stage"
-    ${pkgs.coreutils}/bin/mv -T "$stage" "$dest"
-    trap - EXIT
+    ${pkgs.coreutils}/bin/rm -f "$img"
   '';
 in
 {
@@ -37,27 +46,45 @@ in
 
     systemd.tmpfiles.rules = [
       "d ${b.home}/.blaze 0700 ${toString b.uid} ${b.group} -"
-      "d ${toolchainPath} 0700 ${toString b.uid} ${b.group} -"
-      "d ${clangShelfDir} 0700 ${toString b.uid} ${b.group} -"
+      "d ${toolchainsDir} 0700 ${toString b.uid} ${b.group} -"
+      "d ${b.home}/.cache 0755 ${toString b.uid} ${b.group} -"
+      "d ${cachePath} 0700 ${toString b.uid} ${b.group} -"
     ];
 
     systemd.mounts = [
       {
-        description = "Infinitary Blaze store tmpfs (Crewship managed)";
+        description = "Infinitary Blaze RAM backing tmpfs (Crewship managed)";
         what = "tmpfs";
-        where = storePath;
+        where = ramBackingDir;
         type = "tmpfs";
-        options = mountOptions;
+        options = "size=17G,mode=0700,nosuid,nodev";
         mountConfig.DirectoryMode = "0700";
         unitConfig.ConditionMemory = ">=${b.minMemory}";
         wantedBy = [ "local-fs.target" "system-manager.target" ];
       }
     ];
 
+    systemd.services.infinitary-blaze-ram-xfs = {
+      description = "Mount 16 GiB RAM-backed XFS (reflink=1) Blaze cache (Crewship managed)";
+      wantedBy = [ "local-fs.target" "system-manager.target" ];
+      after = [ "systemd-tmpfiles-setup.service" ];
+      unitConfig = {
+        ConditionMemory = ">=${b.minMemory}";
+        RequiresMountsFor = ramBackingDir;
+      };
+      serviceConfig = {
+        Type = "oneshot";
+        RemainAfterExit = true;
+        ExecStart = "${mountRamXfs}";
+        ExecStop = "${unmountRamXfs}";
+      };
+    };
+
     systemd.services.infinitary-blaze-seed = {
-      description = "Seed Blaze toolchain shelf and warm offline store (Crewship managed)";
+      description = "Link pinned Blaze Rust toolchain and verify offline readiness (Crewship managed)";
       wantedBy = [ "multi-user.target" "system-manager.target" ];
-      unitConfig.RequiresMountsFor = storePath;
+      after = [ "infinitary-blaze-ram-xfs.service" ];
+      wants = [ "infinitary-blaze-ram-xfs.service" ];
       serviceConfig = {
         Type = "oneshot";
         RemainAfterExit = true;
@@ -65,13 +92,31 @@ in
         Group = b.group;
         NoNewPrivileges = true;
         Environment = "HOME=${b.home}";
-        # Shelf files are named by content hash, so copying only missing names is idempotent across boots;
-        # the clang shelf is copied into place via atomic rename so RESOLVE_BENEATH probes stay under HOME.
-        ExecStartPre = [
-          "${pkgs.coreutils}/bin/cp -r --update=none --no-preserve=mode ${blazePkg}/share/blaze/toolchain/. ${lib.escapeShellArg "${toolchainPath}/"}"
-          "${stageClangShelf}"
-        ];
-        ExecStart = "${blazePkg}/bin/blaze warm-toolchain --offline";
+        ExecStartPre = "${pkgs.coreutils}/bin/ln -sfn ${blazePkg}/share/blaze/toolchains/${toolchainName} ${lib.escapeShellArg "${toolchainsDir}/${toolchainName}"}";
+        ExecStart = "${blazePkg}/bin/blaze toolchain --json";
+      };
+    };
+
+    systemd.services.infinitary-blaze-prune = {
+      description = "Prune stale Blaze cache objects (Crewship managed)";
+      after = [ "infinitary-blaze-seed.service" ];
+      serviceConfig = {
+        Type = "oneshot";
+        User = toString b.uid;
+        Group = b.group;
+        NoNewPrivileges = true;
+        Environment = "HOME=${b.home}";
+        ExecStart = "${blazePkg}/bin/blaze cache gc";
+      };
+    };
+
+    systemd.timers.infinitary-blaze-prune = {
+      description = "Hourly Blaze cache prune timer (Crewship managed)";
+      wantedBy = [ "timers.target" "system-manager.target" ];
+      timerConfig = {
+        OnCalendar = "hourly";
+        RandomizedDelaySec = "5m";
+        Persistent = true;
       };
     };
   };
