@@ -29,6 +29,11 @@ in
       default = { };
       description = "Per-repository transform functions applied to generated runner-up JSON configs (keyed by instance slug).";
     };
+    runnerUpKnownHosts = mkOption {
+      type = types.lines;
+      default = "";
+      description = "SSH public host keys for remote runner_up.machines, written to /etc/crewship/runner-up/known_hosts.";
+    };
     forgejoPort = mkOption {
       type = types.port;
       default = 20250;
@@ -59,6 +64,11 @@ in
       default = null;
       description = "Optional encrypted credential path for kvz cluster SSH key used by cf-runner-dispatch.";
     };
+    cfRunnerKvzKnownHosts = mkOption {
+      type = types.lines;
+      default = "";
+      description = "SSH public host keys for kvz cluster hosts used by cf-runner-dispatch, written to /etc/crewship/cf-runner/known_hosts.";
+    };
   };
 
   # Stop nix/render.py from reading the 5 CI task files; they stay on disk for ship.sh launch.
@@ -77,6 +87,10 @@ in
       inherit ru;
       facts = config.crewship.facts;
       overrides = config.crewship.ci.runnerUpOverrides;
+      knownHosts = config.crewship.ci.runnerUpKnownHosts;
     }
-    ++ ciLib.cloudflareRunnerAssertions { inherit (cs) doc; };
+    ++ ciLib.cloudflareRunnerAssertions {
+      inherit (cs) doc;
+      kvzKnownHosts = config.crewship.ci.cfRunnerKvzKnownHosts;
+    };
 }

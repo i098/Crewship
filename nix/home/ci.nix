@@ -2,11 +2,20 @@
 # - build-gate cargo/blaze shims (sharing /run/crewship-build-gate with system CI) and shell PATH block
 # - forgejo-github-push helper pointed at the active Forgejo work directory and no-mistakes Forgejo drop-in
 # - activation step stopping legacy user-level CI units before linkGeneration removes old unit files
-{ lib, config, cs, ... }:
+{ lib, config, pkgs, cs, ... }:
 let
   inherit (cs) doc on repo lockdown;
   ciCfg = config.crewship.ci;
   ciLib = import ../system/ci-lib.nix { inherit lib; };
+  caBundle = pkgs.callPackage ../pkgs/ca-bundle.nix { };
+  callCrewPkg = lib.callPackageWith (pkgs // {
+    "ca-bundle" = caBundle;
+    callPackage = callCrewPkg;
+  });
+  noMistakesPkg = callCrewPkg ../pkgs/no-mistakes.nix { };
+  noMistakesDaemonWrapper = pkgs.writeShellScript "crewship-no-mistakes-daemon" ''
+    exec ${noMistakesPkg}/bin/no-mistakes daemon run --root "$PWD"
+  '';
   ru = ciLib.mkRunnerUp {
     inherit doc lockdown;
     facts = config.crewship.facts;
@@ -71,10 +80,13 @@ in
     }
     // lib.optionalAttrs (on "agents") {
       ".config/systemd/user/no-mistakes-daemon-.service.d/forgejo.conf".text = ''
-        # Managed by Crewship (Nix): Forgejo base URL and local encrypted-credential token socket.
+        # Managed by Crewship (Nix): Forgejo base URL, local encrypted-credential token socket,
+        # and ExecStart routed through the Nix wrapper so the daemon itself receives FORGEJO_TOKEN.
         [Service]
         Environment="FORGEJO_BASE_URL=${forgejoBaseUrl}"
         Environment="FORGEJO_TOKEN_SOCKET=/run/crewship-forgejo/no-mistakes-token.sock"
+        ExecStart=
+        ExecStart=${noMistakesDaemonWrapper}
       '';
     });
 
@@ -105,10 +117,10 @@ CREWSHIP_BUILD_GATE
     ''
   );
 
-  # Stop legacy user-level CI units BEFORE linkGeneration removes their unit files,
-  # stopping first and disabling separately, and reporting any unit that stays active.
+  # Stop legacy user-level CI units AFTER Home Manager's link-collision check (writeBoundary)
+  # and BEFORE linkGeneration removes their unit files, reporting any unit that stays active.
   home.activation.stopLegacyCiUserUnits = lib.mkIf (stopLegacyUnits != [ ]) (
-    lib.hm.dag.entryBefore [ "linkGeneration" ] ''
+    lib.hm.dag.entryBetween [ "linkGeneration" ] [ "writeBoundary" ] ''
       xdg_runtime="''${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
       if [ -z "''${DRY_RUN:-}" ] && [ -S "$xdg_runtime/bus" ]; then
         export XDG_RUNTIME_DIR="$xdg_runtime"

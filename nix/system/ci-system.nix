@@ -445,10 +445,29 @@ let
   cfUser = if lockdown.serviceSandbox then "svc-cf-runner" else doc.user;
   cfStateDir = if lockdown.serviceSandbox then "/var/lib/cf-runner" else "${doc.home}/.local/state/cf-runner";
   cfSourceDir = "${repo}/blueprint/containers/cf-runner";
+  cfKvzKnownHostsPath = "/etc/crewship/cf-runner/known_hosts";
+  cfHasKvzKnownHosts = lib.trim ciCfg.cfRunnerKvzKnownHosts != "";
+  cfReposWithKvz = map (entry:
+    if entry ? kvz then
+      entry // {
+        kvz = entry.kvz
+          // lib.optionalAttrs (ciCfg.cfRunnerKvzSshCred != null) {
+            ssh_key = "/run/credentials/cf-runner-dispatch.service/kvz-ssh-key";
+          }
+          // lib.optionalAttrs cfHasKvzKnownHosts {
+            ssh_known_hosts = cfKvzKnownHostsPath;
+          };
+      }
+    else
+      entry
+  ) (cf.repos or [ ]);
+  cfKvzImages = lib.unique (
+    lib.concatMap (r: lib.optional (r ? kvz && r.kvz ? image) r.kvz.image) (cf.repos or [ ])
+  );
   cfConfigJson = builtins.toJSON {
-    repos = cf.repos or [ ];
-    # Plaintext credentials_file is never used in Nix; secrets arrive via LoadCredentialEncrypted.
-    credentials_file = null;
+    repos = cfReposWithKvz;
+    # Secrets arrive via LoadCredentialEncrypted at systemd's fixed runtime path.
+    credentials_file = "/run/credentials/cf-runner-deploy.service/cloudflare-creds";
     max_instances = cf.max_instances or 4;
     poll_seconds = cf.poll_seconds or 60;
     state_dir = cfStateDir;
@@ -563,15 +582,15 @@ in
     // lib.optionalAttrs (forgejoEnabled && lockdown.serviceSandbox) { "svc-forgejo" = { }; }
     // lib.optionalAttrs (cfEnabled && lockdown.serviceSandbox) { "svc-cf-runner" = { }; };
 
-  users.users =
-    lib.optionalAttrs dockerEnabled (
+  users.users = lib.mkMerge [
+    (lib.optionalAttrs dockerEnabled (
       lib.genAttrs ciCfg.dockerGroupUsers (_: { extraGroups = [ "docker" ]; })
-    )
-    // lib.optionalAttrs (ru.enabled && !lockdown.ciJitRunners) {
+    ))
+    (lib.optionalAttrs (ru.enabled && !lockdown.ciJitRunners) {
       ${doc.user}.extraGroups = [ "ci-docker" ];
-    }
-    // ciUsers
-    // lib.optionalAttrs (forgejoEnabled && lockdown.serviceSandbox) {
+    })
+    ciUsers
+    (lib.optionalAttrs (forgejoEnabled && lockdown.serviceSandbox) {
       "svc-forgejo" = {
         isSystemUser = true;
         group = "svc-forgejo";
@@ -579,8 +598,8 @@ in
         createHome = true;
         shell = "/usr/sbin/nologin";
       };
-    }
-    // lib.optionalAttrs (cfEnabled && lockdown.serviceSandbox) {
+    })
+    (lib.optionalAttrs (cfEnabled && lockdown.serviceSandbox) {
       "svc-cf-runner" = {
         isSystemUser = true;
         group = "svc-cf-runner";
@@ -589,7 +608,8 @@ in
         createHome = true;
         shell = "/usr/sbin/nologin";
       };
-    };
+    })
+  ];
 
   environment.systemPackages =
     lib.optionals dockerEnabled [ pkgs.docker pkgs.docker-compose ]
@@ -605,18 +625,32 @@ in
       };
     }
     // runnerUpConfigs
+    // lib.optionalAttrs (ru.enabled && lib.trim ciCfg.runnerUpKnownHosts != "") {
+      "crewship/runner-up/known_hosts" = {
+        text = ciCfg.runnerUpKnownHosts;
+        mode = "0644";
+      };
+    }
     // lib.optionalAttrs forgejoEnabled {
       "crewship/forgejo/app.ini" = {
         text = forgejoAppIni;
         mode = "0644";
       };
     }
-    // lib.optionalAttrs cfEnabled {
-      "crewship/cf-runner/config.json" = {
-        text = cfConfigJson;
-        mode = "0644";
-      };
-    };
+    // lib.optionalAttrs cfEnabled (
+      {
+        "crewship/cf-runner/config.json" = {
+          text = cfConfigJson;
+          mode = "0644";
+        };
+      }
+      // lib.optionalAttrs cfHasKvzKnownHosts {
+        "crewship/cf-runner/known_hosts" = {
+          text = ciCfg.cfRunnerKvzKnownHosts;
+          mode = "0644";
+        };
+      }
+    );
 
   systemd.tmpfiles.rules =
     lib.optionals anyCi [ "d ${credDir} 0700 root root -" ]
@@ -697,15 +731,33 @@ in
           RuntimeDirectory = "crewship-ci-docker";
           RuntimeDirectoryMode = "0755";
           ExecStart =
-            "${pkgs.python3}/bin/python3 ${ciDockerProxyScript}"
-            + " --listen ${ciDockerSock} --upstream /var/run/docker.sock --group ci-docker"
-            + " --allowed-bind-root ${ru.sharedCache}"
-            + lib.optionalString ru.buildGate " --allowed-bind-root ${buildGateDir}"
-            + lib.optionalString ru.enabled (
-              " --allowed-ro-file ${runnerUpPkg}/bin/runner-up"
-              + " --state-root ${ru.stateBaseDir}"
-              + " --allowed-image ${ru.image} --allowed-image ${ru.dindImage}"
-              + " --required-slice ${ru.slice}"
+            let
+              allowedBindPaths = lib.optionals ru.enabled (
+                map (p: "${ru.sharedCache}/${p}") (sharedCacheSubdirs ++ sharedCacheLocks)
+              );
+              allowedRoFiles = lib.optionals ru.enabled [
+                "${runnerUpPkg}/bin/runner-up"
+                "${runnerUpPkg}/bin/.runner-up-wrapped"
+              ];
+              allowedImages = lib.unique (
+                lib.optionals ru.enabled [ ru.image ru.dindImage ] ++ cfKvzImages
+              );
+            in
+            lib.concatStringsSep " " (
+              [
+                "${pkgs.python3}/bin/python3"
+                "${ciDockerProxyScript}"
+                "--listen" ciDockerSock
+                "--upstream" "/var/run/docker.sock"
+                "--group" "ci-docker"
+                "--staging-dir" "${ciDockerSockDir}/staged"
+                "--required-slice" ru.slice
+              ]
+              ++ lib.concatMap (p: [ "--allowed-bind-path" p ]) allowedBindPaths
+              ++ lib.concatMap (f: [ "--allowed-ro-file" f ]) allowedRoFiles
+              ++ lib.optionals ru.enabled [ "--state-root" ru.stateBaseDir ]
+              ++ lib.concatMap (img: [ "--allowed-image" img ]) allowedImages
+              ++ lib.optionals cfEnabled [ "--builder-user" cfUser ]
             );
           Restart = "always";
           RestartSec = 2;
@@ -949,11 +1001,12 @@ in
           let
             baseSvc = {
               Type = "oneshot";
-              RemainAfterExit = true;
               SuccessExitStatus = 75;
+              # cf-runner deploy runs npm and Wrangler inside bubblewrap (user/mount/pid/ipc/uts namespaces).
+              RestrictNamespaces = false;
               Environment = [
                 "CF_RUNNER_CONFIG=/etc/crewship/cf-runner/config.json"
-                "PATH=${ghPkg}/bin:${pkgs.python3}/bin:${pkgs.nodejs}/bin:${pkgs.docker}/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+                "PATH=${ghPkg}/bin:${pkgs.python3}/bin:${pkgs.nodejs}/bin:${pkgs.bubblewrap}/bin:${pkgs.docker}/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
               ] ++ lib.optionals dockerEnabled [ "DOCKER_HOST=unix://${ciDockerSock}" ];
               LoadCredentialEncrypted = [
                 "dispatch-token:${credDir}/cf-runner-dispatch-token.cred"
@@ -1031,6 +1084,16 @@ in
           OnCalendar = "*-*-* 03:30:00";
           RandomizedDelaySec = "30min";
           Persistent = true;
+        };
+      };
+    }
+    // lib.optionalAttrs cfEnabled {
+      cf-runner-deploy = {
+        description = "Retry pending Cloudflare container runner Worker deploy after in-flight jobs finish (Crewship managed, Nix)";
+        wantedBy = [ "timers.target" ];
+        timerConfig = {
+          OnBootSec = "2min";
+          OnUnitInactiveSec = "5min";
         };
       };
     };

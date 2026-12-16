@@ -198,7 +198,7 @@ let
 
   # Nix assertions matching validate_runner_up, validate_runner_up_pools,
   # validate_runner_up_apply (scripts/ship.py), and tasks/runner_up.yml asserts.
-  runnerUpAssertions = { doc, on, ru, facts, overrides ? { } }:
+  runnerUpAssertions = { doc, on, ru, facts, overrides ? { }, knownHosts ? "" }:
     let
       repos = ru.repos;
       unknownOverrides = builtins.filter (k: !(builtins.elem k ru.instances)) (builtins.attrNames overrides);
@@ -274,6 +274,10 @@ let
         assertion = unknownOverrides == [ ];
         message = "crewship.ci.runnerUpOverrides names unknown repository instance(s): ${lib.concatStringsSep ", " unknownOverrides}";
       }
+      {
+        assertion = (ru.raw.machines or [ ]) == [ ] || lib.trim knownHosts != "";
+        message = "runner_up.machines requires crewship.ci.runnerUpKnownHosts (SSH host public keys for /etc/crewship/runner-up/known_hosts)";
+      }
     ]
     ++ map (e:
       let pools = builtins.filter (l: !isReservedLabel l) e.labels;
@@ -298,13 +302,14 @@ let
     ) mixedPools);
 
   # Nix assertions matching validate_cloudflare_runner (scripts/ship.py).
-  cloudflareRunnerAssertions = { doc }:
+  cloudflareRunnerAssertions = { doc, kvzKnownHosts ? "" }:
     let
       enabled = doc ? cloudflare_runner;
       cf = doc.cloudflare_runner or { };
       repos = cf.repos or [ ];
       repoNames = map (e: lib.toLower e.repo) repos;
       credFile = cf.credentials_file or "";
+      hasKvz = builtins.any (e: e ? kvz) repos;
     in
     lib.optionals enabled ([
       {
@@ -322,6 +327,10 @@ let
       {
         assertion = (cf.max_instances or 4) >= 1 && (cf.poll_seconds or 60) >= 5;
         message = "cloudflare_runner max_instances must be >= 1 and poll_seconds >= 5";
+      }
+      {
+        assertion = !hasKvz || lib.trim kvzKnownHosts != "";
+        message = "cloudflare_runner.repos[].kvz requires crewship.ci.cfRunnerKvzKnownHosts (SSH host public keys for /etc/crewship/cf-runner/known_hosts)";
       }
     ]
     ++ map (e: {
