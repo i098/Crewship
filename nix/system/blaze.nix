@@ -10,6 +10,26 @@ let
   clangSha256 = blazePkg.clangSha256;
   # 16G tmpfs gives headroom above blaze's built-in 12 GiB default GC budget (DEFAULT_MAX_STORE_BYTES).
   mountOptions = "size=16G,nr_inodes=2M,mode=0700,uid=${toString b.uid},nosuid,nodev";
+
+  # Blaze's Linux C compiler probe opens bin/clang-23 with openat2(RESOLVE_BENEATH) under HOME,
+  # which rejects symlinks pointing outside HOME into /nix/store (EXDEV). Stage a real directory
+  # copy preserving execute bits and internal relative links, then publish via atomic rename.
+  stageClangShelf = pkgs.writeShellScript "infinitary-blaze-stage-clang" ''
+    set -eu
+    dest=${lib.escapeShellArg "${clangShelfDir}/${clangSha256}"}
+    if [ -d "$dest" ] && [ ! -L "$dest" ] && [ -x "$dest/bin/clang-23" ]; then
+      exit 0
+    fi
+    if [ -L "$dest" ]; then
+      ${pkgs.coreutils}/bin/rm -f "$dest"
+    fi
+    stage="$(${pkgs.coreutils}/bin/mktemp -d ${lib.escapeShellArg "${clangShelfDir}/.stage-${clangSha256}.XXXXXX"})"
+    trap '${pkgs.coreutils}/bin/rm -rf "$stage"' EXIT
+    ${pkgs.coreutils}/bin/cp -a ${lib.escapeShellArg "${blazePkg}/share/blaze/clang/${clangSha256}/."} "$stage/"
+    ${pkgs.coreutils}/bin/chmod -R u+w "$stage"
+    ${pkgs.coreutils}/bin/mv -T "$stage" "$dest"
+    trap - EXIT
+  '';
 in
 {
   config = lib.mkIf b.enable {
@@ -46,10 +66,10 @@ in
         NoNewPrivileges = true;
         Environment = "HOME=${b.home}";
         # Shelf files are named by content hash, so copying only missing names is idempotent across boots;
-        # the pinned clang shelf is linked directly from the Nix store (clang_shelf.rs follows symlinks).
+        # the clang shelf is copied into place via atomic rename so RESOLVE_BENEATH probes stay under HOME.
         ExecStartPre = [
           "${pkgs.coreutils}/bin/cp -r --update=none --no-preserve=mode ${blazePkg}/share/blaze/toolchain/. ${lib.escapeShellArg "${toolchainPath}/"}"
-          "${pkgs.coreutils}/bin/ln -sfn ${blazePkg}/share/blaze/clang/${clangSha256} ${lib.escapeShellArg "${clangShelfDir}/${clangSha256}"}"
+          "${stageClangShelf}"
         ];
         ExecStart = "${blazePkg}/bin/blaze warm-toolchain --offline";
       };
