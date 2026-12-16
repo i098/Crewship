@@ -2,7 +2,7 @@
 # - the remaining rendered unit list, /etc tree, and unported steps (nix/tests/golden.py) equal nix/tests/golden/<role>
 # - each role's home generation, and the one with every agent-area profile, builds
 # - native Nix agent-area units, every ExecStart/ExecStartPre store binary, the store paths each user unit names (all in
-#   its home closure), moved unit text, private-skills setup, lockdown toggles, and Blaze XFS settings build and pass
+#   its own home's closure), moved unit text, private-skills setup, lockdown toggles, and Blaze XFS settings build and pass
 #   verification in `agent-area`
 # The container proof runs the same listing with --live on a switched host. These roles are test fixtures with fake
 # release pins and facts: never a host's config, and never pushed to the cache.
@@ -664,12 +664,11 @@ PY
 
   # Build-time verification that:
   # 1. Every ExecStart/ExecStartPre /nix/store binary across all built user and Blaze system services exists and is executable,
-  #    and every store path a user unit's command or script names is in its home generation's closure.
+  #    and every store path a user unit's command or script names is in its own home generation's closure.
   # 2. Moved units exist in home-files with expected key/value lines.
   # 3. Built crewship-skills-setup runs against a local fixture without touching /nix.
-  homeClosure = pkgs.closureInfo {
-    rootPaths = map (h: h.activationPackage) [ homeConfigurations.agent homeConfigurations.fleet allAgentHome ];
-  };
+  # One list per home: a host gets one home, so another home's closure must not cover its gaps.
+  closureOf = h: "${pkgs.closureInfo { rootPaths = [ h.activationPackage ]; }}/store-paths";
   agentAreaCheck = pkgs.runCommand "crewship-agent-area-check" { nativeBuildInputs = [ pkgs.python3 ]; } ''
     set -euo pipefail
     echo "Evaluated ${toString (builtins.length agentAreaAssertions)} agent-area assertions: ${toString (lib.all (x: x) agentAreaAssertions)}"
@@ -678,23 +677,24 @@ PY
     test -x ${allAgentHome.activationPackage}/activate
 
     # 1. Parse every ExecStart and ExecStartPre from every built .service unit and verify its executable.
-    python3 - "${agentHome.home-files}/.config/systemd/user" \
-              "${fleetHome.home-files}/.config/systemd/user" \
-              "${allHome.home-files}/.config/systemd/user" \
-              "${agentSessionPkg}/bin/crewship-agent-session" \
-              "${homeClosure}/store-paths" <<'PY'
+    python3 - "${agentSessionPkg}/bin/crewship-agent-session" \
+              "${agentHome.home-files}/.config/systemd/user" "${closureOf homeConfigurations.agent}" \
+              "${fleetHome.home-files}/.config/systemd/user" "${closureOf homeConfigurations.fleet}" \
+              "${allHome.home-files}/.config/systemd/user" "${closureOf allAgentHome}" <<'PY'
     import os, pathlib, re, shlex, sys
 
     # A path a script names by a plain string, such as a file in the flake source, is not in the closure, so a
     # host that fetched the generation from a cache lacks it.
-    closure = set(pathlib.Path(sys.argv[5]).read_text().split())
     store_ref = re.compile(r"/nix/store/[0-9a-z]{32}-[0-9A-Za-z+._?=-]+")
 
-    def outside_closure(text):
+    def outside_closure(text, closure):
         return sorted(ref for ref in set(store_ref.findall(text)) if ref not in closure)
 
     checked = set()
-    for d in sys.argv[1:4]:
+    homes = list(zip(sys.argv[2::2], sys.argv[3::2]))
+    assert len(homes) == 3, f"expected 3 homes with their closures, got {homes}"
+    for d, closure_file in homes:
+        closure = set(pathlib.Path(closure_file).read_text().split())
         root = pathlib.Path(d)
         assert root.is_dir(), f"missing unit dir {root}"
         for unit in sorted(root.glob("*.service")):
@@ -703,13 +703,13 @@ PY
                     continue
                 cmd = line.split("=", 1)[1].strip().lstrip("-+@!:")
                 prog = shlex.split(cmd)[0]
-                missing = outside_closure(cmd)
+                missing = outside_closure(cmd, closure)
                 if prog.startswith("/nix/store/"):
                     assert os.path.isfile(prog) and os.access(prog, os.X_OK), (
                         f"unit {unit.name}: ExecStart program not executable: {prog}"
                     )
                     checked.add(prog)
-                    missing += outside_closure(pathlib.Path(prog).read_bytes().decode("utf-8", "replace"))
+                    missing += outside_closure(pathlib.Path(prog).read_bytes().decode("utf-8", "replace"), closure)
                 assert not missing, f"unit {unit.name}: names store paths outside the home closure: {missing}"
 
     blaze_execs = ${builtins.toJSON blazeExecStarts}
@@ -723,7 +723,7 @@ PY
         )
         checked.add(prog)
 
-    launcher = sys.argv[4]
+    launcher = sys.argv[1]
     assert os.path.isfile(launcher) and os.access(launcher, os.X_OK), f"launcher not executable: {launcher}"
     checked.add(launcher)
     assert len(checked) >= 15, f"expected >=15 distinct verified Executables, got {len(checked)}"

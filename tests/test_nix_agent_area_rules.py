@@ -85,8 +85,10 @@ def test_rule_one_time_setup_never_overwrites_existing_file(tmp_path: Path) -> N
             seed_body.replace("${lib.escapeShellArg dest}", f"'{dest}'")
             .replace("${dirMode}", dir_mode)
             .replace("${fileMode}", file_mode)
-            .replace("${lib.escapeShellArg (toString src)}", f"'{ROOT / rel_src}'")
+            .replace('${lib.escapeShellArg "${src}"}', f"'{ROOT / rel_src}'")
         )
+        # A stale replacement leaves Nix text that bash rejects before the guard runs, which no longer tests the guard.
+        assert "${" not in script, f"seed {name}: Nix text left in the rendered script"
         subprocess.run(["bash", "-c", script], check=True)
         assert dest.read_bytes() == payload, f"seed {name} overwrote existing {state_name} file"
 
@@ -114,7 +116,7 @@ def test_rule_one_time_setup_never_overwrites_existing_file(tmp_path: Path) -> N
             src_file.write_text(f"default-{fname}\n", encoding="utf-8")
         rendered_items.append(
             fm_item_tpl.replace("${f.name}", fname).replace(
-                "${lib.escapeShellArg (toString f.src)}", f"'{src_file}'"
+                '${lib.escapeShellArg "${f.src}"}', f"'{src_file}'"
             )
         )
     fm_real_script = (
@@ -122,6 +124,7 @@ def test_rule_one_time_setup_never_overwrites_existing_file(tmp_path: Path) -> N
         + "\n"
         + "\n".join(rendered_items)
     )
+    assert "${" not in fm_real_script, "Firstmate settings: Nix text left in the rendered script"
     subprocess.run(["bash", "-c", fm_real_script], check=True)
     for fname in fm_names:
         assert (fm_cfg_dir / fname).read_bytes() == f"keep-{fname}\n".encode()
