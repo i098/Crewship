@@ -99,9 +99,10 @@ for p in $live_ssh_ports; do
   check_port_allowed "$p" "live sshd listener"
 done
 
-# 3. Check active systemd ssh.socket / sshd.socket listeners (Ubuntu 24.04 socket activation).
+# 3. Check active or enabled ssh.socket / sshd.socket listeners (Ubuntu 24.04 socket activation).
+#    At boot an enabled socket has not started yet; `systemctl show` still gives its configured ports.
 for sock in ssh.socket sshd.socket; do
-  if "$systemctl_bin" is-active --quiet "$sock"; then
+  if "$systemctl_bin" is-active --quiet "$sock" || "$systemctl_bin" is-enabled --quiet "$sock"; then
     sock_ports=$(
       "$systemctl_bin" show -p Listen "$sock" 2>/dev/null | awk '
         /^Listen=/ {

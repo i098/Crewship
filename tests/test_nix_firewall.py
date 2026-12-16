@@ -251,6 +251,7 @@ def _run_firewall_load(
     sshd_present: bool = True,
     ss_out: str = "",
     ssh_socket_active: bool = False,
+    ssh_socket_enabled: bool = False,
     ssh_socket_listen: str = "",
     ufw_active: bool = False,
 ):
@@ -294,6 +295,12 @@ case "$1" in
       exit 0
     fi
     exit 3
+    ;;
+  is-enabled)
+    if [ "$3" = "ssh.socket" ] && [ "{1 if ssh_socket_enabled else 0}" = "1" ]; then
+      exit 0
+    fi
+    exit 1
     ;;
   show)
     cat <<'EOF'
@@ -351,7 +358,7 @@ exit 0
 
 
 def test_firewall_load_script_matrix(tmp_path: Path):
-    """Rule: after every boot and every switch a host has a loaded ruleset, and no switch closes the port SSH listens on."""
+    """Rule (crewship-firewall-load header): no boot and no switch loads a ruleset that misses a port SSH listens on."""
     # 1. Switch, accepted port, UFW off.
     p, calls, accepted, marker = _run_firewall_load(tmp_path / "sw_ok_ufw_off", ufw_active=False)
     assert p.returncode == 0, p.stderr
@@ -445,6 +452,24 @@ def test_firewall_load_script_matrix(tmp_path: Path):
     assert any(c == f"nft -f {accepted}" for c in calls)
     assert not any(c.startswith("sshd ") for c in calls)
 
+    # 8b. Boot with no accepted copy: ssh.socket is enabled but has not started yet, and a drop-in moved it to 2222.
+    p, calls, accepted, marker = _run_firewall_load(
+        tmp_path / "boot_socket_not_started",
+        network_active=False,
+        sys_state="starting",
+        ssh_ports="22",
+        sshd_t_out="port 22\n",
+        ssh_socket_enabled=True,
+        ssh_socket_listen="Listen=[::]:2222 (Stream)\n",
+        ufw_active=True,
+    )
+    assert p.returncode == 1
+    assert "2222" in p.stderr
+    assert not any(c.startswith("nft ") for c in calls)
+    assert not accepted.exists()
+    assert not any(c == "ufw disable" for c in calls)
+    assert not marker.exists()
+
     # 9. Switch while system is still 'starting' (late boot / cloud-init, network.target active) MUST still check SSH ports.
     p, calls, accepted, marker = _run_firewall_load(
         tmp_path / "switch_during_boot_refused",
@@ -526,6 +551,7 @@ case "$1" in
     if [ "$3" = "network.target" ] && [ "$SIM_NET_ACTIVE" = "1" ]; then exit 0; fi
     exit 3
     ;;
+  is-enabled) exit 1 ;;
 esac
 exit 0
 """,
