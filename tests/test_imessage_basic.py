@@ -993,6 +993,10 @@ def test_restored_desk_text_is_dropped(tmp_path, desk_clock, transport, failure,
         if failure == "uncertain":
             assert receipt["maybe"] == {transport: "iMessage;-;+10000000000"}
         if offline_correction:
+            # The restarted bridge can read the correction after the handoff above. Its quiet timer is set from the
+            # test clock when it is read, so advancing the clock first leaves that timer in the future forever.
+            wait_for(lambda: " offline-correction inbound-held\n" in read_text(rig.state / "desk.log"),
+                     "the offline correction read")
             desk_clock()  # the desk model reads the correction after the quiet window
             wait_for(lambda: "photon-offline-correction " in read_text(rig.notes), "the offline correction")
     finally:
