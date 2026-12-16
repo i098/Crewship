@@ -836,6 +836,15 @@
           "type": "object",
           "additionalProperties": false,
           "properties": {
+            "memory_caps": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "enabled": {
+                  "type": "boolean"
+                }
+              }
+            },
             "max_trees": {
               "type": "integer",
               "minimum": 1
