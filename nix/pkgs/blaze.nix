@@ -67,11 +67,22 @@ stdenv.mkDerivation {
 
   installPhase = ''
     runHook preInstall
-    mkdir -p "$TMPDIR/blaze" "$TMPDIR/stage" "$out/bin" "$out/share/blaze/toolchains/${toolchainName}"
+    mkdir -p "$TMPDIR/blaze" "$TMPDIR/stage" "$out/bin" "$out/libexec" "$out/share/blaze/toolchains/${toolchainName}"
 
     tar -xzf "${blazeTarball}" -C "$TMPDIR/blaze" --strip-components=1
-    install -m 0755 "$TMPDIR/blaze/blaze" "$out/bin/blaze"
-    install -m 0755 "$TMPDIR/blaze/blaze-engine" "$out/bin/blaze-engine"
+    install -m 0755 "$TMPDIR/blaze/blaze" "$out/libexec/blaze"
+    install -m 0755 "$TMPDIR/blaze/blaze-engine" "$out/libexec/blaze-engine"
+
+    # Keep Blaze's build targets on the same XFS reflink filesystem as ~/.cache/blaze even when
+    # ~/.cargo/config.toml sets a tmpfs target-dir (which would otherwise fail FICLONE with EXDEV).
+    cat > "$out/bin/blaze" <<EOF
+    #!${stdenv.shell}
+    if [ -z "\''${CARGO_TARGET_DIR:-}" ]; then
+      export CARGO_TARGET_DIR="\''${XDG_CACHE_HOME:-\$HOME/.cache}/blaze/target"
+    fi
+    exec "$out/libexec/blaze" "\$@"
+    EOF
+    chmod 0755 "$out/bin/blaze"
 
     tar -xJf "${libraryTarball}" -C "$out/share/blaze"
     test -f "$out/share/blaze/library/DIGEST"
