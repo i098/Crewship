@@ -175,8 +175,8 @@ in
     fi
   '';
 
-  # tools.yml: link ~/.local/bin/blaze to the Nix-managed blaze when enabled (replacing any stale 0.20261105.4
-  # blaze-bin pin that would otherwise shadow /run/system-manager/sw/bin/blaze), or to blaze-bin when disabled.
+  # tools.yml: link ~/.local/bin/blaze to the Nix-managed blaze when enabled (the Nix package bundles
+  # share/blaze/library beside the binary and updates via Nix, whereas blaze-bin does not), or to blaze-bin when disabled.
   home.activation.linkBlaze = lib.mkIf (!(cs.doc ? runner_up) || !runnerUpBuildGate) (lib.hm.dag.entryAfter [ "writeBoundary" ] ''
     if [ -z "''${DRY_RUN:-}" ]; then
       ${if cs.blaze.enable then ''
