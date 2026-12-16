@@ -66,7 +66,9 @@ let
   buildGateDir = "/run/crewship-build-gate";
   ciDockerSockDir = "/run/crewship-ci-docker";
   ciDockerSock = "${ciDockerSockDir}/docker.sock";
-  useDockerProxy = (ru.enabled && lockdown.ciJitRunners) || (cfEnabled && dockerEnabled);
+  # Reference the single proxy script directly (not ${repo}) so unrelated repo releases never restart the proxy.
+  ciDockerProxyScript = ../../blueprint/maintenance/ci-docker-proxy.py;
+  useDockerProxy = ru.enabled || (cfEnabled && dockerEnabled);
   hasUvDelay = ru.enabled && lockdown.ciJitRunners && lockdown.uvExcludeNewer != "";
 
   runnerUpWrapper = pkgs.writeShellScript "crewship-runner-up-serve" ''
@@ -138,7 +140,7 @@ let
         rwPaths =
           [ ru.sharedCache "${ru.stateBaseDir}/${inst}" ]
           ++ lib.optionals ru.buildGate [ buildGateDir ]
-          ++ lib.optionals (ru.enabled && lockdown.ciJitRunners) [ ciDockerSockDir ];
+          ++ lib.optionals useDockerProxy [ ciDockerSockDir ];
         baseSvc = {
           Slice = ru.slice;
           Environment = [
@@ -151,7 +153,7 @@ let
             "RUNNER_UP_IMAGE=${ru.image}"
             "RUNNER_UP_DOCKERFILE=${runnerUpDockerfile}"
           ]
-          ++ lib.optionals (ru.enabled && lockdown.ciJitRunners) [
+          ++ lib.optionals useDockerProxy [
             "DOCKER_HOST=unix://${ciDockerSock}"
             "RUNNER_UP_DOCKER_SOCK=${ciDockerSock}"
           ]
@@ -184,12 +186,12 @@ let
         description = "runner-up JIT coordinator for ${inst} (Crewship managed, Nix)";
         wantedBy = [ "system-manager.target" ];
         after = [ "network-online.target" "docker.service" "runner-up-image-boot.service" ]
-          ++ lib.optionals (ru.enabled && lockdown.ciJitRunners) [ "crewship-ci-docker-proxy.service" ];
+          ++ lib.optionals useDockerProxy [ "crewship-ci-docker-proxy.service" ];
         wants = [ "network-online.target" ]
           ++ lib.optionals (!ru.hasDind) [ "runner-up-image-boot.service" ];
         requires =
           lib.optionals ru.hasDind [ "runner-up-image-boot.service" ]
-          ++ lib.optionals (ru.enabled && lockdown.ciJitRunners) [ "crewship-ci-docker-proxy.service" ];
+          ++ lib.optionals useDockerProxy [ "crewship-ci-docker-proxy.service" ];
         serviceConfig =
           if lockdown.serviceSandbox then
             ciLib.sandboxBlock {
@@ -569,6 +571,9 @@ in
     lib.optionalAttrs dockerEnabled (
       lib.genAttrs ciCfg.dockerGroupUsers (_: { extraGroups = [ "docker" ]; })
     )
+    // lib.optionalAttrs (ru.enabled && !lockdown.ciJitRunners) {
+      ${doc.user}.extraGroups = [ "ci-docker" ];
+    }
     // ciUsers
     // lib.optionalAttrs (forgejoEnabled && lockdown.serviceSandbox) {
       "svc-forgejo" = {
@@ -708,8 +713,17 @@ in
           Type = "simple";
           RuntimeDirectory = "crewship-ci-docker";
           RuntimeDirectoryMode = "0755";
-          ExecStart = "${pkgs.python3}/bin/python3 ${repo}/blueprint/maintenance/ci-docker-proxy.py --listen ${ciDockerSock} --upstream /var/run/docker.sock --group ci-docker --allowed-bind-root ${ru.sharedCache}"
-            + lib.optionalString ru.buildGate " --allowed-bind-root ${buildGateDir}";
+          ExecStart =
+            "${pkgs.python3}/bin/python3 ${ciDockerProxyScript}"
+            + " --listen ${ciDockerSock} --upstream /var/run/docker.sock --group ci-docker"
+            + " --allowed-bind-root ${ru.sharedCache}"
+            + lib.optionalString ru.buildGate " --allowed-bind-root ${buildGateDir}"
+            + lib.optionalString ru.enabled (
+              " --allowed-ro-file ${runnerUpPkg}/bin/runner-up"
+              + " --state-root ${ru.stateBaseDir}"
+              + " --allowed-image ${ru.image} --allowed-image ${ru.dindImage}"
+              + " --required-slice ${ru.slice}"
+            );
           Restart = "always";
           RestartSec = 2;
         };

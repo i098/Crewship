@@ -186,7 +186,7 @@ def test_runner_up_maintain_guard_uses_system_scope_when_configured(tmp_path: Pa
 
 
 def test_ci_docker_proxy_allows_ci_calls_and_blocks_escalation(tmp_path: Path) -> None:
-    """Intent: captain choice docker-access=filter allows only CI container calls and blocks privileged/host binds."""
+    """Bounded check: docker-access=filter allows only allowlisted fields, resolves symlinks, and isolates UIDs."""
     spec = importlib.util.spec_from_file_location(
         "ci_docker_proxy_mod", ROOT / "blueprint/maintenance/ci-docker-proxy.py"
     )
@@ -194,44 +194,213 @@ def test_ci_docker_proxy_allows_ci_calls_and_blocks_escalation(tmp_path: Path) -
     proxy = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(proxy)
 
-    allowed = ("/var/cache/runner-up/ci-shared-cache",)
+    cache_dir = tmp_path / "cache"
+    cache_dir.mkdir()
+    (cache_dir / "cargo").mkdir()
+    escape_link = cache_dir / "etc-link"
+    escape_link.symlink_to("/etc")
 
-    # Allowed calls
-    assert proxy.check_request("GET", "/_ping", b"", allowed) is None
-    assert proxy.check_request("GET", "/v1.45/containers/json", b"", allowed) is None
+    state_dir = tmp_path / "state"
+    (state_dir / "i098-crewship").mkdir(parents=True)
+    fork_guard = state_dir / "i098-crewship/fork-guard.sh"
+    fork_guard.write_text("#!/bin/sh\n")
+    runner_bin = tmp_path / "runner-up"
+    runner_bin.write_text("#!/bin/sh\n")
+
+    allowed = (str(cache_dir),)
+    ro_files = (str(runner_bin),)
+    state_roots = (str(state_dir),)
+    allowed_imgs = ("crewship-ci-runner:latest",)
+
+    _, err = proxy.check_request("GET", "/_ping", b"", allowed)
+    assert err is None
     ok_create = json.dumps(
         {
             "Image": "crewship-ci-runner:latest",
             "HostConfig": {
-                "Binds": ["/var/cache/runner-up/ci-shared-cache/cargo:/cache/cargo:rw"],
+                "Binds": [
+                    f"{cache_dir}/cargo:/cache/cargo:rw",
+                    f"{runner_bin}:/usr/local/bin/runner-up:ro",
+                    f"{fork_guard}:/tmp/fork-guard.sh:ro",
+                ],
+                "CgroupParent": "runnerup.slice",
                 "PidsLimit": 8192,
             },
         }
     ).encode()
-    assert proxy.check_request("POST", "/v1.45/containers/create", ok_create, allowed) is None
-
-    # Denied escalations
-    for bad_body in (
-        {"HostConfig": {"Privileged": True}},
-        {"HostConfig": {"NetworkMode": "host"}},
-        {"HostConfig": {"PidMode": "host"}},
-        {"HostConfig": {"CapAdd": ["SYS_ADMIN"]}},
-        {"HostConfig": {"SecurityOpt": ["seccomp=unconfined"]}},
-        {"HostConfig": {"Binds": ["/etc:/host-etc:ro"]}},
-        {"HostConfig": {"Binds": ["/var/run/docker.sock:/var/run/docker.sock"]}},
-        {"HostConfig": {"Binds": ["/var/cache/runner-up/ci-shared-cache/../../etc:/x"]}},
-        {"HostConfig": {"Mounts": [{"Type": "bind", "Source": "/home/crew", "Target": "/x"}]}},
-        {"HostConfig": {"Devices": [{"PathOnHost": "/dev/sda"}]}},
-    ):
-        err = proxy.check_request(
-            "POST", "/v1.45/containers/create", json.dumps(bad_body).encode(), allowed
-        )
-        assert err is not None, f"expected denial for {bad_body}"
-
-    # Denied non-CI endpoints
-    assert proxy.check_request("POST", "/v1.45/build", b"", allowed) is not None
-    assert proxy.check_request("POST", "/v1.45/containers/abc/exec", b"{}", allowed) is not None
-    assert (
-        proxy.check_request("POST", "/v1.45/images/create?fromImage=alpine", b"", allowed)
-        is not None
+    rebuilt, err = proxy.check_request(
+        "POST",
+        "/v1.45/containers/create",
+        ok_create,
+        allowed,
+        allowed_ro_files=ro_files,
+        state_roots=state_roots,
+        allowed_images=allowed_imgs,
+        required_slice="runnerup.slice",
+        peer_uid=1001,
     )
+    assert err is None
+    assert json.loads(rebuilt)["Labels"]["crewship.ci.uid"] == "1001"
+
+    forbidden_hc_fields = {
+        "Privileged": True,
+        "CapAdd": ["SYS_ADMIN"],
+        "CapDrop": [],
+        "SecurityOpt": ["seccomp=unconfined"],
+        "PidMode": "host",
+        "IpcMode": "host",
+        "UTSMode": "host",
+        "UsernsMode": "host",
+        "CgroupnsMode": "host",
+        "Devices": [{"PathOnHost": "/dev/sda"}],
+        "DeviceCgroupRules": ["a *:* rwm"],
+        "Mounts": [{"Type": "bind", "Source": "/etc", "Target": "/x"}],
+        "VolumesFrom": ["other"],
+        "Links": ["db:db"],
+        "ExtraHosts": ["a:127.0.0.1"],
+        "PortBindings": {"80/tcp": [{"HostPort": "80"}]},
+        "PublishAllPorts": True,
+        "Sysctls": {"net.ipv4.ip_forward": "1"},
+        "MaskedPaths": [],
+        "ReadonlyPaths": [],
+    }
+    for key, val in forbidden_hc_fields.items():
+        body = json.dumps({"Image": "crewship-ci-runner:latest", "HostConfig": {key: val}}).encode()
+        _, err = proxy.check_request(
+            "POST", "/v1.45/containers/create", body, allowed, allowed_images=allowed_imgs
+        )
+        assert err is not None, f"expected denial for HostConfig.{key}"
+
+    for raw in (
+        b'{"Image":"crewship-ci-runner:latest","hostconfig":{"privileged":true}}',
+        b'{"Image":"crewship-ci-runner:latest","HostConfig":{},"hostconfig":{"Privileged":true}}',
+    ):
+        _, err = proxy.check_request(
+            "POST", "/v1.45/containers/create", raw, allowed, allowed_images=allowed_imgs
+        )
+        assert err is not None
+
+    for bad_binds in (
+        [f"{escape_link}:/host-etc:ro"],
+        ["/var/run/docker.sock:/var/run/docker.sock"],
+        [f"{runner_bin}:/usr/local/bin/runner-up:rw"],
+        [f"{fork_guard}:/tmp/fork-guard.sh:rw"],
+    ):
+        body = json.dumps(
+            {"Image": "crewship-ci-runner:latest", "HostConfig": {"Binds": bad_binds}}
+        ).encode()
+        _, err = proxy.check_request(
+            "POST",
+            "/v1.45/containers/create",
+            body,
+            allowed,
+            allowed_ro_files=ro_files,
+            state_roots=state_roots,
+        )
+        assert err is not None, f"expected denial for binds {bad_binds}"
+
+    store = proxy.OwnershipStore()
+    store.record_container("abc123456789", 1001)
+    store.record_network("net123456789", 1001, "runner-up-dind-1")
+    _, err = proxy.check_request(
+        "POST", "/v1.45/containers/abc123456789/kill", b"", allowed, peer_uid=1001, ownership=store
+    )
+    assert err is None
+    _, err = proxy.check_request(
+        "POST", "/v1.45/containers/abc123456789/kill", b"", allowed, peer_uid=1002, ownership=store
+    )
+    assert err is not None
+    _, err = proxy.check_request(
+        "DELETE", "/v1.45/networks/net123456789", b"", allowed, peer_uid=1002, ownership=store
+    )
+    assert err is not None
+
+    for m, path in (
+        ("POST", "/v1.45/build"),
+        ("POST", "/v1.45/containers/abc/exec"),
+        ("POST", "/v1.45/images/create"),
+    ):
+        _, err = proxy.check_request(m, path, b"", allowed)
+        assert err is not None
+
+
+def test_ci_docker_proxy_streams_wait_and_attach_over_unix_sockets() -> None:
+    """Intent: ci-docker-proxy streams /wait headers immediately and relays bidirectional /attach hijack."""
+    import socket
+    import tempfile
+    import threading
+
+    spec = importlib.util.spec_from_file_location(
+        "ci_docker_proxy_mod", ROOT / "blueprint/maintenance/ci-docker-proxy.py"
+    )
+    assert spec is not None and spec.loader is not None
+    proxy = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(proxy)
+
+    with tempfile.TemporaryDirectory(dir="/tmp", prefix="ci-px-") as td:
+        upstream_sock = str(Path(td) / "up.sock")
+        proxy_sock = str(Path(td) / "px.sock")
+        ready = threading.Event()
+        release_wait = threading.Event()
+
+        def mock_upstream() -> None:
+            srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            srv.bind(upstream_sock)
+            srv.listen(4)
+            ready.set()
+            for _ in range(2):
+                conn, _ = srv.accept()
+                req = conn.recv(4096)
+                if b"/wait" in req:
+                    conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n")
+                    release_wait.wait(timeout=5)
+                    conn.sendall(b'{"StatusCode":0}\n')
+                elif b"/attach" in req:
+                    conn.sendall(
+                        b"HTTP/1.1 101 UPGRADED\r\nConnection: Upgrade\r\nUpgrade: tcp\r\n\r\n"
+                    )
+                    payload = conn.recv(1024)
+                    conn.sendall(b"ECHO:" + payload)
+                conn.close()
+            srv.close()
+
+        up_thread = threading.Thread(target=mock_upstream, daemon=True)
+        up_thread.start()
+        assert ready.wait(timeout=5)
+
+        store = proxy.OwnershipStore()
+        store.record_container("c1", 0)
+        server = proxy.ThreadingUnixStreamServer(
+            proxy_sock,
+            proxy.make_handler(upstream_sock, allowed_roots=(), ownership=store),
+        )
+        srv_thread = threading.Thread(target=server.serve_forever, daemon=True)
+        srv_thread.start()
+        try:
+            c = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            c.settimeout(5)
+            c.connect(proxy_sock)
+            c.sendall(b"POST /v1.45/containers/c1/wait HTTP/1.1\r\nHost: docker\r\n\r\n")
+            head = c.recv(4096)
+            assert b"200 OK" in head
+            release_wait.set()
+            body = c.recv(4096)
+            assert b'"StatusCode":0' in body
+            c.close()
+
+            c2 = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            c2.settimeout(5)
+            c2.connect(proxy_sock)
+            c2.sendall(
+                b"POST /v1.45/containers/c1/attach?stdin=1&stdout=1 HTTP/1.1\r\n"
+                b"Host: docker\r\nUpgrade: tcp\r\nConnection: Upgrade\r\n\r\n"
+            )
+            up_head = c2.recv(4096)
+            assert b"101 UPGRADED" in up_head
+            c2.sendall(b"jit-config-token\n")
+            echoed = c2.recv(4096)
+            assert echoed == b"ECHO:jit-config-token\n"
+            c2.close()
+        finally:
+            server.shutdown()
+            server.server_close()

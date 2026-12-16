@@ -198,9 +198,10 @@ let
 
   # Nix assertions matching validate_runner_up, validate_runner_up_pools,
   # validate_runner_up_apply (scripts/ship.py), and tasks/runner_up.yml asserts.
-  runnerUpAssertions = { doc, on, ru, facts }:
+  runnerUpAssertions = { doc, on, ru, facts, overrides ? { } }:
     let
       repos = ru.repos;
+      unknownOverrides = builtins.filter (k: !(builtins.elem k ru.instances)) (builtins.attrNames overrides);
       poolPairs = lib.concatMap (e:
         let
           pools = builtins.filter (l: !isReservedLabel l) e.labels;
@@ -268,6 +269,10 @@ let
       {
         assertion = !ru.hasDind || (dist == "ubuntu" && distVer == "24.04");
         message = "runner_up Docker-in-Docker requires Ubuntu 24.04 with Sysbox";
+      }
+      {
+        assertion = unknownOverrides == [ ];
+        message = "crewship.ci.runnerUpOverrides names unknown repository instance(s): ${lib.concatStringsSep ", " unknownOverrides}";
       }
     ]
     ++ map (e:

@@ -76,6 +76,7 @@ in
       inherit (cs) doc on;
       inherit ru;
       facts = config.crewship.facts;
+      overrides = config.crewship.ci.runnerUpOverrides;
     }
     ++ ciLib.cloudflareRunnerAssertions { inherit (cs) doc; };
 }
