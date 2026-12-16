@@ -48,7 +48,7 @@ await page.context().route("**/*", async (route) => {
   }
   const canonical = url.pathname.replace(/\/+$/, "").replace(/\.html$/, "").replace(/\/index$/, "") || "/";
   if (canonical !== url.pathname && (canonical === "/" || existsSync(new URL(canonical.slice(1) + ".html", dist)))) {
-    await route.fulfill({ status: 307, headers: { location: canonical + url.search } });
+    await route.fulfill({ status: 308, headers: { location: canonical + url.search } });
     return;
   }
   let path = url.pathname.slice(1) || "index.html";

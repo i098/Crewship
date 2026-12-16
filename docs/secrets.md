@@ -72,7 +72,7 @@ It answers `403` without a valid Access JWT, and `404` for every name it does no
 
    This is the only step that changes what the live Worker can read.
    It stops before any change when the value is not one name, or the name is missing from the store or has comment `super.env`.
-   No GitHub workflow deploys the `fleet-secrets` Worker: `harbor.yml` deploys only the `crewship` site Worker.
+   No GitHub workflow deploys the `fleet-secrets` Worker: `harbor.yml` deploys only the crewship.si site, to Vercel.
 
 3. On a host with the fetch credential (see below), print the value:
 

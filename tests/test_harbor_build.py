@@ -314,7 +314,7 @@ def test_preview_serves_published_urls_and_rejects_unknown_routes(tmp_path):
                 connection.request("GET", path)
                 response = connection.getresponse()
                 response.read()
-                assert response.status == 307, path
+                assert response.status == 308, path
                 assert response.getheader("Location") == location, path
         finally:
             connection.close()

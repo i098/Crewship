@@ -1,10 +1,10 @@
 # Each run is a GitHub deployment in the crewship.si environment, with
 # https://crewship.si as its URL. The environment accepts only main and v* release tags and
-# holds the deploy token, which can edit the one crewship Worker. Never runs on
+# holds the deploy token, which is scoped to the one crewship Vercel project. Never runs on
 # pull requests.
 #
 # The action is pinned to the commit SHA of its latest release, with the tag in a
-# trailing comment (verified 2026-10-09 via the GitHub REST API). wrangler is not
+# trailing comment (verified 2026-10-09 via the GitHub REST API). The Vercel CLI is not
 # pinned: like every ./ship.sh launch, it is the latest. It needs Node 22 or
 # later, which the ubuntu-24.04 runner image ships.
 name: harbor
@@ -40,9 +40,15 @@ jobs:
       - name: Build the page from README.md and CHANGELOG.md
         run: python3 site/build.py
 
+      # vercel build only copies dist/ and turns vercel.json into routes; deploy --prebuilt
+      # uploads that output, so Vercel never receives or builds the repository.
       - name: Deploy
         working-directory: site
         env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
-        run: npx --yes wrangler@latest deploy
+          VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+          VERCEL_ORG_ID: ${{ vars.VERCEL_ORG_ID }}
+          VERCEL_PROJECT_ID: ${{ vars.VERCEL_PROJECT_ID }}
+        run: |
+          npx --yes vercel@latest pull --yes --environment=production
+          npx --yes vercel@latest build --prod
+          npx --yes vercel@latest deploy --prebuilt --prod
