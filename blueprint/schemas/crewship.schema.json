@@ -840,6 +840,15 @@
               "type": "integer",
               "minimum": 1
             },
+            "workspace_guard": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "enabled": {
+                  "type": "boolean"
+                }
+              }
+            },
             "docker_guard": {
               "type": "object",
               "additionalProperties": false,
