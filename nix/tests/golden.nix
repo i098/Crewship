@@ -136,6 +136,9 @@ let
       };
       expect = "swaptotal_mb";
     };
+    bad-blaze-home = { mod = { crewship.blaze.home = "/root"; }; expect = "crewship.blaze.home"; };
+    bad-blaze-uid = { mod = { crewship.blaze.uid = 0; }; expect = "crewship.blaze.uid"; };
+    bad-blaze-store-max-gb = { mod = { crewship.blaze.storeMaxGb = 0; }; expect = "crewship.blaze.storeMaxGb"; };
   };
   badHostCheck = pkgs.runCommand "crewship-bad-host-assertions" { } (
     lib.concatStringsSep "\n" (lib.mapAttrsToList (name: spec:
@@ -1523,6 +1526,76 @@ EOF
         echo "with start_services false tmp-inode-guard is wanted by system-manager.target" >&2
         exit 1
       fi
+  blazeCheck =
+    let
+      defaultUnits = systemConfigs.agent.config.environment.etc."systemd/system".source;
+      customCfg = system-manager.lib.makeSystemConfig {
+        modules = [
+          ../system/base.nix
+          (host { })
+          {
+            crewship.blaze = {
+              home = "/var/lib/infinitary-worker";
+              uid = 987;
+              group = "infworker";
+            };
+          }
+        ];
+      };
+      customUnits = customCfg.config.environment.etc."systemd/system".source;
+      disabledCfg = system-manager.lib.makeSystemConfig {
+        modules = [
+          ../system/base.nix
+          (host { })
+          { crewship.blaze.enable = false; }
+        ];
+      };
+      disabledUnits = disabledCfg.config.environment.etc."systemd/system".source;
+      defaultMount = "home-crew-.blaze-store.mount";
+      customMount = "var-lib-infinitary\\x2dworker-.blaze-store.mount";
+      assertUnit = cond: msg: if cond then true else throw "blaze check failed: ${msg}";
+      evalOk =
+        assertUnit (systemConfigs.agent.config.systemd.units ? ${defaultMount}) "default blaze mount unit missing"
+        && assertUnit (lib.hasInfix "ConditionMemory=>=240G" systemConfigs.agent.config.systemd.units.${defaultMount}.text) "default blaze mount missing ConditionMemory"
+        && assertUnit (lib.hasInfix "size=16G,nr_inodes=2M,mode=0700,uid=1000,nosuid,nodev" systemConfigs.agent.config.systemd.units.${defaultMount}.text) "default blaze mount options mismatch"
+        && assertUnit (lib.hasInfix "User=1000" systemConfigs.agent.config.systemd.units."infinitary-blaze-seed.service".text) "default blaze seed missing User=1000"
+        && assertUnit (lib.hasInfix defaultMount systemConfigs.agent.config.systemd.units."infinitary-blaze-seed.service".text) "default blaze seed missing mount ordering"
+        && assertUnit (customCfg.config.systemd.units ? ${customMount}) "custom blaze mount unit missing"
+        && assertUnit (lib.hasInfix "uid=987" customCfg.config.systemd.units.${customMount}.text) "custom blaze mount missing uid=987"
+        && assertUnit (lib.hasInfix "User=987" customCfg.config.systemd.units."infinitary-blaze-seed.service".text) "custom blaze seed missing User=987"
+        && assertUnit (lib.hasInfix "Group=infworker" customCfg.config.systemd.units."infinitary-blaze-seed.service".text) "custom blaze seed missing Group=infworker"
+        && assertUnit (!(disabledCfg.config.systemd.units ? ${defaultMount})) "disabled config still emits blaze mount"
+        && assertUnit (!(disabledCfg.config.systemd.units ? "infinitary-blaze-seed.service")) "disabled config still emits blaze seed service";
+    in
+    assert evalOk;
+    pkgs.runCommand "crewship-blaze-check" { } ''
+      # Default agent host: 16 GiB tmpfs at /home/crew/.blaze/store gated by ConditionMemory=>=240G and offline boot seed.
+      mount_file='${defaultUnits}/${defaultMount}'
+      test -e "$mount_file"
+      grep -q 'ConditionMemory=>=240G' "$mount_file"
+      grep -q 'What=tmpfs' "$mount_file"
+      grep -q 'Where=/home/crew/.blaze/store' "$mount_file"
+      grep -q 'Type=tmpfs' "$mount_file"
+      grep -q 'Options=size=16G,nr_inodes=2M,mode=0700,uid=1000,nosuid,nodev' "$mount_file"
+      test -L '${defaultUnits}/system-manager.target.wants/${defaultMount}'
+      test -L '${defaultUnits}/local-fs.target.wants/${defaultMount}'
+
+      seed_svc='${defaultUnits}/infinitary-blaze-seed.service'
+      test -e "$seed_svc"
+      grep -q 'User=1000' "$seed_svc"
+      grep -q 'NoNewPrivileges=true' "$seed_svc"
+      grep -q -- '--store-max-gb 12' "$seed_svc"
+      test -L '${defaultUnits}/system-manager.target.wants/infinitary-blaze-seed.service'
+
+      # Custom crew-session worker override (uid 987, /var/lib/infinitary-worker).
+      grep -q 'Where=/var/lib/infinitary-worker/.blaze/store' '${customUnits}/${customMount}'
+      grep -q 'Options=size=16G,nr_inodes=2M,mode=0700,uid=987,nosuid,nodev' '${customUnits}/${customMount}'
+      grep -q 'User=987' '${customUnits}/infinitary-blaze-seed.service'
+      grep -q 'Group=infworker' '${customUnits}/infinitary-blaze-seed.service'
+
+      # Disabled omits both units.
+      test ! -e '${disabledUnits}/${defaultMount}'
+      test ! -e '${disabledUnits}/infinitary-blaze-seed.service'
       touch $out
     '';
 in
@@ -1548,6 +1621,7 @@ in
     home-rollback = rollbackCheck;
     omp-as-pi-finds-omp = ompAsPiCheck;
     tmp-inode-guard = tmpInodeGuardCheck;
+    blaze = blazeCheck;
   } // lib.mapAttrs' (role: _: lib.nameValuePair "golden-${role}" (pkgs.runCommand "golden-${role}" { } ''
     ${pkgs.python3}/bin/python3 ${./golden.py} ${systemConfigs.${role}.config.crewship.rendered} \
       ${homeConfigurations.${role}.config.crewship.rendered} > listing

@@ -209,11 +209,12 @@ To see whether a shell is inside the sandbox, list the `etc/` folder of the glib
 
 ### Host module options
 
-`nix/system/host.nix` exposes four option groups beside `crewship.config`:
+`nix/system/host.nix` exposes five option groups beside `crewship.config`:
 
 - `crewship.host` (`uid`, `group`, `architecture`, `distribution`, `distributionVersion`, `allowUnsupportedOs`, `dataMount`, `userSudo`, `manageProfilePath`, `sshPorts`, `tailnetAddress`, `tailnetHost`): typed host values that replace live-host Ansible probes and feed build-time assertions.
 - `crewship.lockdown` (`privateHomeAndTokens` for mode `0700` on home and token directories, `sysctl` for `fs.suid_dumpable = 0` and `log_martians = 1`, `tmpMounts` for hardened `/tmp` and `/var/tmp` mounts, `firewall` for the boot-persisted nftables ruleset and 5-minute listener watch, and `sshd` for SCR-581 fix 11 OpenSSH hardening).
 - `crewship.rustRamDisk` (`enable`, `mountPoint`, `size`, `minMemory`, `uid`): capped tmpfs mount, hourly prune timer, and conditional Cargo `target-dir` wiring for hosts with at least 240 GiB of RAM.
+- `crewship.blaze` (`enable`, `home`, `uid`, `group`, `storeSize`, `storeMaxGb`, `minMemory`): Nix-packaged Blaze `0.20261202.1` (with `blaze-launcher`, `blaze-fact-shim`, and its cut toolchain shelf), a 16 GiB `ConditionMemory=>=240G` tmpfs at `~/.blaze/store` for built-in `blaze gc`, and an offline boot-time seed service (`infinitary-blaze-seed.service`).
 - `crewship.ported`: Ansible task files already ported to native Nix; `nix/render.py` skips their own tasks while still walking unported nested imports.
 
 ### Rust RAM disk
@@ -239,3 +240,19 @@ Set `crewship.lockdown.tmpMounts.enable = false` to opt out on a host.
 On the `agents` profile, `nix/system/agents-system.nix` also enables `tmp-inode-guard.service`, its 30-minute `tmp-inode-guard.timer`, `/usr/local/sbin/tmp-inode-guard`, and `/usr/local/share/tmp-inode-guard/UNDO`.
 When `/tmp` inode use reaches 60% (`crewship.tmpInodeGuard.thresholdPercent`), the guard removes stale, unopened throwaway test entries older than 12 hours (`crewship.tmpInodeGuard.ageMinutes = 720`).
 Set `crewship.tmpInodeGuard.enable = false` and switch to disable and remove the Nix-managed guard.
+### Blaze and RAM store
+
+`nix/pkgs/blaze.nix` builds Blaze `0.20261202.1` (`blaze`, `blaze-launcher`, `blaze-fact-shim`, and its offline-cut v2 toolchain shelf) from source with its pinned `nightly-2026-10-27` stage-0 Rust toolchain because upstream has not published a complete `x86_64-unknown-linux-gnu` release with `blaze gc` yet (`indexable-inc/blaze#3407`, `#3588`).
+`nix/system/blaze.nix` adds `blaze` and `infinitary-blaze-seed` to `environment.systemPackages` so every account (including separate worker accounts) resolves `blaze` on `PATH` via `/run/system-manager/sw/bin/blaze`.
+Home Manager updates `~/.local/bin/blaze` to point at `/run/system-manager/sw/bin/blaze` when `crewship.blaze.enable` is true and `runner_up.build_gate` does not own the shim, preventing any older administrator-only `blaze-bin` pin from shadowing it.
+
+On hosts with at least 240 GiB of RAM, `nix/system/blaze.nix` mounts a 16 GiB `tmpfs` at `${crewship.blaze.home}/.blaze/store` (`mode=0700`, `nosuid,nodev`, `nr_inodes=2M`, `ConditionMemory=>=240G`).
+Smaller hosts skip the mount cleanly and keep `~/.blaze/store` on disk.
+Built-in `blaze gc` enforces `BLAZE_STORE_MAX_GB=12` (evicting least-recently-used records from 85% down to 75% of the budget), so no separate prune timer is needed.
+After the mount (or on disk on smaller hosts), `infinitary-blaze-seed.service` runs as `${crewship.blaze.uid}` to copy the packaged toolchain shelf into `${crewship.blaze.home}/.blaze/toolchain` and run `blaze warm-toolchain --offline`, keeping the worker ready after reboots without internet access.
+
+When crew sessions run under a separate worker account (such as `infworker`, uid `987`, home `/var/lib/infinitary-worker`), set `crewship.blaze.home`, `crewship.blaze.uid`, and `crewship.blaze.group` in the fleet config.
+Set `crewship.blaze.enable = false` to opt out on a host.
+
+Update path: `blaze` is a pinned Nix package in `nix/pkgs/blaze.nix` distributed to hosts via Crewship's Nix binary cache and `crewship-pull`.
+Once upstream ships a complete `x86_64-unknown-linux-gnu` release archive with `blaze gc` (`indexable-inc/blaze#3407`), update `nix/pkgs/blaze.nix` to package that prebuilt release instead of compiling from source.
