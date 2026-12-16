@@ -8,6 +8,8 @@ let
   ru = ciLib.mkRunnerUp {
     inherit (cs) doc lockdown;
     facts = config.crewship.facts;
+    vars = config.crewship.vars;
+    overrides = config.crewship.ci.runnerUpOverrides;
   };
 in
 {
@@ -16,6 +18,16 @@ in
       type = types.listOf types.str;
       default = [ ];
       description = "Explicit opt-in list of users granted docker group membership (equivalent to root).";
+    };
+    dockerDaemonSettings = mkOption {
+      type = types.attrsOf types.anything;
+      default = { };
+      description = "Extra /etc/docker/daemon.json keys merged alongside init, live-restore, and data-root (e.g. sysbox-runc runtime).";
+    };
+    runnerUpOverrides = mkOption {
+      type = types.attrsOf (types.functionTo (types.attrsOf types.anything));
+      default = { };
+      description = "Per-repository transform functions applied to generated runner-up JSON configs (keyed by instance slug).";
     };
     forgejoPort = mkOption {
       type = types.port;
@@ -36,6 +48,16 @@ in
       type = types.bool;
       default = false;
       description = "Publish Forgejo on the tailnet over HTTPS via tailscale serve when Tailscale is enabled.";
+    };
+    forgejoGithubPushCred = mkOption {
+      type = types.nullOr types.str;
+      default = null;
+      description = "Optional encrypted credential path for forgejo-github-push HTTPS authentication to GitHub.";
+    };
+    cfRunnerKvzSshCred = mkOption {
+      type = types.nullOr types.str;
+      default = null;
+      description = "Optional encrypted credential path for kvz cluster SSH key used by cf-runner-dispatch.";
     };
   };
 

@@ -137,3 +137,14 @@ Set `forgejo: false` and apply.
 Apply then stops managing Forgejo: the service, its data, its secrets and the `tailscale serve` entry stay as they are.
 To remove Forgejo, stop and disable `forgejo.service` and `forgejo-dump.timer`, delete their unit files, the drop-in and `~/.local/bin/forgejo-github-push`, and run `sudo tailscale serve --https=20250 off`.
 Then delete the directories in [What apply installs](#what-apply-installs) after you keep a backup.
+
+## Nix module
+
+On Nix-managed hosts (`nix/system/ci.nix`, `nix/system/ci-system.nix`, `nix/home/ci.nix`), Forgejo runs as a system service under `svc-forgejo` with the systemd sandbox block (`crewship.lockdown.serviceSandbox = true`, default) and data in `/var/lib/forgejo`.
+
+- **Encrypted credentials**: `forgejo-init-secrets`, `forgejo-init-admin`, and `forgejo-init-no-mistakes-token` write `forgejo-secret-key.cred`, `forgejo-internal-token.cred`, `forgejo-jwt-secret.cred`, `forgejo-admin-password.cred`, and `forgejo-no-mistakes-token.cred` into `/etc/credstore.encrypted/` (mode 0600, root-owned) via `systemd-creds encrypt`.
+  Read the generated admin password with `sudo systemd-creds decrypt --name=forgejo-admin-password /etc/credstore.encrypted/forgejo-admin-password.cred -`.
+  `no-mistakes` receives the token through the local socket `/run/crewship-forgejo/no-mistakes-token.sock` (mode 0600, owned by `crewship.config.user`), never a plaintext file.
+- **Options**: `crewship.ci.forgejoPort` (default `20250`), `crewship.ci.forgejoRootUrl` (default loopback URL; set to `https://<tailnet-host>:<port>/` when publishing on the tailnet), `crewship.ci.forgejoDumpKeep` (default `7`), `crewship.ci.forgejoTailscaleServe` (default `false`; opt in to publish via `tailscale serve`), and `crewship.ci.forgejoGithubPushCred` (optional encrypted GitHub token for `forgejo-github-push`).
+- **Migrating existing data**: if `~/.local/share/forgejo/data/forgejo.db` exists while `/var/lib/forgejo/data/forgejo.db` is absent, `forgejo.service` refuses to start so it never opens an empty database.
+  Stop the legacy user unit (`systemctl --user disable --now forgejo.service`), copy the data directory to `/var/lib/forgejo` owned by `svc-forgejo:svc-forgejo`, encrypt the three legacy secret files into `/etc/credstore.encrypted/forgejo-{secret-key,internal-token,jwt-secret}.cred`, shred the plaintext copies, and start `forgejo.service`.

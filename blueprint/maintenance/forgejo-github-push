@@ -18,7 +18,7 @@
 # client never waits for GitHub; it authenticates with the account's git credential helper.
 set -euo pipefail
 
-repos=$HOME/.local/share/forgejo/data/forgejo-repositories
+repos=${FORGEJO_REPOS_DIR:-$HOME/.local/share/forgejo/data/forgejo-repositories}
 
 repo_dir() {
     [[ $1 =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || { echo "OWNER/REPO expected: $1" >&2; exit 2; }
@@ -54,6 +54,11 @@ hook)
         refs+=("$ref")
     done
     [ "${#refs[@]}" -gt 0 ] || exit 0
+    if [ "${FORGEJO_PUSH_DIRECT:-0}" = 1 ] || [ ! -S "${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/bus" ]; then
+        # Under svc-forgejo there is no user systemd bus; detach cleanly in the background.
+        nohup "$(readlink -f "$0")" push "$dir" "$url" "${refs[@]}" >/dev/null 2>&1 </dev/null &
+        exit 0
+    fi
     # The unit starts from the user manager's environment, not Forgejo's git environment.
     exec systemd-run --user --quiet --no-block --unit="forgejo-github-push-$(date +%s%N)" \
         "$(readlink -f "$0")" push "$dir" "$url" "${refs[@]}"

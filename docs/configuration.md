@@ -595,3 +595,15 @@ Except for the RAM-backed Cargo `target-dir` set on Nix-managed hosts with at le
 Existing `target/` directories, explicit `CARGO_TARGET_DIR`, a user-configured `target-dir`, and the crew board's explicit build directory remain unchanged.
 This change does not provide a general per-project Rust output wrapper.
 Running processes keep their inherited paths until a new process receives new settings.
+
+## Nix CI and lockdown options
+
+When managing a host with Nix (`nix/system/host.nix`, `nix/system/ci.nix`), the CI area exposes typed options alongside `crewship.config`:
+
+- `crewship.lockdown.ciJitRunners` (default `true`): run runner-up coordinators under per-repository `ci-*` nologin users with no sudo.
+- `crewship.lockdown.serviceSandbox` (default `true`): run CI services (`svc-forgejo`, `svc-cf-runner`, `runner-up-*`) under dedicated system users with the SCR-581 fix 8 systemd sandbox block.
+- `crewship.lockdown.encryptedCredentialsDir` (default `/etc/credstore.encrypted`): root-only directory for `systemd-creds` encrypted credentials.
+- `crewship.ci.dockerGroupUsers` (default `[]`): explicit opt-in accounts added to the `docker` group.
+- `crewship.ci.dockerDaemonSettings` (default `{}`): extra keys merged into `/etc/docker/daemon.json` (for example `sysbox-runc` runtime or cgroup driver settings).
+- `crewship.ci.runnerUpOverrides` (default `{}`): per-repository config transform functions keyed by instance slug.
+- `crewship.ci.forgejoPort` (`20250`), `crewship.ci.forgejoRootUrl`, `crewship.ci.forgejoDumpKeep` (`7`), `crewship.ci.forgejoTailscaleServe` (`false`), `crewship.ci.forgejoGithubPushCred` (`null`), and `crewship.ci.cfRunnerKvzSshCred` (`null`).

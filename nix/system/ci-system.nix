@@ -2,7 +2,7 @@
 # - Docker engine from Nix (modeled on crewship-fleet/hosts/spare/system.nix)
 # - runner-up slice, per-repository ci-* JIT coordinators (SCR-581 fix 3), and maintenance timers
 # - Forgejo under svc-forgejo (SCR-581 fix 8) with one-time encrypted-credential setup units
-# - Cloudflare container runner dispatcher under svc-cf-runner with encrypted credentials
+# - Cloudflare container runner deploy + dispatcher under svc-cf-runner with encrypted credentials
 # - Every service key arrives exclusively via LoadCredentialEncrypted (SCR-581 fix 1, SCR-469)
 { lib, config, pkgs, cs, ... }:
 let
@@ -12,6 +12,8 @@ let
   ru = ciLib.mkRunnerUp {
     inherit doc lockdown;
     facts = config.crewship.facts;
+    vars = config.crewship.vars;
+    overrides = ciCfg.runnerUpOverrides;
   };
   credDir = lockdown.encryptedCredentialsDir;
 
@@ -27,22 +29,32 @@ let
   forgejoPkg = callCrewPkg ../pkgs/forgejo.nix { };
 
   # --- Docker ---------------------------------------------------------------
-  dockerDataRoot = if doc.data_dir != "" then "${doc.data_dir}/docker" else "/var/lib/docker";
+  dockerDataRoot =
+    if (config.crewship.vars.crewship_docker_data_root or "") != "" then
+      config.crewship.vars.crewship_docker_data_root
+    else if doc.data_dir != "" then
+      "${doc.data_dir}/docker"
+    else
+      "/var/lib/docker";
+  dockerHasCustomRoot =
+    (config.crewship.vars.crewship_docker_data_root or "") != "" || doc.data_dir != "";
   dockerDaemonJson = builtins.toJSON (
-    {
+    ciCfg.dockerDaemonSettings
+    // {
       init = doc.docker.init or true;
       "live-restore" = doc.docker.live_restore or true;
     }
-    // lib.optionalAttrs (doc.data_dir != "") { "data-root" = dockerDataRoot; }
+    // lib.optionalAttrs dockerHasCustomRoot { "data-root" = dockerDataRoot; }
   ) + "\n";
 
-  dockerPreStart = pkgs.writeShellScript "crewship-docker-prestart" ''
+  # Runs before docker.service restarts; checks only an already-active daemon so docker.socket is never triggered.
+  dockerRootGuardScript = pkgs.writeShellScript "crewship-docker-root-guard" ''
     set -eu
     desired="${dockerDataRoot}"
-    if [ -S /var/run/docker.sock ] && command -v docker >/dev/null 2>&1; then
-      current="$(docker info --format '{{.DockerRootDir}}' 2>/dev/null || true)"
+    if systemctl is-active --quiet docker.service && [ -S /var/run/docker.sock ]; then
+      current="$(${pkgs.docker}/bin/docker info --format '{{.DockerRootDir}}' 2>/dev/null || true)"
       if [ -n "$current" ] && [ "$current" != "$desired" ]; then
-        running="$(docker ps -q 2>/dev/null || true)"
+        running="$(${pkgs.docker}/bin/docker ps -q 2>/dev/null || true)"
         if [ -n "$running" ]; then
           echo "crewship-docker: refusing to switch data-root ($current -> $desired) while containers are running" >&2
           exit 1
@@ -63,9 +75,33 @@ let
   runnerUpBuildGateBin = "${repo}/blueprint/maintenance/build-gate";
   runnerUpDockerfile = "${repo}/blueprint/containers/ci-runner.Dockerfile";
   runnerUpDindDockerfile = "${repo}/blueprint/containers/runner-up-dind.Dockerfile";
+  runnerUpDockerBin = "${pkgs.docker}/bin/docker";
   runnerUpPath = "${runnerUpShimDir}:${runnerUpPkg}/bin:${pkgs.docker}/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
+  buildGateDir = "/run/crewship-build-gate";
+  hasRemoteMachines = (ru.raw.machines or [ ]) != [ ];
 
-  # Per-repository ci-* users, configs, and coordinator services (SCR-581 fix 3 & 8).
+  runnerUpWrapper = pkgs.writeShellScript "crewship-runner-up-serve" ''
+    set -euo pipefail
+    : "''${CREDENTIALS_DIRECTORY:?systemd CREDENTIALS_DIRECTORY is required}"
+    token_file="''${CREDENTIALS_DIRECTORY}/github-jit-token"
+    if [ ! -s "$token_file" ]; then
+      echo "runner-up: missing or empty github-jit-token credential in $CREDENTIALS_DIRECTORY" >&2
+      exit 1
+    fi
+    GH_TOKEN="$(cat "$token_file")"
+    export GH_TOKEN
+    if [ -s "''${CREDENTIALS_DIRECTORY}/ssh-key" ]; then
+      export RUNNER_UP_SSH_KEY="''${CREDENTIALS_DIRECTORY}/ssh-key"
+      export GIT_SSH_COMMAND="ssh -i ''${CREDENTIALS_DIRECTORY}/ssh-key -o IdentitiesOnly=yes"
+    fi
+    exec ${runnerUpPkg}/bin/runner-up serve --config "$1"
+  '';
+
+  dindStoragePreStart = lib.optionals (ru.hasDind && ru.ioWriteDevice != "") [
+    "${repo}/blueprint/maintenance/runner-up-docker check-dind-storage ${ru.dataDir} ${ru.ioWriteDevice}"
+  ];
+
+  # Per-repository ci-* users when lockdown.ciJitRunners is true; otherwise coordinators run as doc.user.
   ciUsers = lib.optionalAttrs (ru.enabled && lockdown.ciJitRunners) (
     lib.listToAttrs (map (inst: lib.nameValuePair "ci-${inst}" {
       isSystemUser = true;
@@ -78,21 +114,41 @@ let
   ciGroups = lib.optionalAttrs (ru.enabled && lockdown.ciJitRunners) (
     lib.listToAttrs (map (inst: lib.nameValuePair "ci-${inst}" { }) ru.instances)
   );
-  runnerUpConfigs = lib.optionalAttrs (ru.enabled && lockdown.ciJitRunners) (
+  runnerUpConfigs = lib.optionalAttrs ru.enabled (
     lib.listToAttrs (map (pair: lib.nameValuePair "crewship/runner-up/${pair.snd}.json" {
       text = builtins.toJSON (ru.mkRepoConfig pair.fst pair.snd) + "\n";
       mode = "0644";
     }) ru.repoPairs)
+    // lib.optionalAttrs ru.buildGate {
+      "crewship/build-gate/slots" = {
+        text = "${toString ru.buildGateSlots}\n";
+        mode = "0644";
+      };
+      "crewship/build-gate/worker-slots" = {
+        text = "${toString ru.buildGateWorkerSlots}\n";
+        mode = "0644";
+      };
+    }
   );
-  runnerUpServices = lib.optionalAttrs (ru.enabled && lockdown.ciJitRunners) (
+  runnerUpServices = lib.optionalAttrs ru.enabled (
     lib.listToAttrs (map (pair:
       let
+        repoName = pair.fst;
         inst = pair.snd;
+        runUser = if lockdown.ciJitRunners then "ci-${inst}" else doc.user;
         cfgPath = "/etc/crewship/runner-up/${inst}.json";
+        needsSshCred = hasRemoteMachines && repoName == ru.machinesRepo;
+        creds =
+          [ "github-jit-token:${credDir}/runner-up-${inst}.cred" ]
+          ++ lib.optionals needsSshCred [ "ssh-key:${credDir}/runner-up-ssh-key.cred" ];
+        rwPaths =
+          [ ru.sharedCache ru.stateBaseDir ]
+          ++ lib.optionals ru.buildGate [ buildGateDir ];
         baseSvc = {
           Slice = ru.slice;
           Environment = [
             "PATH=${runnerUpPath}"
+            "RUNNER_UP_DOCKER=${runnerUpDockerBin}"
             "RUNNER_UP_SLICE=${ru.slice}"
             "RUNNER_UP_SHARED_CACHE=${ru.sharedCache}"
             "RUNNER_UP_CACHE_MAX_GB=${toString ru.cacheMaxGb}"
@@ -100,14 +156,19 @@ let
             "RUNNER_UP_IMAGE=${ru.image}"
             "RUNNER_UP_DOCKERFILE=${runnerUpDockerfile}"
           ]
-          ++ lib.optionals ru.buildGate [ "RUNNER_UP_BUILD_GATE=${runnerUpBuildGateBin}" ]
+          ++ lib.optionals ru.buildGate [
+            "RUNNER_UP_BUILD_GATE=${runnerUpBuildGateBin}"
+            "BUILD_GATE_SLOTS_FILE=/etc/crewship/build-gate/slots"
+            "BUILD_GATE_WORKER_SLOTS_FILE=/etc/crewship/build-gate/worker-slots"
+            "BUILD_GATE_DIR=${buildGateDir}"
+          ]
           ++ lib.optionals ru.hasDind [
             "RUNNER_UP_GUARD_PATH=${ru.guardPath}"
             "RUNNER_UP_DIND_DOCKERFILE=${runnerUpDindDockerfile}"
           ];
-          LoadCredentialEncrypted = [ "github-jit-token:${credDir}/runner-up-${inst}.cred" ];
-          ExecStartPre = "${runnerUpMaintain} start ${cfgPath}";
-          ExecStart = "${runnerUpPkg}/bin/runner-up serve --config ${cfgPath}";
+          LoadCredentialEncrypted = creds;
+          ExecStartPre = dindStoragePreStart ++ [ "${runnerUpMaintain} start ${cfgPath}" ];
+          ExecStart = "${runnerUpWrapper} ${cfgPath}";
           TimeoutStartSec = ru.imageTimeout;
           Restart = "on-failure";
           RestartSec = 10;
@@ -125,13 +186,13 @@ let
         serviceConfig =
           if lockdown.serviceSandbox then
             ciLib.sandboxBlock {
-              user = "ci-${inst}";
+              user = runUser;
               stateDir = "runner-up/${inst}";
-              readWritePaths = [ ru.sharedCache ];
+              readWritePaths = rwPaths;
               extraServiceConfig = baseSvc;
             }
           else
-            baseSvc // { User = "ci-${inst}"; Group = "ci-${inst}"; StateDirectory = "runner-up/${inst}"; };
+            baseSvc // { User = runUser; Group = runUser; StateDirectory = "runner-up/${inst}"; };
       }
     ) ru.repoPairs)
   );
@@ -139,6 +200,7 @@ let
   # --- Forgejo --------------------------------------------------------------
   forgejoUser = if lockdown.serviceSandbox then "svc-forgejo" else doc.user;
   forgejoWork = if lockdown.serviceSandbox then "/var/lib/forgejo" else "${doc.home}/.local/share/forgejo";
+  forgejoLegacyWork = "${doc.home}/.local/share/forgejo";
   forgejoDumpDir = if doc.data_dir != "" then "${doc.data_dir}/forgejo-dumps" else "${forgejoWork}/dumps";
   forgejoPort = ciCfg.forgejoPort;
   forgejoRootUrl = ciCfg.forgejoRootUrl;
@@ -148,6 +210,11 @@ let
     "internal-token:${credDir}/forgejo-internal-token.cred"
     "jwt-secret:${credDir}/forgejo-jwt-secret.cred"
   ];
+  forgejoServiceCreds =
+    forgejoCreds
+    ++ lib.optionals (ciCfg.forgejoGithubPushCred != null) [
+      "github-push-token:${ciCfg.forgejoGithubPushCred}"
+    ];
 
   # app.ini holds zero secrets; the wrapper passes file:$CREDENTIALS_DIRECTORY/* URIs at runtime.
   forgejoAppIni = ''
@@ -198,7 +265,7 @@ let
   '';
 
   forgejoWrapper = pkgs.writeShellScript "crewship-forgejo" ''
-    set -eu
+    set -euo pipefail
     : "''${CREDENTIALS_DIRECTORY:?systemd CREDENTIALS_DIRECTORY is required}"
     export FORGEJO__security__SECRET_KEY_URI="file:''${CREDENTIALS_DIRECTORY}/secret-key"
     export FORGEJO__security__INTERNAL_TOKEN_URI="file:''${CREDENTIALS_DIRECTORY}/internal-token"
@@ -206,8 +273,39 @@ let
     exec ${forgejoPkg}/bin/forgejo --config /etc/crewship/forgejo/app.ini --work-path ${lib.escapeShellArg forgejoWork} "$@"
   '';
 
+  # Refuse to start an empty Forgejo if legacy data exists, and dump with the previous binary before upgrades.
+  forgejoPreStartScript = pkgs.writeShellScript "crewship-forgejo-prestart" ''
+    set -euo pipefail
+    work=${lib.escapeShellArg forgejoWork}
+    legacy=${lib.escapeShellArg forgejoLegacyWork}
+    if [ "$work" != "$legacy" ] && [ -f "$legacy/data/forgejo.db" ] && [ ! -f "$work/data/forgejo.db" ]; then
+      echo "forgejo: existing data found at $legacy/data/forgejo.db while $work/data/forgejo.db is absent; migrate data first (see docs/forgejo.md)" >&2
+      exit 1
+    fi
+    stamp="$work/.installed-release"
+    current="${forgejoPkg}/bin/forgejo"
+    if [ -f "$stamp" ]; then
+      prev="$(cat "$stamp")"
+      if [ -n "$prev" ] && [ "$prev" != "$current" ] && [ -x "$prev" ]; then
+        umask 077
+        t="$(date -u +%Y%m%dT%H%M%SZ)"
+        dump_tmp="${forgejoDumpDir}/forgejo-preupgrade-$t.tmp"
+        trap 'rm -rf "$dump_tmp"' EXIT
+        mkdir -p "$dump_tmp"
+        export FORGEJO__security__SECRET_KEY_URI="file:''${CREDENTIALS_DIRECTORY}/secret-key"
+        export FORGEJO__security__INTERNAL_TOKEN_URI="file:''${CREDENTIALS_DIRECTORY}/internal-token"
+        export FORGEJO__oauth2__JWT_SECRET_URI="file:''${CREDENTIALS_DIRECTORY}/jwt-secret"
+        "$prev" --config /etc/crewship/forgejo/app.ini --work-path "$work" \
+          dump --quiet --type tar.zst --tempdir "$dump_tmp" --file "$dump_tmp/dump.tar.zst"
+        mv -f "$dump_tmp/dump.tar.zst" "${forgejoDumpDir}/forgejo-preupgrade-$t.tar.zst"
+      fi
+    fi
+    printf '%s\n' "$current" > "$stamp.new"
+    mv -f "$stamp.new" "$stamp"
+  '';
+
   forgejoInitSecretsScript = pkgs.writeShellScript "crewship-forgejo-init-secrets" ''
-    set -eu
+    set -euo pipefail
     umask 077
     install -d -m 0700 ${lib.escapeShellArg credDir}
     gen_cred() {
@@ -217,8 +315,9 @@ let
       if [ -f "$dest" ]; then
         return 0
       fi
-      ${forgejoPkg}/bin/forgejo generate secret "$kind" \
-        | systemd-creds encrypt --with-key=auto --name="$name" - "$dest.new"
+      val="$(${forgejoPkg}/bin/forgejo generate secret "$kind")"
+      [ -n "$val" ] || { echo "forgejo: generated empty $kind" >&2; exit 1; }
+      printf '%s' "$val" | systemd-creds encrypt --with-key=auto --name="$name" - "$dest.new"
       mv -f "$dest.new" "$dest"
       chmod 0600 "$dest"
     }
@@ -227,10 +326,11 @@ let
     gen_cred JWT_SECRET jwt-secret
   '';
 
+  # Helper that stages decrypted internal creds into systemd's tmpfs RuntimeDirectory owned by forgejoUser
+  # so Forgejo CLI runs as RUN_USER (Forgejo 17 refuses root) while root encrypts output into credDir.
   forgejoInitAdminScript = pkgs.writeShellScript "crewship-forgejo-init-admin" ''
-    set -eu
+    set -euo pipefail
     umask 077
-    # Wait for Forgejo HTTP healthz before running admin CLI.
     ready=0
     for _ in $(seq 1 30); do
       if ${pkgs.curl}/bin/curl -fsS "http://127.0.0.1:${toString forgejoPort}/api/healthz" >/dev/null 2>&1; then
@@ -241,18 +341,28 @@ let
     done
     [ "$ready" = 1 ] || { echo "forgejo did not answer /api/healthz" >&2; exit 1; }
 
-    # Install the global GitHub push post-receive hook.
+    # Install the global GitHub push post-receive hook with the active repository directory.
     hook_dir="${forgejoWork}/data/home/hooks/post-receive.d"
-    install -d -m 0755 "$hook_dir"
+    install -d -o ${lib.escapeShellArg forgejoUser} -g ${lib.escapeShellArg forgejoUser} -m 0755 "$hook_dir"
     cat > "$hook_dir/crewship-github-push.new" <<'HOOK'
     #!/bin/sh
     # Managed by Crewship (Nix).
+    export FORGEJO_REPOS_DIR=${lib.escapeShellArg "${forgejoWork}/data/forgejo-repositories"}
+    export FORGEJO_PUSH_DIRECT=1
     exec ${repo}/blueprint/maintenance/forgejo-github-push hook
     HOOK
+    chown ${lib.escapeShellArg "${forgejoUser}:${forgejoUser}"} "$hook_dir/crewship-github-push.new"
     chmod 0755 "$hook_dir/crewship-github-push.new"
     mv -f "$hook_dir/crewship-github-push.new" "$hook_dir/crewship-github-push"
 
-    admins="$(${forgejoWrapper} admin user list --admin)"
+    run_creds="''${RUNTIME_DIRECTORY}/creds"
+    install -d -o ${lib.escapeShellArg forgejoUser} -g ${lib.escapeShellArg forgejoUser} -m 0700 "$run_creds"
+    for f in secret-key internal-token jwt-secret; do
+      install -o ${lib.escapeShellArg forgejoUser} -g ${lib.escapeShellArg forgejoUser} -m 0400 "''${CREDENTIALS_DIRECTORY}/$f" "$run_creds/$f"
+    done
+
+    admins="$(${pkgs.util-linux}/bin/runuser -u ${lib.escapeShellArg forgejoUser} -- \
+      env CREDENTIALS_DIRECTORY="$run_creds" ${forgejoWrapper} admin user list --admin)"
     cred_path="${credDir}/forgejo-admin-password.cred"
     if printf '%s\n' "$admins" | grep -Eq '^[0-9]+[[:space:]]+${forgejoAdmin}[[:space:]]'; then
       if [ ! -f "$cred_path" ]; then
@@ -262,36 +372,43 @@ let
       exit 0
     fi
 
-    # Encrypt the generated password directly into credstore without leaving plaintext on disk.
-    ${forgejoWrapper} admin user create --admin --username ${lib.escapeShellArg forgejoAdmin} \
+    out="$(${pkgs.util-linux}/bin/runuser -u ${lib.escapeShellArg forgejoUser} -- \
+      env CREDENTIALS_DIRECTORY="$run_creds" ${forgejoWrapper} admin user create --admin \
+      --username ${lib.escapeShellArg forgejoAdmin} \
       --email ${lib.escapeShellArg "${forgejoAdmin}@localhost"} \
-      --random-password --random-password-length 32 --must-change-password=false \
-      | sed -n "s/^generated random password is '\(.*\)'$/\1/p" \
-      | systemd-creds encrypt --with-key=auto --name=forgejo-admin-password - "$cred_path.new"
-    test -s "$cred_path.new"
+      --random-password --random-password-length 32 --must-change-password=false)"
+    pw="$(printf '%s\n' "$out" | sed -n "s/^generated random password is '\(.*\)'$/\1/p")"
+    [ -n "$pw" ] || { echo "forgejo: failed to parse generated admin password" >&2; exit 1; }
+    printf '%s' "$pw" | systemd-creds encrypt --with-key=auto --name=forgejo-admin-password - "$cred_path.new"
     mv -f "$cred_path.new" "$cred_path"
     chmod 0600 "$cred_path"
   '';
 
   forgejoInitTokenScript = pkgs.writeShellScript "crewship-forgejo-init-no-mistakes-token" ''
-    set -eu
+    set -euo pipefail
     umask 077
     cred_path="${credDir}/forgejo-no-mistakes-token.cred"
     if [ -f "$cred_path" ]; then
       exit 0
     fi
-    ${forgejoWrapper} admin user generate-access-token --raw \
+    run_creds="''${RUNTIME_DIRECTORY}/creds"
+    install -d -o ${lib.escapeShellArg forgejoUser} -g ${lib.escapeShellArg forgejoUser} -m 0700 "$run_creds"
+    for f in secret-key internal-token jwt-secret; do
+      install -o ${lib.escapeShellArg forgejoUser} -g ${lib.escapeShellArg forgejoUser} -m 0400 "''${CREDENTIALS_DIRECTORY}/$f" "$run_creds/$f"
+    done
+    token="$(${pkgs.util-linux}/bin/runuser -u ${lib.escapeShellArg forgejoUser} -- \
+      env CREDENTIALS_DIRECTORY="$run_creds" ${forgejoWrapper} admin user generate-access-token --raw \
       --username ${lib.escapeShellArg forgejoAdmin} \
       --token-name crewship-no-mistakes \
-      --scopes write:repository,write:issue,read:user,read:organization \
-      | systemd-creds encrypt --with-key=auto --name=forgejo-no-mistakes-token - "$cred_path.new"
-    test -s "$cred_path.new"
+      --scopes write:repository,write:issue,read:user,read:organization)"
+    [ -n "$token" ] || { echo "forgejo: generated empty no-mistakes access token" >&2; exit 1; }
+    printf '%s' "$token" | systemd-creds encrypt --with-key=auto --name=forgejo-no-mistakes-token - "$cred_path.new"
     mv -f "$cred_path.new" "$cred_path"
     chmod 0600 "$cred_path"
   '';
 
   forgejoDumpScript = pkgs.writeShellScript "crewship-forgejo-dump" ''
-    set -eu
+    set -euo pipefail
     umask 077
     cd ${lib.escapeShellArg forgejoDumpDir}
     t="$(date -u +%Y%m%dT%H%M%SZ)"
@@ -305,7 +422,7 @@ let
   '';
 
   forgejoTailscaleServeScript = pkgs.writeShellScript "crewship-forgejo-tailscale-serve" ''
-    set -eu
+    set -euo pipefail
     if ! command -v tailscale >/dev/null 2>&1; then
       exit 0
     fi
@@ -341,18 +458,39 @@ let
   } + "\n";
 
   cfInitTokenScript = pkgs.writeShellScript "crewship-cf-runner-init-token" ''
-    set -eu
+    set -euo pipefail
     umask 077
     install -d -m 0700 ${lib.escapeShellArg credDir}
     dest="${credDir}/cf-runner-dispatch-token.cred"
     if [ -f "$dest" ]; then
       exit 0
     fi
-    head -c 32 /dev/urandom | base64 | tr -d '/+=\n' \
-      | systemd-creds encrypt --with-key=auto --name=dispatch-token - "$dest.new"
+    val="$(head -c 32 /dev/urandom | base64 | tr -d '/+=\n')"
+    [ -n "$val" ] || { echo "cf-runner: failed to generate dispatch token" >&2; exit 1; }
+    printf '%s' "$val" | systemd-creds encrypt --with-key=auto --name=dispatch-token - "$dest.new"
     mv -f "$dest.new" "$dest"
     chmod 0600 "$dest"
   '';
+
+  cfDispatchWrapper = pkgs.writeShellScript "crewship-cf-runner-dispatch" ''
+    set -euo pipefail
+    : "''${CREDENTIALS_DIRECTORY:?systemd CREDENTIALS_DIRECTORY is required}"
+    gh_file="''${CREDENTIALS_DIRECTORY}/github-token"
+    if [ ! -s "$gh_file" ]; then
+      echo "cf-runner: missing or empty github-token credential in $CREDENTIALS_DIRECTORY" >&2
+      exit 1
+    fi
+    GH_TOKEN="$(cat "$gh_file")"
+    export GH_TOKEN
+    exec ${pkgs.python3}/bin/python3 ${repo}/blueprint/maintenance/cf-runner.py dispatch
+  '';
+
+  cfDispatchCreds = [
+    "dispatch-token:${credDir}/cf-runner-dispatch-token.cred"
+    "github-token:${credDir}/cf-runner-github-token.cred"
+  ] ++ lib.optionals (ciCfg.cfRunnerKvzSshCred != null) [
+    "kvz-ssh-key:${ciCfg.cfRunnerKvzSshCred}"
+  ];
 in
 {
   users.groups =
@@ -395,6 +533,7 @@ in
       "docker/daemon.json" = {
         text = dockerDaemonJson;
         mode = "0644";
+        replaceExisting = true;
       };
     }
     // runnerUpConfigs
@@ -413,9 +552,13 @@ in
 
   systemd.tmpfiles.rules =
     lib.optionals anyCi [ "d ${credDir} 0700 root root -" ]
-    ++ lib.optionals (ru.enabled && ru.buildGate) [ "d /tmp/build-gate 1777 root root -" ]
-    ++ lib.optionals (ru.enabled && lockdown.ciJitRunners) [
-      "d ${ru.sharedCache} 0755 root root -"
+    ++ lib.optionals (ru.enabled && ru.buildGate) [
+      "d /tmp/build-gate 1777 root root -"
+      "d ${buildGateDir} 1777 root root -"
+    ]
+    ++ lib.optionals ru.enabled [
+      "d ${ru.sharedCache} 1777 root root -"
+      "d ${ru.stateBaseDir} 0755 root root -"
     ]
     ++ lib.optionals forgejoEnabled [
       "d ${forgejoWork} 0700 ${forgejoUser} ${forgejoUser} -"
@@ -438,17 +581,41 @@ in
     };
   };
 
+  systemd.sockets = lib.optionalAttrs (forgejoEnabled && on "agents") {
+    forgejo-no-mistakes-token = {
+      description = "Authenticated socket serving the encrypted Forgejo no-mistakes token (Crewship managed, Nix)";
+      wantedBy = [ "sockets.target" ];
+      socketConfig = {
+        ListenStream = "/run/crewship-forgejo/no-mistakes-token.sock";
+        SocketUser = doc.user;
+        SocketMode = "0600";
+        DirectoryMode = "0755";
+        Accept = true;
+      };
+    };
+  };
+
   systemd.services =
     lib.optionalAttrs dockerEnabled {
+      crewship-docker-root-guard = {
+        description = "Refuse to switch Docker data-root under running containers (Crewship managed, Nix)";
+        wantedBy = [ "system-manager.target" ];
+        before = [ "docker.service" ];
+        restartTriggers = [ config.environment.etc."docker/daemon.json".source ];
+        serviceConfig = {
+          Type = "oneshot";
+          RemainAfterExit = true;
+          ExecStart = "${dockerRootGuardScript}";
+        };
+      };
       docker = {
         description = "Docker engine (Crewship managed, Nix)";
         wantedBy = [ "system-manager.target" ];
-        wants = [ "network-online.target" ];
-        after = [ "network-online.target" ];
+        wants = [ "network-online.target" "crewship-docker-root-guard.service" ];
+        after = [ "network-online.target" "crewship-docker-root-guard.service" ];
         path = [ pkgs.apparmor-parser pkgs.docker ];
         restartTriggers = [ config.environment.etc."docker/daemon.json".source ];
         serviceConfig = {
-          ExecStartPre = "${dockerPreStart}";
           ExecStart = "${pkgs.docker}/bin/dockerd";
           Delegate = true;
           KillMode = "process";
@@ -458,7 +625,7 @@ in
       };
     }
     // runnerUpServices
-    // lib.optionalAttrs (ru.enabled && lockdown.ciJitRunners) {
+    // lib.optionalAttrs ru.enabled {
       runner-up-image-boot = {
         description = "runner-up job image: build at boot when missing (Crewship managed, Nix)";
         wantedBy = [ "system-manager.target" ];
@@ -469,6 +636,7 @@ in
           Slice = ru.slice;
           Environment = [
             "PATH=${runnerUpPath}"
+            "RUNNER_UP_DOCKER=${runnerUpDockerBin}"
             "RUNNER_UP_SLICE=${ru.slice}"
             "RUNNER_UP_IMAGE=${ru.image}"
             "RUNNER_UP_DOCKERFILE=${runnerUpDockerfile}"
@@ -476,6 +644,7 @@ in
             "RUNNER_UP_GUARD_PATH=${ru.guardPath}"
             "RUNNER_UP_DIND_DOCKERFILE=${runnerUpDindDockerfile}"
           ];
+          ExecStartPre = dindStoragePreStart;
           ExecStart = "${runnerUpMaintain} image --ensure";
           TimeoutStartSec = ru.imageTimeout;
           Nice = 10;
@@ -489,6 +658,7 @@ in
           Slice = ru.slice;
           Environment = [
             "PATH=${runnerUpPath}"
+            "RUNNER_UP_DOCKER=${runnerUpDockerBin}"
             "RUNNER_UP_SLICE=${ru.slice}"
             "RUNNER_UP_IMAGE=${ru.image}"
             "RUNNER_UP_DOCKERFILE=${runnerUpDockerfile}"
@@ -510,6 +680,7 @@ in
           Slice = ru.slice;
           Environment = [
             "PATH=${runnerUpPath}"
+            "RUNNER_UP_DOCKER=${runnerUpDockerBin}"
             "RUNNER_UP_SLICE=${ru.slice}"
             "RUNNER_UP_DISK_MAX_GB=${toString ru.diskMaxGb}"
           ];
@@ -526,6 +697,9 @@ in
           Slice = ru.slice;
           Environment = [
             "PATH=${runnerUpPath}"
+            "RUNNER_UP_DOCKER=${runnerUpDockerBin}"
+            "RUNNER_UP_SYSTEMCTL_SCOPE=system"
+            "RUNNER_UP_UNIT_PREFIX=runner-up-"
             "RUNNER_UP_SLICE=${ru.slice}"
             "RUNNER_UP_GUARD_PATH=${ru.guardPath}"
             "RUNNER_UP_PAUSE_PCT=${toString ru.pausePct}"
@@ -564,7 +738,8 @@ in
             baseSvc = {
               Type = "simple";
               Environment = [ "PATH=${forgejoPkg}/bin:${pkgs.git}/bin:/usr/local/bin:/usr/bin:/bin" ];
-              LoadCredentialEncrypted = forgejoCreds;
+              LoadCredentialEncrypted = forgejoServiceCreds;
+              ExecStartPre = "${forgejoPreStartScript}";
               ExecStart = "${forgejoWrapper} web";
               Restart = "always";
               RestartSec = 5;
@@ -574,7 +749,7 @@ in
             ciLib.sandboxBlock {
               user = forgejoUser;
               stateDir = "forgejo";
-              readWritePaths = [ forgejoWork ];
+              readWritePaths = [ forgejoWork forgejoDumpDir ];
               extraServiceConfig = baseSvc;
             }
           else
@@ -589,6 +764,8 @@ in
           Type = "oneshot";
           RemainAfterExit = true;
           UMask = "0077";
+          RuntimeDirectory = "forgejo-init-admin";
+          RuntimeDirectoryMode = "0700";
           LoadCredentialEncrypted = forgejoCreds;
           ExecStart = "${forgejoInitAdminScript}";
         };
@@ -626,8 +803,20 @@ in
           Type = "oneshot";
           RemainAfterExit = true;
           UMask = "0077";
+          RuntimeDirectory = "forgejo-init-token";
+          RuntimeDirectoryMode = "0700";
           LoadCredentialEncrypted = forgejoCreds;
           ExecStart = "${forgejoInitTokenScript}";
+        };
+      };
+      "forgejo-no-mistakes-token@" = {
+        description = "Stream decrypted Forgejo no-mistakes token over local socket (Crewship managed, Nix)";
+        serviceConfig = {
+          Type = "oneshot";
+          StandardInput = "socket";
+          StandardOutput = "socket";
+          LoadCredentialEncrypted = [ "forgejo-no-mistakes-token:${credDir}/forgejo-no-mistakes-token.cred" ];
+          ExecStart = "/bin/sh -c 'cat \"$CREDENTIALS_DIRECTORY/forgejo-no-mistakes-token\"'";
         };
       };
     }
@@ -647,7 +836,7 @@ in
       cf-runner-init-token = {
         description = "Generate Cloudflare runner dispatch token once as encrypted credential (Crewship managed, Nix)";
         wantedBy = [ "system-manager.target" ];
-        before = [ "cf-runner-dispatch.service" ];
+        before = [ "cf-runner-deploy.service" "cf-runner-dispatch.service" ];
         unitConfig.ConditionPathExists = "!${credDir}/cf-runner-dispatch-token.cred";
         serviceConfig = {
           Type = "oneshot";
@@ -656,23 +845,52 @@ in
           ExecStart = "${cfInitTokenScript}";
         };
       };
+      cf-runner-deploy = {
+        description = "Deploy Cloudflare container runner Worker using encrypted credentials (Crewship managed, Nix)";
+        wantedBy = [ "system-manager.target" ];
+        after = [ "network-online.target" "cf-runner-init-token.service" ];
+        before = [ "cf-runner-dispatch.service" ];
+        unitConfig.ConditionPathExists = "${credDir}/cf-runner-cloudflare.cred";
+        serviceConfig =
+          let
+            baseSvc = {
+              Type = "oneshot";
+              RemainAfterExit = true;
+              Environment = [
+                "CF_RUNNER_CONFIG=/etc/crewship/cf-runner/config.json"
+                "PATH=${pkgs.python3}/bin:${pkgs.nodejs}/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+              ];
+              LoadCredentialEncrypted = [
+                "dispatch-token:${credDir}/cf-runner-dispatch-token.cred"
+                "cloudflare-creds:${credDir}/cf-runner-cloudflare.cred"
+              ];
+              ExecStart = "${pkgs.python3}/bin/python3 ${repo}/blueprint/maintenance/cf-runner.py deploy";
+            };
+          in
+          if lockdown.serviceSandbox then
+            ciLib.sandboxBlock {
+              user = cfUser;
+              stateDir = "cf-runner";
+              readWritePaths = [ cfStateDir ];
+              extraServiceConfig = baseSvc;
+            }
+          else
+            baseSvc // { User = cfUser; Group = cfUser; };
+      };
       cf-runner-dispatch = {
         description = "Cloudflare container runner dispatcher (Crewship managed, Nix)";
         wantedBy = [ "system-manager.target" ];
-        after = [ "network-online.target" "cf-runner-init-token.service" ];
+        after = [ "network-online.target" "cf-runner-init-token.service" "cf-runner-deploy.service" ];
         wants = [ "network-online.target" "cf-runner-init-token.service" ];
         serviceConfig =
           let
             baseSvc = {
               Environment = [
                 "CF_RUNNER_CONFIG=/etc/crewship/cf-runner/config.json"
-                "PATH=${pkgs.python3}/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+                "PATH=${pkgs.python3}/bin:${pkgs.docker}/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
               ];
-              LoadCredentialEncrypted = [
-                "dispatch-token:${credDir}/cf-runner-dispatch-token.cred"
-                "github-token:${credDir}/cf-runner-github-token.cred"
-              ];
-              ExecStart = "${pkgs.python3}/bin/python3 ${repo}/blueprint/maintenance/cf-runner.py dispatch";
+              LoadCredentialEncrypted = cfDispatchCreds;
+              ExecStart = "${cfDispatchWrapper}";
               Restart = "on-failure";
               RestartSec = 10;
               Nice = 10;
@@ -691,7 +909,7 @@ in
     };
 
   systemd.timers =
-    lib.optionalAttrs (ru.enabled && lockdown.ciJitRunners) {
+    lib.optionalAttrs ru.enabled {
       runner-up-clean = {
         description = "runner-up disk cleanup every hour (Crewship managed, Nix)";
         wantedBy = [ "timers.target" ];

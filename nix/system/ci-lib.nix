@@ -52,7 +52,7 @@ let
     // extraServiceConfig;
 
   # Compute derived runner-up configuration matching blueprint/ansible/group_vars/all/runner_up.yml.
-  mkRunnerUp = { doc, facts, lockdown }:
+  mkRunnerUp = { doc, facts, lockdown, vars ? { }, overrides ? { } }:
     let
       ru = doc.runner_up or { };
       repos = ru.repos or [ ];
@@ -65,7 +65,8 @@ let
       totalSlots = if slotsSetting == "auto" then autoSlots else slotsSetting;
       dataDir = ru.data_dir or "";
       stateBaseDir =
-        if dataDir != "" then "${dataDir}/runner-up"
+        if (vars.crewship_runner_up_state_dir or "") != "" then vars.crewship_runner_up_state_dir
+        else if dataDir != "" then "${dataDir}/runner-up"
         else if lockdown.ciJitRunners then "/var/lib/runner-up"
         else "${doc.home}/.local/state/runner-up";
       sharedCache =
@@ -150,14 +151,16 @@ let
               } // lib.optionalAttrs (m ? agent) { agent = m.agent; }
             ) (ru.machines or [ ])
           );
+          baseConfig = {
+            stateDir = "${stateBaseDir}/${instance}";
+            github.repos = [ repoName ];
+            inherit pools;
+            machines = [ localMachine ] ++ remoteMachines;
+            logKeepDays = 7;
+          };
+          overrideFn = overrides.${instance} or (cfg: cfg);
         in
-        {
-          stateDir = "${stateBaseDir}/${instance}";
-          github.repos = [ repoName ];
-          inherit pools;
-          machines = [ localMachine ] ++ remoteMachines;
-          logKeepDays = 7;
-        };
+        overrideFn baseConfig;
     in
     {
       enabled = doc ? runner_up;

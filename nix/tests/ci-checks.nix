@@ -3,7 +3,6 @@
 { pkgs, system-manager, home-manager }:
 let
   lib = pkgs.lib;
-  ciLib = import ../system/ci-lib.nix { inherit lib; };
 
   evalSystem = doc: extra: system-manager.lib.makeSystemConfig {
     modules = [
@@ -30,7 +29,6 @@ let
     ];
   };
 
-  # 1. Credential isolation & SCR-581 Fix 3/8 lockdown invariants across a bounded grid of profiles/lockdown.
   fullDoc = {
     profiles = { docker = true; forgejo = true; agents = true; tailscale = true; };
     runner_up = {
@@ -39,14 +37,32 @@ let
         { repo = "i098/crewship"; slots = 2; labels = [ "crewship" ]; }
         { repo = "i098/stargazing"; slots = 1; labels = [ "stargazing" ]; }
       ];
+      machines = [
+        { name = "mac"; ssh = [ "mac" ]; cores = 2; memory_gb = 4; }
+      ];
     };
     cloudflare_runner = {
       repos = [ { repo = "i098/crewship"; label = "cf-crewship"; } ];
     };
   };
 
-  fullSys = (evalSystem fullDoc { }).config;
+  fullSys = (evalSystem fullDoc {
+    ci = {
+      dockerDaemonSettings = { default-cgroupns-mode = "private"; };
+      runnerUpOverrides = {
+        i098-crewship = cfg: cfg // { logKeepDays = 14; };
+      };
+    };
+  }).config;
   fullHome = (evalHome fullDoc { }).config;
+
+  # Host-path override check: crewship.vars.crewship_docker_data_root and crewship_runner_up_state_dir.
+  hostPathSys = (evalSystem fullDoc {
+    vars = {
+      crewship_docker_data_root = "/sdb-disk/docker";
+      crewship_runner_up_state_dir = "/sdb-disk/runner-up";
+    };
+  }).config;
 
   # Repo-removal switch check: drop i098/stargazing and verify its unit, config, and ci-* user disappear.
   reducedDoc = fullDoc // {
@@ -56,7 +72,7 @@ let
   };
   reducedSys = (evalSystem reducedDoc { }).config;
 
-  # Opt-out lockdown check: ciJitRunners = false, serviceSandbox = false still evaluates cleanly.
+  # Opt-out lockdown check: ciJitRunners = false keeps runner-up units running as doc.user (crew).
   optOutSys = (evalSystem fullDoc {
     lockdown = { ciJitRunners = false; serviceSandbox = false; };
   }).config;
@@ -74,6 +90,7 @@ let
     "runner-up-i098-stargazing"
     "forgejo"
     "forgejo-dump"
+    "cf-runner-deploy"
     "cf-runner-dispatch"
   ];
 
@@ -83,7 +100,9 @@ let
     "forgejo"
     "forgejo-init-admin"
     "forgejo-init-no-mistakes-token"
+    "forgejo-no-mistakes-token@"
     "forgejo-dump"
+    "cf-runner-deploy"
     "cf-runner-dispatch"
   ];
 
@@ -108,44 +127,60 @@ let
       && (u.shell or "") == "/usr/sbin/nologin"
       && builtins.all (g: !(builtins.elem g (u.extraGroups or [ ]))) privilegedGroups;
 
-  # 2. Assertion rejection tests: every invalid runner_up / cloudflare_runner config must fail at least one assertion.
+  # Evaluate config.assertions directly through nix/system/host.nix (which imports ci.nix) so
+  # deleting the wiring in ci.nix fails this check, and also prove makeSystemConfig aborts on failure.
   failedAssertions = doc: facts:
     let
-      on = name: (doc.profiles or { }).${name} or false;
-      ru = ciLib.mkRunnerUp {
-        inherit doc facts;
-        lockdown = { ciJitRunners = true; serviceSandbox = true; encryptedCredentialsDir = "/etc/credstore.encrypted"; };
+      evaled = lib.evalModules {
+        modules = [
+          { options.assertions = lib.mkOption { type = lib.types.listOf lib.types.anything; default = [ ]; }; }
+          ../system/host.nix
+          {
+            _module.args.pkgs = pkgs;
+            crewship = {
+              config = doc;
+              inherit facts;
+            };
+          }
+        ];
       };
-      all = ciLib.runnerUpAssertions { inherit doc on ru facts; }
-        ++ ciLib.cloudflareRunnerAssertions { inherit doc; };
     in
-    builtins.filter (a: !a.assertion) all;
+    builtins.filter (a: !a.assertion) evaled.config.assertions;
 
   baseFacts = { processor_vcpus = 8; memtotal_mb = 16384; distribution = "Ubuntu"; distribution_version = "24.04"; };
 
   invalidCases = [
-    { name = "runner-up-no-docker"; doc = { profiles.docker = false; runner_up.repos = [ { repo = "a/b"; slots = 1; labels = [ "x" ]; } ]; }; facts = baseFacts; }
-    { name = "runner-up-empty-repos"; doc = { profiles.docker = true; runner_up.repos = [ ]; }; facts = baseFacts; }
-    { name = "runner-up-traversal"; doc = { profiles.docker = true; runner_up = { data_dir = "/tmp/../etc"; repos = [ { repo = "a/b"; slots = 1; labels = [ "x" ]; } ]; }; }; facts = baseFacts; }
-    { name = "runner-up-dup-repo"; doc = { profiles.docker = true; runner_up.repos = [ { repo = "a/b"; slots = 1; labels = [ "x" ]; } { repo = "A/B"; slots = 1; labels = [ "y" ]; } ]; }; facts = baseFacts; }
-    { name = "runner-up-dup-instance"; doc = { profiles.docker = true; runner_up.repos = [ { repo = "a/b-c"; slots = 1; labels = [ "x" ]; } { repo = "a/b_c"; slots = 1; labels = [ "y" ]; } ]; }; facts = baseFacts; }
-    { name = "runner-up-reserved-only"; doc = { profiles.docker = true; runner_up.repos = [ { repo = "a/b"; slots = 1; labels = [ "self-hosted" "linux" ]; } ]; }; facts = baseFacts; }
-    { name = "runner-up-hosted-label"; doc = { profiles.docker = true; runner_up.repos = [ { repo = "a/b"; slots = 1; labels = [ "ubuntu-latest" ]; } ]; }; facts = baseFacts; }
-    { name = "runner-up-mixed-dind"; doc = { profiles.docker = true; runner_up.repos = [ { repo = "a/b"; name = "p1"; slots = 1; labels = [ "ci" ]; } { repo = "a/b"; name = "p2"; slots = 1; labels = [ "ci" ]; docker = "dind"; } ]; }; facts = baseFacts; }
-    { name = "runner-up-bad-docker-mode"; doc = { profiles.docker = true; runner_up.repos = [ { repo = "a/b"; slots = 1; labels = [ "ci" ]; docker = "rootless"; } ]; }; facts = baseFacts; }
-    { name = "runner-up-local-machine"; doc = { profiles.docker = true; runner_up = { repos = [ { repo = "a/b"; slots = 1; labels = [ "ci" ]; } ]; machines = [ { name = "local"; ssh = [ "h" ]; cores = 2; memory_gb = 4; } ]; }; }; facts = baseFacts; }
-    { name = "runner-up-low-build-gate"; doc = { profiles.docker = true; runner_up = { build_gate = true; build_gate_slots = 1; total_slots = 2; repos = [ { repo = "a/b"; slots = 1; labels = [ "ci" ]; } ]; }; }; facts = baseFacts; }
-    { name = "runner-up-dind-on-2604"; doc = { profiles.docker = true; runner_up.repos = [ { repo = "a/b"; slots = 1; labels = [ "ci" ]; docker = "dind"; } ]; }; facts = baseFacts // { distribution_version = "26.04"; }; }
-    { name = "cf-empty-repos"; doc = { cloudflare_runner.repos = [ ]; }; facts = baseFacts; }
-    { name = "cf-dup-repo"; doc = { cloudflare_runner.repos = [ { repo = "a/b"; label = "l1"; } { repo = "A/B"; label = "l2"; } ]; }; facts = baseFacts; }
-    { name = "cf-reserved-label"; doc = { cloudflare_runner.repos = [ { repo = "a/b"; label = "linux"; } ]; }; facts = baseFacts; }
-    { name = "cf-hosted-label"; doc = { cloudflare_runner.repos = [ { repo = "a/b"; label = "ubuntu-24.04"; } ]; }; facts = baseFacts; }
-    { name = "cf-traversal"; doc = { cloudflare_runner = { credentials_file = "/tmp/../secret"; repos = [ { repo = "a/b"; label = "cf"; } ]; }; }; facts = baseFacts; }
+    { name = "runner-up-no-docker"; expect = "requires the docker profile"; doc = { profiles.docker = false; runner_up.repos = [ { repo = "a/b"; slots = 1; labels = [ "x" ]; } ]; }; facts = baseFacts; }
+    { name = "runner-up-empty-repos"; expect = "needs repos"; doc = { profiles.docker = true; runner_up.repos = [ ]; }; facts = baseFacts; }
+    { name = "runner-up-traversal"; expect = "must not traverse"; doc = { profiles.docker = true; runner_up = { data_dir = "/tmp/../etc"; repos = [ { repo = "a/b"; slots = 1; labels = [ "x" ]; } ]; }; }; facts = baseFacts; }
+    { name = "runner-up-dup-repo"; expect = "names a repository twice"; doc = { profiles.docker = true; runner_up.repos = [ { repo = "a/b"; slots = 1; labels = [ "x" ]; } { repo = "A/B"; slots = 1; labels = [ "y" ]; } ]; }; facts = baseFacts; }
+    { name = "runner-up-dup-instance"; expect = "map to one runner-up instance name"; doc = { profiles.docker = true; runner_up.repos = [ { repo = "a/b-c"; slots = 1; labels = [ "x" ]; } { repo = "a/b_c"; slots = 1; labels = [ "y" ]; } ]; }; facts = baseFacts; }
+    { name = "runner-up-reserved-only"; expect = "needs a label besides"; doc = { profiles.docker = true; runner_up.repos = [ { repo = "a/b"; slots = 1; labels = [ "self-hosted" "linux" ]; } ]; }; facts = baseFacts; }
+    { name = "runner-up-hosted-label"; expect = "looks like a GitHub-hosted runner"; doc = { profiles.docker = true; runner_up.repos = [ { repo = "a/b"; slots = 1; labels = [ "ubuntu-latest" ]; } ]; }; facts = baseFacts; }
+    { name = "runner-up-mixed-dind"; expect = "serves both plain and Docker-in-Docker"; doc = { profiles.docker = true; runner_up.repos = [ { repo = "a/b"; name = "p1"; slots = 1; labels = [ "ci" ]; } { repo = "a/b"; name = "p2"; slots = 1; labels = [ "ci" ]; docker = "dind"; } ]; }; facts = baseFacts; }
+    { name = "runner-up-bad-docker-mode"; expect = "must be \"dind\""; doc = { profiles.docker = true; runner_up.repos = [ { repo = "a/b"; slots = 1; labels = [ "ci" ]; docker = "rootless"; } ]; }; facts = baseFacts; }
+    { name = "runner-up-local-machine"; expect = "unique and not `local`"; doc = { profiles.docker = true; runner_up = { repos = [ { repo = "a/b"; slots = 1; labels = [ "ci" ]; } ]; machines = [ { name = "local"; ssh = [ "h" ]; cores = 2; memory_gb = 4; } ]; }; }; facts = baseFacts; }
+    { name = "runner-up-dup-machine"; expect = "unique and not `local`"; doc = { profiles.docker = true; runner_up = { repos = [ { repo = "a/b"; slots = 1; labels = [ "ci" ]; } ]; machines = [ { name = "m1"; ssh = [ "h1" ]; cores = 2; memory_gb = 4; } { name = "m1"; ssh = [ "h2" ]; cores = 2; memory_gb = 4; } ]; }; }; facts = baseFacts; }
+    { name = "runner-up-low-build-gate"; expect = "build_gate_slots is below"; doc = { profiles.docker = true; runner_up = { build_gate = true; build_gate_slots = 1; total_slots = 2; repos = [ { repo = "a/b"; slots = 1; labels = [ "ci" ]; } ]; }; }; facts = baseFacts; }
+    { name = "runner-up-bad-io-device"; expect = "io_write_device must be an absolute path"; doc = { profiles.docker = true; runner_up = { io_write_device = "dev/sda"; repos = [ { repo = "a/b"; slots = 1; labels = [ "ci" ]; } ]; }; }; facts = baseFacts; }
+    { name = "runner-up-bad-io-mb"; expect = "io_write_mb and io_write_iops must be positive"; doc = { profiles.docker = true; runner_up = { io_write_mb = 0; repos = [ { repo = "a/b"; slots = 1; labels = [ "ci" ]; } ]; }; }; facts = baseFacts; }
+    { name = "runner-up-dind-on-2604"; expect = "requires Ubuntu 24.04"; doc = { profiles.docker = true; runner_up.repos = [ { repo = "a/b"; slots = 1; labels = [ "ci" ]; docker = "dind"; } ]; }; facts = baseFacts // { distribution_version = "26.04"; }; }
+    { name = "cf-empty-repos"; expect = "cloudflare_runner.repos must not be empty"; doc = { cloudflare_runner.repos = [ ]; }; facts = baseFacts; }
+    { name = "cf-dup-repo"; expect = "names a repository twice"; doc = { cloudflare_runner.repos = [ { repo = "a/b"; label = "l1"; } { repo = "A/B"; label = "l2"; } ]; }; facts = baseFacts; }
+    { name = "cf-reserved-label"; expect = "give a label of its own"; doc = { cloudflare_runner.repos = [ { repo = "a/b"; label = "linux"; } ]; }; facts = baseFacts; }
+    { name = "cf-hosted-label"; expect = "give a label of its own"; doc = { cloudflare_runner.repos = [ { repo = "a/b"; label = "ubuntu-24.04"; } ]; }; facts = baseFacts; }
+    { name = "cf-traversal"; expect = "must not traverse"; doc = { cloudflare_runner = { credentials_file = "/tmp/../secret"; repos = [ { repo = "a/b"; label = "cf"; } ]; }; }; facts = baseFacts; }
+    { name = "cf-bad-max-instances"; expect = "max_instances must be >= 1"; doc = { cloudflare_runner = { max_instances = 0; repos = [ { repo = "a/b"; label = "cf"; } ]; }; }; facts = baseFacts; }
+    { name = "cf-bad-poll-seconds"; expect = "poll_seconds >= 5"; doc = { cloudflare_runner = { poll_seconds = 2; repos = [ { repo = "a/b"; label = "cf"; } ]; }; }; facts = baseFacts; }
   ];
 
   dropInText = fullHome.home.file.".config/systemd/user/no-mistakes-daemon-.service.d/forgejo.conf".text;
   appIniText = fullSys.environment.etc."crewship/forgejo/app.ini".text;
-  cfConfigText = fullSys.environment.etc."crewship/cf-runner/config.json".text;
+  cfConfig = builtins.fromJSON (builtins.unsafeDiscardStringContext fullSys.environment.etc."crewship/cf-runner/config.json".text);
+  dockerJson = builtins.fromJSON (builtins.unsafeDiscardStringContext fullSys.environment.etc."docker/daemon.json".text);
+  hostDockerJson = builtins.fromJSON (builtins.unsafeDiscardStringContext hostPathSys.environment.etc."docker/daemon.json".text);
+  crewshipRuJson = builtins.fromJSON (builtins.unsafeDiscardStringContext fullSys.environment.etc."crewship/runner-up/i098-crewship.json".text);
+  hostRuJson = builtins.fromJSON (builtins.unsafeDiscardStringContext hostPathSys.environment.etc."crewship/runner-up/i098-crewship.json".text);
 
   checks = [
     {
@@ -153,8 +188,10 @@ let
       ok = (failedAssertions fullDoc baseFacts) == [ ];
     }
     {
-      name = "all-invalid-configs-rejected";
-      ok = builtins.all (c: (failedAssertions c.doc c.facts) != [ ]) invalidCases;
+      name = "all-22-invalid-configs-rejected-with-expected-message";
+      ok = builtins.all (c:
+        builtins.any (a: lib.hasInfix c.expect a.message) (failedAssertions c.doc c.facts)
+      ) invalidCases;
     }
     {
       name = "all-ci-services-use-encrypted-credentials-no-env-file";
@@ -176,28 +213,53 @@ let
       ok = builtins.all userIsUnprivileged ciAndSvcUsers;
     }
     {
-      name = "docker-service-present-and-no-implicit-docker-group";
+      name = "native-docker-config-guard-and-extra-settings";
       ok = (fullSys.systemd.services ? docker)
-        && (fullSys.environment.etc ? "docker/daemon.json")
+        && (fullSys.systemd.services ? crewship-docker-root-guard)
+        && (fullSys.environment.etc."docker/daemon.json".replaceExisting == true)
+        && dockerJson.init == true
+        && dockerJson."live-restore" == true
+        && dockerJson.default-cgroupns-mode == "private"
         && !(builtins.elem "docker" (fullSys.users.users.crew.extraGroups or [ ]));
     }
     {
-      name = "forgejo-one-time-init-units-and-clean-app-ini";
+      name = "host-path-vars-honored-for-docker-and-runner-up";
+      ok = hostDockerJson."data-root" == "/sdb-disk/docker"
+        && hostRuJson.stateDir == "/sdb-disk/runner-up/i098-crewship";
+    }
+    {
+      name = "native-runner-up-slice-units-guard-ssh-and-overrides";
+      ok = (fullSys.systemd.slices ? runnerup)
+        && fullSys.systemd.slices.runnerup.sliceConfig.CPUWeight == 20
+        && fullSys.systemd.slices.runnerup.sliceConfig.MemoryMax == "50%"
+        && crewshipRuJson.logKeepDays == 14
+        && builtins.any (e: lib.hasPrefix "RUNNER_UP_DOCKER=" e) fullSys.systemd.services.runner-up-i098-crewship.serviceConfig.Environment
+        && builtins.any (e: e == "RUNNER_UP_SYSTEMCTL_SCOPE=system") fullSys.systemd.services.runner-up-guard.serviceConfig.Environment
+        && builtins.any (e: e == "RUNNER_UP_UNIT_PREFIX=runner-up-") fullSys.systemd.services.runner-up-guard.serviceConfig.Environment
+        && builtins.any (c: lib.hasPrefix "ssh-key:" c) fullSys.systemd.services.runner-up-i098-crewship.serviceConfig.LoadCredentialEncrypted;
+    }
+    {
+      name = "forgejo-one-time-init-units-socket-and-clean-app-ini";
       ok = (fullSys.systemd.services ? forgejo-init-secrets)
         && (fullSys.systemd.services ? forgejo-init-admin)
         && (fullSys.systemd.services ? forgejo-init-no-mistakes-token)
+        && (fullSys.systemd.sockets ? forgejo-no-mistakes-token)
+        && (fullSys.systemd.services ? "forgejo-no-mistakes-token@")
         && !(lib.hasInfix "SECRET_KEY =" appIniText)
         && !(lib.hasInfix "INTERNAL_TOKEN =" appIniText)
         && !(lib.hasInfix "JWT_SECRET =" appIniText);
     }
     {
-      name = "no-mistakes-dropin-uses-encrypted-cred-not-envfile";
-      ok = lib.hasInfix "LoadCredentialEncrypted=forgejo-token:/etc/credstore.encrypted/forgejo-no-mistakes-token.cred" dropInText
-        && !(lib.hasInfix "EnvironmentFile" dropInText);
+      name = "no-mistakes-dropin-uses-socket-not-envfile";
+      ok = lib.hasInfix "FORGEJO_TOKEN_SOCKET=/run/crewship-forgejo/no-mistakes-token.sock" dropInText
+        && !(lib.hasInfix "EnvironmentFile" dropInText)
+        && !(lib.hasInfix "LoadCredentialEncrypted" dropInText);
     }
     {
-      name = "cf-runner-config-has-no-plaintext-credentials-file";
-      ok = (builtins.fromJSON (builtins.unsafeDiscardStringContext cfConfigText)).credentials_file == null;
+      name = "cf-runner-deploy-and-config-have-no-plaintext-credentials-file";
+      ok = (fullSys.systemd.services ? cf-runner-deploy)
+        && (fullSys.systemd.services ? cf-runner-dispatch)
+        && cfConfig.credentials_file == null;
     }
     {
       name = "repo-removal-drops-unit-config-and-ci-user";
@@ -208,10 +270,12 @@ let
         && (reducedSys.systemd.services ? runner-up-i098-crewship);
     }
     {
-      name = "lockdown-opt-out-evaluates";
+      name = "lockdown-opt-out-keeps-ci-under-main-user";
       ok = !(optOutSys.users.users ? "svc-forgejo")
         && !(optOutSys.users.users ? "ci-i098-crewship")
-        && (optOutSys.systemd.services ? forgejo);
+        && (optOutSys.systemd.services ? forgejo)
+        && (optOutSys.systemd.services ? runner-up-i098-crewship)
+        && optOutSys.systemd.services.runner-up-i098-crewship.serviceConfig.User == "crew";
     }
   ];
 

@@ -136,3 +136,50 @@ def test_cf_runner_prefers_systemd_credentials_directory(tmp_path: Path, monkeyp
     monkeypatch.delenv("CREDENTIALS_DIRECTORY", raising=False)
     mod.poll(config, {}, now=1000.0)
     assert seen_tokens == ["legacy-plaintext-token"]
+
+
+def test_runner_up_maintain_guard_uses_system_scope_when_configured(tmp_path: Path) -> None:
+    """Intent: runner-up-maintain guard controls system runner-up-<inst>.service units in Nix mode."""
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    log_file = tmp_path / "systemctl.log"
+
+    (bin_dir / "systemctl").write_text(
+        f"#!/bin/sh\nprintf '%s\\n' \"$*\" >> {log_file}\n"
+        'case "$1" in is-active) echo active; exit 0 ;; is-failed) exit 1 ;; stop) exit 0 ;; esac\n'
+    )
+    (bin_dir / "systemctl").chmod(0o755)
+    (bin_dir / "docker").write_text("#!/bin/sh\nexit 0\n")
+    (bin_dir / "docker").chmod(0o755)
+    (bin_dir / "df").write_text("#!/bin/sh\necho 'Use% Avail'\necho '95% 5G'\n")
+    (bin_dir / "df").chmod(0o755)
+    (bin_dir / "flock").write_text("#!/bin/sh\nexit 0\n")
+    (bin_dir / "flock").chmod(0o755)
+    (bin_dir / "timeout").write_text(
+        '#!/bin/sh\nwhile [ "$#" -gt 0 ]; do case "$1" in -*) shift ;; *) shift; break ;; esac; done\nexec "$@"\n'
+    )
+    (bin_dir / "timeout").chmod(0o755)
+
+    state_file = tmp_path / "guard.paused"
+    env = {
+        "PATH": f"{bin_dir}:/usr/bin:/bin",
+        "RUNNER_UP_SYSTEMCTL_SCOPE": "system",
+        "RUNNER_UP_UNIT_PREFIX": "runner-up-",
+        "RUNNER_UP_INSTANCES": "i098-crewship",
+        "RUNNER_UP_GUARD_PATH": str(tmp_path),
+        "RUNNER_UP_GUARD_STATE": str(state_file),
+        "RUNNER_UP_IO_STATE": str(tmp_path / "io.paused"),
+        "RUNNER_UP_PRESSURE_FILE": str(tmp_path / "missing-pressure"),
+        "RUNNER_UP_PAUSE_PCT": "80",
+        "RUNNER_UP_RESUME_PCT": "75",
+    }
+    subprocess.run(
+        ["/bin/sh", str(ROOT / "blueprint/maintenance/runner-up-maintain"), "guard"],
+        env=env,
+        check=True,
+    )
+    calls = log_file.read_text().splitlines()
+    assert "is-active runner-up-i098-crewship.service" in calls
+    assert "stop runner-up-i098-crewship.service" in calls
+    assert all("--user" not in line for line in calls)
+    assert state_file.read_text().strip() == "i098-crewship"
