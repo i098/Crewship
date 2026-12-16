@@ -14,8 +14,10 @@ import time
 from pathlib import Path
 
 import pytest
+from system_path import system_path
 
 ROOT = Path(__file__).parents[1]
+MV = shutil.which("mv", path=system_path())
 G = 1 << 30
 STUBS = {
     "df": r"""
@@ -92,7 +94,7 @@ jq -nc --arg id "$3" --argjson announced "$announced" \
         for name, body in STUBS.items():
             self._exe(self.stub / "bin" / name, body)
         self.env = {
-            "PATH": f"{self.stub / 'bin'}:/usr/bin:/bin",
+            "PATH": system_path(self.stub / "bin"),
             "HOME": "/home/tester",
             "STUB": str(self.stub),
             "FM_HOME": str(home),
@@ -733,8 +735,7 @@ if [[ "${!#}" == *.pending ]]; then
   echo "pending commit failed" >&2
   exit 1
 fi
-exec /usr/bin/mv "$@"
-""")
+""" + f'exec {MV} "$@"\n')
     if delivery != "success":
         (guard.stub / "delivery").write_text("enospc")
     Guard._exe(guard.doctor / "notify-master.sh",
@@ -924,8 +925,7 @@ if [[ "${!#}" == */.storage-guard/_ ]] && [ -f "$STUB/fail-sample" ]; then
   echo "sample commit failed" >&2
   exit 1
 fi
-exec /usr/bin/mv "$@"
-""")
+""" + f'exec {MV} "$@"\n')
     (guard.stub / "fail-sample").touch()
     guard.fs({"/": 86})
     assert guard.run(check=False).returncode != 0

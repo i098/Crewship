@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import stat
 import subprocess
 import sys
@@ -399,9 +400,9 @@ def _setup_pull_env(tmp_path: Path, verify_rc: int) -> tuple[dict[str, str], Pat
 
     _write_exe(
         stub_bin / "git",
-        """#!/bin/sh
+        f"""#!/bin/sh
 if [ "$3" = "fetch" ]; then exit 0; fi
-exec /usr/bin/git "$@"
+exec {shutil.which("git")} "$@"
 """,
     )
     _write_exe(stub_bin / "docker", "#!/bin/sh\nexit 0\n")

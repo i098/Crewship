@@ -10,6 +10,7 @@ import lzma
 import os
 import pty
 import select
+import shlex
 import shutil
 import signal
 import subprocess
@@ -22,6 +23,7 @@ from urllib.parse import urlsplit
 
 import pytest
 import yaml
+from system_path import system_path
 
 ROOT = Path(__file__).parents[1]
 BASH = shutil.which("bash")
@@ -296,11 +298,14 @@ class Release:
             "curl": CURL_SHIM,
             "apt-get": "#!/bin/sh\n",
             "dpkg-query": "#!/bin/sh\nprintf installed\n",
+            # install.sh reads host.yml with python3-yaml, which its apt step installs on Ubuntu.
+            # apt-get installs nothing here, and a NixOS python3 has no yaml: use the test's own.
+            "python3": f'#!/bin/sh\nexec {shlex.quote(sys.executable)} "$@"\n',
         }.items():
             (bin_dir / name).write_text(body)
             (bin_dir / name).chmod(0o755)
         self.env = {
-            "PATH": f"{bin_dir}:/usr/bin:/bin",
+            "PATH": system_path(bin_dir),
             "HOME": str(self.home),
             "MIRROR": str(self.mirror),
             # git ls-remote of the GitHub URL reads the local repo, whose tags stand in for the release tags.
@@ -533,7 +538,8 @@ def test_interrupt_during_package_lock_wait_does_not_hang(release, tmp_path):
         "dpkg-query": "#!/bin/sh\nexit 1\n",
         "sudo": '#!/bin/sh\nexec "$@"\n',
         "apt-get": "#!/bin/sh\necho 'E: Could not get lock /var/lib/apt/lists/lock'\nexit 100\n",
-        "sleep": "#!/bin/sh\necho ready-to-interrupt >/dev/tty\nexec /bin/sleep 60\n",
+        "sleep": "#!/bin/sh\necho ready-to-interrupt >/dev/tty\n"
+        f"exec {shutil.which('sleep', path=system_path())} 60\n",
     }.items():
         (bin_dir / name).write_text(body)
         (bin_dir / name).chmod(0o755)
@@ -557,6 +563,10 @@ def test_install_questions_keep_terminal_and_capture_output(release, question_st
     (release.home / "Dev/firstmate").mkdir(parents=True)
     omp = release.home / ".local/bin/omp"
     omp.parent.mkdir(parents=True)
+    # ship.py runs omp under util-linux script with PATH=~/.local/bin:/usr/local/bin:/usr/bin:/bin,
+    # where a NixOS host has no script.
+    if not shutil.which("script", path="/usr/bin:/bin"):
+        (omp.parent / "script").symlink_to(shutil.which("script", path=system_path()))
     omp.write_text(
         f"#!{sys.executable}\n"
         "import os, pathlib, sys\n"
@@ -761,7 +771,7 @@ def test_package_failures_wait_only_for_locks(release, tmp_path, failure):
     (bin_dir / "sudo").chmod(0o755)
     (bin_dir / "dpkg-query").write_text("#!/bin/sh\nexit 1\n")
     (bin_dir / "apt-get").write_text(
-        "#!/usr/bin/python3\n"
+        "#!/usr/bin/env python3\n"
         "import os, pathlib, sys\n"
         "failure = os.environ['FAILURE']\n"
         "if failure == 'frontend-timeout' and 'install' not in sys.argv:\n"
@@ -1160,7 +1170,7 @@ def test_launcher_update_runs_the_install_of_the_latest_tag(tmp_path, location, 
         ],
         capture_output=True,
         text=True,
-        env={"PATH": "/usr/bin:/bin", "HOME": str(tmp_path), "LATEST_LOCATION": location},
+        env={"PATH": system_path(), "HOME": str(tmp_path), "LATEST_LOCATION": location},
         timeout=60,
     )
     assert result.returncode == status
