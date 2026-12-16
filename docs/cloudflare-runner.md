@@ -36,7 +36,12 @@ At most `max_instances` jobs run at one time; the Worker's own limit is the same
 
 `cf-runner.py deploy` runs a deploy only when the Worker source or its settings changed, and refuses while a dispatched job is in flight, because a deploy replaces running containers.
 
-`npm install` runs the install scripts of every dependency, and `wrangler deploy` and `wrangler secret put` run code from npm packages too.
+`npm ci` installs the Worker's whole dependency tree from the committed [`package-lock.json`](../blueprint/containers/cf-runner/package-lock.json), and refuses a download that does not match its SHA-512 there.
+Without that lockfile the deploy stops before it copies or installs anything.
+Dependabot proposes newer versions each week.
+After you change `package.json` yourself, run `npm install --package-lock-only` in `blueprint/containers/cf-runner` and commit both files.
+
+`npm ci` runs the install scripts of every dependency, and `wrangler deploy` and `wrangler secret put` run code from npm packages too.
 So the deploy runs these three steps in a [bubblewrap](https://github.com/containers/bubblewrap) sandbox, as [`cf-sandbox`](security.md#test-sandbox) does for tests.
 A step sees only these files of the host:
 
@@ -54,9 +59,13 @@ The Docker socket gives access to every file of the host, so no sandboxed step g
 `cf-runner.py` builds the job image itself, pushes it to the account's Cloudflare registry with a push login that lasts 15 minutes, and logs out again.
 Wrangler then deploys the pushed image and needs no Docker.
 
+An install script can still write to the build folder, so right before `wrangler deploy` the deploy compares that folder with the Worker sources.
+When a file, folder or link was added, changed or removed, it names each one and stops, and Wrangler does not run.
+The packages in the top `node_modules` are not compared, so an install script of a locked package can still change another package there.
+
 Each step gets only the variables it needs, never the whole environment of the shell or Ansible run that started the deploy:
 
-- `npm install` gets `HOME=/tmp`, `TMPDIR=/tmp`, `PATH=/node/bin:/usr/bin:/bin` and the caller's `LANG`.
+- `npm ci` gets `HOME=/tmp`, `TMPDIR=/tmp`, `PATH=/node/bin:/usr/bin:/bin` and the caller's `LANG`.
 - The two Wrangler steps get the same, `WRANGLER_SEND_METRICS=false`, and `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID`.
   The two Cloudflare values come from `credentials_file`; a value the file does not have comes from the caller's environment.
 - The `docker` commands get the caller's `HOME`, `PATH`, `LANG`, `TMPDIR`, `DOCKER_HOST`, `DOCKER_CONTEXT`, `DOCKER_CONFIG`, `DOCKER_CERT_PATH` and `DOCKER_TLS_VERIFY` when they are set.

@@ -88,6 +88,11 @@ Provisioning installs production dependencies with `--frozen-lockfile --ignore-s
 The read-only collector uses Python's standard library.
 See [Schedule viewer](configuration.md#schedule-viewer) for its controls and inventory limits.
 
+## Cloudflare runner Worker
+
+[`blueprint/containers/cf-runner/package.json`](../blueprint/containers/cf-runner/package.json) pins `@cloudflare/containers` and Wrangler, and [`package-lock.json`](../blueprint/containers/cf-runner/package-lock.json) pins the rest of their dependency tree.
+The deploy uploads what these packages build, so it [installs the lockfile](cloudflare-runner.md#deploying-and-changing-it) and not the newest releases.
+
 ## Repository tooling
 
 `onboard.sh`, `pyproject.toml`, `uv.lock`

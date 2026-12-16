@@ -29,7 +29,7 @@ Keep existing Ansible tasks check-mode safe while they remain; follow the [`char
 Remote-source copies need existing parent directories even in check mode.
 
 Follow [Dependencies](docs/dependencies.md) for tool release selection, download verification, and exceptions.
-Only the repository's own development environments (`flake.lock`, `uv.lock`, `apps/crewboard/Cargo.lock`) stay locked.
+Only the repository's own development environments (`flake.lock`, `uv.lock`, `apps/crewboard/Cargo.lock`) and the Cloudflare runner Worker (`blueprint/containers/cf-runner/package-lock.json`) stay locked.
 CI pins each GitHub Action to the commit SHA of its latest release, kept current by Dependabot.
 
 Do not add unconditional restarts or bare commands.

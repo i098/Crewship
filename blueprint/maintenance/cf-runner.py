@@ -46,7 +46,7 @@ KVZ_DEFAULTS = {"namespace": "crewship-ci", "max": 1, "cpu": "2", "memory": "4Gi
 KVZ_NEVER_EVENTS = {"pull_request_target", "workflow_run"}
 IDLE_CHECK = Path(__file__).with_name("kvz-idle-check.sh")
 RUNNER_COMMAND = ["sh", "-c", 'exec /home/runner/run.sh --jitconfig "$JITCONFIG"']
-# `npm install` runs the install scripts of every dependency, and Wrangler runs code from npm packages too.
+# `npm ci` runs the install scripts of every dependency, and Wrangler runs code from npm packages too.
 # Both run in sandbox(), which mounts no file of this account but the build folder and the Node install.
 # Neither gets the Docker socket, which could mount any file of the host, so this script builds and pushes
 # the job image itself (push_image()), and Wrangler deploys the pushed image.
@@ -541,6 +541,24 @@ def push_image(source, tag, cloudflare, env):
     return image
 
 
+def folder_content(folder):
+    """What each path in `folder` holds, without the packages npm installs into its top node_modules.
+
+    A folder counts as True and a pipe or socket as False. A link counts as its target's name and is never
+    followed: in the sandbox the same name can lead to another file than it does here.
+    """
+    content = {}
+    for path in Path(folder).rglob("*"):
+        name = path.relative_to(folder)
+        if name.parts[0] == "node_modules":
+            continue
+        if path.is_symlink():
+            content[str(name)] = os.readlink(path)
+        else:
+            content[str(name)] = path.read_bytes() if path.is_file() else path.is_dir()
+    return content
+
+
 def deploy(config):
     if all(entry.get("kvz") for entry in config["repos"]):
         print("cf-runner: every repository uses the cluster; no Worker to deploy")
@@ -560,15 +578,25 @@ def deploy(config):
         key: value for key, value in read_env_file(config["credentials_file"]).items() if key in CLOUDFLARE_ENV
     }
     docker_env = {key: os.environ[key] for key in DOCKER_ENV if key in os.environ}
+    lock = Path(config["source_dir"]) / "package-lock.json"
+    if not lock.is_file():
+        raise SystemExit(f"cf-runner: {lock} is missing, so npm cannot install the pinned packages; nothing deployed")
     build = Path(config["source_dir"]).parent / "build"
     # sandbox() refuses a host whose sources hold a protected file before they are copied.
     jail, path = sandbox(build, config["source_dir"], [HOME, config["credentials_file"], state_dir])
     shutil.rmtree(build, ignore_errors=True)
     shutil.copytree(config["source_dir"], build)
     npm_env = SANDBOX_ENV | {"PATH": path} | {key: os.environ[key] for key in ["LANG"] if key in os.environ}
-    subprocess.run([*jail, "npm", "install", "--no-audit", "--no-fund"], env=npm_env, check=True)
+    subprocess.run([*jail, "npm", "ci", "--no-audit", "--no-fund"], env=npm_env, check=True)
     # From the sources, not the build folder, which the sandboxed steps can change.
     image = push_image(config["source_dir"], digest[:12], cloudflare, docker_env)
+    # An install script can write to the build folder. This check comes after the push because a process the
+    # script left behind can live for a moment after npm ends, and before the write below because a
+    # wrangler.jsonc that is a link would send that write to any file of the account.
+    changed = folder_content(config["source_dir"]).items() ^ folder_content(build).items()
+    if changed:
+        names = ", ".join(sorted({repr(name) for name, _ in changed}))
+        raise SystemExit(f"cf-runner: {build} differs from {config['source_dir']} in {names}; Worker not deployed")
     (build / "wrangler.jsonc").write_text(json.dumps(wrangler_config(config, image), indent=2))
     wrangler_env = npm_env | WRANGLER_ENV | cloudflare
     subprocess.run([*jail, "npx", "wrangler", "deploy"], env=wrangler_env, check=True)
