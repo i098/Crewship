@@ -69,7 +69,6 @@ let
   # Reference the single proxy script directly (not ${repo}) so unrelated repo releases never restart the proxy.
   ciDockerProxyScript = ../../blueprint/maintenance/ci-docker-proxy.py;
   useDockerProxy = ru.enabled || (cfEnabled && dockerEnabled);
-  hasUvDelay = ru.enabled && lockdown.ciJitRunners && lockdown.uvExcludeNewer != "";
 
   runnerUpWrapper = pkgs.writeShellScript "crewship-runner-up-serve" ''
     set -euo pipefail
@@ -156,9 +155,6 @@ let
           ++ lib.optionals useDockerProxy [
             "DOCKER_HOST=unix://${ciDockerSock}"
             "RUNNER_UP_DOCKER_SOCK=${ciDockerSock}"
-          ]
-          ++ lib.optionals hasUvDelay [
-            "UV_CONFIG_FILE=/etc/crewship/ci-uv.toml"
           ]
           ++ lib.optionals ru.buildGate [
             "RUNNER_UP_BUILD_GATE=${runnerUpBuildGateBin}"
@@ -609,12 +605,6 @@ in
       };
     }
     // runnerUpConfigs
-    // lib.optionalAttrs hasUvDelay {
-      "crewship/ci-uv.toml" = {
-        text = "exclude-newer = ${builtins.toJSON lockdown.uvExcludeNewer}\n";
-        mode = "0644";
-      };
-    }
     // lib.optionalAttrs forgejoEnabled {
       "crewship/forgejo/app.ini" = {
         text = forgejoAppIni;
@@ -642,13 +632,6 @@ in
         let runUser = if lockdown.ciJitRunners then "ci-${inst}" else doc.user;
         in "d ${ru.stateBaseDir}/${inst} 0750 ${runUser} ${runUser} -"
       ) ru.instances
-    )
-    ++ lib.optionals hasUvDelay (
-      lib.concatMap (inst: [
-        "d /var/lib/ci-${inst}/.config 0700 ci-${inst} ci-${inst} -"
-        "d /var/lib/ci-${inst}/.config/uv 0700 ci-${inst} ci-${inst} -"
-        "L+ /var/lib/ci-${inst}/.config/uv/uv.toml - - - - /etc/crewship/ci-uv.toml"
-      ]) ru.instances
     )
     ++ lib.optionals forgejoEnabled [
       "d ${forgejoWork} 0700 ${forgejoUser} ${forgejoUser} -"

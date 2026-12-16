@@ -279,8 +279,8 @@ let
         && builtins.any (e: lib.hasPrefix "RUNNER_UP_DOCKER=" e) fullSys.systemd.services.runner-up-i098-crewship.serviceConfig.Environment
         && builtins.any (e: lib.hasPrefix "PATH=" e && lib.hasInfix "gh-" e) fullSys.systemd.services.runner-up-i098-crewship.serviceConfig.Environment
         && builtins.any (e: e == "DOCKER_HOST=unix:///run/crewship-ci-docker/docker.sock") fullSys.systemd.services.runner-up-i098-crewship.serviceConfig.Environment
-        && builtins.any (e: e == "UV_CONFIG_FILE=/etc/crewship/ci-uv.toml") fullSys.systemd.services.runner-up-i098-crewship.serviceConfig.Environment
-        && (fullSys.environment.etc ? "crewship/ci-uv.toml")
+        && !(builtins.any (e: lib.hasPrefix "UV_CONFIG_FILE=" e) fullSys.systemd.services.runner-up-i098-crewship.serviceConfig.Environment)
+        && !(fullSys.environment.etc ? "crewship/ci-uv.toml")
         && !(fullSys.environment.etc ? "uv/uv.toml")
         && fullSys.systemd.services.runner-up-guard.serviceConfig.RuntimeDirectory == "runner-up-guard"
         && builtins.any (e: e == "RUNNER_UP_SYSTEMCTL_SCOPE=system") fullSys.systemd.services.runner-up-guard.serviceConfig.Environment
