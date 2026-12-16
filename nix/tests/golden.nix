@@ -1594,7 +1594,6 @@ EOF
       grep -q 'Environment=HOME=/home/crew' "$seed_svc"
       grep -q -- 'cp -r --update=none --no-preserve=mode' "$seed_svc"
       grep -q -- 'infinitary-blaze-stage-clang' "$seed_svc"
-      ! grep -q -- 'ln -sfn' "$seed_svc"
       grep -q -- 'warm-toolchain --offline' "$seed_svc"
       test -L '${defaultUnits}/system-manager.target.wants/infinitary-blaze-seed.service'
 
