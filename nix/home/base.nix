@@ -11,10 +11,13 @@ let
   firstmateDir = "${workspace}/firstmate";
   arch = cs.host.architecture;
 
+  caBundle = pkgs.callPackage ../pkgs/ca-bundle.nix { };
+  caFile = "${caBundle}/etc/ssl/certs/ca-bundle.crt";
+
   trustEnv = {
-    SSL_CERT_FILE = "/etc/ssl/certs/ca-certificates.crt";
-    REQUESTS_CA_BUNDLE = "/etc/ssl/certs/ca-certificates.crt";
-    PIP_CERT = "/etc/ssl/certs/ca-certificates.crt";
+    SSL_CERT_FILE = caFile;
+    REQUESTS_CA_BUNDLE = caFile;
+    PIP_CERT = caFile;
     PIP_USE_DEPRECATED = "legacy-certs";
   };
   blazeCacheEnv = {

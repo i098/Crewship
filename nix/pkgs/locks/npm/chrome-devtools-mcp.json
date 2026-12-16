@@ -1,0 +1,13 @@
+{
+  "packages": [
+    {
+      "path": "node_modules/chrome-devtools-mcp",
+      "url": "https://registry.npmjs.org/chrome-devtools-mcp/-/chrome-devtools-mcp-1.16.0.tgz",
+      "hash": "sha512-0t1cGc7vJ/msIvAqCklLOA7APphfSSkwdzQiO7wYbLXoJD1aswPfiBpR3K271i/5/6Den7seXCnkeXGVO0G1aw=="
+    }
+  ],
+  "bins": {
+    "chrome-devtools": "node_modules/chrome-devtools-mcp/out/Default/gen/src/bin/chrome-devtools.js",
+    "chrome-devtools-mcp": "node_modules/chrome-devtools-mcp/out/Default/gen/src/bin/chrome-devtools-mcp.js"
+  }
+}
