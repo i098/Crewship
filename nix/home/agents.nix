@@ -103,6 +103,8 @@ let
   # Helper: one-time setup unit guarded by ConditionPathExists so existing user files stay untouched.
   mkSeedUnit = { name, description, src, dest, dirMode ? "0700", fileMode ? "0600" }:
     let
+      # Interpolate src, never toString it: toString names a file in the flake source without a store reference, so
+      # the file is missing on a host that fetched this generation from a cache. The Firstmate settings seed does the same.
       script = pkgs.writeShellScript "crewship-seed-${name}" ''
         set -euo pipefail
         dest=${lib.escapeShellArg dest}
@@ -111,7 +113,7 @@ let
         fi
         mkdir -p "$(dirname "$dest")"
         chmod ${dirMode} "$(dirname "$dest")"
-        install -m ${fileMode} ${lib.escapeShellArg (toString src)} "$dest"
+        install -m ${fileMode} ${lib.escapeShellArg "${src}"} "$dest"
       '';
     in
     {
@@ -407,7 +409,7 @@ let
     chmod 0700 "$cfg_dir"
   '' + lib.concatMapStringsSep "\n" (f: ''
     if [ ! -e "$cfg_dir/${f.name}" ]; then
-      install -m 0600 ${lib.escapeShellArg (toString f.src)} "$cfg_dir/${f.name}"
+      install -m 0600 ${lib.escapeShellArg "${f.src}"} "$cfg_dir/${f.name}"
     fi
   '') firstmateConfigFiles);
 

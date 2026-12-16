@@ -1,8 +1,9 @@
 # Golden roles: the system and home configs of two example hosts, and checks that:
 # - the remaining rendered unit list, /etc tree, and unported steps (nix/tests/golden.py) equal nix/tests/golden/<role>
 # - each role's home generation, and the one with every agent-area profile, builds
-# - native Nix agent-area units, every ExecStart/ExecStartPre store binary, moved unit text, private-skills setup,
-#   lockdown toggles, and Blaze XFS settings build and pass verification in `agent-area`
+# - native Nix agent-area units, every ExecStart/ExecStartPre store binary, the store paths each user unit names (all in
+#   its home closure), moved unit text, private-skills setup, lockdown toggles, and Blaze XFS settings build and pass
+#   verification in `agent-area`
 # The container proof runs the same listing with --live on a switched host. These roles are test fixtures with fake
 # release pins and facts: never a host's config, and never pushed to the cache.
 { pkgs, system-manager, home-manager }:
@@ -662,9 +663,13 @@ PY
   );
 
   # Build-time verification that:
-  # 1. Every ExecStart/ExecStartPre /nix/store binary across all built user and Blaze system services exists and is executable.
+  # 1. Every ExecStart/ExecStartPre /nix/store binary across all built user and Blaze system services exists and is executable,
+  #    and every store path a user unit's command or script names is in its home generation's closure.
   # 2. Moved units exist in home-files with expected key/value lines.
   # 3. Built crewship-skills-setup runs against a local fixture without touching /nix.
+  homeClosure = pkgs.closureInfo {
+    rootPaths = map (h: h.activationPackage) [ homeConfigurations.agent homeConfigurations.fleet allAgentHome ];
+  };
   agentAreaCheck = pkgs.runCommand "crewship-agent-area-check" { nativeBuildInputs = [ pkgs.python3 ]; } ''
     set -euo pipefail
     echo "Evaluated ${toString (builtins.length agentAreaAssertions)} agent-area assertions: ${toString (lib.all (x: x) agentAreaAssertions)}"
@@ -676,8 +681,17 @@ PY
     python3 - "${agentHome.home-files}/.config/systemd/user" \
               "${fleetHome.home-files}/.config/systemd/user" \
               "${allHome.home-files}/.config/systemd/user" \
-              "${agentSessionPkg}/bin/crewship-agent-session" <<'PY'
-    import os, pathlib, shlex, sys
+              "${agentSessionPkg}/bin/crewship-agent-session" \
+              "${homeClosure}/store-paths" <<'PY'
+    import os, pathlib, re, shlex, sys
+
+    # A path a script names by a plain string, such as a file in the flake source, is not in the closure, so a
+    # host that fetched the generation from a cache lacks it.
+    closure = set(pathlib.Path(sys.argv[5]).read_text().split())
+    store_ref = re.compile(r"/nix/store/[0-9a-z]{32}-[0-9A-Za-z+._?=-]+")
+
+    def outside_closure(text):
+        return sorted(ref for ref in set(store_ref.findall(text)) if ref not in closure)
 
     checked = set()
     for d in sys.argv[1:4]:
@@ -689,11 +703,14 @@ PY
                     continue
                 cmd = line.split("=", 1)[1].strip().lstrip("-+@!:")
                 prog = shlex.split(cmd)[0]
+                missing = outside_closure(cmd)
                 if prog.startswith("/nix/store/"):
                     assert os.path.isfile(prog) and os.access(prog, os.X_OK), (
                         f"unit {unit.name}: ExecStart program not executable: {prog}"
                     )
                     checked.add(prog)
+                    missing += outside_closure(pathlib.Path(prog).read_bytes().decode("utf-8", "replace"))
+                assert not missing, f"unit {unit.name}: names store paths outside the home closure: {missing}"
 
     blaze_execs = ${builtins.toJSON blazeExecStarts}
     for cmd in blaze_execs.splitlines():
