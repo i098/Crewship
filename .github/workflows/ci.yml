@@ -430,6 +430,7 @@ jobs:
         shell: bash
         run: |
           sudo apt-get update
+          # The sentrux CLI links against GTK 3.
           sudo apt-get install --yes --no-install-recommends libgtk-3-0t64
           bin="$RUNNER_TEMP/guards"
           mkdir -p "$bin" "$HOME/.sentrux/plugins"

@@ -283,7 +283,9 @@ On code pull requests, Crewship’s `quality gate` job verifies the SHA-256 of e
 The [pin update workflow](../.github/workflows/bump-nix-pins.yml) updates these versions after a 72-hour wait.
 
 - `fallow audit --base "origin/$BASE_REF"` blocks new web code findings that fail the audit, including excessive complexity.
-- `ratchet check --ci --base "origin/$BASE_REF"` blocks new test skips and suppressions such as `@ts-expect-error` under [the project rules](../.ratchet/checks.yaml). Runtime `pytest.skip()` remains allowed.
+- `ratchet check --ci --base "origin/$BASE_REF"` applies [the project rules](../.ratchet/checks.yaml) to added lines.
+  It blocks test skips, suppressions such as `@ts-expect-error`, `vi.mock()` and `jest.mock()` in tests, and `dbg!()` in Rust.
+  Runtime `pytest.skip()` remains allowed.
 
 Both commands compare against the pull request’s base branch.
 The job also runs `bun blueprint/config/omp-quality-gate.ts` against the committed [sentrux baseline](../.sentrux/baseline.json).
