@@ -7,6 +7,7 @@ import time
 from pathlib import Path
 
 import pytest
+from system_path import system_path
 
 ROOT = Path(__file__).parents[1]
 SCRIPT = ROOT / "blueprint/fleet/doctor/worktree-prune.sh"
@@ -76,7 +77,7 @@ def run(tmp_path, *args, scan="find", **env):
     return subprocess.run(
         [str(SCRIPT), *args],
         env={
-            "PATH": f"{bin_dir}:/usr/bin:/bin",
+            "PATH": system_path(bin_dir),
             "HOME": str(tmp_path / "home"),
             "WORKTREE_PRUNE_POOLS": str(tmp_path / "pools"),
             **env,
@@ -272,7 +273,7 @@ def test_a_name_that_could_escape_is_refused(tmp_path, pool):
         result = subprocess.run(
             [str(SCRIPT)],
             env={
-                "PATH": "/usr/bin:/bin",
+                "PATH": system_path(),
                 "HOME": str(tmp_path),
                 "WORKTREE_PRUNE_POOLS": str(tmp_path / "pools"),
                 "WORKTREE_PRUNE_NAMES": bad,
@@ -302,7 +303,7 @@ def test_native_and_legacy_roots_remove_only_eligible_output(tmp_path, pool, set
         age(repo / "build", 30)
     config = home / ".config/treehouse/config.toml"
     put(config, f'root = "{native}"\n')
-    env = {"PATH": "/usr/bin:/bin", "HOME": str(home)}
+    env = {"PATH": system_path(), "HOME": str(home)}
     if setting == "environment":
         put(config, 'root = "/not-the-effective-root"\n')
         env["TREEHOUSE_ROOT"] = str(native)
@@ -341,7 +342,7 @@ def test_unresolved_native_root_keeps_legacy_cleanup(tmp_path, pool, config_text
     config.parent.mkdir(parents=True)
     config.write_bytes(config_text)
     result = subprocess.run(
-        [str(SCRIPT)], env={"PATH": "/usr/bin:/bin", "HOME": str(home)},
+        [str(SCRIPT)], env={"PATH": system_path(), "HOME": str(home)},
         cwd=tmp_path, capture_output=True, text=True, check=True,
     )
     assert not (repo / "node_modules").exists(), result.stdout
@@ -360,7 +361,7 @@ def test_native_special_variable_expansion_finds_eligible_output(tmp_path, pool,
     put(home / ".config/treehouse/config.toml", f'root = "{tmp_path}/{expression}"\n')
 
     result = subprocess.run(
-        [str(SCRIPT)], env={"PATH": "/usr/bin:/bin", "HOME": str(home)},
+        [str(SCRIPT)], env={"PATH": system_path(), "HOME": str(home)},
         capture_output=True, text=True, check=True,
     )
 
