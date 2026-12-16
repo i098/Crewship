@@ -284,7 +284,7 @@ let
     test -f ${fleetEtc."apparmor.d/crewship-nix-chromium".source}
 
     # 4. Sibling-grouped realpaths and real import resolution for Bun and Python entries.
-    bun_bin="${(pkgs.callPackage ../pkgs/bun.nix { ca-bundle = pkgs.callPackage ../pkgs/ca-bundle.nix { }; })}/bin/bun"
+    bun_bin="${(let ca = pkgs.callPackage ../pkgs/ca-bundle.nix { }; callPkg = lib.callPackageWith (pkgs // { ca-bundle = ca; callPackage = callPkg; }); in callPkg ../pkgs/bun.nix { })}/bin/bun"
     [ "$(dirname "$(readlink -f "${fleetHomeFiles}/.local/bin/imessage-deploy.ts")")" = "$(dirname "$(readlink -f "${fleetHomeFiles}/.local/bin/ownership.ts")")" ]
     [ "$(dirname "$(readlink -f "${fleetHomeFiles}/.local/bin/fm-claim")")" = "$(dirname "$(readlink -f "${fleetHomeFiles}/.local/bin/desk-claim.ts")")" ]
     test -e "${fleetHomeFiles}/.local/share/crewship/imessage/stage/bridge.ts"
