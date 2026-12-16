@@ -3,10 +3,11 @@
 # Rule: after every boot and every switch a host has a loaded ruleset, and no
 # switch closes the port SSH listens on.
 #
-# During early boot (initializing/starting), loads the last accepted ruleset
-# copy if present (falling back to /etc/nftables.d/crewship-firewall.nft on
-# first boot) without running sshd checks before /run/sshd exists.
-# During a switch/reload, checks sshd -T, non-loopback live sshd sockets, and
+# During early boot (before network.target is active), loads the last accepted
+# ruleset copy if present (falling back to /etc/nftables.d/crewship-firewall.nft
+# on first boot) without running sshd checks before /run/sshd exists.
+# During any switch/reload (once network.target is active, even while other boot
+# jobs are still finishing), checks sshd -T, non-loopback live sshd sockets, and
 # active ssh.socket listeners against CREWSHIP_SSH_PORTS before loading, then
 # persists the accepted ruleset to CREWSHIP_FIREWALL_ACCEPTED and disables UFW.
 set -euo pipefail
@@ -50,19 +51,16 @@ check_port_allowed() {
   esac
 }
 
-sys_state=$("$systemctl_bin" is-system-running 2>/dev/null || true)
-case "$sys_state" in
-  initializing|starting)
-    if [ -f "$accepted_file" ]; then
-      "$nft_bin" -f "$accepted_file"
-    else
-      "$nft_bin" -f "$ruleset_file"
-      persist_accepted "$ruleset_file"
-    fi
-    disable_ufw_if_active
-    exit 0
-    ;;
-esac
+if ! "$systemctl_bin" is-active --quiet network.target; then
+  if [ -f "$accepted_file" ]; then
+    "$nft_bin" -f "$accepted_file"
+  else
+    "$nft_bin" -f "$ruleset_file"
+    persist_accepted "$ruleset_file"
+  fi
+  disable_ufw_if_active
+  exit 0
+fi
 
 sshd_bin=""
 if [ -n "${CREWSHIP_SSHD_BIN+x}" ]; then

@@ -392,7 +392,7 @@ in
     description = "Verify Crewship host state after switch (Crewship managed)";
     serviceConfig = {
       Type = "oneshot";
-      Environment = "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:${pkgs.coreutils}/bin:${pkgs.iproute2}/bin:${pkgs.git}/bin";
+      Environment = "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:${pkgs.coreutils}/bin:${pkgs.iproute2}/bin:${pkgs.git}/bin:${pkgs.nftables}/bin";
       ExecStart = "${crewshipVerify}/bin/crewship-verify --config /etc/crewship/verify.json";
     };
   };

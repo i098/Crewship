@@ -210,6 +210,22 @@ exit 0
     assert "host firewall is not active" in bad_fw.stderr
     _write_exe(stub_bin / "ufw", "#!/bin/sh\necho 'Status: active'\n")
 
+    # Refused Nix firewall ruleset fails even when UFW is still active; accepted ruleset passes.
+    fw_etc = root / "etc/nftables.d/crewship-firewall.nft"
+    fw_etc.parent.mkdir(parents=True, exist_ok=True)
+    fw_etc.write_text("table inet crewship_firewall { # v2\n}\n", encoding="utf-8")
+    fw_acc = root / "var/lib/crewship/firewall-accepted.nft"
+    fw_acc.parent.mkdir(parents=True, exist_ok=True)
+    fw_acc.write_text("table inet crewship_firewall { # v1\n}\n", encoding="utf-8")
+    refused_fw = _run_verify(root, cfg_path, stub_bin)
+    assert refused_fw.returncode == 1
+    assert "was not accepted" in refused_fw.stderr
+    fw_acc.write_text(fw_etc.read_text(encoding="utf-8"), encoding="utf-8")
+    accepted_fw = _run_verify(root, cfg_path, stub_bin)
+    assert accepted_fw.returncode == 0, accepted_fw.stderr
+    fw_etc.unlink()
+    fw_acc.unlink()
+
     # UID mismatch fails
     (root / "etc/passwd").write_text("crew:x:1001:1000::/home/crew:/bin/bash\n", encoding="utf-8")
     bad_uid = _run_verify(root, cfg_path, stub_bin)
@@ -484,6 +500,12 @@ def test_crewship_pull_keeps_generation_when_verify_passes(tmp_path: Path) -> No
 
 def test_crewship_pull_rolls_back_and_does_not_retry_when_verify_fails(tmp_path: Path) -> None:
     env, sys_profile, home_profile, log_file = _setup_pull_env(tmp_path, verify_rc=1)
+    home_dir = tmp_path / "home"
+    backup_voxl = (
+        home_dir / ".local/state/crewship/pre-nix-backup/20261216-010203/oss-fleet/browsers/voxl"
+    )
+    backup_voxl.parent.mkdir(parents=True)
+    backup_voxl.write_text("legacy-voxl\n", encoding="utf-8")
     res = subprocess.run(
         ["bash", str(PULL_BIN)], env=env, capture_output=True, text=True, check=False
     )
@@ -494,6 +516,8 @@ def test_crewship_pull_rolls_back_and_does_not_retry_when_verify_fails(tmp_path:
     assert "rollback:system" in events
     assert "activate:sys-old" in events
     assert "activate:home-old" in events
+    restored_voxl = home_dir / "oss-fleet/browsers/voxl"
+    assert restored_voxl.is_file() and restored_voxl.read_text(encoding="utf-8") == "legacy-voxl\n"
 
     # Second run on the same commit must be a no-op (Pull.tla NoRetry).
     before = log_file.read_text(encoding="utf-8")
@@ -615,6 +639,12 @@ def test_bootstrap_runs_verify_and_keeps_generation_on_pass(tmp_path: Path) -> N
 
 def test_bootstrap_rolls_back_when_verify_fails(tmp_path: Path) -> None:
     env, sys_profile, home_profile, log_file = _setup_bootstrap_env(tmp_path, verify_rc=1)
+    home_dir = tmp_path / "home"
+    backup_voxl = (
+        home_dir / ".local/state/crewship/pre-nix-backup/20261216-010203/oss-fleet/browsers/voxl"
+    )
+    backup_voxl.parent.mkdir(parents=True)
+    backup_voxl.write_text("legacy-voxl\n", encoding="utf-8")
     res = subprocess.run(
         ["sh", str(BOOTSTRAP_BIN), "--flake", "path:/tmp/fake#test-host", "--user", "crew"],
         env=env,
@@ -629,3 +659,5 @@ def test_bootstrap_rolls_back_when_verify_fails(tmp_path: Path) -> None:
     assert "rollback:system" in events
     assert "activate:sys-old" in events
     assert "activate:home-old" in events
+    restored_voxl = home_dir / "oss-fleet/browsers/voxl"
+    assert restored_voxl.is_file() and restored_voxl.read_text(encoding="utf-8") == "legacy-voxl\n"

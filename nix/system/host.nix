@@ -241,7 +241,7 @@ in
         enable = mkOption {
           type = types.bool;
           default = startServices;
-          description = "Write hardened OpenSSH daemon settings (SCR-581 fix 11) to /etc/ssh/sshd_config.d/90-crewship-hardening.conf.";
+          description = "Write hardened OpenSSH daemon settings (SCR-581 fix 11) to /etc/ssh/sshd_config.d/00-crewship-hardening.conf.";
         };
         passwordAuthentication = mkOption {
           type = types.bool;

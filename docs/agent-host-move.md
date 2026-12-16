@@ -105,7 +105,7 @@ The one live host (`agents`; `ci`, `agent`, `edge`, and `photon` are role views 
 The Nix home writes the rules and the global instructions only when `public_skills` and `agent_instructions` are `true` in the host's config.
 With `instructions_mode: append`, it writes the Crewship block only: text that you added outside the block stays in the backup, so put it in a rule file.
 
-Undo: as root, run `blueprint/nix/takeover.sh --flake <fleet>#<name> --user <account> --undo`. It runs `system-manager deactivate` and moves each file in `/var/lib/crewship/ansible-backup/` back to its path, so the directories keep their owner. Then enable the Ansible units again with `./ship.sh launch`.
+Undo: as root, run `blueprint/nix/takeover.sh --flake <fleet>#<name> --user <account> --undo`. It runs `system-manager deactivate`, moves each file in `/var/lib/crewship/ansible-backup/` back to its path (so directories keep their owner), and restores any pre-existing home paths moved aside to `~/.local/state/crewship/pre-nix-backup` as the account. Then enable the Ansible units again with `./ship.sh launch`.
 
 ### What a Nix switch keeps running
 
@@ -125,7 +125,7 @@ The account has lingering on, so its user units run without a login.
 2. Wait until the host is idle: no container, no crew agent in a turn, and io pressure (`full avg60`) at most 40. After `CREWSHIP_PULL_MAX_WAIT` seconds (default 21600) it switches anyway.
 3. Switch system with `max-jobs 0` (a cache miss fails the switch) and the home with `max-jobs 1` and `-b crewship-bak` (backing up pre-existing Ansible shell profiles), because home-manager builds some files that no cache serves.
    A changed `/etc/nix/nix.conf` restarts `nix-daemon`.
-4. After `CREWSHIP_PULL_SETTLE` seconds (default 20), check `system-manager.target`, its units, and `systemctl start crewship-verify.service`. Any failed unit or verification check rolls back both generations.
+4. After `CREWSHIP_PULL_SETTLE` seconds (default 20), check `system-manager.target`, its units, and `systemctl start crewship-verify.service` (which fails if any expected unit, disk, or firewall check fails, including a refused firewall ruleset). Any failed unit or verification check rolls back both generations.
 
 Hosts only read the fleet repository; its workflows are the only writers.
 Set the fleet with `CREWSHIP_PULL_FLEET` and `CREWSHIP_PULL_HOST`, and the deploy key with `GIT_SSH_COMMAND`.
@@ -134,7 +134,7 @@ Read the result with `journalctl -u crewship-pull`: `healthy`, `wait: <reason>`,
 
 ### Roll back
 
-A failed pull or `blueprint/nix/bootstrap.sh` switch (including a failed `crewship-verify.service`) rolls back by itself. It returns the system profile and the home to the generations from before the run, activates them, and exits 1, so the unit shows failed.
+A failed pull or `blueprint/nix/bootstrap.sh` switch (including a failed `crewship-verify.service`) rolls back by itself. It returns the system profile and the home to the generations from before the run, activates them, restores any backed-up old paths from `~/.local/state/crewship/pre-nix-backup` as the account, and exits 1, so the unit shows failed.
 To go back by hand after a good switch, as root run `nix-env -p /nix/var/nix/profiles/system-manager-profiles/system-manager --rollback` and then `/nix/var/nix/profiles/system-manager-profiles/system-manager/bin/activate`. Run the home generation's `activate` as the account.
 The pull does not retry a commit it handled, so push a fixed commit to `release` to move on.
 To leave Nix and go back to Ansible, use the undo step above.
@@ -143,8 +143,8 @@ To leave Nix and go back to Ansible, use the undo step above.
 
 `nix/system/host.nix` exposes four option groups beside `crewship.config`:
 
-- `crewship.host` (`uid`, `group`, `architecture`, `distribution`, `distributionVersion`, `allowUnsupportedOs`, `dataMount`, `userSudo`, `manageProfilePath`): typed host values that replace live-host Ansible probes and feed build-time assertions.
-- `crewship.lockdown` (`privateHomeAndTokens` for mode `0700` on home and token directories, `sysctl` for `fs.suid_dumpable = 0` and `log_martians = 1`, both `true` by default).
+- `crewship.host` (`uid`, `group`, `architecture`, `distribution`, `distributionVersion`, `allowUnsupportedOs`, `dataMount`, `userSudo`, `manageProfilePath`, `sshPorts`, `tailnetAddress`, `tailnetHost`): typed host values that replace live-host Ansible probes and feed build-time assertions.
+- `crewship.lockdown` (`privateHomeAndTokens` for mode `0700` on home and token directories, `sysctl` for `fs.suid_dumpable = 0` and `log_martians = 1`, `firewall` for the boot-persisted nftables ruleset and 5-minute listener watch, and `sshd` for SCR-581 fix 11 OpenSSH hardening).
 - `crewship.rustRamDisk` (`enable`, `mountPoint`, `size`, `minMemory`, `uid`): capped tmpfs mount, hourly prune timer, and conditional Cargo `target-dir` wiring for hosts with at least 240 GiB of RAM.
 - `crewship.ported`: Ansible task files already ported to native Nix; `nix/render.py` skips their own tasks while still walking unported nested imports.
 

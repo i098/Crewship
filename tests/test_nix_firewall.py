@@ -9,6 +9,7 @@ in nix/tests/golden.nix (firewall-bounded-check).
 
 from __future__ import annotations
 
+import itertools
 import os
 import stat
 import subprocess
@@ -240,6 +241,7 @@ def _write_exec(path: Path, body: str) -> Path:
 def _run_firewall_load(
     case_dir: Path,
     *,
+    network_active: bool = True,
     sys_state: str = "running",
     ssh_ports: str = "22",
     ruleset_text: str = "table inet crewship_firewall {}\n",
@@ -285,6 +287,9 @@ case "$1" in
     esac
     ;;
   is-active)
+    if [ "$3" = "network.target" ] && [ "{1 if network_active else 0}" = "1" ]; then
+      exit 0
+    fi
     if [ "$3" = "ssh.socket" ] && [ "{1 if ssh_socket_active else 0}" = "1" ]; then
       exit 0
     fi
@@ -427,22 +432,40 @@ def test_firewall_load_script_matrix(tmp_path: Path):
     assert p.returncode == 0, p.stderr
     assert any(c.startswith("nft -f ") for c in calls)
 
-    # 8. Boot (initializing/starting) after a refused switch loads last accepted copy and skips sshd -T.
-    for state in ("initializing", "starting"):
-        p, calls, accepted, _ = _run_firewall_load(
-            tmp_path / f"boot_accepted_{state}",
-            sys_state=state,
-            ruleset_text="# refused new ruleset\n",
-            accepted_text="# last accepted ruleset\n",
-            sshd_t_rc=1,
-        )
-        assert p.returncode == 0, p.stderr
-        assert any(c == f"nft -f {accepted}" for c in calls)
-        assert not any(c.startswith("sshd ") for c in calls)
+    # 8. Early boot (network.target not active) after a refused switch loads last accepted copy and skips sshd -T.
+    p, calls, accepted, _ = _run_firewall_load(
+        tmp_path / "boot_accepted",
+        network_active=False,
+        sys_state="starting",
+        ruleset_text="# refused new ruleset\n",
+        accepted_text="# last accepted ruleset\n",
+        sshd_t_rc=1,
+    )
+    assert p.returncode == 0, p.stderr
+    assert any(c == f"nft -f {accepted}" for c in calls)
+    assert not any(c.startswith("sshd ") for c in calls)
 
-    # 9. First boot with no accepted copy yet loads /etc ruleset and persists it.
+    # 9. Switch while system is still 'starting' (late boot / cloud-init, network.target active) MUST still check SSH ports.
+    p, calls, accepted, marker = _run_firewall_load(
+        tmp_path / "switch_during_boot_refused",
+        network_active=True,
+        sys_state="starting",
+        ssh_ports="22",
+        sshd_t_out="port 2222\n",
+        accepted_text="# prior accepted\n",
+        ufw_active=True,
+    )
+    assert p.returncode == 1
+    assert "2222" in p.stderr
+    assert not any(c.startswith("nft ") for c in calls)
+    assert not any(c == "ufw disable" for c in calls)
+    assert accepted.read_text() == "# prior accepted\n"
+    assert not marker.exists()
+
+    # 10. First boot (network.target not active) with no accepted copy yet loads /etc ruleset and persists it.
     p, calls, accepted, _ = _run_firewall_load(
         tmp_path / "boot_first",
+        network_active=False,
         sys_state="starting",
         ruleset_text="# first boot ruleset\n",
         accepted_text=None,
@@ -452,9 +475,164 @@ def test_firewall_load_script_matrix(tmp_path: Path):
     assert accepted.read_text() == "# first boot ruleset\n"
 
 
+def test_firewall_load_bounded_event_sequences(tmp_path: Path):
+    """Bounded check of the rule in crewship-firewall-load's header:
+
+    'After every boot and every switch a host has a loaded ruleset, and no switch
+    closes the port SSH listens on.'
+
+    Exercises the real crewship-firewall-load script across every sequence of 1..3
+    events from {boot, switch_during_boot (network.target active, system starting),
+    switch_later (network.target active, system running)}, each switch with the
+    live SSH port either allowed or missing, for both UFW initially on and off.
+    """
+    events = [
+        ("boot", False, "starting", True),
+        ("switch_during_boot_ok", True, "starting", True),
+        ("switch_during_boot_bad", True, "starting", False),
+        ("switch_later_ok", True, "running", True),
+        ("switch_later_bad", True, "running", False),
+    ]
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    nft_bin = _write_exec(
+        bin_dir / "nft",
+        '#!/bin/sh\ncp "$2" "$STATE_DIR/loaded.nft"\n',
+    )
+    ss_bin = _write_exec(bin_dir / "ss", "#!/bin/sh\nexit 0\n")
+    ufw_bin = _write_exec(
+        bin_dir / "ufw",
+        """#!/bin/sh
+if [ "$1" = "status" ]; then
+  if [ -f "$STATE_DIR/ufw.active" ]; then echo "Status: active"; else echo "Status: inactive"; fi
+  exit 0
+fi
+if [ "$1" = "disable" ]; then
+  rm -f "$STATE_DIR/ufw.active"
+  exit 0
+fi
+exit 0
+""",
+    )
+    sshd_bin = _write_exec(
+        bin_dir / "sshd",
+        """#!/bin/sh
+if [ "$1" = "-T" ]; then
+  echo "port 2222"
+  exit 0
+fi
+exit 0
+""",
+    )
+    systemctl_bin = _write_exec(
+        bin_dir / "systemctl",
+        """#!/bin/sh
+case "$1" in
+  is-system-running)
+    echo "$SIM_SYS_STATE"
+    [ "$SIM_SYS_STATE" = "running" ] && exit 0 || exit 1
+    ;;
+  is-active)
+    if [ "$3" = "network.target" ] && [ "$SIM_NET_ACTIVE" = "1" ]; then exit 0; fi
+    exit 3
+    ;;
+esac
+exit 0
+""",
+    )
+
+    checked = 0
+    for ufw_init in (False, True):
+        for length in (1, 2, 3):
+            for seq in itertools.product(events, repeat=length):
+                case_dir = tmp_path / f"seq_{int(ufw_init)}_{checked}"
+                state_dir = case_dir / "state"
+                state_dir.mkdir(parents=True)
+                if ufw_init:
+                    (state_dir / "ufw.active").write_text("1")
+                ruleset = case_dir / "crewship-firewall.nft"
+                accepted = state_dir / "firewall-accepted.nft"
+                loaded = state_dir / "loaded.nft"
+                ufw_marker = state_dir / "firewall-disabled-ufw"
+                # Host starts with a valid ruleset in /etc (e.g. from image/prior install)
+                ruleset.write_text("VALID:port-2222\n")
+                ever_accepted = False
+
+                for step_idx, (kind, net_active, sys_state, port_ok) in enumerate(seq):
+                    if kind == "boot":
+                        # Reboot clears in-kernel nftables table; /etc holds whatever last switch wrote.
+                        if loaded.exists():
+                            loaded.unlink()
+                    else:
+                        ruleset.write_text(
+                            f"VALID:step-{step_idx}:port-2222\n"
+                            if port_ok
+                            else f"BAD:step-{step_idx}:missing-2222\n"
+                        )
+                    loaded_before = loaded.read_text() if loaded.exists() else None
+                    ufw_before = (state_dir / "ufw.active").exists()
+
+                    env = {
+                        **os.environ,
+                        "STATE_DIR": str(state_dir),
+                        "SIM_NET_ACTIVE": "1" if net_active else "0",
+                        "SIM_SYS_STATE": sys_state,
+                        "CREWSHIP_SSH_PORTS": "22 2222" if port_ok else "22",
+                        "CREWSHIP_FIREWALL_RULESET": str(ruleset),
+                        "CREWSHIP_FIREWALL_ACCEPTED": str(accepted),
+                        "CREWSHIP_UFW_MARKER": str(ufw_marker),
+                        "CREWSHIP_NFT_BIN": str(nft_bin),
+                        "CREWSHIP_SS_BIN": str(ss_bin),
+                        "CREWSHIP_SYSTEMCTL_BIN": str(systemctl_bin),
+                        "CREWSHIP_SSHD_BIN": str(sshd_bin),
+                        "CREWSHIP_UFW_BIN": str(ufw_bin),
+                    }
+                    proc = subprocess.run(
+                        [str(FIREWALL_LOAD)], env=env, capture_output=True, text=True
+                    )
+
+                    if kind == "boot":
+                        assert proc.returncode == 0, f"{seq} step {step_idx}: {proc.stderr}"
+                        assert loaded.exists(), (
+                            f"{seq} step {step_idx}: boot left no loaded ruleset"
+                        )
+                        # If a prior switch or boot accepted a valid ruleset, boot must load a valid one (never BAD).
+                        if ever_accepted:
+                            assert loaded.read_text().startswith("VALID:"), (
+                                f"{seq} step {step_idx}: boot loaded refused ruleset {loaded.read_text()!r}"
+                            )
+                        else:
+                            ever_accepted = loaded.read_text().startswith("VALID:")
+                    elif port_ok:
+                        assert proc.returncode == 0, f"{seq} step {step_idx}: {proc.stderr}"
+                        assert loaded.exists() and loaded.read_text().startswith("VALID:")
+                        assert accepted.read_text() == loaded.read_text()
+                        assert not (state_dir / "ufw.active").exists()
+                        ever_accepted = True
+                    else:
+                        # Switch missing SSH port MUST be refused (even during late boot when system is 'starting').
+                        assert proc.returncode == 1, (
+                            f"{seq} step {step_idx}: refused switch exited 0"
+                        )
+                        loaded_after = loaded.read_text() if loaded.exists() else None
+                        assert loaded_after == loaded_before, (
+                            f"{seq} step {step_idx}: refused switch changed loaded ruleset"
+                        )
+                        if ever_accepted and loaded_after is not None:
+                            assert loaded_after.startswith("VALID:"), (
+                                f"{seq} step {step_idx}: accepted ruleset lost on refused switch"
+                            )
+                        assert (state_dir / "ufw.active").exists() == ufw_before, (
+                            f"{seq} step {step_idx}: UFW state changed on refused switch"
+                        )
+                checked += 1
+    assert checked == 310
+
+
 def _run_sshd_reload(
     case_dir: Path,
     *,
+    network_active: bool = True,
     sys_state: str = "running",
     sshd_present: bool = True,
     sshd_t_rc: int = 0,
@@ -489,6 +667,7 @@ case "$1" in
     esac
     ;;
   is-active)
+    if [ "$3" = "network.target" ] && [ "{1 if network_active else 0}" = "1" ]; then exit 0; fi
     if [ "$3" = "ssh.socket" ] && [ "{1 if ssh_socket_active else 0}" = "1" ]; then exit 0; fi
     if [ "$3" = "ssh.service" ] && [ "{1 if ssh_service_active else 0}" = "1" ]; then exit 0; fi
     exit 3
@@ -537,11 +716,24 @@ exit 0
 
 def test_sshd_reload_script(tmp_path: Path):
     """Validate boot skip, absent sshd, without-password alias, ssh.socket restart, and mismatch refusal."""
-    # Boot skips sshd -t/-T and reload.
-    for state in ("initializing", "starting"):
-        p, calls = _run_sshd_reload(tmp_path / f"boot_{state}", sys_state=state, sshd_t_rc=1)
-        assert p.returncode == 0, p.stderr
-        assert not any(c.startswith("sshd ") for c in calls)
+    # Early boot (network.target inactive) skips sshd -t/-T and reload.
+    p, calls = _run_sshd_reload(
+        tmp_path / "boot_early", network_active=False, sys_state="starting", sshd_t_rc=1
+    )
+    assert p.returncode == 0, p.stderr
+    assert not any(c.startswith("sshd ") for c in calls)
+
+    # Switch while system is still 'starting' (network.target active) MUST still validate and reload.
+    p, calls = _run_sshd_reload(
+        tmp_path / "switch_during_boot",
+        network_active=True,
+        sys_state="starting",
+        ssh_socket_active=True,
+        ssh_service_active=True,
+    )
+    assert p.returncode == 0, p.stderr
+    assert "sshd -t" in calls and "sshd -T" in calls
+    assert "systemctl reload ssh.service" in calls
 
     # Absent sshd exits 0 cleanly.
     p, calls = _run_sshd_reload(tmp_path / "no_sshd", sshd_present=False)

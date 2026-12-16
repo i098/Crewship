@@ -8,7 +8,8 @@ stdenvNoCC.mkDerivation {
   # nix, systemctl, runuser, getent, docker and rex-crew stay host tools: the unit's PATH has them.
   installPhase = ''
     install -D $src $out/libexec/crewship-pull
-    patchShebangs $out/libexec/crewship-pull
+    install -D ${../../blueprint/maintenance/crewship-restore-pre-nix-paths} $out/libexec/crewship-restore-pre-nix-paths
+    patchShebangs $out/libexec/crewship-pull $out/libexec/crewship-restore-pre-nix-paths
     makeWrapper $out/libexec/crewship-pull $out/bin/crewship-pull \
       --prefix PATH : ${lib.makeBinPath [ git openssh jq coreutils gnused gnugrep findutils ]}
   '';

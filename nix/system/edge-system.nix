@@ -179,7 +179,8 @@ in
         description = "Validate and reload sshd after hardening config changes (Crewship managed)";
         unitConfig.DefaultDependencies = false;
         after = [ "local-fs.target" ];
-        before = lib.optional fw.enable "crewship-firewall.service";
+        wants = [ "network-pre.target" ];
+        before = [ "network-pre.target" ] ++ lib.optional fw.enable "crewship-firewall.service";
         wantedBy = [ "system-manager.target" ];
         restartTriggers = [ sshdConfigFile ];
         environment = {

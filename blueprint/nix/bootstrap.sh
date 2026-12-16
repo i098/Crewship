@@ -78,5 +78,9 @@ if ! systemctl start crewship-verify.service; then
   if [ -n "$old_home" ] && [ -n "$home_dir" ] && [ "$(readlink -f "$home_dir/.local/state/nix/profiles/home-manager" 2>/dev/null || true)" != "$old_home" ]; then
     sudo -u "$user" -H sh -c '. "$2" && exec "$1/activate"' sh "$old_home" "$nix_daemon_sh"
   fi
+  restore_script="$(cd "$(dirname "$0")/../maintenance" && pwd)/crewship-restore-pre-nix-paths"
+  if [ -n "$home_dir" ] && [ -x "$restore_script" ]; then
+    sudo -u "$user" -H "$restore_script" "$home_dir"
+  fi
   exit 1
 fi

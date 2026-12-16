@@ -1,18 +1,15 @@
 #!/usr/bin/env bash
 # Validate and reload sshd after Crewship hardening drop-in changes.
-# During early boot (initializing/starting), exits 0 without touching sshd so
-# the unit can run before network-pre.target with DefaultDependencies=false;
+# During early boot (before network.target is active), exits 0 without touching
+# sshd so the unit can run before network-pre.target with DefaultDependencies=false;
 # sshd reads /etc/ssh/sshd_config.d/00-crewship-hardening.conf on startup.
 set -euo pipefail
 
 systemctl_bin="${CREWSHIP_SYSTEMCTL_BIN:-systemctl}"
-sys_state=$("$systemctl_bin" is-system-running 2>/dev/null || true)
-case "$sys_state" in
-  initializing|starting)
-    echo "crewship-sshd-reload: system is $sys_state; skipping check and reload during boot"
-    exit 0
-    ;;
-esac
+if ! "$systemctl_bin" is-active --quiet network.target; then
+  echo "crewship-sshd-reload: network.target is not active yet (early boot); skipping check and reload"
+  exit 0
+fi
 
 sshd_bin=""
 if [ -n "${CREWSHIP_SSHD_BIN+x}" ]; then

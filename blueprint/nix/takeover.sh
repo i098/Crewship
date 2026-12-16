@@ -33,19 +33,9 @@ if [ -n "$undo" ]; then
     case $p in ./home/*) to=$home/${p#./home/} ;; *) to=/etc/${p#./etc/} ;; esac
     mkdir -p "$(dirname "$to")" && mv -f "$backup/$p" "$to"
   done
-  latest_home_backup=$(find "$home/.local/state/crewship/pre-nix-backup" -mindepth 1 -maxdepth 1 -type d 2>/dev/null | sort | tail -n 1 || true)
-  if [ -n "$latest_home_backup" ]; then
-    for rel in \
-      ".local/share/crewship/imessage/node_modules" \
-      "oss-fleet/browsers/obscura" \
-      "oss-fleet/browsers/obscura-worker" \
-      "oss-fleet/browsers/voxl"; do
-      src_item="$latest_home_backup/$rel"
-      dest="$home/$rel"
-      if { [ -e "$src_item" ] || [ -L "$src_item" ]; } && [ ! -e "$dest" ] && [ ! -L "$dest" ]; then
-        mkdir -p "$(dirname "$dest")" && mv "$src_item" "$dest"
-      fi
-    done
+  restore_script="$here/../maintenance/crewship-restore-pre-nix-paths"
+  if [ -x "$restore_script" ]; then
+    runuser -u "$user" -- "$restore_script" "$home"
   fi
   [ ! -e /etc/nix/nix.conf.system-manager-backup ] || mv /etc/nix/nix.conf.system-manager-backup /etc/nix/nix.conf
   systemctl daemon-reload && systemctl restart nix-daemon && rm -rf "$backup"
