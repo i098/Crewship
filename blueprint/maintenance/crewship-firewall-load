@@ -1,0 +1,142 @@
+#!/usr/bin/env bash
+# Load Crewship's nftables host firewall ruleset with SSH lockout protection.
+# Rule: after every boot and every switch a host has a loaded ruleset, and no
+# switch closes the port SSH listens on.
+#
+# During early boot (initializing/starting), loads the last accepted ruleset
+# copy if present (falling back to /etc/nftables.d/crewship-firewall.nft on
+# first boot) without running sshd checks before /run/sshd exists.
+# During a switch/reload, checks sshd -T, non-loopback live sshd sockets, and
+# active ssh.socket listeners against CREWSHIP_SSH_PORTS before loading, then
+# persists the accepted ruleset to CREWSHIP_FIREWALL_ACCEPTED and disables UFW.
+set -euo pipefail
+
+allowed_ports=" ${CREWSHIP_SSH_PORTS:?CREWSHIP_SSH_PORTS is required} "
+ruleset_file="${CREWSHIP_FIREWALL_RULESET:-/etc/nftables.d/crewship-firewall.nft}"
+accepted_file="${CREWSHIP_FIREWALL_ACCEPTED:-/var/lib/crewship/firewall-accepted.nft}"
+ufw_marker="${CREWSHIP_UFW_MARKER:-/var/lib/crewship/firewall-disabled-ufw}"
+nft_bin="${CREWSHIP_NFT_BIN:-nft}"
+ss_bin="${CREWSHIP_SS_BIN:-ss}"
+systemctl_bin="${CREWSHIP_SYSTEMCTL_BIN:-systemctl}"
+ufw_bin="${CREWSHIP_UFW_BIN-/usr/sbin/ufw}"
+
+persist_accepted() {
+  src="$1"
+  mkdir -p "$(dirname "$accepted_file")"
+  tmp_file="${accepted_file}.tmp.$$"
+  cp "$src" "$tmp_file"
+  mv -f "$tmp_file" "$accepted_file"
+}
+
+disable_ufw_if_active() {
+  if [ -n "$ufw_bin" ] && [ -x "$ufw_bin" ]; then
+    if "$ufw_bin" status 2>/dev/null | grep -q '^Status: active'; then
+      "$ufw_bin" disable
+      mkdir -p "$(dirname "$ufw_marker")"
+      touch "$ufw_marker"
+    fi
+  fi
+}
+
+check_port_allowed() {
+  port="$1"
+  source_desc="$2"
+  case "$allowed_ports" in
+    *" $port "*) ;;
+    *)
+      echo "crewship-firewall: refusing to load ruleset because $source_desc uses port $port, missing from crewship.host.sshPorts ($allowed_ports)" >&2
+      exit 1
+      ;;
+  esac
+}
+
+sys_state=$("$systemctl_bin" is-system-running 2>/dev/null || true)
+case "$sys_state" in
+  initializing|starting)
+    if [ -f "$accepted_file" ]; then
+      "$nft_bin" -f "$accepted_file"
+    else
+      "$nft_bin" -f "$ruleset_file"
+      persist_accepted "$ruleset_file"
+    fi
+    disable_ufw_if_active
+    exit 0
+    ;;
+esac
+
+sshd_bin=""
+if [ -n "${CREWSHIP_SSHD_BIN+x}" ]; then
+  if [ -n "$CREWSHIP_SSHD_BIN" ] && [ -x "$CREWSHIP_SSHD_BIN" ]; then
+    sshd_bin="$CREWSHIP_SSHD_BIN"
+  fi
+else
+  for cand in /usr/sbin/sshd /usr/bin/sshd; do
+    if [ -x "$cand" ]; then
+      sshd_bin="$cand"
+      break
+    fi
+  done
+fi
+
+# 1. Check sshd -T configured ports (fail closed when sshd is installed).
+if [ -n "$sshd_bin" ]; then
+  if ! sshd_cfg=$("$sshd_bin" -T 2>&1); then
+    echo "crewship-firewall: refusing to load ruleset because $sshd_bin -T failed: $sshd_cfg" >&2
+    exit 1
+  fi
+  cfg_ports=$(printf '%s\n' "$sshd_cfg" | awk '$1 == "port" { print $2 }')
+  if [ -z "$cfg_ports" ]; then
+    echo "crewship-firewall: refusing to load ruleset because $sshd_bin -T returned no ports" >&2
+    exit 1
+  fi
+  for p in $cfg_ports; do
+    check_port_allowed "$p" "sshd config"
+  done
+fi
+
+# 2. Check non-loopback live sshd listening sockets (skipping loopback ssh -R / forwarded ports).
+live_ssh_ports=$(
+  "$ss_bin" -Htlnp 2>/dev/null | awk '
+    /users:\(\("sshd"/ {
+      addr = $4
+      if (addr ~ /^127\./ || addr ~ /^\[?::1\]?:/) next
+      n = split(addr, a, ":")
+      if (n >= 2 && a[n] ~ /^[0-9]+$/) print a[n]
+    }
+  ' | sort -u || true
+)
+for p in $live_ssh_ports; do
+  check_port_allowed "$p" "live sshd listener"
+done
+
+# 3. Check active systemd ssh.socket / sshd.socket listeners (Ubuntu 24.04 socket activation).
+for sock in ssh.socket sshd.socket; do
+  if "$systemctl_bin" is-active --quiet "$sock"; then
+    sock_ports=$(
+      "$systemctl_bin" show -p Listen "$sock" 2>/dev/null | awk '
+        /^Listen=/ {
+          sub(/^Listen=/, "")
+          n = split($0, toks, /[[:space:]]+/)
+          for (i = 1; i <= n; i++) {
+            t = toks[i]
+            if (t == "" || t ~ /^\(/ || t ~ /^[\/@]/) continue
+            if (t ~ /^127\./ || t ~ /^\[?::1\]?:/) continue
+            if (t ~ /^[0-9]+$/) {
+              print t
+            } else {
+              m = split(t, a, ":")
+              if (m >= 2 && a[m] ~ /^[0-9]+$/) print a[m]
+            }
+          }
+        }
+      ' | sort -u || true
+    )
+    for p in $sock_ports; do
+      check_port_allowed "$p" "$sock"
+    done
+  fi
+done
+
+"$nft_bin" -f "$ruleset_file"
+persist_accepted "$ruleset_file"
+disable_ufw_if_active

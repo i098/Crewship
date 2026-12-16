@@ -73,6 +73,7 @@ in
         crewship-novnc.service \
         fleet-browser-obscura.service \
         fleet-browser-voxl.service \
+        fm-cards-tunnel.service \
         fm-signal.service \
         instagram-desk.service \
         instagram-dm-listen.service; do

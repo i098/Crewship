@@ -18,7 +18,7 @@ let
     abi <abi/4.0>,
     include <tunables/global>
 
-    profile crewship-nix-chromium ${pkgs.chromium}/bin/.chromium-wrapped flags=(unconfined) {
+    profile crewship-nix-chromium ${pkgs.chromium.browser}/libexec/chromium/chromium flags=(unconfined) {
       userns,
       include if exists <local/crewship-nix-chromium>
     }

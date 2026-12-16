@@ -1,9 +1,10 @@
-"""Tests for nix/tests/verify_firewall.py and blueprint/maintenance/crewship-listen-watch.
+"""Tests for nix/tests/verify_firewall.py and blueprint/maintenance/crewship-{listen-watch,firewall-load,sshd-reload}.
 
 Note: these pytest tests exercise the nftables verifier (verify_firewall.py) and
-the listener-watch script (crewship-listen-watch) directly. The real Nix ruleset
-generator (nix/system/firewall-ruleset.nix) is bounded-checked across all 35
-combinations in nix/tests/golden.nix (firewall-bounded-check).
+the maintenance scripts (crewship-listen-watch, crewship-firewall-load, and
+crewship-sshd-reload) directly. The real Nix ruleset generator
+(nix/system/firewall-ruleset.nix) is bounded-checked across all 35 combinations
+in nix/tests/golden.nix (firewall-bounded-check).
 """
 
 from __future__ import annotations
@@ -224,3 +225,349 @@ def test_listen_watch_allows_ssh_and_tailnet_and_flags_public_listener(tmp_path:
         },
     )
     assert extra_ok.returncode == 0, extra_ok.stdout + extra_ok.stderr
+
+
+FIREWALL_LOAD = ROOT / "blueprint" / "maintenance" / "crewship-firewall-load"
+SSHD_RELOAD = ROOT / "blueprint" / "maintenance" / "crewship-sshd-reload"
+
+
+def _write_exec(path: Path, body: str) -> Path:
+    path.write_text(body)
+    path.chmod(0o755)
+    return path
+
+
+def _run_firewall_load(
+    case_dir: Path,
+    *,
+    sys_state: str = "running",
+    ssh_ports: str = "22",
+    ruleset_text: str = "table inet crewship_firewall {}\n",
+    accepted_text: str | None = None,
+    sshd_t_out: str = "port 22\n",
+    sshd_t_rc: int = 0,
+    sshd_present: bool = True,
+    ss_out: str = "",
+    ssh_socket_active: bool = False,
+    ssh_socket_listen: str = "",
+    ufw_active: bool = False,
+):
+    case_dir.mkdir(parents=True, exist_ok=True)
+    bin_dir = case_dir / "bin"
+    bin_dir.mkdir(exist_ok=True)
+    log_file = case_dir / "calls.log"
+    ruleset = case_dir / "crewship-firewall.nft"
+    ruleset.write_text(ruleset_text)
+    accepted = case_dir / "state" / "firewall-accepted.nft"
+    if accepted_text is not None:
+        accepted.parent.mkdir(parents=True, exist_ok=True)
+        accepted.write_text(accepted_text)
+    ufw_marker = case_dir / "state" / "firewall-disabled-ufw"
+
+    nft_bin = _write_exec(
+        bin_dir / "nft",
+        f'#!/bin/sh\necho "nft $*" >> {log_file}\n',
+    )
+    ss_bin = _write_exec(
+        bin_dir / "ss",
+        f"#!/bin/sh\ncat <<'EOF'\n{ss_out}EOF\n",
+    )
+    systemctl_bin = _write_exec(
+        bin_dir / "systemctl",
+        f"""#!/bin/sh
+echo "systemctl $*" >> {log_file}
+case "$1" in
+  is-system-running)
+    echo "{sys_state}"
+    case "{sys_state}" in
+      running) exit 0 ;;
+      *) exit 1 ;;
+    esac
+    ;;
+  is-active)
+    if [ "$3" = "ssh.socket" ] && [ "{1 if ssh_socket_active else 0}" = "1" ]; then
+      exit 0
+    fi
+    exit 3
+    ;;
+  show)
+    cat <<'EOF'
+{ssh_socket_listen}EOF
+    exit 0
+    ;;
+esac
+exit 0
+""",
+    )
+    sshd_bin = ""
+    if sshd_present:
+        sshd_bin = str(
+            _write_exec(
+                bin_dir / "sshd",
+                f"""#!/bin/sh
+echo "sshd $*" >> {log_file}
+if [ "$1" = "-T" ]; then
+  cat <<'EOF'
+{sshd_t_out}EOF
+  exit {sshd_t_rc}
+fi
+exit 0
+""",
+            )
+        )
+    ufw_bin = str(
+        _write_exec(
+            bin_dir / "ufw",
+            f"""#!/bin/sh
+echo "ufw $*" >> {log_file}
+if [ "$1" = "status" ]; then
+  echo "Status: {"active" if ufw_active else "inactive"}"
+fi
+exit 0
+""",
+        )
+    )
+
+    env = {
+        **os.environ,
+        "CREWSHIP_SSH_PORTS": ssh_ports,
+        "CREWSHIP_FIREWALL_RULESET": str(ruleset),
+        "CREWSHIP_FIREWALL_ACCEPTED": str(accepted),
+        "CREWSHIP_UFW_MARKER": str(ufw_marker),
+        "CREWSHIP_NFT_BIN": str(nft_bin),
+        "CREWSHIP_SS_BIN": str(ss_bin),
+        "CREWSHIP_SYSTEMCTL_BIN": str(systemctl_bin),
+        "CREWSHIP_SSHD_BIN": sshd_bin,
+        "CREWSHIP_UFW_BIN": ufw_bin,
+    }
+    proc = subprocess.run([str(FIREWALL_LOAD)], env=env, capture_output=True, text=True)
+    calls = log_file.read_text().splitlines() if log_file.exists() else []
+    return proc, calls, accepted, ufw_marker
+
+
+def test_firewall_load_script_matrix(tmp_path: Path):
+    """Rule: after every boot and every switch a host has a loaded ruleset, and no switch closes the port SSH listens on."""
+    # 1. Switch, accepted port, UFW off.
+    p, calls, accepted, marker = _run_firewall_load(tmp_path / "sw_ok_ufw_off", ufw_active=False)
+    assert p.returncode == 0, p.stderr
+    assert any(c.startswith("nft -f ") and c.endswith("crewship-firewall.nft") for c in calls)
+    assert accepted.exists() and not marker.exists()
+    assert not any(c == "ufw disable" for c in calls)
+
+    # 2. Switch, accepted port, UFW on -> UFW disabled only AFTER nft -f.
+    p, calls, accepted, marker = _run_firewall_load(tmp_path / "sw_ok_ufw_on", ufw_active=True)
+    assert p.returncode == 0, p.stderr
+    nft_idx = next(i for i, c in enumerate(calls) if c.startswith("nft -f "))
+    ufw_idx = next(i for i, c in enumerate(calls) if c == "ufw disable")
+    assert nft_idx < ufw_idx
+    assert accepted.exists() and marker.exists()
+
+    # 3. Switch, refused port from sshd -T -> no nft load, old accepted copy kept, UFW untouched.
+    p, calls, accepted, marker = _run_firewall_load(
+        tmp_path / "sw_refuse_cfg",
+        ssh_ports="22",
+        sshd_t_out="port 2222\n",
+        accepted_text="# old accepted\n",
+        ufw_active=True,
+    )
+    assert p.returncode == 1
+    assert "2222" in p.stderr
+    assert not any(c.startswith("nft ") for c in calls)
+    assert not any(c == "ufw disable" for c in calls)
+    assert accepted.read_text() == "# old accepted\n"
+    assert not marker.exists()
+
+    # 4. Switch, sshd -T fails -> fails closed.
+    p, calls, _, _ = _run_firewall_load(
+        tmp_path / "sw_sshd_err", sshd_t_rc=1, sshd_t_out="bad config\n"
+    )
+    assert p.returncode == 1
+    assert not any(c.startswith("nft ") for c in calls)
+
+    # 5. Switch, live sshd listener on non-allowed port -> refused.
+    p, calls, _, _ = _run_firewall_load(
+        tmp_path / "sw_live_refuse",
+        ssh_ports="22",
+        ss_out='LISTEN 0 128 0.0.0.0:2222 0.0.0.0:* users:(("sshd",pid=100,fd=3))\n',
+    )
+    assert p.returncode == 1
+    assert "2222" in p.stderr
+    assert not any(c.startswith("nft ") for c in calls)
+
+    # 6. Switch, loopback ssh -R / X11 forwarded ports on sshd do NOT cause refusal.
+    p, calls, _, _ = _run_firewall_load(
+        tmp_path / "sw_loopback_tunnel",
+        ssh_ports="22",
+        ss_out=(
+            'LISTEN 0 128 0.0.0.0:22 0.0.0.0:* users:(("sshd",pid=100,fd=3))\n'
+            'LISTEN 0 128 127.0.0.1:6010 0.0.0.0:* users:(("sshd",pid=101,fd=8))\n'
+            'LISTEN 0 128 [::1]:6010 [::]:* users:(("sshd",pid=101,fd=9))\n'
+        ),
+    )
+    assert p.returncode == 0, p.stderr
+    assert any(c.startswith("nft -f ") for c in calls)
+
+    # 7. Switch, port held only by ssh.socket (systemd owner, no sshd process yet): refused when missing, accepted when present.
+    p, calls, _, _ = _run_firewall_load(
+        tmp_path / "sw_socket_refuse",
+        ssh_ports="22",
+        ssh_socket_active=True,
+        ssh_socket_listen="Listen=[::]:2222 (Stream)\n",
+    )
+    assert p.returncode == 1
+    assert "2222" in p.stderr
+    assert not any(c.startswith("nft ") for c in calls)
+
+    p, calls, _, _ = _run_firewall_load(
+        tmp_path / "sw_socket_ok",
+        ssh_ports="22 2222",
+        ssh_socket_active=True,
+        ssh_socket_listen="Listen=[::]:2222 (Stream)\nListen=127.0.0.1:9999 (Stream)\n",
+    )
+    assert p.returncode == 0, p.stderr
+    assert any(c.startswith("nft -f ") for c in calls)
+
+    # 8. Boot (initializing/starting) after a refused switch loads last accepted copy and skips sshd -T.
+    for state in ("initializing", "starting"):
+        p, calls, accepted, _ = _run_firewall_load(
+            tmp_path / f"boot_accepted_{state}",
+            sys_state=state,
+            ruleset_text="# refused new ruleset\n",
+            accepted_text="# last accepted ruleset\n",
+            sshd_t_rc=1,
+        )
+        assert p.returncode == 0, p.stderr
+        assert any(c == f"nft -f {accepted}" for c in calls)
+        assert not any(c.startswith("sshd ") for c in calls)
+
+    # 9. First boot with no accepted copy yet loads /etc ruleset and persists it.
+    p, calls, accepted, _ = _run_firewall_load(
+        tmp_path / "boot_first",
+        sys_state="starting",
+        ruleset_text="# first boot ruleset\n",
+        accepted_text=None,
+        sshd_t_rc=1,
+    )
+    assert p.returncode == 0, p.stderr
+    assert accepted.read_text() == "# first boot ruleset\n"
+
+
+def _run_sshd_reload(
+    case_dir: Path,
+    *,
+    sys_state: str = "running",
+    sshd_present: bool = True,
+    sshd_t_rc: int = 0,
+    sshd_T_out: str = (
+        "passwordauthentication no\n"
+        "kbdinteractiveauthentication no\n"
+        "permitrootlogin without-password\n"
+        "x11forwarding no\n"
+        "allowagentforwarding no\n"
+        "maxauthtries 3\n"
+        "logingracetime 30\n"
+    ),
+    ssh_socket_active: bool = False,
+    ssh_service_active: bool = True,
+    env_overrides: dict[str, str] | None = None,
+):
+    case_dir.mkdir(parents=True, exist_ok=True)
+    bin_dir = case_dir / "bin"
+    bin_dir.mkdir(exist_ok=True)
+    log_file = case_dir / "calls.log"
+
+    systemctl_bin = _write_exec(
+        bin_dir / "systemctl",
+        f"""#!/bin/sh
+echo "systemctl $*" >> {log_file}
+case "$1" in
+  is-system-running)
+    echo "{sys_state}"
+    case "{sys_state}" in
+      running) exit 0 ;;
+      *) exit 1 ;;
+    esac
+    ;;
+  is-active)
+    if [ "$3" = "ssh.socket" ] && [ "{1 if ssh_socket_active else 0}" = "1" ]; then exit 0; fi
+    if [ "$3" = "ssh.service" ] && [ "{1 if ssh_service_active else 0}" = "1" ]; then exit 0; fi
+    exit 3
+    ;;
+esac
+exit 0
+""",
+    )
+    sshd_bin = ""
+    if sshd_present:
+        sshd_bin = str(
+            _write_exec(
+                bin_dir / "sshd",
+                f"""#!/bin/sh
+echo "sshd $*" >> {log_file}
+if [ "$1" = "-t" ]; then
+  exit {sshd_t_rc}
+fi
+if [ "$1" = "-T" ]; then
+  cat <<'EOF'
+{sshd_T_out}EOF
+  exit 0
+fi
+exit 0
+""",
+            )
+        )
+
+    env = {
+        **os.environ,
+        "CREWSHIP_SYSTEMCTL_BIN": str(systemctl_bin),
+        "CREWSHIP_SSHD_BIN": sshd_bin,
+        "CREWSHIP_SSHD_PASSWORD_AUTH": "no",
+        "CREWSHIP_SSHD_KBD_INTERACTIVE": "no",
+        "CREWSHIP_SSHD_PERMIT_ROOT_LOGIN": "prohibit-password",
+        "CREWSHIP_SSHD_X11_FORWARDING": "no",
+        "CREWSHIP_SSHD_ALLOW_AGENT_FORWARDING": "no",
+        "CREWSHIP_SSHD_MAX_AUTH_TRIES": "3",
+        "CREWSHIP_SSHD_LOGIN_GRACE_TIME": "30",
+        **(env_overrides or {}),
+    }
+    proc = subprocess.run([str(SSHD_RELOAD)], env=env, capture_output=True, text=True)
+    calls = log_file.read_text().splitlines() if log_file.exists() else []
+    return proc, calls
+
+
+def test_sshd_reload_script(tmp_path: Path):
+    """Validate boot skip, absent sshd, without-password alias, ssh.socket restart, and mismatch refusal."""
+    # Boot skips sshd -t/-T and reload.
+    for state in ("initializing", "starting"):
+        p, calls = _run_sshd_reload(tmp_path / f"boot_{state}", sys_state=state, sshd_t_rc=1)
+        assert p.returncode == 0, p.stderr
+        assert not any(c.startswith("sshd ") for c in calls)
+
+    # Absent sshd exits 0 cleanly.
+    p, calls = _run_sshd_reload(tmp_path / "no_sshd", sshd_present=False)
+    assert p.returncode == 0, p.stderr
+    assert "not installed" in p.stdout
+
+    # Valid switch accepts without-password for prohibit-password and restarts ssh.socket + reloads ssh.service.
+    p, calls = _run_sshd_reload(
+        tmp_path / "ok_socket", ssh_socket_active=True, ssh_service_active=True
+    )
+    assert p.returncode == 0, p.stderr
+    assert "sshd -t" in calls and "sshd -T" in calls
+    assert "systemctl daemon-reload" in calls
+    assert "systemctl restart ssh.socket" in calls
+    assert "systemctl reload ssh.service" in calls
+
+    # Failed sshd -t stops before reload.
+    p, calls = _run_sshd_reload(tmp_path / "bad_syntax", sshd_t_rc=1)
+    assert p.returncode != 0
+    assert not any("reload" in c for c in calls)
+
+    # Effective sshd -T mismatch (e.g. cloud-init override) fails before reload.
+    p, calls = _run_sshd_reload(
+        tmp_path / "mismatch",
+        sshd_T_out="passwordauthentication yes\npermitrootlogin no\n",
+    )
+    assert p.returncode == 1
+    assert "passwordauthentication=yes" in p.stderr
+    assert not any("reload" in c for c in calls)

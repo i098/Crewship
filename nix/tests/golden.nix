@@ -282,6 +282,9 @@ let
     grep -q 'FLEET_CHROME_BIN=' "${fleetHomeFiles}/.config/systemd/user/fleet-browser-voxl.service"
     grep -q 'ConditionPathExists=.*/Xvfb' "${fleetHomeFiles}/.config/systemd/user/fleet-browser-voxl.service"
     test -f ${fleetEtc."apparmor.d/crewship-nix-chromium".source}
+    apparmor_bin=$(${pkgs.gawk}/bin/awk '$1 == "profile" && $2 == "crewship-nix-chromium" { print $3; exit }' ${fleetEtc."apparmor.d/crewship-nix-chromium".source})
+    test -n "$apparmor_bin"
+    test -x "$apparmor_bin"
 
     # 4. Sibling-grouped realpaths and real import resolution for Bun and Python entries.
     bun_bin="${(let ca = pkgs.callPackage ../pkgs/ca-bundle.nix { }; callPkg = lib.callPackageWith (pkgs // { ca-bundle = ca; callPackage = callPkg; }); in callPkg ../pkgs/bun.nix { })}/bin/bun"

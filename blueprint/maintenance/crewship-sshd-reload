@@ -1,0 +1,71 @@
+#!/usr/bin/env bash
+# Validate and reload sshd after Crewship hardening drop-in changes.
+# During early boot (initializing/starting), exits 0 without touching sshd so
+# the unit can run before network-pre.target with DefaultDependencies=false;
+# sshd reads /etc/ssh/sshd_config.d/00-crewship-hardening.conf on startup.
+set -euo pipefail
+
+systemctl_bin="${CREWSHIP_SYSTEMCTL_BIN:-systemctl}"
+sys_state=$("$systemctl_bin" is-system-running 2>/dev/null || true)
+case "$sys_state" in
+  initializing|starting)
+    echo "crewship-sshd-reload: system is $sys_state; skipping check and reload during boot"
+    exit 0
+    ;;
+esac
+
+sshd_bin=""
+if [ -n "${CREWSHIP_SSHD_BIN+x}" ]; then
+  if [ -n "$CREWSHIP_SSHD_BIN" ] && [ -x "$CREWSHIP_SSHD_BIN" ]; then
+    sshd_bin="$CREWSHIP_SSHD_BIN"
+  fi
+else
+  for cand in /usr/sbin/sshd /usr/bin/sshd; do
+    if [ -x "$cand" ]; then
+      sshd_bin="$cand"
+      break
+    fi
+  done
+fi
+
+if [ -z "$sshd_bin" ]; then
+  echo "crewship-sshd-reload: sshd is not installed; skipping check and reload"
+  exit 0
+fi
+
+"$sshd_bin" -t
+effective=$("$sshd_bin" -T)
+
+check_setting() {
+  key="$1"
+  want="$2"
+  [ -n "$want" ] || return 0
+  got=$(printf '%s\n' "$effective" | awk -v k="$key" '$1 == k { print $2; exit }')
+  if [ "$key" = "permitrootlogin" ] && [ "$want" = "prohibit-password" ] && [ "$got" = "without-password" ]; then
+    return 0
+  fi
+  if [ "$got" != "$want" ]; then
+    echo "crewship-sshd-reload: effective sshd -T $key=$got, expected $want" >&2
+    exit 1
+  fi
+}
+
+check_setting passwordauthentication "${CREWSHIP_SSHD_PASSWORD_AUTH:-}"
+check_setting kbdinteractiveauthentication "${CREWSHIP_SSHD_KBD_INTERACTIVE:-}"
+check_setting permitrootlogin "${CREWSHIP_SSHD_PERMIT_ROOT_LOGIN:-}"
+check_setting x11forwarding "${CREWSHIP_SSHD_X11_FORWARDING:-}"
+check_setting allowagentforwarding "${CREWSHIP_SSHD_ALLOW_AGENT_FORWARDING:-}"
+check_setting maxauthtries "${CREWSHIP_SSHD_MAX_AUTH_TRIES:-}"
+check_setting logingracetime "${CREWSHIP_SSHD_LOGIN_GRACE_TIME:-}"
+
+# On Ubuntu 24.04 socket-activated ssh.socket holds the listening port; reload generator and restart it when active.
+"$systemctl_bin" daemon-reload
+if "$systemctl_bin" is-active --quiet ssh.socket; then
+  "$systemctl_bin" restart ssh.socket
+fi
+for svc in ssh.service sshd.service; do
+  if "$systemctl_bin" is-active --quiet "$svc"; then
+    "$systemctl_bin" reload "$svc"
+    break
+  fi
+done
