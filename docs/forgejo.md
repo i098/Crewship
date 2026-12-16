@@ -151,6 +151,7 @@ On Nix-managed hosts (`nix/system/ci.nix`, `nix/system/ci-system.nix`, `nix/home
   `no-mistakes` receives the token through the local socket `/run/crewship-forgejo/no-mistakes-token.sock` (mode 0600, owned by `crewship.config.user`), never a plaintext file.
 - **Cross-host restore**:
   1. Provision the three internal secrets from Secrets into `/etc/credstore.encrypted/forgejo-{secret-key,internal-token,jwt-secret}.cred` via `systemd-creds encrypt`.
+     When the host sets `crewship.ci.forgejoGithubPushCred`, provision that file too, encrypted with `--name=github-push-token`; `forgejo-check-secrets` keeps Forgejo stopped while any of these files is missing.
   2. Stop `forgejo.service` and unpack the `forgejo-dump-*.tar.zst` archive into a staging directory.
   3. Restore the SQLite database from `forgejo-db.sql` (or `data/forgejo.db` when present in the dump) into `/var/lib/forgejo/data/forgejo.db`, move `repos/` from the dump into `/var/lib/forgejo/data/forgejo-repositories/`, and copy any `data/` attachments, avatars, and LFS objects into `/var/lib/forgejo/data/`.
   4. Set ownership to `svc-forgejo:svc-forgejo` (`sudo chown -R svc-forgejo:svc-forgejo /var/lib/forgejo`) and start `forgejo.service`.

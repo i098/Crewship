@@ -293,6 +293,19 @@ let
   stopLegacyScript = pkgs.writeText "stop-legacy-ci-user-units"
     (builtins.replaceStrings [ fullHome.systemd.user.systemctlPath ] [ "${fakeSystemctl}" ]
       fullHome.home.activation.stopLegacyCiUserUnits.data);
+  # Live proof: with forgejoGithubPushCred set and its file missing, forgejo.service looped on "Failed to set up
+  # credentials: Protocol error". Run the module's check against a credential folder that lacks only that file.
+  forgejoCheckSecretsCheck = pkgs.runCommand "crewship-ci-forgejo-check-secrets-names-every-credential" { } ''
+    sed "s|/etc/credstore.encrypted/|$TMPDIR/creds/|g" ${fullSys.systemd.services.forgejo-check-secrets.serviceConfig.ExecStart} > check
+    mkdir creds
+    for n in secret-key internal-token jwt-secret; do echo x > "creds/forgejo-$n.cred"; done
+    if bash check 2> err; then echo "the check passed without forgejo-github-push.cred" >&2; exit 1; fi
+    grep -F "missing encrypted credential $TMPDIR/creds/forgejo-github-push.cred" err
+    echo x > creds/forgejo-github-push.cred
+    bash check
+    touch $out
+  '';
+
   homeStopCheck = pkgs.runCommand "crewship-ci-home-stops-legacy-runner-up-instances"
     { nativeBuildInputs = [ pkgs.python3 ]; } ''
       export XDG_RUNTIME_DIR=$TMPDIR/xdg SCTL_LOG=$TMPDIR/sctl.log
@@ -518,6 +531,7 @@ let
   failures = builtins.filter (c: !c.ok) checks;
 in
 {
+  ci-forgejo-check-secrets = forgejoCheckSecretsCheck;
   ci-forgejo-secrets = forgejoSecretsCheck;
   ci-home-legacy-units = homeStopCheck;
   ci-invariants =

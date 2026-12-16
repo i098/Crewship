@@ -337,11 +337,13 @@ EOF
   '';
 
   # Forgejo's three internal secrets live in Secrets and arrive encrypted per host so dumps restore cross-host.
+  # A missing file in LoadCredentialEncrypted only shows as "Failed to set up credentials: Protocol error" in a
+  # restart loop, so this names each file forgejo.service loads, the optional GitHub push token included.
   forgejoCheckSecretsScript = pkgs.writeShellScript "crewship-forgejo-check-secrets" ''
     set -euo pipefail
     missing=0
-    for name in secret-key internal-token jwt-secret; do
-      dest="${credDir}/forgejo-$name.cred"
+    for cred in ${lib.escapeShellArgs forgejoServiceCreds}; do
+      name=''${cred%%:*} dest=''${cred#*:}
       if [ ! -s "$dest" ]; then
         echo "forgejo: missing encrypted credential $dest (provision from Secrets via systemd-creds encrypt --with-key=auto --name=$name - $dest; see docs/forgejo.md)" >&2
         missing=1
