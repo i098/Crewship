@@ -9,7 +9,9 @@ let
   startServices = cs.doc.start_services;
   enableLinger = cs.doc.enable_linger;
   crewshipVerify = pkgs.callPackage ../pkgs/crewship-verify.nix { };
-
+  pkgSets = import ../pkgs/lib/pkg-sets.nix pkgs;
+  caBundle = pkgs.callPackage ../pkgs/ca-bundle.nix { };
+  caFile = "${caBundle}/etc/ssl/certs/ca-bundle.crt";
   files = "${cs.render "system" "/" home}/files";
   # The rendered /etc files outside /etc/systemd/system, which system-manager owns as one directory.
   etcFiles = lib.filter (p: !lib.hasPrefix "systemd/system/" p)
@@ -310,17 +312,29 @@ in
     ];
 
   # packages.yml base and development sets; distro keeps kernel, libc, CA store, and -dev/-venv/GTK packages.
-  environment.systemPackages = with pkgs; [
-    curl git gcc gnupg jq gnutar unzip xz zstd procps ripgrep bubblewrap acl python3 openssl rsync mosh zoxide
-    crewshipVerify
-  ] ++ lib.optionals (cs.on "development") [
-    pkg-config cmake mold
-  ];
+  # Area modules add their own daemon and runtime sets when they switch off Ansible.
+  environment.systemPackages =
+    pkgSets.base
+    ++ [ crewshipVerify ]
+    ++ lib.optionals (cs.on "development") pkgSets.development;
 
   environment.etc =
     lib.genAttrs etcFiles (p: { source = "${files}/etc/${p}"; })
     // {
       "crewship/verify.json".source = verifyConfig;
+      "crewship/ca-bundle.crt".source = caFile;
+      "profile.d/60-crewship-trust.sh".text = ''
+        # Managed by Crewship (Nix): emSign-free CA bundle for shells and Nix units.
+        export SSL_CERT_FILE="${caFile}"
+        export REQUESTS_CA_BUNDLE="${caFile}"
+        export PIP_CERT="${caFile}"
+        export PIP_USE_DEPRECATED="legacy-certs"
+        case " ''${NODE_OPTIONS-}" in
+          *" --no-use-system-ca --no-use-bundled-ca --use-openssl-ca") ;;
+          *) NODE_OPTIONS="''${NODE_OPTIONS:+''${NODE_OPTIONS} }--no-use-system-ca --no-use-bundled-ca --use-openssl-ca" ;;
+        esac
+        export NODE_OPTIONS
+      '';
     }
     // lib.optionalAttrs startServices {
       "sysctl.d/60-agent-host.conf".source = agentSysctlFile;
@@ -328,7 +342,6 @@ in
     // lib.optionalAttrs (startServices && cs.lockdown.sysctl) {
       "sysctl.d/98-crew-harden-2.conf".source = lockdownSysctlFile;
     };
-
   systemd.packages = [ units ];
 
   # Load agent host and lockdown sysctl settings whenever either file changes.

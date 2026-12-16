@@ -1,0 +1,1 @@
+Package host tools, runtimes, and Firstmate as hash-pinned Nix derivations in `nix/pkgs/` with an emSign-free CA bundle, offline Forgejo OpenPGP verification, and a daily 3-day-delayed pin-bump workflow.

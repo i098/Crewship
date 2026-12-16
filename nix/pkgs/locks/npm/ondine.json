@@ -1,0 +1,53 @@
+{
+  "packages": [
+    {
+      "path": "node_modules/@cfworker/json-schema",
+      "url": "https://registry.npmjs.org/@cfworker/json-schema/-/json-schema-4.1.8.tgz",
+      "hash": "sha512-VwbbNDbsYFimYnp9xSdm37HwWj8EAomlWWdPB37wzxUF6CREMB5jXvJB2+/EwLiOVmbyotefzWekLWCwVhMM8Q=="
+    },
+    {
+      "path": "node_modules/@modelcontextprotocol/server",
+      "url": "https://registry.npmjs.org/@modelcontextprotocol/server/-/server-2.0.0-alpha.4.tgz",
+      "hash": "sha512-/KEo3ZJ50HlagHp0lz2vPgfBZFtXHu6zTBXT9XqPc+4O9i4+IbBVWKq/a9yAfv/ifp0u3+mRo8SUk5kMKzhN8A=="
+    },
+    {
+      "path": "node_modules/@scalar/openapi-types",
+      "url": "https://registry.npmjs.org/@scalar/openapi-types/-/openapi-types-0.8.0.tgz",
+      "hash": "sha512-WmaxVSfvY5K/TwcG2B2TU1WOe1As1uc2s7myswtP6dBlcjU3hM08SApxv/jmyGaCE8t4gO5BBhmHY4pDUfmr2g=="
+    },
+    {
+      "path": "node_modules/@toon-format/toon",
+      "url": "https://registry.npmjs.org/@toon-format/toon/-/toon-2.3.1.tgz",
+      "hash": "sha512-sWqEMeAJGMda9qRrfPKrX3C4c33CO9SJuvJzzrcBEn5sbDB+k6pSLkDsfN0rVnLQwR97MV3sDgVbcxQNsq8xVw=="
+    },
+    {
+      "path": "node_modules/incur",
+      "url": "https://registry.npmjs.org/incur/-/incur-0.7.1.tgz",
+      "hash": "sha512-tXEStxASXtVWOjY7wNBBMy03+3HPpiLPkrEaqNb5iYerRNRWqTYqwdAEgLfU6Ga2OUrz9LpRuMWFvdj5kIaUlg=="
+    },
+    {
+      "path": "node_modules/ondine",
+      "url": "https://registry.npmjs.org/ondine/-/ondine-0.0.3.tgz",
+      "hash": "sha512-O5lb0DvNhiQJQKitkTYEPRyR83uyGxB2SsLcyu1zD3zJeL+sWxAzW+kM+s8srliERxxx3fFUijEfs26EYXZ5OA=="
+    },
+    {
+      "path": "node_modules/tokenx",
+      "url": "https://registry.npmjs.org/tokenx/-/tokenx-1.6.0.tgz",
+      "hash": "sha512-CKTjk345ajvBAUp5xUI9a5KKN0zU0lBueVHQbCskH1Hp6WkUKsPW2qGCYNs0pxNyfzxfo+IIjdt2W4sMbw/qBw=="
+    },
+    {
+      "path": "node_modules/yaml",
+      "url": "https://registry.npmjs.org/yaml/-/yaml-2.9.1.tgz",
+      "hash": "sha512-3NxN8+78OdzbT7C/WjGsyfPAtJaN3FNDsWxv7Y7mcDsT/oOmgW8BpyQQFFBnvZE3j9Y2Sdz1ULFLezL7Eb2yFw=="
+    },
+    {
+      "path": "node_modules/zod",
+      "url": "https://registry.npmjs.org/zod/-/zod-4.6.7.tgz",
+      "hash": "sha512-g8W2D2kU6a8untc053fX1uVBKzM7yqAxW/3zwk83+6RyF2+SKOuV+c0wBDhUwzV1PaGapmZH+rmcUzPf+3CGwg=="
+    }
+  ],
+  "bins": {
+    "ondine": "node_modules/ondine/dist/cli/bin.js",
+    "ondine.src": "node_modules/ondine/src/cli/bin.ts"
+  }
+}
