@@ -168,7 +168,7 @@ When classification succeeds and identifies code changes, CI runs these checks:
 - `./ship.sh inspect` for `blueprint/config/default.yml` and `blueprint/containers/crewship.container.yml`.
 - Audits of the Dockerfile, devcontainer, and Compose definitions (the image builds from `mirror.gcr.io/library/ubuntu:latest`, Compose services are digest-pinned, no host namespaces or socket, resource caps).
 - On code PRs, the `quality gate` job checks the committed baseline and blocks structural regressions or an unavailable verdict.
-  `fallow audit` warns about changed JS/TS ([Quality gate](../omp.md#quality-gate)).
+  `fallow audit` and `ratchet check` also block new web code and test hygiene violations ([Quality gate](../omp.md#quality-gate)).
 - A full worker image build and the behavior smoke in `tests/container-smoke.sh`.
 - The harbor checks in WebKit on iPhone and in desktop Chromium.
 

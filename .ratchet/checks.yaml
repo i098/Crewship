@@ -1,0 +1,141 @@
+ratchet: 1
+checks:
+  - id: no-verify
+    kind: action
+    from: { source: "pack:git-hygiene", quote: "Never commit with --no-verify." }
+    level: enforce
+    match: { program: [git], subcommand: [commit], flags: ["--no-verify", "-n"] }
+    message: "`git commit --no-verify` skips this repo's commit hooks."
+    fix: "Commit without --no-verify and fix what the hooks report."
+    tests:
+      match:    ["git commit --no-verify -m wip", "git commit -nm wip", "cd a && git commit -m x --no-verify"]
+      no_match: ["git commit -m fix", "git push -n", "echo --no-verify", "git commit -mnew", "git commit -uno -m x", "git commit -m -n"]
+
+  - id: no-hooks-path
+    kind: action
+    from: { source: "pack:git-hygiene", quote: "Never commit with --no-verify." }
+    level: enforce
+    match: { program: [git], pattern: "core\\.hooksPath\\b|GIT_CONFIG_(?:PARAMETERS|KEY_\\d+)[^\\n]*hooksPath" }
+    message: "Overriding `core.hooksPath` bypasses this repo's git hooks."
+    fix: "Run git without overriding `core.hooksPath` and fix what the hooks report."
+    tests:
+      match:    ["git -c core.hooksPath=/dev/null commit -m wip", "git config core.hooksPath /dev/null", "GIT_CONFIG_PARAMETERS=\"'core.hooksPath=/dev/null'\" git commit -m wip", "GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.hooksPath GIT_CONFIG_VALUE_0=/dev/null git commit -m wip"]
+      no_match: ["git commit -m fix", "grep core.hooksPath .git/config"]
+
+  - id: no-hook-env-bypass
+    kind: action
+    from: { source: "pack:git-hygiene", quote: "Never commit with --no-verify." }
+    level: enforce
+    match: { pattern: "\\b(?:HUSKY|LEFTHOOK)=0\\b" }
+    message: "Setting `HUSKY=0` or `LEFTHOOK=0` bypasses this repo's git hooks."
+    fix: "Run git without `HUSKY=0` or `LEFTHOOK=0` and fix what the hooks report."
+    tests:
+      match:    ["HUSKY=0 git commit -m wip", "LEFTHOOK=0 git push origin main", "export HUSKY=0; git commit -m wip"]
+      no_match: ["HUSKY=1 git commit -m fix", "git commit -m fix", "echo HUSKY=0"]
+
+  - id: no-force-push
+    kind: action
+    from: { source: "pack:git-hygiene", quote: "Never force-push." }
+    level: enforce
+    match: { program: [git], subcommand: [push], flags: ["--force", "-f"] }
+    message: "Force-pushing rewrites history other people may have pulled."
+    fix: "Push without --force; if the remote moved, rebase and push normally."
+    tests:
+      match:    ["git push --force", "git push -f origin main"]
+      no_match: ["git push origin main", "git commit -m force", "git push -of origin main"]
+
+  - id: ts-no-skipped-tests
+    kind: artifact
+    from: { source: "pack:ts-hygiene", quote: "Never add .only or .skip to tests." }
+    level: enforce
+    scope: { paths: ["**/*.test.*", "**/*.spec.*", "**/__tests__/**"] }
+    check: { line: { pattern: "(?m)^\\s*(?:(?:describe|it|test|context|suite)\\.(?:only|skip)(?:\\(|\\.)|(?:fdescribe|fit|xdescribe|xit)\\()" } }
+    message: "{{file}}:{{line}} skips or focuses a test. Fix the test or the code instead."
+    fix: "Remove `.only` / `.skip` (or `fit`/`xit`/`fdescribe`/`xdescribe`) at {{file}}:{{line}} and fix the underlying test or code."
+    tests:
+      invalid: ["it.only('works', () => {})", "  describe.skip('suite', fn)"]
+      valid:   ["it('works', () => {})", "const x = \"it.skip(\";", "// it.skip('works', () => {})"]
+
+  - id: ts-no-new-suppressions
+    kind: artifact
+    from: { source: "pack:ts-hygiene", quote: "Do not add @ts-ignore or eslint-disable comments." }
+    level: enforce
+    scope: { paths: ["**/*.ts", "**/*.tsx", "**/*.js", "**/*.jsx", "**/*.mjs", "**/*.cjs"], exclude: ["**/dist/**", "**/build/**", "**/vendor/**", "**/fixtures/**", "**/__fixtures__/**"] }
+    check: { line: { pattern: "@ts-expect-error|@ts-ignore|@ts-nocheck|eslint-disable" } }
+    message: "{{file}}:{{line}} adds a lint or type suppression. Fix the underlying problem instead."
+    fix: "Remove `@ts-expect-error` / `@ts-ignore` / `@ts-nocheck` / `eslint-disable` at {{file}}:{{line}} and fix the type or lint error directly."
+    tests:
+      invalid: ["// @ts-expect-error", "// @ts-ignore", "/* eslint-disable no-console */"]
+      valid:   ["const x: number = 1;"]
+
+  - id: ts-no-module-mocking
+    kind: artifact
+    from: { source: "pack:ts-hygiene", quote: "Don't use vi.mock or jest.mock." }
+    level: enforce
+    scope: { paths: ["**/*.test.*", "**/*.spec.*"] }
+    check: { line: { pattern: "\\b(vi|jest)\\.mock\\(" } }
+    message: "{{file}}:{{line}} uses a module mock. Pass a fake through the constructor instead."
+    fix: "Remove `vi.mock` / `jest.mock` at {{file}}:{{line}} and pass a fake or test double through the constructor instead."
+    tests:
+      invalid: ["vi.mock('./db')"]
+      valid:   ["const db = new FakeDb()"]
+
+  - id: py-no-skipped-tests
+    kind: artifact
+    from: { source: "pack:py-hygiene", quote: "Never add pytest.mark.skip to tests." }
+    level: enforce
+    scope: { paths: ["**/test_*.py", "**/*_test.py", "**/tests/**/*.py"] }
+    check: { line: { pattern: "(?m)^\\s*(?:@pytest\\.mark\\.(?:skip|xfail)\\b|@unittest\\.skip\\b)" } }
+    message: "{{file}}:{{line}} skips or focuses a test. Fix the test or the code instead."
+    fix: "Remove `@pytest.mark.skip`, `@pytest.mark.xfail`, or `@unittest.skip` at {{file}}:{{line}} and fix the underlying test or code."
+    tests:
+      invalid: ["@pytest.mark.skip(reason='flaky')"]
+      valid:   ["def test_ok():", "    pytest.skip('tool is missing')", "@pytest.mark.skipif(sys.platform == 'win32', reason='posix')", "# @pytest.mark.skip", "msg = '@pytest.mark.skip'"]
+
+  - id: py-no-new-suppressions
+    kind: artifact
+    from: { source: "pack:py-hygiene", quote: "Do not add # noqa or # type: ignore suppressions." }
+    level: enforce
+    scope: { paths: ["**/*.py"], exclude: ["**/dist/**", "**/build/**", "**/vendor/**", "**/fixtures/**", "**/__fixtures__/**"] }
+    check: { line: { pattern: "#\\s*noqa\\b|#\\s*type:\\s*ignore" } }
+    message: "{{file}}:{{line}} adds a lint or type suppression. Fix the underlying problem instead."
+    fix: "Remove `# noqa` / `# type: ignore` at {{file}}:{{line}} and fix the underlying lint or type error directly."
+    tests:
+      invalid: ["import os  # noqa", "x = f()  # type: ignore"]
+      valid:   ["import os"]
+
+  - id: rust-no-skipped-tests
+    kind: artifact
+    from: { source: "pack:rust-hygiene", quote: "Never add #[ignore] to tests." }
+    level: enforce
+    scope: { paths: ["**/*.rs"] }
+    check: { line: { pattern: "(?m)^\\s*#\\[ignore\\b" } }
+    message: "{{file}}:{{line}} skips or focuses a test. Fix the test or the code instead."
+    fix: "Remove `#[ignore]` at {{file}}:{{line}} and fix the underlying test or code."
+    tests:
+      invalid: ["#[ignore]", "    #[ignore = \"slow\"]"]
+      valid:   ["#[test]", "let s = \"#[ignore]\";", "// #[ignore]"]
+
+  - id: rust-no-new-suppressions
+    kind: artifact
+    from: { source: "pack:rust-hygiene", quote: "Do not add lint suppressions." }
+    level: enforce
+    scope: { paths: ["**/*.rs"], exclude: ["**/dist/**", "**/build/**", "**/vendor/**", "**/fixtures/**", "**/__fixtures__/**"] }
+    check: { line: { pattern: "#!?\\[allow\\(" } }
+    message: "{{file}}:{{line}} adds a lint or type suppression. Fix the underlying problem instead."
+    fix: "Remove `#[allow(...)]` at {{file}}:{{line}} and fix the compiler or clippy warning directly."
+    tests:
+      invalid: ["#[allow(dead_code)]"]
+      valid:   ["#[derive(Debug)]"]
+
+  - id: rust-no-dbg-macro
+    kind: artifact
+    from: { source: "pack:rust-hygiene", quote: "Never commit leftover `dbg!()` macro calls." }
+    level: enforce
+    scope: { paths: ["**/*.rs"] }
+    check: { line: { pattern: "\\bdbg!\\(" } }
+    message: "{{file}}:{{line}} leaves a `dbg!()` macro call. Remove it before committing."
+    fix: "Remove `dbg!(...)` at {{file}}:{{line}} (keep the inner expression or use structured logging instead)."
+    tests:
+      invalid: ["let x = dbg!(value);"]
+      valid:   ["let x = value;"]
