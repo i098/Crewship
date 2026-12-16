@@ -133,11 +133,11 @@
     "firstmate": {
       "kind": "git",
       "repo": "kunchenguid/firstmate",
-      "version": "abb3b57b20da",
-      "rev": "abb3b57b20da0de8cdb4f37d6828ea66c5deac55",
-      "published_at": "2026-12-01T00:00:00Z",
-      "url": "https://github.com/kunchenguid/firstmate/archive/abb3b57b20da0de8cdb4f37d6828ea66c5deac55.tar.gz",
-      "sha256": "d167ad7edae9f9ed9205191ec74e2bc3630ac67a1d49a1a4dfac130796d4e8f3"
+      "version": "901ede9da61d",
+      "rev": "901ede9da61d5e22685997f08d5efe6f944b6c0f",
+      "published_at": "2026-12-16T20:26:07Z",
+      "url": "https://github.com/kunchenguid/firstmate/archive/901ede9da61d5e22685997f08d5efe6f944b6c0f.tar.gz",
+      "sha256": "3b1977e3858ddad75809b22fbf8f64972aa1001c40defedb12da96867b4436f0"
     },
     "forgejo": {
       "kind": "forgejo",
