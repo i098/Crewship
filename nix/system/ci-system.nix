@@ -1,7 +1,7 @@
 # Native Nix system-manager module for the CI area:
 # - Docker engine from Nix (modeled on crewship-fleet/hosts/spare/system.nix) + preActivation data-root guard
 # - Filtered root-owned Docker Unix socket proxy for CI runners (crewship-ci-docker-proxy)
-# - runner-up slice, per-repository ci-* JIT coordinators (SCR-581 fix 3), CI-only uv delay, and timers
+# - runner-up slice, per-repository ci-* JIT coordinators (SCR-581 fix 3), and timers
 # - Forgejo under svc-forgejo (SCR-581 fix 8) with Secrets-backed encrypted keys, preActivation migration guard, and init units
 # - Cloudflare container runner deploy + dispatcher under svc-cf-runner with encrypted credentials
 # - Every service key arrives exclusively via LoadCredentialEncrypted (SCR-581 fix 1, SCR-469)
