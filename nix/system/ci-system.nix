@@ -539,7 +539,7 @@ finally:
   # AppArmor profile names, and Ubuntu 24.04 ships none, even for /usr/bin/bwrap. This is Ubuntu
   # 26.04's bwrap-userns-restrict for the Nix path under names of our own, written for abi 4.0 so
   # 24.04's parser reads it too: bwrap may make the namespace, and every program it starts is stacked
-  # with a profile that denies all capabilities, so it gives no account a way around the restriction.
+  # with a profile that denies all capabilities, so no program it starts holds a capability in the namespace.
   # Stacking, not a plain transition, because the deploy runs with NoNewPrivileges.
   cfBwrapBin = "${pkgs.bubblewrap}/bin";
   cfBwrapProfileText = ''
