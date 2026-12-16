@@ -1,0 +1,1 @@
+Add Crewship Nix system and home modules for the 24 GiB Rust build tmpfs, hourly age-and-pressure prune timer, and conditional Cargo `target-dir`, gated on hosts with at least 240 GiB of RAM via `ConditionMemory=>=240G`.

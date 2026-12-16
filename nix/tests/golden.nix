@@ -62,6 +62,8 @@ let
     bad-data-dir = { mod = { crewship.config.data_dir = "auto"; }; expect = "crewship.config.data_dir"; };
     bad-home = { mod = { crewship.config.home = "/root"; }; expect = "crewship.config.home"; };
     bad-uid = { mod = { crewship.host.uid = 0; }; expect = "crewship.host.uid"; };
+    bad-rust-ram-mount = { mod = { crewship.rustRamDisk.mountPoint = "/"; }; expect = "crewship.rustRamDisk.mountPoint"; };
+    bad-rust-ram-thresholds = { mod = { crewship.rustRamDisk = { highPercent = 60; lowPercent = 80; }; }; expect = "lowPercent < highPercent"; };
   };
   badHostCheck = pkgs.runCommand "crewship-bad-host-assertions" { } (
     lib.concatStringsSep "\n" (lib.mapAttrsToList (name: spec:
@@ -83,11 +85,90 @@ let
         "echo 'ok: golden ${role} assertions passed'"
     ) roles) + "\ntouch $out\n"
   );
+  rustRamDiskCheck =
+    let
+      defaultUnits = systemConfigs.agent.config.environment.etc."systemd/system".source;
+      customCfg = system-manager.lib.makeSystemConfig {
+        modules = [
+          ../system/base.nix
+          (host { })
+          {
+            crewship.rustRamDisk = {
+              owner = "infworker";
+              group = "infworker";
+              uid = 987;
+              gid = 977;
+            };
+          }
+        ];
+      };
+      customUnits = customCfg.config.environment.etc."systemd/system".source;
+      disabledCfg = system-manager.lib.makeSystemConfig {
+        modules = [
+          ../system/base.nix
+          (host { })
+          { crewship.rustRamDisk.enable = false; }
+        ];
+      };
+      disabledUnits = disabledCfg.config.environment.etc."systemd/system".source;
+      mountName = "var-cache-infinitary\\x2drust\\x2dbuild.mount";
+    in
+    pkgs.runCommand "crewship-rust-ram-disk-check" { } ''
+      # Default agent host: tmpfs mount, init oneshot, hourly prune timer and service gated by ConditionMemory=>=240G.
+      mount_file='${defaultUnits}/${mountName}'
+      test -e "$mount_file"
+      grep -q 'ConditionMemory=>=240G' "$mount_file"
+      grep -q 'What=tmpfs' "$mount_file"
+      grep -q 'Where=/var/cache/infinitary-rust-build' "$mount_file"
+      grep -q 'Type=tmpfs' "$mount_file"
+      grep -q 'Options=size=24G,nr_inodes=2M,mode=0700,uid=1000,nosuid,nodev' "$mount_file"
+      test -L '${defaultUnits}/system-manager.target.wants/${mountName}'
+      test -L '${defaultUnits}/local-fs.target.wants/${mountName}'
+
+      init_file='${defaultUnits}/infinitary-rust-build-init.service'
+      test -e "$init_file"
+      grep -q 'ConditionMemory=>=240G' "$init_file"
+      grep -q 'ConditionPathIsMountPoint=/var/cache/infinitary-rust-build' "$init_file"
+      test -L '${defaultUnits}/system-manager.target.wants/infinitary-rust-build-init.service'
+
+      prune_svc='${defaultUnits}/infinitary-rust-prune.service'
+      test -e "$prune_svc"
+      grep -q 'ConditionMemory=>=240G' "$prune_svc"
+      grep -q 'ConditionPathIsMountPoint=/var/cache/infinitary-rust-build' "$prune_svc"
+      grep -q 'RequiresMountsFor=/var/cache/infinitary-rust-build' "$prune_svc"
+      grep -q 'User=crew' "$prune_svc"
+      grep -q 'Group=crew' "$prune_svc"
+      grep -q 'ProtectSystem=strict' "$prune_svc"
+      grep -q 'ReadWritePaths=/var/cache/infinitary-rust-build' "$prune_svc"
+      grep -q 'NoNewPrivileges=true' "$prune_svc"
+      grep -q 'MemoryMax=512M' "$prune_svc"
+      grep -q 'Nice=10' "$prune_svc"
+
+      prune_timer='${defaultUnits}/infinitary-rust-prune.timer'
+      test -e "$prune_timer"
+      grep -q 'ConditionMemory=>=240G' "$prune_timer"
+      grep -q 'OnCalendar=hourly' "$prune_timer"
+      grep -q 'RandomizedDelaySec=120' "$prune_timer"
+      test -L '${defaultUnits}/system-manager.target.wants/infinitary-rust-prune.timer'
+
+      # Custom owner/uid/gid (infworker 987:977).
+      grep -q 'Options=size=24G,nr_inodes=2M,mode=0700,uid=987,gid=977,nosuid,nodev' '${customUnits}/${mountName}'
+      grep -q 'User=infworker' '${customUnits}/infinitary-rust-prune.service'
+      grep -q 'Group=infworker' '${customUnits}/infinitary-rust-prune.service'
+
+      # Disabled omits all four units.
+      ! test -e '${disabledUnits}/${mountName}'
+      ! test -e '${disabledUnits}/infinitary-rust-build-init.service'
+      ! test -e '${disabledUnits}/infinitary-rust-prune.service'
+      ! test -e '${disabledUnits}/infinitary-rust-prune.timer'
+      touch $out
+    '';
 in
 {
   inherit systemConfigs homeConfigurations;
   checks = {
     bad-host-assertions = badHostCheck;
+    rust-ram-disk = rustRamDiskCheck;
   } // lib.mapAttrs' (role: _: lib.nameValuePair "golden-${role}" (pkgs.runCommand "golden-${role}" { } ''
     ${pkgs.python3}/bin/python3 ${./golden.py} ${systemConfigs.${role}.config.crewship.rendered} \
       ${homeConfigurations.${role}.config.crewship.rendered} > listing
