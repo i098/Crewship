@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Small root-owned Docker helper for CI runners (replaces raw Docker socket proxy).
+"""Small root-owned Docker helper for CI runners.
 
 No CI account ever talks to /var/run/docker.sock or sends raw Docker API requests.
 Instead, CI units invoke this script in --client mode over a Unix domain socket
@@ -148,8 +148,8 @@ def _check_docker_owner(
 ) -> tuple[bool, int, bytes, str]:
     """Verify container/network ownership via Docker's crewship.ci.uid label.
 
-    Returns (allowed, exit_code, stderr_bytes, full_docker_id). Uses the same error for
-    missing and non-owned objects so callers cannot probe another account's IDs.
+    Returns (allowed, exit_code, stderr_bytes, full_docker_id). Every follow-up action
+    uses the verified 64-char Docker ID and requires a matching owner label.
     """
     if kind == "container":
         cmd = [
@@ -488,36 +488,52 @@ class ThreadingUnixStreamServer(socketserver.ThreadingMixIn, socketserver.UnixSt
 
 def make_handler(
     policy: HelperPolicy,
-    peer_uid_override: int | None = None,
+    peer_uid_override: int | object | None = None,
     req_timeout: float = REQ_READ_TIMEOUT,
     max_concurrent: int = MAX_CONCURRENT_REQUESTS,
 ):
-    sem = threading.Semaphore(max_concurrent)
+    lock = threading.Lock()
+    active_by_uid: dict[int, int] = {}
 
     class HelperHandler(socketserver.BaseRequestHandler):
         def handle(self) -> None:
-            if not sem.acquire(blocking=False):
+            if callable(peer_uid_override):
+                peer_uid = peer_uid_override()
+            elif peer_uid_override is not None:
+                peer_uid = int(peer_uid_override)
+            else:
+                peer_uid = get_peer_uid(self.request)
+            if peer_uid is None:
                 try:
-                    _send_frame(
-                        self.request, CH_ERR, b"ci-docker-helper: too many concurrent requests\n"
-                    )
-                    _send_frame(self.request, CH_EXIT, struct.pack("!i", 125))
+                    _send_frame(self.request, CH_ERR, b"cannot determine peer UID\n")
+                    _send_frame(self.request, CH_EXIT, struct.pack("!i", 1))
                 except OSError:
                     pass
                 return
+            with lock:
+                if active_by_uid.get(peer_uid, 0) >= max_concurrent:
+                    try:
+                        _send_frame(
+                            self.request,
+                            CH_ERR,
+                            b"ci-docker-helper: too many concurrent requests\n",
+                        )
+                        _send_frame(self.request, CH_EXIT, struct.pack("!i", 125))
+                    except OSError:
+                        pass
+                    return
+                active_by_uid[peer_uid] = active_by_uid.get(peer_uid, 0) + 1
             try:
-                self._handle_request()
+                self._handle_request(peer_uid)
             finally:
-                sem.release()
+                with lock:
+                    rem = active_by_uid.get(peer_uid, 1) - 1
+                    if rem <= 0:
+                        active_by_uid.pop(peer_uid, None)
+                    else:
+                        active_by_uid[peer_uid] = rem
 
-        def _handle_request(self) -> None:
-            peer_uid = (
-                peer_uid_override if peer_uid_override is not None else get_peer_uid(self.request)
-            )
-            if peer_uid is None:
-                _send_frame(self.request, CH_ERR, b"cannot determine peer UID\n")
-                _send_frame(self.request, CH_EXIT, struct.pack("!i", 1))
-                return
+        def _handle_request(self, peer_uid: int) -> None:
             self.request.settimeout(req_timeout)
             try:
                 (length,) = struct.unpack("!I", _recv_exact(self.request, 4))
@@ -623,70 +639,42 @@ def translate_docker_cli(args: list[str]) -> dict:
         elif a == "--runtime=sysbox-runc":
             req["dind"] = True
             i += 1
-        elif a == "--runtime" and i + 1 < len(args) and args[i + 1] == "sysbox-runc":
-            req["dind"] = True
-            i += 2
         elif a in ("--cgroup-parent", "--pids-limit"):
             i += 2  # enforced by root helper
-        elif a.startswith(("--cgroup-parent=", "--pids-limit=")):
-            i += 1
         elif a == "--name" and i + 1 < len(args):
             req["name"] = args[i + 1]
             i += 2
-        elif a.startswith("--name="):
-            req["name"] = a.split("=", 1)[1]
-            i += 1
         elif a == "--label" and i + 1 < len(args):
             lbl = args[i + 1]
             if not lbl.startswith("runner-up.place="):
                 raise ValueError(f"docker run label not allowed for CI: {lbl}")
             req["place"] = lbl.split("=", 1)[1]
             i += 2
-        elif a.startswith("--label="):
-            lbl = a.split("=", 1)[1]
-            if not lbl.startswith("runner-up.place="):
-                raise ValueError(f"docker run label not allowed for CI: {lbl}")
-            req["place"] = lbl.split("=", 1)[1]
-            i += 1
         elif a == "--cpus" and i + 1 < len(args):
             req["cpus"] = args[i + 1]
             i += 2
-        elif a.startswith("--cpus="):
-            req["cpus"] = a.split("=", 1)[1]
-            i += 1
         elif a == "--memory" and i + 1 < len(args):
             req["memory"] = args[i + 1]
             i += 2
-        elif a.startswith("--memory="):
-            req["memory"] = a.split("=", 1)[1]
-            i += 1
         elif a == "--network" and i + 1 < len(args):
             req["network"] = args[i + 1]
             i += 2
-        elif a.startswith("--network="):
-            req["network"] = a.split("=", 1)[1]
-            i += 1
         elif a == "--entrypoint" and i + 1 < len(args):
             req["entrypoint"] = args[i + 1]
             i += 2
-        elif a.startswith("--entrypoint="):
-            req["entrypoint"] = a.split("=", 1)[1]
-            i += 1
-        elif (a in ("-e", "--env") and i + 1 < len(args)) or a.startswith("--env="):
-            if a.startswith("--env="):
-                val = a.split("=", 1)[1]
-                i += 1
-            else:
-                val = args[i + 1]
-                i += 2
+        elif a == "-e" and i + 1 < len(args):
+            val = args[i + 1]
             if val == "JITCONFIG":
                 req["jitconfig"] = os.environ.get("JITCONFIG", "")
             elif val.startswith("JITCONFIG="):
-                req["jitconfig"] = val.split("=", 1)[1]
+                raise ValueError("JITCONFIG must be passed by name (-e JITCONFIG), not on argv")
+            elif "=" not in val:
+                raise ValueError(
+                    f"env entry must be KEY=VAL (only -e JITCONFIG reads from env): {val}"
+                )
             else:
-                if "=" not in val:
-                    val = f"{val}={os.environ.get(val, '')}"
                 req["env"].append(val)
+            i += 2
         elif a in ("-v", "--volume") and i + 1 < len(args):
             parts = args[i + 1].split(":")
             if len(parts) < 2:

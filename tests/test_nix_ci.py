@@ -224,8 +224,9 @@ def test_ci_docker_helper_builds_fixed_command_and_blocks_escalation(
     _, _, err = helper.build_docker_command({"op": "info", "field": "cgroup-driver"}, None, policy)
     assert err is not None
 
-    # Translate the exact runner-up 0.1.13 dockerArgs (with --label runner-up.place=<place>,
-    # /opt/runner-up/runner-up:ro, and <state>/places/<place>/fork-guard.sh:/opt/runner-up/fork-guard.sh:ro).
+    # Translate the exact runner-up 0.1.13 dockerArgs (with --name runner-up-<place>,
+    # --label runner-up.place=<place>, the three -e settings, both /opt/runner-up/ mounts,
+    # --entrypoint /bin/sh, and the -c registration script).
     place_fg = tmp_path / "state/repo-a/places/repo-a-1/fork-guard.sh"
     req = helper.translate_docker_cli(
         [
@@ -237,13 +238,19 @@ def test_ci_docker_helper_builds_fixed_command_and_blocks_escalation(
             "--rm",
             "-i",
             "--name",
-            "repo-a-1",
+            "runner-up-repo-a-1",
             "--label",
             "runner-up.place=repo-a-1",
             "--cpus",
             "4",
             "--memory",
             "8192m",
+            "-e",
+            "ACTIONS_RUNNER_HOOK_JOB_STARTED=/opt/runner-up/fork-guard.sh",
+            "-e",
+            "RUNNER_UP_CORES=4",
+            "-e",
+            "RUNNER_UP_MEMORY_MB=8192",
             "-v",
             f"{cache_dir}/cargo-registry:/home/runner/.cargo/registry",
             "-v",
@@ -252,9 +259,13 @@ def test_ci_docker_helper_builds_fixed_command_and_blocks_escalation(
             f"{place_fg}:/opt/runner-up/fork-guard.sh:ro",
             "-e",
             "MOLD_JOBS=1",
+            "--entrypoint",
+            "/bin/sh",
             "crewship-ci-runner:latest",
-            "/opt/runner-up/runner-up",
-            "agent",
+            "-c",
+            'cfg=$(cat); exec "$1" --jitconfig "$cfg"',
+            "runner-up",
+            "/home/runner/run.sh",
         ]
     )
     argv, extra_env, err = helper.build_docker_command(req, 1001, policy)
@@ -335,6 +346,10 @@ def test_ci_docker_helper_builds_fixed_command_and_blocks_escalation(
         ["run", "--label", "crewship.ci.uid=0", "crewship-ci-runner:latest"],
         ["run", "-v", "/etc:/host-etc:ro", "crewship-ci-runner:latest"],
         ["run", "-v", f"{place_fg}:/tmp/fork-guard.sh:ro", "crewship-ci-runner:latest"],
+        ["run", "-e", "SOME_SECRET", "crewship-ci-runner:latest"],
+        ["run", "-e", "JITCONFIG=leaked", "crewship-ci-runner:latest"],
+        ["run", "--name=repo-a-1", "crewship-ci-runner:latest"],
+        ["run", "--runtime", "sysbox-runc", "crewship-dind:latest"],
         ["exec", "c1", "sh"],
         ["build", "."],
     ):
@@ -371,7 +386,7 @@ def test_ci_docker_helper_builds_fixed_command_and_blocks_escalation(
 
 
 def test_ci_docker_helper_streams_stdin_stdout_and_enforces_ownership_over_unix_socket(
-    tmp_path: Path,
+    tmp_path: Path, monkeypatch
 ) -> None:
     """Intent: runner-up-docker + helper stream stdin/stdout, keep JITCONFIG off argv, act on full IDs, and bound stalled clients."""
     import socket as sock_mod
@@ -477,20 +492,30 @@ exit 1
                     "--rm",
                     "-i",
                     "--name",
-                    "repo-a-1",
+                    "runner-up-repo-a-1",
                     "--label",
                     "runner-up.place=repo-a-1",
                     "--cpus",
                     "2",
                     "--memory",
                     "4096m",
+                    "-e",
+                    "ACTIONS_RUNNER_HOOK_JOB_STARTED=/opt/runner-up/fork-guard.sh",
+                    "-e",
+                    "RUNNER_UP_CORES=2",
+                    "-e",
+                    "RUNNER_UP_MEMORY_MB=4096",
                     "-v",
                     f"{runner_bin}:/opt/runner-up/runner-up:ro",
                     "-v",
                     f"{place_fg}:/opt/runner-up/fork-guard.sh:ro",
+                    "--entrypoint",
+                    "/bin/sh",
                     "crewship-ci-runner:latest",
-                    "/opt/runner-up/runner-up",
-                    "agent",
+                    "-c",
+                    'cfg=$(cat); exec "$1" --jitconfig "$cfg"',
+                    "runner-up",
+                    "/home/runner/run.sh",
                 ],
                 input=b"jit-config-token\n",
                 env={
@@ -510,28 +535,15 @@ exit 1
             assert res.stdout == b"JOB-OUT:jit-config-token\n"
             assert "runner-up.place=repo-a-1" in Path(f"{env_log}.argv").read_text()
 
-            # 2. Exact cf-runner start_local call keeps JITCONFIG off argv and delivers it in env.
-            r_kvz = subprocess.run(
-                [
-                    str(client_wrapper),
-                    "run",
-                    "--rm",
-                    "-d",
-                    "--name",
-                    "kvz-42-1",
-                    "-e",
-                    "JITCONFIG",
-                    "--entrypoint",
-                    "sh",
-                    "ghcr.io/i098/kvz:1",
-                    "-c",
-                    'exec /home/runner/run.sh --jitconfig "$JITCONFIG"',
-                ],
-                env={**os.environ, "JITCONFIG": "kvz-secret-registration"},
-                capture_output=True,
-                timeout=10,
+            # 2. Call cf-runner.py's start_local directly with the helper client as `docker` on PATH.
+            bin_dir = Path(td) / "bin"
+            bin_dir.mkdir()
+            (bin_dir / "docker").symlink_to(client_wrapper)
+            monkeypatch.setenv("PATH", f"{bin_dir}:{os.environ.get('PATH', '')}")
+            cf_runner = _load_cf_runner()
+            cf_runner.start_local(
+                {"image": "ghcr.io/i098/kvz:1"}, "kvz-42-1", "kvz-secret-registration"
             )
-            assert r_kvz.returncode == 0, f"stderr: {r_kvz.stderr.decode()}"
             assert "kvz-secret-registration" not in Path(f"{env_log}.argv").read_text()
             assert Path(f"{env_log}.jit").read_text() == "kvz-secret-registration"
 
@@ -564,7 +576,7 @@ exit 1
             assert r_nr.returncode == 0
             assert f"net-rm network rm -- {net_id}" in rm_log.read_text()
 
-            # 5. Non-owned and missing containers return the same 'No such container' error (no ID oracle).
+            # 5. Non-owned and missing containers are both refused because every action requires a matching owner label.
             r_other = subprocess.run(
                 [str(client_wrapper), "rm", "-f", "other-c2"], capture_output=True, timeout=10
             )
@@ -604,6 +616,69 @@ exit 1
                     got_exit = True
             s2.close()
             assert got_exit, "expected CH_EXIT even with client write side still open"
+
+            # 8. Concurrency limit is per peer UID: UID 1001 at its limit cannot block UID 1002.
+            cap_sock = str(Path(td) / "cap.sock")
+            current_uid = [1001]
+            cap_server = helper.ThreadingUnixStreamServer(
+                cap_sock,
+                helper.make_handler(
+                    policy,
+                    peer_uid_override=lambda: current_uid[0],
+                    req_timeout=5.0,
+                    max_concurrent=1,
+                ),
+            )
+            cap_thread = threading.Thread(target=cap_server.serve_forever, daemon=True)
+            cap_thread.start()
+            try:
+                # Hold UID 1001's single slot open without sending a request yet.
+                holder = sock_mod.socket(sock_mod.AF_UNIX, sock_mod.SOCK_STREAM)
+                holder.connect(cap_sock)
+                time.sleep(0.1)
+
+                # A second connection from UID 1001 must be rejected immediately.
+                r_dup = subprocess.run(
+                    [
+                        sys.executable,
+                        str(ROOT / "blueprint/maintenance/ci-docker-helper.py"),
+                        "--client",
+                        "--socket",
+                        cap_sock,
+                        "info",
+                        "--format",
+                        "{{.CgroupDriver}}",
+                    ],
+                    capture_output=True,
+                    timeout=5,
+                )
+                assert r_dup.returncode == 125 and b"too many concurrent requests" in r_dup.stderr
+
+                # Meanwhile UID 1002 is unaffected and succeeds.
+                current_uid[0] = 1002
+                r_other_uid = subprocess.run(
+                    [
+                        sys.executable,
+                        str(ROOT / "blueprint/maintenance/ci-docker-helper.py"),
+                        "--client",
+                        "--socket",
+                        cap_sock,
+                        "run",
+                        "--rm",
+                        "-i",
+                        "--name",
+                        "fast-interactive",
+                        "crewship-ci-runner:latest",
+                    ],
+                    input=b"",
+                    capture_output=True,
+                    timeout=5,
+                )
+                assert r_other_uid.returncode == 0 and b"fast-done" in r_other_uid.stdout
+                holder.close()
+            finally:
+                cap_server.shutdown()
+                cap_server.server_close()
         finally:
             server.shutdown()
             server.server_close()

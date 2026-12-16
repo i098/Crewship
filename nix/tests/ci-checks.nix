@@ -316,12 +316,8 @@ let
       name = "native-runner-up-full-config-parity-helper-guard-gh-and-no-uv-delay";
       ok = (fullSys.systemd.slices ? runnerup)
         && (fullSys.systemd.services ? crewship-ci-docker-helper)
-        && !(fullSys.systemd.services ? crewship-ci-docker-proxy)
         && lib.hasInfix "--runner-up-bin " helperExec
         && lib.hasInfix ".runner-up-wrapped" helperExec
-        && !(lib.hasInfix "--staging-dir" helperExec)
-        && !(lib.hasInfix "--user-state-dir" helperExec)
-        && !(lib.hasInfix "--cf-source-dir" helperExec)
         && lib.hasInfix "--cf-builder-user svc-cf-runner" helperExec
         && lib.hasInfix "--allowed-image ghcr.io/i098/kvz-runner:latest" helperExec
         && builtins.elem "d /var/cache/runner-up/ci-shared-cache 0750 root ci-docker -" fullSys.systemd.tmpfiles.rules

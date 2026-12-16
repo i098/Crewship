@@ -1102,7 +1102,7 @@ in
               Environment = [
                 "CF_RUNNER_CONFIG=/etc/crewship/cf-runner/config.json"
                 "PATH=${lib.optionalString dockerEnabled "${ciDockerClientDir}:"}${ghPkg}/bin:${pkgs.python3}/bin:${pkgs.nodejs}/bin:${pkgs.bubblewrap}/bin:${pkgs.docker}/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
-              ] ++ lib.optionals dockerEnabled [ "CI_DOCKER_HELPER_SOCK=${ciDockerHelperSock}" ];
+              ];
               LoadCredentialEncrypted = [
                 "dispatch-token:${credDir}/cf-runner-dispatch-token.cred"
                 "github-token:${credDir}/cf-runner-github-token.cred"
@@ -1133,7 +1133,7 @@ in
               Environment = [
                 "CF_RUNNER_CONFIG=/etc/crewship/cf-runner/config.json"
                 "PATH=${lib.optionalString dockerEnabled "${ciDockerClientDir}:"}${ghPkg}/bin:${pkgs.python3}/bin:${pkgs.docker}/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
-              ] ++ lib.optionals dockerEnabled [ "CI_DOCKER_HELPER_SOCK=${ciDockerHelperSock}" ];
+              ];
               LoadCredentialEncrypted = cfDispatchCreds;
               ExecStart = "${cfDispatchWrapper}";
               Restart = "on-failure";
