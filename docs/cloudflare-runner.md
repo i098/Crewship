@@ -41,8 +41,9 @@ Without that lockfile the deploy stops before it copies or installs anything.
 Dependabot proposes newer versions each week.
 After you change `package.json` yourself, run `npm install --package-lock-only` in `blueprint/containers/cf-runner` and commit both files.
 
-`npm ci` runs the install scripts of every dependency, and `wrangler deploy` and `wrangler secret put` run code from npm packages too.
-So the deploy runs these three steps in a [bubblewrap](https://github.com/containers/bubblewrap) sandbox, as [`cf-sandbox`](security.md#test-sandbox) does for tests.
+`npm ci` runs with `--ignore-scripts`, so no install script of a package, or of the Worker's own `package.json`, runs, and `node_modules` holds only the packages that the lockfile names.
+`wrangler deploy` and `wrangler secret put` run code from npm packages.
+So the deploy runs these two steps and `npm ci` in a [bubblewrap](https://github.com/containers/bubblewrap) sandbox, as [`cf-sandbox`](security.md#test-sandbox) does for tests.
 A step sees only these files of the host:
 
 - `/usr`, `/etc` and the system libraries, read-only.
@@ -59,9 +60,9 @@ The Docker socket gives access to every file of the host, so no sandboxed step g
 `cf-runner.py` builds the job image itself, pushes it to the account's Cloudflare registry with a push login that lasts 15 minutes, and logs out again.
 Wrangler then deploys the pushed image and needs no Docker.
 
-An install script can still write to the build folder, so right before `wrangler deploy` the deploy compares that folder with the Worker sources.
+Right before `wrangler deploy`, the deploy compares the build folder with the Worker sources.
 When a file, folder or link was added, changed or removed, it names each one and stops, and Wrangler does not run.
-The packages in the top `node_modules` are not compared, so an install script of a locked package can still change another package there.
+The packages in the top `node_modules` are not compared; only `npm ci` writes them.
 
 Each step gets only the variables it needs, never the whole environment of the shell or Ansible run that started the deploy:
 

@@ -3,6 +3,7 @@ import json
 import os
 import random
 import re
+import shlex
 import shutil
 import string
 import subprocess
@@ -501,13 +502,63 @@ def test_deploy_installs_the_committed_lockfile_and_stops_without_it(host):
     deploy, source = host
     deploy({}, CLOUDFLARE_FILE)
     build = source.parent / "build"
-    assert sandboxed_steps(deploy.calls)[0][1] == ["npm", "ci", "--no-audit", "--no-fund"]
+    assert sandboxed_steps(deploy.calls)[0][1][:2] == ["npm", "ci"]
     assert (build / "package-lock.json").read_bytes() == (WORKER / "package-lock.json").read_bytes()
     shutil.rmtree(build)
     (source / "package-lock.json").unlink()
     with pytest.raises(SystemExit, match="package-lock.json is missing"):
         deploy({}, CLOUDFLARE_FILE)
     assert (deploy.calls, build.exists()) == ([], False)
+
+
+# The scripts npm ci runs while it installs (docs.npmjs.com/cli/using-npm/scripts, "Life Cycle Operation
+# Order"), and `dependencies`, which npm runs after it changed node_modules.
+INSTALL_SCRIPTS = [
+    "preinstall", "install", "postinstall", "prepublish", "preprepare", "prepare", "postprepare", "dependencies",
+]
+# host replaces subprocess.run with a recorder.
+REAL_RUN = subprocess.run
+
+
+@pytest.mark.skipif(not shutil.which("npm"), reason="needs npm")
+def test_deploy_runs_no_install_script(host, tmp_path):
+    """No package code runs before Wrangler (#1790): the npm command that the real deploy() runs, run with real
+    npm, runs no script of the Worker's package.json, of a locked dependency or of a package bundled in it.
+
+    Bounded check: every script in INSTALL_SCRIPTS in each of those three packages (24 scripts), in one
+    install. Each script would leave a file named after its package and itself in `ran`.
+    """
+    deploy, source = host
+    build, ran, dependency = source.parent / "build", tmp_path / "ran", tmp_path / "dependency"
+    ran.mkdir()
+
+    def manifest(name, **fields):
+        scripts = {script: f"touch {shlex.quote(str(ran / f'{name}-{script}'))}" for script in INSTALL_SCRIPTS}
+        return json.dumps({"name": name, "version": "1.0.0", "scripts": scripts, **fields})
+
+    (dependency / "node_modules/bundled").mkdir(parents=True)
+    (dependency / "node_modules/bundled/package.json").write_text(manifest("bundled"))
+    (dependency / "package.json").write_text(
+        manifest("dependency", dependencies={"bundled": "1.0.0"}, bundleDependencies=["bundled"]),
+    )
+    with tarfile.open(source / "dependency.tgz", "w:gz") as archive:
+        archive.add(dependency, "package")
+    (source / "package.json").write_text(manifest("worker", dependencies={"dependency": "file:dependency.tgz"}))
+    # Outside bwrap the sandbox's HOME and PATH do not exist.
+    npm_env = {"HOME": str(tmp_path / "npm-home"), "PATH": os.environ["PATH"], "npm_config_offline": "true"}
+    REAL_RUN(
+        ["npm", "install", "--package-lock-only", "--ignore-scripts", "--no-audit", "--no-fund"],
+        cwd=source, env=npm_env, check=True,
+    )
+
+    def npm_ci():
+        argv = deploy.calls[-1][0]
+        REAL_RUN(argv[argv.index("--") + 1:], cwd=build, env=npm_env, check=True)
+
+    deploy.during = {"npm ci": npm_ci}
+    deploy({}, CLOUDFLARE_FILE)
+    assert (build / "node_modules/dependency/node_modules/bundled/package.json").is_file()
+    assert sorted(os.listdir(ran)) == []
 
 
 def replace(path, make):
@@ -588,13 +639,12 @@ def test_deploy_accepts_the_packages_npm_installs(host):
     assert package.exists()
 
 
-# A dependency that reads each target from its install script and as the `wrangler` the Wrangler steps run,
-# and appends what it could read to <build>/node_modules/probe-results: the deploy stops on a new file
-# anywhere else in the build folder.
+# A dependency that, as the `wrangler` the Wrangler steps run, reads each target and appends what it could
+# read to <build>/node_modules/probe-results: the deploy stops on a new file anywhere else in the build folder.
 PROBE = r"""#!/usr/bin/env node
 const fs = require("fs");
 const build = BUILD;
-const step = process.env.npm_lifecycle_event === "postinstall" ? "npm ci" : "wrangler " + process.argv[2];
+const step = "wrangler " + process.argv[2];
 const seen = {};
 for (const path of JSON.parse(fs.readFileSync(build + "/probe-targets.json"))) {
   try {
@@ -614,8 +664,9 @@ def bwrap_works():
 
 @pytest.mark.skipif(not (bwrap_works() and shutil.which("npm")), reason="needs working bwrap and npm")
 def test_deploy_steps_cannot_read_the_homes_secrets_in_a_real_sandbox(monkeypatch, tmp_path):
-    """npm ci and both Wrangler steps, run by the real deploy() in real bwrap, try to read the fake
-    secrets of the home and the Docker socket, and can read only the build folder (#1782).
+    """Both Wrangler steps, run by the real deploy() in real bwrap, try to read the fake secrets of the home
+    and the Docker socket, and can read only the build folder (#1782). npm ci runs no package code that could
+    try (test_deploy_runs_no_install_script).
     """
     home = tmp_path / "home"
     state, source = home / ".local/state/cf-runner", home / ".local/share/cf-runner/src"
@@ -627,7 +678,6 @@ def test_deploy_steps_cannot_read_the_homes_secrets_in_a_real_sandbox(monkeypatc
     probe.mkdir()
     (probe / "package.json").write_text(json.dumps({
         "name": "probe", "version": "1.0.0", "bin": {"wrangler": "probe.js"},
-        "scripts": {"postinstall": "node probe.js"},
     }))
     (probe / "probe.js").write_text(PROBE.replace("BUILD", json.dumps(str(build))))
     (probe / "probe.js").chmod(0o755)
@@ -646,7 +696,7 @@ def test_deploy_steps_cannot_read_the_homes_secrets_in_a_real_sandbox(monkeypatc
     monkeypatch.setattr(cf, "account_api", lambda path, env, payload=None: {"subdomain": "crew"})
     cf.deploy(config)
     results = [json.loads(line) for line in (build / "node_modules/probe-results").read_text().splitlines()]
-    assert [result["step"] for result in results] == ["npm ci", "wrangler deploy", "wrangler secret"]
+    assert [result["step"] for result in results] == ["wrangler deploy", "wrangler secret"]
     for result in results:
         assert result["seen"][str(build / "package.json")] == "read", result["step"]
         assert {path: result["seen"][path] for path in secrets} == dict.fromkeys(secrets, "ENOENT"), result["step"]
