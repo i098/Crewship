@@ -296,7 +296,9 @@ EOF
     LEVEL = Info
   '';
 
+  # Without bash (its SCRIPT_TYPE) on PATH the Forgejo CLI prints a warning on stdout, where the units read tokens.
   forgejoWrapper = pkgs.writeShellScript "crewship-forgejo" ''
+    export PATH="${lib.makeBinPath [ pkgs.bash pkgs.git ]}:$PATH"
     exec ${forgejoPkg}/bin/forgejo --config /etc/crewship/forgejo/app.ini --work-path ${lib.escapeShellArg forgejoWork} "$@"
   '';
 
@@ -411,7 +413,7 @@ EOF
       --username ${lib.escapeShellArg forgejoAdmin} \
       --token-name crewship-no-mistakes \
       --scopes write:repository,write:issue,read:user,read:organization)"
-    [ -n "$token" ] || { echo "forgejo: generated empty no-mistakes access token" >&2; exit 1; }
+    [[ "$token" =~ ^[0-9a-f]{40}$ ]] || { echo "forgejo: no-mistakes access token output is not one token" >&2; exit 1; }
     printf '%s' "$token" | ${systemdCreds} encrypt --with-key=auto --name=forgejo-no-mistakes-token - "$cred_path.new"
     mv -f "$cred_path.new" "$cred_path"
     chmod 0600 "$cred_path"
@@ -436,7 +438,7 @@ EOF
       --username ${lib.escapeShellArg forgejoAdmin} \
       --token-name restore-tmp \
       --scopes write:admin)"
-    [ -n "$tok" ] || { echo "forgejo: failed to generate temporary admin token" >&2; exit 1; }
+    [[ "$tok" =~ ^[0-9a-f]{40}$ ]] || { echo "forgejo: temporary admin token output is not one token" >&2; exit 1; }
     printf '%s' "$tok" | ${pkgs.python3}/bin/python3 -c '
 import json, secrets, subprocess, sys, urllib.request
 tok = sys.stdin.read().strip()
@@ -1046,6 +1048,8 @@ in
       };
       forgejo-reset-admin-password = {
         description = "Reset Forgejo admin password and refresh forgejo-admin-password.cred after restore (manual, Crewship managed, Nix)";
+        # system-manager reload-or-restarts every changed unit, which starts an inactive one; run this only on request.
+        restartIfChanged = false;
         after = [ "forgejo.service" ];
         requires = [ "forgejo.service" ];
         serviceConfig = {

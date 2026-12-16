@@ -254,9 +254,11 @@ let
   forgejoPkg = callCrewPkg ../pkgs/forgejo.nix { };
 
   # Live proof: Forgejo crash-looped with "Error saving internal token" because it ignores FORGEJO__* variables
-  # and tried to write its read-only app.ini. Run the module's app.ini read-only, moving only its paths into $TMPDIR.
+  # and tried to write its read-only app.ini, and the token the units read from the CLI's stdout carried a warning.
+  # Run the module's wrapper and app.ini read-only, moving only their paths into $TMPDIR, with the CLI units' bare PATH.
+  forgejoWrapper = lib.head (lib.splitString " " fullSys.systemd.services.forgejo.serviceConfig.ExecStart);
   forgejoSecretsCheck = pkgs.runCommand "crewship-ci-forgejo-reads-secrets-from-read-only-app-ini"
-    { nativeBuildInputs = [ forgejoPkg pkgs.git ]; } ''
+    { nativeBuildInputs = [ forgejoPkg ]; } ''
       export HOME=$TMPDIR/home
       secrets=$TMPDIR/secrets work=$TMPDIR/work conf=$TMPDIR/conf
       mkdir -p "$HOME" "$secrets" "$work" "$conf"
@@ -268,10 +270,14 @@ let
         ${pkgs.writeText "app.ini" appIniText} > "$conf/app.ini"
       chmod 0444 "$conf/app.ini"
       chmod 0555 "$conf"
-      fj() { forgejo --config "$conf/app.ini" --work-path "$work" "$@"; }
-      fj migrate
-      fj admin user create --admin --username crew --email crew@localhost --random-password > /dev/null
-      fj admin user list --admin | grep -Eq '^1[[:space:]]+crew[[:space:]]'
+      sed -e "s|/etc/crewship/forgejo/app.ini|$conf/app.ini|" -e "s|/var/lib/forgejo|$work|g" ${forgejoWrapper} > fj
+      chmod +x fj
+      bare=${lib.makeBinPath [ pkgs.coreutils ]}
+      PATH=$bare ./fj migrate
+      PATH=$bare ./fj admin user create --admin --username crew --email crew@localhost --random-password > /dev/null
+      PATH=$bare ./fj admin user list --admin | grep -Eq '^1[[:space:]]+crew[[:space:]]'
+      token=$(PATH=$bare ./fj admin user generate-access-token --raw --username crew --token-name probe --scopes read:user)
+      [[ "$token" =~ ^[0-9a-f]{40}$ ]] || { echo "the Forgejo CLI's stdout is not one access token" >&2; exit 1; }
       touch $out
     '';
 
