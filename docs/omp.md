@@ -279,7 +279,15 @@ sentrux gate --save .
 git add .sentrux/baseline.json
 ```
 
-This repository gates itself the same way. The `quality gate` CI job runs `bun blueprint/config/omp-quality-gate.ts` (the same blocking rule, exit 1 on a block) against the committed [`.sentrux/baseline.json`](../.sentrux/baseline.json), and `fallow audit` on the changed files as a warning that never fails the job. Unlike the omp extension, the CI job fails closed: it also exits 1, naming the cause, when `.sentrux/baseline.json` is missing, when `sentrux` is missing, crashes or times out, or when its output has no parseable `Quality:` line.
+On code pull requests, Crewship’s `quality gate` job verifies the SHA-256 of each guard and the sentrux grammars against [the Nix pins](../nix/pkgs/pins.json).
+The [pin update workflow](../.github/workflows/bump-nix-pins.yml) updates these versions after a 72-hour wait.
+
+- `fallow audit --base "origin/$BASE_REF"` blocks new web code findings that fail the audit, including excessive complexity.
+- `ratchet check --ci --base "origin/$BASE_REF"` blocks new test skips and suppressions such as `@ts-expect-error` under [the project rules](../.ratchet/checks.yaml). Runtime `pytest.skip()` remains allowed.
+
+Both commands compare against the pull request’s base branch.
+The job also runs `bun blueprint/config/omp-quality-gate.ts` against the committed [sentrux baseline](../.sentrux/baseline.json).
+Unlike the omp extension, the CI job fails closed: it also exits 1, naming the cause, when `.sentrux/baseline.json` is missing, when `sentrux` is missing, crashes or times out, or when its output has no parseable `Quality:` line.
 
 ## no-mistakes pipeline agent
 

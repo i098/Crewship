@@ -385,9 +385,6 @@ jobs:
       - name: Chromium desktop high-DPR check
         run: node site/chromium-check.mjs
 
-  # The repository's own quality gate (docs/omp.md#quality-gate): the same
-  # blocking rule the omp extension applies at turn end, against the committed
-  # .sentrux/baseline.json, plus fallow audit on the changed files as a warning.
   quality-gate:
     name: quality gate
     needs: changes
@@ -396,6 +393,11 @@ jobs:
     timeout-minutes: 15
     permissions:
       contents: read
+    env:
+      BASE_REF: ${{ github.base_ref }}
+      DO_NOT_TRACK: "1"
+      FALLOW_UPDATE_CHECK: "off"
+      SENTRUX_SKIP_GRAMMAR_DOWNLOAD: "1"
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -423,25 +425,39 @@ jobs:
           echo "$RUNNER_TEMP/bun" >> "$GITHUB_PATH"
           "$RUNNER_TEMP/bun/bun" --version
 
-      # The recipe's own verified installer; the sentrux binary links GTK 3.
-      - name: Install the latest sentrux and fallow
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - name: Install pinned quality tools
+        timeout-minutes: 5
+        shell: bash
         run: |
           sudo apt-get update
           sudo apt-get install --yes --no-install-recommends libgtk-3-0t64
-          python3 scripts/provisions.py --home "$HOME" --tools sentrux,fallow
-          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          bin="$RUNNER_TEMP/guards"
+          mkdir -p "$bin" "$HOME/.sentrux/plugins"
+          touch "$HOME/.sentrux/telemetry_opt_out"
+          for tool in fallow sentrux sentrux-grammars ratchet; do
+            url=$(jq -er --arg tool "$tool" '.tools[$tool].url' nix/pkgs/pins.json)
+            digest=$(jq -er --arg tool "$tool" '.tools[$tool].sha256' nix/pkgs/pins.json)
+            curl -fsSL --retry 3 "$url" -o "$RUNNER_TEMP/$tool"
+            [[ $digest =~ ^[0-9a-f]{64}$ ]]
+            echo "$digest  $RUNNER_TEMP/$tool" | sha256sum -c -
+          done
+          install -m 755 "$RUNNER_TEMP/fallow" "$RUNNER_TEMP/sentrux" "$bin/"
+          tar -xzf "$RUNNER_TEMP/sentrux-grammars" -C "$HOME/.sentrux/plugins"
+          tar -xzf "$RUNNER_TEMP/ratchet" -C "$bin" --strip-components=1 --wildcards 'ratchet-v*/ratchet'
+          chmod +x "$bin/ratchet"
+          echo "$bin" >> "$GITHUB_PATH"
 
       - name: sentrux gate
+        timeout-minutes: 5
         run: bun blueprint/config/omp-quality-gate.ts
 
-      - name: fallow audit (advisory)
-        env:
-          BASE_REF: ${{ github.base_ref }}
-        run: |
-          fallow audit --changed-since "origin/${BASE_REF}" ||
-            echo "::warning title=fallow audit::the changed JS/TS has findings (advisory, see the log)"
+      - name: fallow audit
+        timeout-minutes: 5
+        run: fallow audit --base "origin/$BASE_REF"
+
+      - name: Ratchet check
+        timeout-minutes: 5
+        run: ratchet check --ci --base "origin/$BASE_REF"
 
   container-smoke:
     name: worker image behavior smoke
