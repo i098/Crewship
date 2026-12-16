@@ -36,8 +36,33 @@ in
     xdg_runtime="''${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
     if [ -z "''${DRY_RUN:-}" ] && [ -S "$xdg_runtime/bus" ]; then
       export XDG_RUNTIME_DIR="$xdg_runtime"
-      ${config.systemd.user.systemctlPath} --user daemon-reload || true
-      ${config.systemd.user.systemctlPath} --user list-unit-files --type=timer --state=enabled --no-legend | cut -d" " -f1 | grep -v "@" | xargs -r ${config.systemd.user.systemctlPath} --user start --no-block || true
+      sctl=${config.systemd.user.systemctlPath}
+      "$sctl" --user daemon-reload || true
+      "$sctl" --user list-unit-files --type=timer --state=enabled --no-legend | cut -d" " -f1 | grep -v "@" | xargs -r "$sctl" --user start --no-block || true
+      # Start enabled non-template services that are not running; restart changed ones except VNC (kills live desktop) and fm-imessage (rolling deploy).
+      stamp_dir="$HOME/.local/state/crewship/unit-hashes"
+      mkdir -p "$stamp_dir"
+      for svc in $("$sctl" --user list-unit-files --type=service --state=enabled --no-legend | cut -d" " -f1 | grep -v "@"); do
+        unit_file="$HOME/.config/systemd/user/$svc"
+        new_hash=$([ -r "$unit_file" ] && ${pkgs.coreutils}/bin/sha256sum "$unit_file" | cut -d" " -f1 || true)
+        old_hash=$([ -r "$stamp_dir/$svc" ] && cat "$stamp_dir/$svc" || true)
+        if ! "$sctl" --user is-active --quiet "$svc"; then
+          "$sctl" --user start --no-block "$svc" || true
+        elif [ -n "$new_hash" ] && [ "$new_hash" != "$old_hash" ] && [ "$svc" != "crewship-vnc.service" ] && [ "$svc" != "fm-imessage.service" ]; then
+          "$sctl" --user restart --no-block "$svc" || true
+        fi
+        if [ -n "$new_hash" ]; then
+          printf '%s\n' "$new_hash" > "$stamp_dir/$svc"
+        fi
+      done
+      if [ -x "$HOME/.local/bin/imessage-deploy.ts" ] && [ -d "$HOME/.local/share/crewship/imessage/stage" ]; then
+        bun_bin="${(cs.callPkg ../pkgs/bun.nix { })}/bin/bun"
+        rc=0
+        FM_IMESSAGE_DIR="$HOME/.local/share/crewship/imessage" "$bun_bin" "$HOME/.local/bin/imessage-deploy.ts" needed || rc=$?
+        if [ "$rc" -eq 3 ]; then
+          FM_IMESSAGE_DIR="$HOME/.local/share/crewship/imessage" "$bun_bin" "$HOME/.local/bin/imessage-deploy.ts" || true
+        fi
+      fi
     fi
   '';
   home.activation.installChecks = lib.hm.dag.entryAfter [ "writeBoundary" ] ''

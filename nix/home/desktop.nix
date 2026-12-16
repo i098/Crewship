@@ -18,17 +18,44 @@ let
 
   fleetBrowsersDir = "${home}/oss-fleet/browsers";
   userUnits = "${home}/.config/systemd/user";
-  voxlWebPort = cs.doc.fleet_browser_voxl_web_port or 6913;
+  voxlWebPort = cs.vars.crewship_fleet_browser_voxl_web_port or (cs.doc.fleet_browser_voxl_web_port or 6913);
 
   obscuraPkg = cs.callPkg ../pkgs/obscura.nix { };
   voxlPkg = cs.callPkg ../pkgs/voxl.nix { };
+  chromiumBin = "${pkgs.chromium}/bin/chromium";
+  xvfbBin = "${pkgs.xorg.xorgserver}/bin/Xvfb";
 
-  mkLink = name: target:
-    lib.mkForce (pkgs.runCommand "link-${name}" { } "ln -s ${target} $out");
+  desktopPath = lib.concatStringsSep ":" [
+    "${pkgs.xfce.xfce4-session}/bin"
+    "${pkgs.xfce.xfwm4}/bin"
+    "${pkgs.xfce.xfce4-panel}/bin"
+    "${pkgs.xfce.xfdesktop}/bin"
+    "${pkgs.xfce.xfce4-terminal}/bin"
+    "${pkgs.dbus}/bin"
+    "${pkgs.xorg.xrdb}/bin"
+    "${pkgs.xorg.xauth}/bin"
+    "${pkgs.xorg.xsetroot}/bin"
+    "${pkgs.chromium}/bin"
+    "/run/system-manager/sw/bin"
+    "%h/.nix-profile/bin"
+    "%h/.local/bin"
+    "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+  ];
+
+  voxlPath = lib.concatStringsSep ":" [
+    "${pkgs.xorg.xorgserver}/bin"
+    "${pkgs.xfce.xfwm4}/bin"
+    "${pkgs.chromium}/bin"
+    "/run/system-manager/sw/bin"
+    "%h/.nix-profile/bin"
+    "%h/.local/bin:%h/.bun/bin"
+    "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+  ];
 
   vncXstartup = ''
     #!/bin/sh
     # Crewship managed (Nix)
+    export PATH="${pkgs.xfce.xfce4-session}/bin:${pkgs.xfce.xfwm4}/bin:${pkgs.xfce.xfce4-panel}/bin:${pkgs.xfce.xfdesktop}/bin:${pkgs.xfce.xfce4-terminal}/bin:${pkgs.dbus}/bin:${pkgs.xorg.xrdb}/bin:${pkgs.xorg.xauth}/bin:${pkgs.xorg.xsetroot}/bin:/run/system-manager/sw/bin:$PATH"
     unset SESSION_MANAGER
     unset DBUS_SESSION_BUS_ADDRESS
     if [ -r "$HOME/.Xresources" ]; then
@@ -54,15 +81,19 @@ let
                 ;;
         esac
     done
-    if [ ! -x /usr/bin/google-chrome ]; then
-        echo "vnc-chrome: /usr/bin/google-chrome is not installed." >&2
+    BROWSER="${chromiumBin}"
+    if [ ! -x "$BROWSER" ] && [ -x /usr/bin/google-chrome ]; then
+        BROWSER=/usr/bin/google-chrome
+    fi
+    if [ ! -x "$BROWSER" ]; then
+        echo "vnc-chrome: no Chrome or Chromium binary is installed." >&2
         exit 69
     fi
     if [ ! -d "$PROFILE" ]; then
         echo "vnc-chrome: $PROFILE is missing." >&2
         exit 69
     fi
-    exec /usr/bin/google-chrome \
+    exec "$BROWSER" \
         --user-data-dir="$PROFILE" \
         --profile-directory=Default \
         --no-first-run \
@@ -79,7 +110,7 @@ let
 
     [Service]
     Type=simple
-    Environment=PATH=%h/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+    Environment=PATH=${desktopPath}
     ExecStart=${pkgs.tigervnc}/bin/vncserver :${toString display} -fg -localhost yes -SecurityTypes VncAuth -rfbauth ${vncPasswordFile} -xstartup ${vncDir}/xstartup -geometry ${geometry} -depth 24
     KillMode=control-group
     TimeoutStopSec=30
@@ -100,7 +131,7 @@ let
 
     [Service]
     Type=simple
-    Environment=PATH=%h/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+    Environment=PATH=/run/system-manager/sw/bin:%h/.nix-profile/bin:%h/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
     ExecStart=${pkgs.python3Packages.websockify}/bin/websockify --web=${novncWebRoot} 127.0.0.1:${toString novncPort} 127.0.0.1:${toString rfbPort}
     Restart=on-failure
     RestartSec=5
@@ -117,7 +148,7 @@ let
 
     [Service]
     Type=simple
-    Environment=PATH=%h/.local/bin:%h/.bun/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+    Environment=PATH=/run/system-manager/sw/bin:%h/.nix-profile/bin:%h/.local/bin:%h/.bun/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
     Environment=OBSCURA_ALLOW_PRIVATE_NETWORK=1
     ExecStartPre=/bin/mkdir -p %h/.fleet-browser/obscura
     ExecStart=${fleetBrowsersDir}/fleet-browser _run-obscura
@@ -138,7 +169,8 @@ let
 
     [Service]
     Type=simple
-    Environment=PATH=%h/.local/bin:%h/.bun/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+    Environment=PATH=${voxlPath}
+    Environment=FLEET_CHROME_BIN=${chromiumBin}
     ExecStart=${fleetBrowsersDir}/fleet-browser _run-chrome
     Restart=on-failure
     RestartSec=5
@@ -151,10 +183,12 @@ let
     Description=Fleet browser tier 3 - voxl display with headed Chromium on 127.0.0.1:9523 (Crewship managed)
     ConditionPathExists=${fleetBrowsersDir}/fleet-browser
     ConditionPathExists=${fleetBrowsersDir}/voxl
+    ConditionPathExists=${xvfbBin}
 
     [Service]
     Type=simple
-    Environment=PATH=%h/.local/bin:%h/.bun/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+    Environment=PATH=${voxlPath}
+    Environment=FLEET_CHROME_BIN=${chromiumBin}
     Environment=VOXL_WEB_PORT=${toString voxlWebPort}
     ExecStartPre=${fleetBrowsersDir}/fleet-browser _wait-jar
     ExecStart=${fleetBrowsersDir}/fleet-browser _run-voxl
@@ -172,7 +206,7 @@ let
 
     [Service]
     Type=oneshot
-    Environment=PATH=%h/.local/bin:%h/.bun/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+    Environment=PATH=/run/system-manager/sw/bin:%h/.nix-profile/bin:%h/.local/bin:%h/.bun/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
     ExecStart=${fleetBrowsersDir}/fleet-browser sync
     TimeoutStartSec=120
   '';
@@ -199,7 +233,7 @@ let
 
     [Service]
     Type=oneshot
-    Environment=PATH=%h/.local/bin:%h/.bun/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+    Environment=PATH=/run/system-manager/sw/bin:%h/.nix-profile/bin:%h/.local/bin:%h/.bun/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
     ExecStart=${fleetBrowsersDir}/fleet-browser gc
     TimeoutStartSec=120
   '';
@@ -234,9 +268,9 @@ in
       ".config/systemd/user/crewship-vnc.service".text = vncService;
       ".config/systemd/user/crewship-novnc.service".text = novncService;
       ".config/systemd/user/default.target.wants/crewship-vnc.service".source =
-        mkLink "crewship-vnc" "${userUnits}/crewship-vnc.service";
+        cs.mkLink "crewship-vnc" "${userUnits}/crewship-vnc.service";
       ".config/systemd/user/default.target.wants/crewship-novnc.service".source =
-        mkLink "crewship-novnc" "${userUnits}/crewship-novnc.service";
+        cs.mkLink "crewship-novnc" "${userUnits}/crewship-novnc.service";
     }
     // lib.optionalAttrs fleetBrowsersOn {
       "oss-fleet/browsers/obscura".source = "${obscuraPkg}/bin/obscura";
@@ -269,13 +303,13 @@ in
       ".config/systemd/user/fleet-browser-gc.service".text = gcService;
       ".config/systemd/user/fleet-browser-gc.timer".text = gcTimer;
       ".config/systemd/user/default.target.wants/fleet-browser-obscura.service".source =
-        mkLink "fleet-browser-obscura" "${userUnits}/fleet-browser-obscura.service";
+        cs.mkLink "fleet-browser-obscura" "${userUnits}/fleet-browser-obscura.service";
       ".config/systemd/user/default.target.wants/fleet-browser-voxl.service".source =
-        mkLink "fleet-browser-voxl" "${userUnits}/fleet-browser-voxl.service";
+        cs.mkLink "fleet-browser-voxl" "${userUnits}/fleet-browser-voxl.service";
       ".config/systemd/user/timers.target.wants/fleet-browser-sync.timer".source =
-        mkLink "fleet-browser-sync" "${userUnits}/fleet-browser-sync.timer";
+        cs.mkLink "fleet-browser-sync" "${userUnits}/fleet-browser-sync.timer";
       ".config/systemd/user/timers.target.wants/fleet-browser-gc.timer".source =
-        mkLink "fleet-browser-gc" "${userUnits}/fleet-browser-gc.timer";
+        cs.mkLink "fleet-browser-gc" "${userUnits}/fleet-browser-gc.timer";
     };
 
   home.activation =

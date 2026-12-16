@@ -1,21 +1,19 @@
 # Home-manager half of the guards area: fleet doctor scripts (fleet_guards.yml)
 # and their systemd user units and timers (fleet_units.yml).
-{ lib, pkgs, cs, ... }:
+{ lib, cs, ... }:
 let
-  inherit (cs.doc) home data_dir;
+  inherit (cs.doc) home workspace data_dir;
   guardsOn = cs.on "fleet_guards";
 
   fleetDoctorDir = "${home}/oss-fleet/doctor";
-  firstmateDir = "${home}/Dev/firstmate";
+  firstmateDir = "${workspace}/firstmate";
   userUnits = "${home}/.config/systemd/user";
 
   fleetCfg = cs.doc.fleet or { };
   dockerStoppedHours = (fleetCfg.docker_guard or { }).stopped_hours or 24;
-  runnerUpImage = "crewship-runner-up:latest";
-  runnerUpDindImage = "docker:27-dind";
-
-  mkLink = name: target:
-    lib.mkForce (pkgs.runCommand "link-${name}" { } "ln -s ${target} $out");
+  # Match blueprint/ansible/group_vars/all/runner_up.yml so storage/pressure prune keeps real CI images.
+  runnerUpImage = cs.vars.crewship_runner_up_image or "crewship-ci-runner:latest";
+  runnerUpDindImage = cs.vars.crewship_runner_up_dind_image or "crewship-ci-runner-dind:latest";
 
   dockerGuardService = ''
     # Crewship managed (Nix)
@@ -222,14 +220,14 @@ in
     ".config/systemd/user/crewship-devtools-bridge-reaper.service".text = devtoolsBridgeReaperService;
     ".config/systemd/user/crewship-devtools-bridge-reaper.timer".text = devtoolsBridgeReaperTimer;
     ".config/systemd/user/timers.target.wants/crewship-docker-guard.timer".source =
-      mkLink "crewship-docker-guard" "${userUnits}/crewship-docker-guard.timer";
+      cs.mkLink "crewship-docker-guard" "${userUnits}/crewship-docker-guard.timer";
     ".config/systemd/user/timers.target.wants/crewship-dev-server-reaper.timer".source =
-      mkLink "crewship-dev-server-reaper" "${userUnits}/crewship-dev-server-reaper.timer";
+      cs.mkLink "crewship-dev-server-reaper" "${userUnits}/crewship-dev-server-reaper.timer";
     ".config/systemd/user/timers.target.wants/crewship-storage-guard.timer".source =
-      mkLink "crewship-storage-guard" "${userUnits}/crewship-storage-guard.timer";
+      cs.mkLink "crewship-storage-guard" "${userUnits}/crewship-storage-guard.timer";
     ".config/systemd/user/timers.target.wants/crewship-pressure-guard.timer".source =
-      mkLink "crewship-pressure-guard" "${userUnits}/crewship-pressure-guard.timer";
+      cs.mkLink "crewship-pressure-guard" "${userUnits}/crewship-pressure-guard.timer";
     ".config/systemd/user/timers.target.wants/crewship-devtools-bridge-reaper.timer".source =
-      mkLink "crewship-devtools-bridge-reaper" "${userUnits}/crewship-devtools-bridge-reaper.timer";
+      cs.mkLink "crewship-devtools-bridge-reaper" "${userUnits}/crewship-devtools-bridge-reaper.timer";
   };
 }

@@ -223,6 +223,79 @@ let
         else
           "echo 'ok: ${name} rejected'"
       ) badEdgeConfigs) + "\ntouch $out\n");
+  # Verify native Nix /etc files, user units, sibling-grouped scripts, and host config wiring.
+  igHome = home-manager.lib.homeManagerConfiguration {
+    inherit pkgs;
+    modules = [
+      ../home/crew.nix
+      (host { workspace = "/srv/work"; mac_ssh = { host = "100.64.0.2"; user = "op"; }; })
+      { crewship.vars.crewship_instagram_dm_operator = "123456"; }
+    ];
+  };
+  fleetEtc = systemConfigs.fleet.config.environment.etc;
+  agentEtc = systemConfigs.agent.config.environment.etc;
+  fleetHomeFiles = homeConfigurations.fleet.config.home-files;
+  agentHomeFiles = homeConfigurations.agent.config.home-files;
+  igHomeFiles = igHome.config.home-files;
+  expectedFleetUnits = [
+    "crewship-dev-server-reaper.service" "crewship-dev-server-reaper.timer"
+    "crewship-devtools-bridge-reaper.service" "crewship-devtools-bridge-reaper.timer"
+    "crewship-docker-guard.service" "crewship-docker-guard.timer"
+    "crewship-gateway.service" "crewship-novnc.service"
+    "crewship-pressure-guard.service" "crewship-pressure-guard.timer"
+    "crewship-storage-guard.service" "crewship-storage-guard.timer"
+    "crewship-tunnel.service" "crewship-vnc.service"
+    "fleet-browser-chrome.service" "fleet-browser-gc.service" "fleet-browser-gc.timer"
+    "fleet-browser-obscura.service" "fleet-browser-sync.service" "fleet-browser-sync.timer"
+    "fleet-browser-voxl.service" "fm-imessage-heal@.service" "fm-imessage.service"
+    "fm-imessage@.service" "fm-signal.service"
+    "default.target.wants/crewship-gateway.service" "default.target.wants/crewship-novnc.service"
+    "default.target.wants/crewship-tunnel.service" "default.target.wants/crewship-vnc.service"
+    "default.target.wants/fleet-browser-obscura.service" "default.target.wants/fleet-browser-voxl.service"
+    "default.target.wants/fm-imessage.service" "default.target.wants/fm-signal.service"
+    "timers.target.wants/crewship-dev-server-reaper.timer" "timers.target.wants/crewship-devtools-bridge-reaper.timer"
+    "timers.target.wants/crewship-docker-guard.timer" "timers.target.wants/crewship-pressure-guard.timer"
+    "timers.target.wants/crewship-storage-guard.timer" "timers.target.wants/fleet-browser-gc.timer"
+    "timers.target.wants/fleet-browser-sync.timer"
+  ];
+  nativeUnitsCheck = pkgs.runCommand "crewship-native-units-check" { } ''
+    set -eu
+    # 1. Native /etc files exist with expected content.
+    test -f ${agentEtc."nftables.d/crewship-firewall.nft".source}
+    test -f ${agentEtc."ssh/sshd_config.d/00-crewship-hardening.conf".source}
+    grep -q '^PasswordAuthentication no$' ${agentEtc."ssh/sshd_config.d/00-crewship-hardening.conf".source}
+    grep -q '^PermitRootLogin no$' ${agentEtc."ssh/sshd_config.d/00-crewship-hardening.conf".source}
+    test -f ${fleetEtc."default/google-chrome".source}
+    test -f ${fleetEtc."systemd/journald.conf.d/50-fleet-ratelimit.conf".source}
+
+    # 2. All 40 ported fleet user units and .wants links exist on fleet and are absent on agent.
+    for u in ${lib.concatMapStringsSep " " lib.escapeShellArg expectedFleetUnits}; do
+      test -e "${fleetHomeFiles}/.config/systemd/user/$u"
+      test ! -e "${agentHomeFiles}/.config/systemd/user/$u"
+    done
+
+    # 3. Content invariants on native units: real CI image names, workspace FM_HOME, Chrome/Xvfb.
+    grep -q 'RUNNER_UP_IMAGE=crewship-ci-runner:latest' "${fleetHomeFiles}/.config/systemd/user/crewship-storage-guard.service"
+    grep -q 'RUNNER_UP_DIND_IMAGE=crewship-ci-runner-dind:latest' "${fleetHomeFiles}/.config/systemd/user/crewship-storage-guard.service"
+    grep -q 'RUNNER_UP_IMAGE=crewship-ci-runner:latest' "${fleetHomeFiles}/.config/systemd/user/crewship-pressure-guard.service"
+    grep -q 'FM_HOME=/home/crew/Dev/firstmate' "${fleetHomeFiles}/.config/systemd/user/crewship-storage-guard.service"
+    grep -q 'FLEET_CHROME_BIN=' "${fleetHomeFiles}/.config/systemd/user/fleet-browser-voxl.service"
+    grep -q 'ConditionPathExists=.*/Xvfb' "${fleetHomeFiles}/.config/systemd/user/fleet-browser-voxl.service"
+
+    # 4. Sibling-grouped realpaths for Bun and Python relative imports.
+    [ "$(dirname "$(readlink -f "${fleetHomeFiles}/.local/bin/imessage-deploy.ts")")" = "$(dirname "$(readlink -f "${fleetHomeFiles}/.local/bin/ownership.ts")")" ]
+    [ "$(dirname "$(readlink -f "${fleetHomeFiles}/.local/bin/fm-claim")")" = "$(dirname "$(readlink -f "${fleetHomeFiles}/.local/bin/desk-claim.ts")")" ]
+    test -e "${fleetHomeFiles}/.local/share/crewship/imessage/stage/bridge.ts"
+    test -e "${fleetHomeFiles}/.local/share/crewship/imessage/stage/node_modules"
+
+    # 5. Legacy crewship_instagram_dm_operator var enables Instagram units, custom workspace, and sibling scripts.
+    test -f "${igHomeFiles}/.config/systemd/user/instagram-desk.service"
+    grep -q 'FM_HOME=/srv/work/firstmate' "${igHomeFiles}/.config/systemd/user/instagram-desk.service"
+    test -f "${igHomeFiles}/.local/share/crewship/instagram-desk/tokenlog.ts"
+    [ "$(dirname "$(readlink -f "${igHomeFiles}/.local/bin/reel_curator.py")")" = "$(dirname "$(readlink -f "${igHomeFiles}/.local/bin/instagram_dm.py")")" ]
+    ${pkgs.python3}/bin/python3 -m py_compile "$(readlink -f "${igHomeFiles}/.local/bin/instagram_dm.py")" "$(readlink -f "${igHomeFiles}/.local/bin/reel_curator.py")"
+    touch $out
+  '';
 in
 {
   inherit systemConfigs homeConfigurations;
@@ -230,6 +303,7 @@ in
     bad-host-assertions = badHostCheck;
     rust-ram-disk = rustRamDiskCheck;
     firewall-bounded-check = firewallBoundedCheck;
+    native-units-check = nativeUnitsCheck;
   } // lib.mapAttrs' (role: _: lib.nameValuePair "golden-${role}" (pkgs.runCommand "golden-${role}" { } ''
     ${pkgs.python3}/bin/python3 ${./golden.py} ${systemConfigs.${role}.config.crewship.rendered} \
       ${homeConfigurations.${role}.config.crewship.rendered} > listing

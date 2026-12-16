@@ -157,7 +157,7 @@ Fleet guards (`blueprint/fleet/`) are runtime scripts deployed to `~/oss-fleet/`
 
 1. Write the script in `blueprint/fleet/doctor/` or `blueprint/fleet/browsers/`.
 2. Add a `.j2` unit template in `blueprint/ansible/templates/`.
-3. Wire it in `blueprint/ansible/tasks/fleet_guards.yml` (or `fleet-browsers.yml`).
+3. Wire it in `blueprint/ansible/tasks/fleet_guards.yml` (or `fleet-browsers.yml`) and in `nix/home/guards.nix` (or `nix/home/desktop.nix`) for Nix-managed hosts.
 4. Add guard units to `crewship_fleet_guard_units` and enabled units to `crewship_fleet_guard_enabled_units` in `blueprint/ansible/group_vars/all/fleet.yml`.
    Use `crewship_fleet_browser_units` and `crewship_fleet_browser_enabled_units` for the browser ladder.
 5. Update `docs/fleet-guards.md`.

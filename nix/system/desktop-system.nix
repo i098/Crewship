@@ -1,20 +1,20 @@
-# System-manager half of the desktop area: XFCE/TigerVNC/noVNC packages, /etc/default/google-chrome,
-# journald rate limit for fleet browsers, voxl Xvfb/xfwm4 runtime packages, and tailscale serve for voxl.
+# System-manager half of the desktop area: XFCE/TigerVNC/noVNC packages, Chromium,
+# /etc/default/google-chrome, journald rate limit for fleet browsers, voxl Xvfb/xfwm4 runtime
+# packages, and tailscale serve for voxl.
 { lib, pkgs, cs, ... }:
 let
   startServices = cs.doc.start_services or true;
   desktopOn = cs.on "desktop";
   fleetBrowsersOn = (cs.on "fleet_browsers") || (cs.on "fleet_guards");
   tailscaleOn = cs.on "tailscale";
-  chromeInstall = lib.toLower (toString (cs.doc.chrome_install or "auto"));
+  chromeInstall = lib.toLower (toString (cs.vars.crewship_chrome_install or (cs.doc.chrome_install or "auto")));
   chromeConfigOn = chromeInstall == "true" || (chromeInstall == "auto" && desktopOn);
-  voxlWebPort = toString (cs.doc.fleet_browser_voxl_web_port or 6913);
+  voxlWebPort = toString (cs.vars.crewship_fleet_browser_voxl_web_port or (cs.doc.fleet_browser_voxl_web_port or 6913));
   pkgSets = import ../pkgs/lib/pkg-sets.nix pkgs;
+  tailscaleBin = "${pkgs.tailscale}/bin/tailscale";
 
   googleChromeDefault = pkgs.writeText "google-chrome" ''
     # Managed by Crewship (Nix).
-    # The apt source is declared in /etc/apt/sources.list.d/google-chrome.sources,
-    # so the package postinst must not add a second copy of it.
     repo_add_once=false
     repo_reenable_on_distupgrade=false
   '';
@@ -28,25 +28,28 @@ let
 
   voxlServeScript = pkgs.writeShellScript "crewship-voxl-serve" ''
     set -euo pipefail
-    if ! command -v tailscale >/dev/null 2>&1; then
-      exit 0
-    fi
     tailnet_host=${lib.escapeShellArg (if cs.host.tailnetHost != null then cs.host.tailnetHost else "")}
     if [ -z "$tailnet_host" ]; then
-      status_json=$(tailscale status --json 2>/dev/null || true)
-      [ -n "$status_json" ] || exit 0
+      status_json=$(${tailscaleBin} status --json 2>/dev/null || true)
+      if [ -z "$status_json" ]; then
+        echo "crewship-voxl-serve: tailscaled not ready yet; will retry" >&2
+        exit 1
+      fi
       tailnet_host=$(printf '%s' "$status_json" | ${pkgs.jq}/bin/jq -r '
         if .BackendState == "Running" and ((.CertDomains // []) | length > 0)
         then (.Self.DNSName // "" | sub("\\.$"; ""))
         else ""
         end
       ')
+      if [ -z "$tailnet_host" ]; then
+        echo "crewship-voxl-serve: tailnet not running with HTTPS certs yet; will retry" >&2
+        exit 1
+      fi
     fi
-    [ -n "$tailnet_host" ] || exit 0
 
     port=${lib.escapeShellArg voxlWebPort}
     target="http://127.0.0.1:$port"
-    serve_json=$(tailscale serve status --json 2>/dev/null || printf '{}')
+    serve_json=$(${tailscaleBin} serve status --json 2>/dev/null || printf '{}')
     existing=$(printf '%s' "$serve_json" | ${pkgs.jq}/bin/jq -r --arg k "$tailnet_host:$port" '
       (.Web[$k].Handlers["/"].Proxy // "")
     ')
@@ -60,12 +63,13 @@ let
       echo "crewship-voxl-serve: tailscale serve already uses HTTPS port $port for something else" >&2
       exit 1
     fi
-    ${pkgs.coreutils}/bin/timeout 60 tailscale serve --bg "--https=$port" "$target"
+    ${pkgs.coreutils}/bin/timeout 60 ${tailscaleBin} serve --bg "--https=$port" "$target"
   '';
 in
 {
   environment.systemPackages =
     lib.optionals desktopOn pkgSets.desktop
+    ++ lib.optionals (chromeConfigOn || fleetBrowsersOn) [ pkgs.chromium ]
     ++ lib.optionals fleetBrowsersOn pkgSets.voxlRuntime;
 
   environment.etc =
@@ -92,11 +96,14 @@ in
     // lib.optionalAttrs (fleetBrowsersOn && tailscaleOn && startServices) {
       crewship-voxl-serve = {
         description = "Publish the permanent voxl fleet browser tier over tailscale serve (Crewship managed)";
-        after = [ "tailscaled.service" "network-online.target" ];
+        after = [ "tailscaled.service" "crewship-tailscaled.service" "network-online.target" ];
         wantedBy = [ "system-manager.target" ];
+        unitConfig.StartLimitIntervalSec = 0;
         serviceConfig = {
-          Type = "oneshot";
+          Type = "simple";
           RemainAfterExit = true;
+          Restart = "on-failure";
+          RestartSec = "30";
           ExecStart = voxlServeScript;
         };
       };

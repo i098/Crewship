@@ -1,4 +1,4 @@
-# System-manager half of the edge area: Tailscale package, boot-persisted nftables firewall
+# System-manager half of the edge area: Tailscale package + daemon, boot-persisted nftables firewall
 # + 5-minute listener-watch timer (SCR-581 fix 4), OpenSSH hardening (SCR-581 fix 11), and Koncreet.
 { lib, pkgs, cs, ... }:
 let
@@ -10,17 +10,16 @@ let
   koncreetPkg = cs.callPkg ../pkgs/koncreet.nix { };
   mkFirewallRuleset = import ./firewall-ruleset.nix { inherit lib; };
 
+  sortedSshPorts = lib.sort (a: b: a < b) (lib.unique cs.host.sshPorts);
   firewallRulesetText = mkFirewallRuleset {
-    sshPorts = cs.host.sshPorts;
+    sshPorts = sortedSshPorts;
     tailscale = tailscaleOn;
     sshOnTailnetOnly = fw.sshOnTailnetOnly;
   };
   firewallRulesetFile = pkgs.writeText "crewship-firewall.nft" firewallRulesetText;
-  nftablesConfFile = pkgs.writeText "nftables.conf" ''
-    #!/usr/sbin/nft -f
-    # Managed by Crewship (Nix): loads the boot-persisted host firewall ruleset.
-    include "/etc/nftables.d/crewship-firewall.nft"
-  '';
+
+  extraAllowedFile = pkgs.writeText "crewship-listen-watch-extra.txt"
+    (lib.concatStringsSep "\n" fw.listenerWatch.extraAllowedPatterns);
 
   listenWatchScript = pkgs.writeShellApplication {
     name = "crewship-listen-watch";
@@ -28,7 +27,45 @@ let
     text = builtins.readFile ../../blueprint/maintenance/crewship-listen-watch;
   };
 
+  firewallLoadScript = pkgs.writeShellScript "crewship-firewall-load" ''
+    set -euo pipefail
+    allowed_ports=" ${lib.concatMapStringsSep " " toString sortedSshPorts} "
+    # Guard against SSH lockout: refuse to load if live sshd listens on a port absent from crewship.host.sshPorts.
+    if [ -x /usr/sbin/sshd ]; then
+      live_ports=$(/usr/sbin/sshd -T 2>/dev/null | ${pkgs.gawk}/bin/awk '$1 == "port" { print $2 }' || true)
+      for p in $live_ports; do
+        case "$allowed_ports" in
+          *" $p "*) ;;
+          *)
+            echo "crewship-firewall: refusing to load ruleset because sshd listens on port $p, which is missing from crewship.host.sshPorts ($allowed_ports)" >&2
+            exit 1
+            ;;
+        esac
+      done
+    fi
+
+    ${pkgs.nftables}/bin/nft -f /etc/nftables.d/crewship-firewall.nft
+
+    # On a host taken over from Ansible, disable UFW only after the nftables table has loaded.
+    if [ -x /usr/sbin/ufw ]; then
+      if /usr/sbin/ufw status 2>/dev/null | ${pkgs.gnugrep}/bin/grep -q '^Status: active'; then
+        /usr/sbin/ufw disable
+        ${pkgs.coreutils}/bin/touch /run/crewship-firewall-disabled-ufw
+      fi
+    fi
+  '';
+
+  firewallStopScript = pkgs.writeShellScript "crewship-firewall-stop" ''
+    set -euo pipefail
+    if [ -f /run/crewship-firewall-disabled-ufw ] && [ -x /usr/sbin/ufw ]; then
+      /usr/sbin/ufw --force enable || true
+      rm -f /run/crewship-firewall-disabled-ufw
+    fi
+    ${pkgs.nftables}/bin/nft delete table inet crewship_firewall 2>/dev/null || true
+  '';
+
   yesNo = b: if b then "yes" else "no";
+  sortedSshdPorts = lib.sort (a: b: a < b) (lib.unique sshd.ports);
   sshdConfigText = lib.concatStringsSep "\n" (
     [
       "# Managed by Crewship (Nix): SCR-581 fix 11 OpenSSH hardening."
@@ -46,12 +83,50 @@ let
     ++ lib.optionals (sshd.listenAddress != null) [
       "ListenAddress ${sshd.listenAddress}"
     ]
-    ++ map (p: "Port ${toString p}") (lib.sort (a: b: a < b) (lib.unique sshd.ports))
-    ++ lib.optionals (sshd.authorizedKeyFrom != [ ]) [
-      "# Recommended authorized_keys prefix: from=\"${lib.concatStringsSep "," sshd.authorizedKeyFrom}\",restrict"
-    ]
+    ++ map (p: "Port ${toString p}") sortedSshdPorts
   ) + "\n";
-  sshdConfigFile = pkgs.writeText "90-crewship-hardening.conf" sshdConfigText;
+  sshdConfigFile = pkgs.writeText "00-crewship-hardening.conf" sshdConfigText;
+
+  sshdReloadScript = pkgs.writeShellScript "crewship-sshd-reload" ''
+    set -euo pipefail
+    sshd_bin=""
+    for cand in /usr/sbin/sshd /usr/bin/sshd; do
+      if [ -x "$cand" ]; then
+        sshd_bin="$cand"
+        break
+      fi
+    done
+    if [ -z "$sshd_bin" ]; then
+      echo "crewship-sshd-reload: sshd binary not found at /usr/sbin/sshd" >&2
+      exit 1
+    fi
+
+    "$sshd_bin" -t
+    effective=$("$sshd_bin" -T)
+    check_setting() {
+      key="$1"
+      want="$2"
+      got=$(printf '%s\n' "$effective" | ${pkgs.gawk}/bin/awk -v k="$key" '$1 == k { print $2; exit }')
+      if [ "$got" != "$want" ]; then
+        echo "crewship-sshd-reload: effective sshd -T $key=$got, expected $want" >&2
+        exit 1
+      fi
+    }
+    check_setting passwordauthentication ${lib.escapeShellArg (yesNo sshd.passwordAuthentication)}
+    check_setting kbdinteractiveauthentication ${lib.escapeShellArg (yesNo sshd.kbdInteractiveAuthentication)}
+    check_setting permitrootlogin ${lib.escapeShellArg sshd.permitRootLogin}
+    check_setting x11forwarding ${lib.escapeShellArg (yesNo sshd.x11Forwarding)}
+    check_setting allowagentforwarding ${lib.escapeShellArg (yesNo sshd.allowAgentForwarding)}
+    check_setting maxauthtries ${lib.escapeShellArg (toString sshd.maxAuthTries)}
+    check_setting logingracetime ${lib.escapeShellArg (toString sshd.loginGraceTime)}
+
+    for svc in ssh.service sshd.service; do
+      if systemctl is-active --quiet "$svc"; then
+        systemctl reload "$svc"
+        break
+      fi
+    done
+  '';
 
   koncreetSeedFile = pkgs.writeText "koncreet.conf" ''
     # Koncreet configuration for this host, seeded once by Crewship (Nix).
@@ -80,36 +155,64 @@ in
   environment.etc =
     lib.optionalAttrs fw.enable {
       "nftables.d/crewship-firewall.nft".source = firewallRulesetFile;
-      "nftables.conf".source = nftablesConfFile;
     }
     // lib.optionalAttrs sshd.enable {
-      "ssh/sshd_config.d/90-crewship-hardening.conf".source = sshdConfigFile;
+      # 00- prefix sorts before cloud-init's 50-cloud-init.conf (OpenSSH uses first-match-wins).
+      "ssh/sshd_config.d/00-crewship-hardening.conf".source = sshdConfigFile;
     };
 
   systemd.services =
-    lib.optionalAttrs (fw.enable && startServices) {
+    lib.optionalAttrs (tailscaleOn && startServices) {
+      # On a taken-over host where Ubuntu's apt tailscaled.service exists, leave that one daemon running.
+      crewship-tailscaled = {
+        description = "Tailscale node agent (Crewship Nix managed)";
+        after = [ "network-pre.target" ];
+        wants = [ "network-pre.target" ];
+        wantedBy = [ "multi-user.target" "system-manager.target" ];
+        unitConfig.ConditionPathExists = "!/lib/systemd/system/tailscaled.service";
+        serviceConfig = {
+          Type = "notify";
+          StateDirectory = "tailscale";
+          StateDirectoryMode = "0700";
+          RuntimeDirectory = "tailscale";
+          RuntimeDirectoryMode = "0755";
+          ExecStart = "${pkgs.tailscale}/bin/tailscaled --state=/var/lib/tailscale/tailscaled.state --socket=/run/tailscale/tailscaled.sock --port=41641";
+          ExecStopPost = "${pkgs.tailscale}/bin/tailscaled --cleanup";
+          Restart = "on-failure";
+          RestartSec = "5";
+        };
+      };
+    }
+    // lib.optionalAttrs (fw.enable && startServices) {
       crewship-firewall = {
         description = "Load Crewship nftables host firewall ruleset (Crewship managed)";
-        before = [ "network-pre.target" ];
-        wantedBy = [ "system-manager.target" "multi-user.target" ];
+        unitConfig.DefaultDependencies = false;
+        wants = [ "network-pre.target" ];
+        before = [ "network-pre.target" "shutdown.target" ];
+        after = [ "sysinit.target" ];
+        conflicts = [ "shutdown.target" ];
+        wantedBy = [ "sysinit.target" "system-manager.target" ];
         restartTriggers = [ firewallRulesetFile ];
         serviceConfig = {
           Type = "oneshot";
           RemainAfterExit = true;
-          ExecStart = "${pkgs.nftables}/bin/nft -f /etc/nftables.d/crewship-firewall.nft";
+          ExecStart = firewallLoadScript;
+          ExecStop = firewallStopScript;
         };
       };
     }
     // lib.optionalAttrs (fw.enable && fw.listenerWatch.enable && startServices) {
       crewship-listen-watch = {
         description = "Check for unexpected listening network sockets (SCR-581 fix 4, Crewship managed)";
+        environment = {
+          CREWSHIP_TAILSCALE_ENABLED = if tailscaleOn then "1" else "0";
+          CREWSHIP_TAILNET_ADDRESS = if cs.host.tailnetAddress != null then cs.host.tailnetAddress else "";
+          CREWSHIP_SSH_PORTS = lib.concatMapStringsSep " " toString sortedSshPorts;
+          CREWSHIP_SSH_TAILNET_ONLY = if fw.sshOnTailnetOnly then "1" else "0";
+          CREWSHIP_EXTRA_ALLOWED_FILE = "${extraAllowedFile}";
+        };
         serviceConfig = {
           Type = "oneshot";
-          Environment = [
-            "CREWSHIP_TAILSCALE_ENABLED=${if tailscaleOn then "1" else "0"}"
-            "CREWSHIP_TAILNET_ADDRESS=${if cs.host.tailnetAddress != null then cs.host.tailnetAddress else ""}"
-            "CREWSHIP_EXTRA_ALLOWED_LISTENERS=${lib.concatStringsSep "\n" fw.listenerWatch.extraAllowedPatterns}"
-          ];
           ExecStart = "${listenWatchScript}/bin/crewship-listen-watch";
         };
       };
@@ -122,19 +225,7 @@ in
         serviceConfig = {
           Type = "oneshot";
           RemainAfterExit = true;
-          ExecStart = pkgs.writeShellScript "crewship-sshd-reload" ''
-            set -eu
-            if ! command -v sshd >/dev/null 2>&1; then
-              exit 0
-            fi
-            sshd -t
-            for svc in ssh.service sshd.service; do
-              if systemctl is-active --quiet "$svc"; then
-                systemctl reload "$svc"
-                break
-              fi
-            done
-          '';
+          ExecStart = sshdReloadScript;
         };
       };
     }

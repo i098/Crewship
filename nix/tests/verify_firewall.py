@@ -21,6 +21,8 @@ class Packet:
     iifname: str
     proto: str
     dport: int | None = None
+    sport: int | None = None
+    saddr: str | None = None
     ct_state: str = "new"
 
 
@@ -31,6 +33,8 @@ class Rule:
     iifname: str | None = None
     proto: str | None = None
     dports: frozenset[int] | None = None
+    sports: frozenset[int] | None = None
+    saddr: str | None = None
     ct_states: frozenset[str] | None = None
 
     def matches(self, pkt: Packet) -> bool:
@@ -39,6 +43,10 @@ class Rule:
         if self.proto is not None and pkt.proto != self.proto:
             return False
         if self.dports is not None and pkt.dport not in self.dports:
+            return False
+        if self.sports is not None and pkt.sport not in self.sports:
+            return False
+        if self.saddr is not None and pkt.saddr != self.saddr:
             return False
         if self.ct_states is not None and pkt.ct_state not in self.ct_states:
             return False
@@ -94,6 +102,20 @@ def _parse_rule(line: str) -> Rule:
     if m:
         proto = m.group(1)
         return Rule(raw=line, verdict=verdict, iifname=iifname, proto=proto)
+
+    m = re.match(
+        r"^ip6\s+saddr\s+([0-9a-fA-F:/]+)\s+udp\s+sport\s+([0-9]+)\s+udp\s+dport\s+([0-9]+)$", rest
+    )
+    if m:
+        return Rule(
+            raw=line,
+            verdict=verdict,
+            iifname=iifname,
+            proto="udp",
+            saddr=m.group(1),
+            sports=_parse_ports(m.group(2)),
+            dports=_parse_ports(m.group(3)),
+        )
 
     m = re.match(r"^(tcp|udp)\s+dport\s+(\{[^}]+\}|[0-9]+)$", rest)
     if m:
@@ -195,7 +217,7 @@ def verify_ruleset(
     if output_policy != "accept":
         raise AssertionError(f"output chain policy must be accept, got {output_policy!r}")
 
-    # Loopback and established traffic must be accepted.
+    # Loopback, established, and link-local DHCPv6 replies must be accepted.
     if evaluate_packet(input_policy, input_rules, Packet("lo", "tcp", 8080)) != "accept":
         raise AssertionError("loopback traffic was not accepted")
     if (
@@ -205,6 +227,24 @@ def verify_ruleset(
         != "accept"
     ):
         raise AssertionError("established inbound traffic was not accepted")
+    if (
+        evaluate_packet(
+            input_policy,
+            input_rules,
+            Packet("eth0", "udp", dport=546, sport=547, saddr="fe80::/10"),
+        )
+        != "accept"
+    ):
+        raise AssertionError("link-local DHCPv6 reply (udp 547 -> 546) was not accepted")
+    if (
+        evaluate_packet(
+            input_policy,
+            input_rules,
+            Packet("eth0", "udp", dport=546, sport=547, saddr="2001:db8::1"),
+        )
+        != "drop"
+    ):
+        raise AssertionError("non-link-local UDP 546 traffic was not dropped")
 
     # Core rule: every configured SSH port must be accepted on the tailnet (tailscale0).
     for port in sorted(set(ssh_ports)):

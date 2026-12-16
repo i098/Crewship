@@ -1,6 +1,6 @@
 # Home-manager half of the edge area: password gateway + Cloudflare Quick Tunnel (gateway.yml),
 # optional `ssh mac` key + Host block (mac_ssh.yml), and optional Dia cookie sync (dia_cookies.yml).
-{ lib, pkgs, cs, ... }:
+{ lib, pkgs, config, cs, ... }:
 let
   inherit (cs.doc) user home;
   gatewayOn = cs.on "gateway";
@@ -13,7 +13,8 @@ let
   gatewayPort = 20240;
   gatewayMetrics = "127.0.0.1:20241";
   allowHours = (cs.doc.gateway or { }).allow_hours or 24;
-  macSshKey = "${home}/.ssh/id_ed25519_crewship_mac";
+  # Keep the exact Ansible/docs key path (~/.ssh/id_ed25519_mac) so existing `ssh mac` trust is preserved.
+  macSshKey = "${home}/.ssh/id_ed25519_mac";
   diaCookiesBin = "${localBin}/dia-cookies";
   tailnetIp = if cs.host.tailnetAddress != null then cs.host.tailnetAddress else "<this host tailnet IP>";
 
@@ -34,7 +35,7 @@ let
     Environment=CREWSHIP_GATEWAY_PORT=${toString gatewayPort}
     Environment=CREWSHIP_TUNNEL_METRICS=${gatewayMetrics}
     Environment=ALLOW_HOURS=${toString allowHours}
-    ExecStart=${gatewayScript} serve
+    ExecStart=${pkgs.python3}/bin/python3 ${gatewayScript} serve
     Restart=always
     RestartSec=2
 
@@ -104,9 +105,9 @@ in
       ".config/systemd/user/crewship-gateway.service".text = gatewayService;
       ".config/systemd/user/crewship-tunnel.service".text = tunnelService;
       ".config/systemd/user/default.target.wants/crewship-gateway.service".source =
-        lib.mkForce (pkgs.runCommand "link-crewship-gateway" { } "ln -s ${userUnits}/crewship-gateway.service $out");
+        cs.mkLink "crewship-gateway" "${userUnits}/crewship-gateway.service";
       ".config/systemd/user/default.target.wants/crewship-tunnel.service".source =
-        lib.mkForce (pkgs.runCommand "link-crewship-tunnel" { } "ln -s ${userUnits}/crewship-tunnel.service $out");
+        cs.mkLink "crewship-tunnel" "${userUnits}/crewship-tunnel.service";
     }
     // lib.optionalAttrs diaCookiesOn {
       ".local/bin/dia-cookies" = {
@@ -116,14 +117,27 @@ in
       ".config/systemd/user/dia-cookies.service".text = diaCookiesService;
       ".config/systemd/user/dia-cookies.timer".text = diaCookiesTimer;
       ".config/systemd/user/timers.target.wants/dia-cookies.timer".source =
-        lib.mkForce (pkgs.runCommand "link-dia-cookies" { } "ln -s ${userUnits}/dia-cookies.timer $out");
+        cs.mkLink "dia-cookies" "${userUnits}/dia-cookies.timer";
     };
 
   home.activation =
     lib.optionalAttrs gatewayOn {
       crewshipGatewayPassword = lib.hm.dag.entryAfter [ "linkGeneration" ] ''
-        if [ -z "''${DRY_RUN:-}" ] && [ -x "${gatewayScript}" ]; then
-          "${gatewayScript}" password --if-missing >/dev/null || true
+        if [ -z "''${DRY_RUN:-}" ]; then
+          pw_path=$(${pkgs.python3}/bin/python3 "${gatewayScript}" password --if-missing)
+          if [ -n "$pw_path" ]; then
+            echo "Crewship gateway initial password written to: $pw_path"
+          fi
+        fi
+      '';
+    }
+    // lib.optionalAttrs (!gatewayOn) {
+      # Turning profiles.gateway off must stop any running tunnel and gateway immediately (docs/gateway.md).
+      crewshipGatewayStop = lib.hm.dag.entryAfter [ "linkGeneration" ] ''
+        xdg_runtime="''${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+        if [ -z "''${DRY_RUN:-}" ] && [ -S "$xdg_runtime/bus" ]; then
+          export XDG_RUNTIME_DIR="$xdg_runtime"
+          ${config.systemd.user.systemctlPath} --user stop crewship-tunnel.service crewship-gateway.service 2>/dev/null || true
         fi
       '';
     }

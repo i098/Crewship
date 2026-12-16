@@ -42,6 +42,7 @@ else
         ct state established,related accept
         ip protocol icmp accept
         ip6 nexthdr icmpv6 accept
+        ip6 saddr fe80::/10 udp sport 547 udp dport 546 accept
     ${sshRule}
     ${tailscaleRules}  }
 

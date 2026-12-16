@@ -2,35 +2,35 @@
 # Signal bridge (signal.yml), and Instagram DM alerts + front desk + curator (instagram_dm.yml).
 { lib, pkgs, cs, ... }:
 let
-  inherit (cs.doc) home;
+  inherit (cs.doc) home workspace;
   firstmateOn = cs.on "firstmate";
   imessage = cs.doc.imessage or null;
   imessageOn = firstmateOn && imessage != null;
   signal = cs.doc.signal or null;
   signalOn = signal != null;
 
+  # Read existing Ansible extra-var names (crewship_instagram_*) first so hosts using them keep working.
   igCfg = cs.doc.instagram_dm or { };
-  igOperator = igCfg.operator or "";
+  igOperator = cs.vars.crewship_instagram_dm_operator or (igCfg.operator or "");
   igOn = firstmateOn && igOperator != "";
-  igBackend = igCfg.backend or "instagrapi";
-  igInterval = igCfg.interval or 300;
-  igCuratorOn = igCfg.curator_enabled or false;
-  igDeskModel = igCfg.desk_model or "claude-haiku-5-5";
-  igDeskOwnerName = igCfg.desk_owner_name or "the owner";
-  igDeskSupervisorModel = igCfg.desk_supervisor_model or "";
-  igDeskQuietMs = igCfg.desk_quiet_ms or 8000;
-  igDeskReelQuietMs = igCfg.desk_reel_quiet_ms or 60000;
+  igBackend = cs.vars.crewship_instagram_dm_backend or (igCfg.backend or "instagrapi");
+  igInterval = cs.vars.crewship_instagram_dm_interval or (igCfg.interval or 300);
+  igCuratorOn = cs.vars.crewship_instagram_curator_enabled or (igCfg.curator_enabled or false);
+  igDeskModel = cs.vars.crewship_instagram_desk_model or (igCfg.desk_model or "claude-haiku-5-5");
+  igDeskOwnerName = cs.vars.crewship_instagram_desk_owner_name or (igCfg.desk_owner_name or "the owner");
+  igDeskSupervisorModel = cs.vars.crewship_instagram_desk_supervisor_model or (igCfg.desk_supervisor_model or "");
+  igDeskQuietMs = cs.vars.crewship_instagram_desk_quiet_ms or (igCfg.desk_quiet_ms or 8000);
+  igDeskReelQuietMs = cs.vars.crewship_instagram_desk_reel_quiet_ms or (igCfg.desk_reel_quiet_ms or 60000);
 
   localBin = "${home}/.local/bin";
   shareDir = "${home}/.local/share/crewship";
-  firstmateDir = "${home}/Dev/firstmate";
+  firstmateDir = "${workspace}/firstmate";
   userUnits = "${home}/.config/systemd/user";
 
   imessageDir = "${shareDir}/imessage";
   igDeskDir = "${shareDir}/instagram-desk";
   igScript = "${localBin}/instagram_dm.py";
   igCuratorScript = "${localBin}/reel_curator.py";
-  igReply = "${localBin}/fm-insta-reply";
   igSession = "${home}/.config/crewship/instagram/session.json";
   igSessionDir = "${home}/.config/crewship/instagram";
   igState = "${firstmateDir}/state/.instagram-dms";
@@ -59,7 +59,39 @@ let
     "transcribe.ts" "webchat.ts" "zone.ts" "zoom.ts"
   ];
   imessageBinFiles = [ "fm-imessage" "fm-location" "fm-call" "fm-desk" "fm-claim" "desk-claim.ts" "clean.ts" ];
-  igDeskFiles = [ "instagram-desk.ts" "desk.ts" "memory.ts" "ste.ts" "zoom.ts" "instagram-graph.ts" ];
+  # Include every relative sibling imported by instagram-desk.ts and desk.ts.
+  igDeskFiles = [
+    "instagram-desk.ts" "desk.ts" "memory.ts" "ste.ts" "zoom.ts" "instagram-graph.ts"
+    "tokenlog.ts" "desk-sandbox.ts" "transcribe.ts" "heic.ts"
+  ];
+
+  # Build each multi-file module tree as ONE store directory so Bun/Python relative imports
+  # resolve beside the symlink's realpath.
+  imessageStageDir = pkgs.runCommand "crewship-imessage-stage" { } ''
+    mkdir -p $out
+    ${lib.concatMapStringsSep "\n" (f: ''cp ${../../apps/imessage + "/${f}"} "$out/${f}"'') imessageStageFiles}
+    cp -r ${../../apps/imessage/ste-vale} "$out/ste-vale"
+    ln -s ${imessageDepsPkg}/lib/node_modules "$out/node_modules"
+  '';
+
+  imessageBinDir = pkgs.runCommand "crewship-imessage-bin" { } ''
+    mkdir -p $out
+    ${lib.concatMapStringsSep "\n" (f: ''install -m 0755 ${../../apps/imessage + "/${f}"} "$out/${f}"'') imessageBinFiles}
+    install -m 0755 ${../../apps/imessage/deploy.ts} "$out/imessage-deploy.ts"
+    install -m 0755 ${../../apps/imessage/ownership.ts} "$out/ownership.ts"
+    install -m 0755 ${../../apps/imessage/selfheal.ts} "$out/imessage-selfheal.ts"
+  '';
+
+  igDeskDirDrv = pkgs.runCommand "crewship-instagram-desk" { } ''
+    mkdir -p $out
+    ${lib.concatMapStringsSep "\n" (f: ''cp ${../../apps/imessage + "/${f}"} "$out/${f}"'') igDeskFiles}
+  '';
+
+  igScriptsDir = pkgs.runCommand "crewship-instagram-scripts" { } ''
+    mkdir -p $out
+    install -m 0755 ${../../blueprint/skills/public/instagram-dm/instagram_dm.py} "$out/instagram_dm.py"
+    install -m 0755 ${../../blueprint/skills/public/instagram-dm/reel_curator.py} "$out/reel_curator.py"
+  '';
 
   boolStr = b: if b then "true" else "false";
   imessageTransports = if imessage != null then (imessage.transports or [ "photon" ]) else [ "photon" ];
@@ -393,9 +425,6 @@ let
     [Install]
     WantedBy=timers.target
   '';
-
-  mkLink = name: target:
-    lib.mkForce (pkgs.runCommand "link-${name}" { } "ln -s ${target} $out");
 in
 {
   home.packages =
@@ -407,44 +436,21 @@ in
   home.file =
     lib.optionalAttrs imessageOn (
       lib.listToAttrs (map (f:
-        lib.nameValuePair ".local/share/crewship/imessage/stage/${f}" {
-          source = ../../apps/imessage + "/${f}";
-        }
-      ) imessageStageFiles)
-      // lib.listToAttrs (map (f:
-        lib.nameValuePair ".local/bin/${f}" {
-          source = ../../apps/imessage + "/${f}";
-          executable = true;
-        }
-      ) imessageBinFiles)
+        lib.nameValuePair ".local/bin/${f}" { source = "${imessageBinDir}/${f}"; }
+      ) (imessageBinFiles ++ [ "imessage-deploy.ts" "ownership.ts" "imessage-selfheal.ts" ]))
       // {
-        ".local/share/crewship/imessage/stage/ste-vale" = {
-          source = ../../apps/imessage/ste-vale;
-          recursive = true;
-        };
+        ".local/share/crewship/imessage/stage".source = imessageStageDir;
         ".local/share/crewship/imessage/node_modules".source = "${imessageDepsPkg}/lib/node_modules";
-        ".local/bin/imessage-deploy.ts" = {
-          source = ../../apps/imessage/deploy.ts;
-          executable = true;
-        };
-        ".local/bin/ownership.ts" = {
-          source = ../../apps/imessage/ownership.ts;
-          executable = true;
-        };
-        ".local/bin/imessage-selfheal.ts" = {
-          source = ../../apps/imessage/selfheal.ts;
-          executable = true;
-        };
         ".config/systemd/user/fm-imessage.service".text = fmImessageService;
         ".config/systemd/user/fm-imessage@.service".text = fmImessageSlotService;
         ".config/systemd/user/fm-imessage-heal@.service".text = fmImessageHealService;
         ".config/systemd/user/default.target.wants/fm-imessage.service".source =
-          mkLink "fm-imessage" "${userUnits}/fm-imessage.service";
+          cs.mkLink "fm-imessage" "${userUnits}/fm-imessage.service";
       }
       // lib.optionalAttrs (imessageCards != null) {
         ".config/systemd/user/fm-cards-tunnel.service".text = fmCardsTunnelService;
         ".config/systemd/user/default.target.wants/fm-cards-tunnel.service".source =
-          mkLink "fm-cards-tunnel" "${userUnits}/fm-cards-tunnel.service";
+          cs.mkLink "fm-cards-tunnel" "${userUnits}/fm-cards-tunnel.service";
       }
     )
     // lib.optionalAttrs signalOn {
@@ -454,49 +460,37 @@ in
       };
       ".config/systemd/user/fm-signal.service".text = fmSignalService;
       ".config/systemd/user/default.target.wants/fm-signal.service".source =
-        mkLink "fm-signal" "${userUnits}/fm-signal.service";
+        cs.mkLink "fm-signal" "${userUnits}/fm-signal.service";
     }
-    // lib.optionalAttrs igOn (
-      lib.listToAttrs (map (f:
-        lib.nameValuePair ".local/share/crewship/instagram-desk/${f}" {
-          source = ../../apps/imessage + "/${f}";
-        }
-      ) igDeskFiles)
-      // {
-        ".local/bin/instagram_dm.py" = {
-          source = ../../blueprint/skills/public/instagram-dm/instagram_dm.py;
-          executable = true;
-        };
-        ".local/bin/reel_curator.py" = {
-          source = ../../blueprint/skills/public/instagram-dm/reel_curator.py;
-          executable = true;
-        };
-        ".local/bin/fm-insta-reply" = {
-          text = fmInstaReplyScript;
-          executable = true;
-        };
-        ".config/systemd/user/instagram-desk.service".text = igDeskService;
-        ".config/systemd/user/instagram-dm-listen.service".text = igListenService;
-        ".config/systemd/user/instagram-dm-poll.service".text = igPollService;
-        ".config/systemd/user/instagram-dm-poll.timer".text = igPollTimer;
-        ".config/systemd/user/default.target.wants/instagram-desk.service".source =
-          mkLink "instagram-desk" "${userUnits}/instagram-desk.service";
-        ".config/systemd/user/default.target.wants/instagram-dm-listen.service".source =
-          mkLink "instagram-dm-listen" "${userUnits}/instagram-dm-listen.service";
-        ".config/systemd/user/timers.target.wants/instagram-dm-poll.timer".source =
-          mkLink "instagram-dm-poll" "${userUnits}/instagram-dm-poll.timer";
-      }
-      // lib.optionalAttrs (igBackend == "graph") {
-        ".config/systemd/user/instagram-graph-refresh.service".text = igGraphRefreshService;
-        ".config/systemd/user/instagram-graph-refresh.timer".text = igGraphRefreshTimer;
-        ".config/systemd/user/timers.target.wants/instagram-graph-refresh.timer".source =
-          mkLink "instagram-graph-refresh" "${userUnits}/instagram-graph-refresh.timer";
-      }
-      // lib.optionalAttrs igCuratorOn {
-        ".config/systemd/user/instagram-reel-curator.service".text = igCuratorService;
-        ".config/systemd/user/instagram-reel-curator.timer".text = igCuratorTimer;
-        ".config/systemd/user/timers.target.wants/instagram-reel-curator.timer".source =
-          mkLink "instagram-reel-curator" "${userUnits}/instagram-reel-curator.timer";
-      }
-    );
+    // lib.optionalAttrs igOn {
+      ".local/share/crewship/instagram-desk".source = igDeskDirDrv;
+      ".local/bin/instagram_dm.py".source = "${igScriptsDir}/instagram_dm.py";
+      ".local/bin/reel_curator.py".source = "${igScriptsDir}/reel_curator.py";
+      ".local/bin/fm-insta-reply" = {
+        text = fmInstaReplyScript;
+        executable = true;
+      };
+      ".config/systemd/user/instagram-desk.service".text = igDeskService;
+      ".config/systemd/user/instagram-dm-listen.service".text = igListenService;
+      ".config/systemd/user/instagram-dm-poll.service".text = igPollService;
+      ".config/systemd/user/instagram-dm-poll.timer".text = igPollTimer;
+      ".config/systemd/user/default.target.wants/instagram-desk.service".source =
+        cs.mkLink "instagram-desk" "${userUnits}/instagram-desk.service";
+      ".config/systemd/user/default.target.wants/instagram-dm-listen.service".source =
+        cs.mkLink "instagram-dm-listen" "${userUnits}/instagram-dm-listen.service";
+      ".config/systemd/user/timers.target.wants/instagram-dm-poll.timer".source =
+        cs.mkLink "instagram-dm-poll" "${userUnits}/instagram-dm-poll.timer";
+    }
+    // lib.optionalAttrs (igOn && igBackend == "graph") {
+      ".config/systemd/user/instagram-graph-refresh.service".text = igGraphRefreshService;
+      ".config/systemd/user/instagram-graph-refresh.timer".text = igGraphRefreshTimer;
+      ".config/systemd/user/timers.target.wants/instagram-graph-refresh.timer".source =
+        cs.mkLink "instagram-graph-refresh" "${userUnits}/instagram-graph-refresh.timer";
+    }
+    // lib.optionalAttrs (igOn && igCuratorOn) {
+      ".config/systemd/user/instagram-reel-curator.service".text = igCuratorService;
+      ".config/systemd/user/instagram-reel-curator.timer".text = igCuratorTimer;
+      ".config/systemd/user/timers.target.wants/instagram-reel-curator.timer".source =
+        cs.mkLink "instagram-reel-curator" "${userUnits}/instagram-reel-curator.timer";
+    };
 }

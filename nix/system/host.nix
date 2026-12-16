@@ -186,11 +186,6 @@ in
         default = null;
         description = "This host's Tailscale MagicDNS hostname (for publishing voxl over tailscale serve).";
       };
-      rexListener = mkOption {
-        type = types.str;
-        default = "unix:///run/user/1000/rex/server.sock";
-        description = "Configured Rex server listener endpoint (unix:// socket path or loopback TCP address).";
-      };
     };
     lockdown = {
       privateHomeAndTokens = mkOption {
@@ -296,12 +291,7 @@ in
         ports = mkOption {
           type = types.listOf types.port;
           default = cfg.host.sshPorts;
-          description = "SSH ports configured in 90-crewship-hardening.conf (defaults to crewship.host.sshPorts).";
-        };
-        authorizedKeyFrom = mkOption {
-          type = types.listOf types.str;
-          default = [ ];
-          description = "Optional allowed client addresses for authorized_keys from=\"...\",restrict documentation.";
+          description = "SSH ports configured in 00-crewship-hardening.conf (defaults to crewship.host.sshPorts).";
         };
       };
     };
@@ -376,9 +366,12 @@ in
 
   config._module.args.cs = {
     inherit doc on repo callPkg;
+    vars = cfg.vars;
     host = cfg.host // { architecture = normalizedArch; };
     lockdown = cfg.lockdown;
     rustRamDisk = cfg.rustRamDisk;
+    mkLink = name: target:
+      lib.mkForce (pkgs.runCommand "link-${name}" { } "ln -s ${lib.escapeShellArg target} $out");
     # The file tasks of `crewship.tasks` below `root` (minus `exclude`) as <out>/files, and the tasks that
     # stay at run time in <out>/unported.
     render = name: root: exclude: pkgs.runCommand "crewship-render-${name}" {
