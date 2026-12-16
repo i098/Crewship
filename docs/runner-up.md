@@ -276,7 +276,7 @@ It also confirms that the shim removes both outer networks when the places exit.
   Set that root with `crewship.data_dir` ([Data disk](configuration.md#data-disk)).
   Inner Docker writes go to the separate Sysbox store described above.
 - **Updates of runner-up.** An apply installs the newest release; the running coordinator keeps its version until you run `systemctl --user restart 'runner-up@*'`.
-  Restarting a coordinator stops no job; on Nix hosts, restarting `crewship-ci-docker-proxy.service` (which happens when `ci-docker-proxy.py`, Python, or the pinned `runner-up` package changes) ends running jobs.
+  Restarting a coordinator stops no job; on Nix hosts, restarting `crewship-ci-docker-helper.service` (which happens when `ci-docker-helper.py`, Python, or the pinned `runner-up` package changes) ends running jobs.
 
 ## Shared build cache
 
@@ -390,10 +390,10 @@ A runner that waited for a job then shows as offline in the repository settings.
 
 On Nix-managed hosts (`nix/system/ci.nix`, `nix/system/ci-system.nix`, `nix/home/ci.nix`), each repository in `crewship.config.runner_up.repos` runs as a system service `runner-up-<instance>.service` inside `runnerup.slice`.
 
-- **Per-repository JIT isolation**: with `crewship.lockdown.ciJitRunners = true` (default), each repository gets a dedicated `ci-<instance>` nologin system user with no sudo and no `docker` group membership; coordinators talk to Docker only through `crewship-ci-docker-proxy.service` (`/run/crewship-ci-docker/docker.sock`, group `ci-docker`), which handles one HTTP request per connection, rebuilds container and network create requests from an explicit allowlist, mounts only fixed root-owned cache paths, read-only Nix store binaries, and a root-owned staged copy of `fork-guard.sh`, isolates containers and networks per peer UID (recovering ownership from labels after a restart), and refuses privileged mode, host namespaces, unsafe capabilities, devices, and unlisted bind mounts.
-  The proxy runs from its own single Nix store file so routine releases leave running jobs untouched; updating `ci-docker-proxy.py`, Python, or the pinned `runner-up` package changes the proxy command, restarts the proxy, and ends in-flight jobs.
+- **Per-repository JIT isolation**: with `crewship.lockdown.ciJitRunners = true` (default), each repository gets a dedicated `ci-<instance>` nologin system user with no sudo and no `docker` group membership; coordinators never talk to `/var/run/docker.sock` and instead invoke a small root-owned helper (`crewship-ci-docker-helper.service`, `/run/crewship-ci-docker/helper.sock`, group `ci-docker`) that validates structured job parameters, constructs one fixed `docker` command itself (mounting only fixed root-owned cache paths, the pinned `runner-up` binary, and a root-owned `O_NOFOLLOW`-staged copy of `fork-guard.sh`), and checks `crewship.ci.uid` label ownership on every container and network operation.
+  The helper starts from its own single Nix store file so routine releases leave running jobs untouched; updating `ci-docker-helper.py`, Python, or the pinned `runner-up` package changes the helper command, restarts the helper, and ends in-flight jobs.
   CI jobs run in containers and do not apply a `uv` `exclude-newer` delay, so `uv sync --locked` works unchanged on repositories whose `uv.lock` does not record a delay.
-  Setting `crewship.lockdown.ciJitRunners = false` keeps the system units, timers, and Docker filter running under `crewship.config.user` with state and cache under `/var/lib/runner-up` and `/var/cache/runner-up`.
+  Setting `crewship.lockdown.ciJitRunners = false` keeps the system units, timers, and root Docker helper running under `crewship.config.user` with state and cache under `/var/lib/runner-up` and `/var/cache/runner-up`.
 - **Encrypted credentials and remote host keys**: each coordinator loads its GitHub JIT token from `/etc/credstore.encrypted/runner-up-<instance>.cred` (`--name=github-jit-token`) and, when `runner_up.machines` is configured, its SSH key from `/etc/credstore.encrypted/runner-up-ssh-key.cred` (`--name=ssh-key`, passed via `-i` and `-o UserKnownHostsFile=/etc/crewship/runner-up/known_hosts`).
   Set `crewship.ci.runnerUpKnownHosts` to the remote machines' public SSH host keys (written to `/etc/crewship/runner-up/known_hosts`); evaluation fails if `runner_up.machines` is non-empty while `runnerUpKnownHosts` is empty.
   Provision each credential from Secrets with `systemd-creds encrypt --with-key=auto --name=<name> - /etc/credstore.encrypted/<file>.cred`.

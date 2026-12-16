@@ -247,7 +247,7 @@ let
   hostRuJson = builtins.fromJSON (builtins.unsafeDiscardStringContext hostPathSys.environment.etc."crewship/runner-up/i098-crewship.json".text);
   optOutSandboxedRuJson = builtins.fromJSON (builtins.unsafeDiscardStringContext optOutSandboxedSys.environment.etc."crewship/runner-up/i098-crewship.json".text);
 
-  proxyExec = fullSys.systemd.services.crewship-ci-docker-proxy.serviceConfig.ExecStart;
+  helperExec = fullSys.systemd.services.crewship-ci-docker-helper.serviceConfig.ExecStart;
   kvzRepo = builtins.head (builtins.filter (r: r ? kvz) cfConfig.repos);
 
   checks = [
@@ -300,23 +300,25 @@ let
         && hostRuJson.stateDir == "/sdb-disk/runner-up/i098-crewship";
     }
     {
-      name = "native-runner-up-full-config-parity-proxy-guard-gh-and-no-uv-delay";
+      name = "native-runner-up-full-config-parity-helper-guard-gh-and-no-uv-delay";
       ok = (fullSys.systemd.slices ? runnerup)
-        && (fullSys.systemd.services ? crewship-ci-docker-proxy)
-        && lib.hasInfix "--allowed-bind-path " proxyExec
-        && !(lib.hasInfix "--allowed-bind-root " proxyExec)
-        && lib.hasInfix ".runner-up-wrapped" proxyExec
-        && lib.hasInfix "--staging-dir /run/crewship-ci-docker/staged" proxyExec
-        && lib.hasInfix "--builder-user svc-cf-runner" proxyExec
-        && lib.hasInfix "--allowed-image ghcr.io/i098/kvz-runner:latest" proxyExec
+        && (fullSys.systemd.services ? crewship-ci-docker-helper)
+        && !(fullSys.systemd.services ? crewship-ci-docker-proxy)
+        && lib.hasInfix "--runner-up-bin " helperExec
+        && lib.hasInfix ".runner-up-wrapped" helperExec
+        && lib.hasInfix "--staging-dir /run/crewship-ci-docker/staged" helperExec
+        && lib.hasInfix "--cf-builder-user svc-cf-runner" helperExec
+        && lib.hasInfix "--allowed-image ghcr.io/i098/kvz-runner:latest" helperExec
+        && lib.hasInfix "--user-state-dir ci-i098-crewship:/var/lib/runner-up/i098-crewship" helperExec
         && (fullSys.environment.etc ? "crewship/runner-up/known_hosts")
         && fullSys.systemd.slices.runnerup.sliceConfig.CPUWeight == 20
         && fullSys.systemd.slices.runnerup.sliceConfig.MemoryMax == "50%"
         && crewshipRuJson == expectedCrewshipRuJson
         && builtins.elem "ci-docker" fullSys.users.users.ci-i098-crewship.extraGroups
-        && builtins.any (e: lib.hasPrefix "RUNNER_UP_DOCKER=" e) fullSys.systemd.services.runner-up-i098-crewship.serviceConfig.Environment
+        && builtins.any (e: lib.hasPrefix "RUNNER_UP_DOCKER=" e && lib.hasInfix "crewship-ci-docker-client" e) fullSys.systemd.services.runner-up-i098-crewship.serviceConfig.Environment
+        && builtins.any (e: e == "RUNNER_UP_DOCKER_SOCK=/run/crewship-ci-docker/helper.sock") fullSys.systemd.services.runner-up-i098-crewship.serviceConfig.Environment
+        && !(builtins.any (e: lib.hasPrefix "DOCKER_HOST=" e) fullSys.systemd.services.runner-up-i098-crewship.serviceConfig.Environment)
         && builtins.any (e: lib.hasPrefix "PATH=" e && lib.hasInfix "gh-" e) fullSys.systemd.services.runner-up-i098-crewship.serviceConfig.Environment
-        && builtins.any (e: e == "DOCKER_HOST=unix:///run/crewship-ci-docker/docker.sock") fullSys.systemd.services.runner-up-i098-crewship.serviceConfig.Environment
         && !(builtins.any (e: lib.hasPrefix "UV_CONFIG_FILE=" e) fullSys.systemd.services.runner-up-i098-crewship.serviceConfig.Environment)
         && !(fullSys.environment.etc ? "crewship/ci-uv.toml")
         && !(fullSys.environment.etc ? "uv/uv.toml")
@@ -379,19 +381,19 @@ let
         && (reducedSys.systemd.services ? runner-up-i098-crewship);
     }
     {
-      name = "lockdown-opt-out-keeps-ci-under-main-user-proxy-and-docker-group";
+      name = "lockdown-opt-out-keeps-ci-under-main-user-helper-and-docker-group";
       ok = !(optOutSandboxedSys.users.users ? "ci-i098-crewship")
         && (optOutSandboxedSys.systemd.services ? runner-up-i098-crewship)
-        && (optOutSandboxedSys.systemd.services ? crewship-ci-docker-proxy)
+        && (optOutSandboxedSys.systemd.services ? crewship-ci-docker-helper)
         && optOutSandboxedSys.systemd.services.runner-up-i098-crewship.serviceConfig.User == "crew"
-        && builtins.any (e: e == "DOCKER_HOST=unix:///run/crewship-ci-docker/docker.sock") optOutSandboxedSys.systemd.services.runner-up-i098-crewship.serviceConfig.Environment
+        && builtins.any (e: e == "RUNNER_UP_DOCKER_SOCK=/run/crewship-ci-docker/helper.sock") optOutSandboxedSys.systemd.services.runner-up-i098-crewship.serviceConfig.Environment
         && builtins.elem "ci-docker" (optOutSandboxedSys.users.users.crew.extraGroups or [ ])
         && builtins.elem "docker" (optOutSandboxedSys.users.users.crew.extraGroups or [ ])
         && optOutSandboxedRuJson.stateDir == "/var/lib/runner-up/i098-crewship"
         && !(optOutUnsandboxedSys.users.users ? "svc-forgejo")
         && (optOutUnsandboxedSys.systemd.services ? forgejo)
-        && (optOutUnsandboxedSys.systemd.services ? crewship-ci-docker-proxy)
-        && builtins.any (e: e == "DOCKER_HOST=unix:///run/crewship-ci-docker/docker.sock") optOutUnsandboxedSys.systemd.services.runner-up-i098-crewship.serviceConfig.Environment
+        && (optOutUnsandboxedSys.systemd.services ? crewship-ci-docker-helper)
+        && builtins.any (e: e == "RUNNER_UP_DOCKER_SOCK=/run/crewship-ci-docker/helper.sock") optOutUnsandboxedSys.systemd.services.runner-up-i098-crewship.serviceConfig.Environment
         && builtins.elem "ci-docker" (optOutUnsandboxedSys.users.users.crew.extraGroups or [ ]);
     }
   ];

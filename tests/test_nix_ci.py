@@ -185,457 +185,221 @@ def test_runner_up_maintain_guard_uses_system_scope_when_configured(tmp_path: Pa
     assert state_file.read_text().strip() == "i098-crewship"
 
 
-def test_ci_docker_proxy_allows_ci_calls_and_blocks_escalation(tmp_path: Path) -> None:
-    """Bounded check: docker-access=filter allows only allowlisted fields, stages fork-guard, and isolates UIDs."""
+def _load_docker_helper():
     spec = importlib.util.spec_from_file_location(
-        "ci_docker_proxy_mod", ROOT / "blueprint/maintenance/ci-docker-proxy.py"
+        "ci_docker_helper_mod", ROOT / "blueprint/maintenance/ci-docker-helper.py"
     )
     assert spec is not None and spec.loader is not None
-    proxy = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(proxy)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def test_ci_docker_helper_builds_fixed_command_and_blocks_escalation(tmp_path: Path) -> None:
+    """Bounded check: ci-docker-route=helper builds only fixed docker commands and blocks all root escalations."""
+    helper = _load_docker_helper()
 
     cache_dir = tmp_path / "cache"
     cache_dir.mkdir()
-    cargo_dir = cache_dir / "cargo-registry"
-    cargo_dir.mkdir()
-    escape_link = cache_dir / "etc-link"
-    escape_link.symlink_to("/etc")
-
-    state_dir = tmp_path / "state"
-    (state_dir / "i098-crewship").mkdir(parents=True)
-    fork_guard = state_dir / "i098-crewship/fork-guard.sh"
-    fork_guard.write_text("#!/bin/sh\nexit 0\n")
+    state_a = tmp_path / "state/repo-a"
+    state_b = tmp_path / "state/repo-b"
+    state_a.mkdir(parents=True)
+    state_b.mkdir(parents=True)
+    fg_a = state_a / "fork-guard.sh"
+    fg_a.write_text("#!/bin/sh\nexit 0\n")
+    fg_b = state_b / "fork-guard.sh"
+    fg_b.write_text("#!/bin/sh\necho b\n")
     staging_dir = tmp_path / "staged"
     runner_bin = tmp_path / ".runner-up-wrapped"
     runner_bin.write_text("#!/bin/sh\n")
 
-    allowed_paths = (str(cargo_dir),)
-    ro_files = (str(runner_bin),)
-    state_roots = (str(state_dir),)
-    allowed_imgs = ("crewship-ci-runner:latest",)
+    policy = helper.HelperPolicy(
+        docker_bin="/nix/store/docker/bin/docker",
+        required_slice="runnerup.slice",
+        allowed_images=("crewship-ci-runner:latest", "crewship-dind:latest", "ghcr.io/i098/kvz:1"),
+        dind_image="crewship-dind:latest",
+        shared_cache=str(cache_dir),
+        runner_up_bin=str(runner_bin),
+        staging_dir=str(staging_dir),
+        user_state_dirs={1001: [str(state_a)], 1002: [str(state_b)]},
+        cf_builder_uids=frozenset({2001}),
+    )
 
     # Unknown peer UID must be refused.
-    _, err = proxy.check_request("GET", "/_ping", b"", allowed_paths, peer_uid=None)
+    _, err = helper.build_docker_command({"op": "info", "field": "cgroup-driver"}, None, policy)
     assert err is not None
 
-    _, err = proxy.check_request("GET", "/_ping", b"", allowed_paths, peer_uid=1001)
-    assert err is None
-
-    # Full Docker 29.9.3 CLI create body with default/empty unlisted fields must pass and strip defaults.
-    cli_create = json.dumps(
-        {
-            "Image": "crewship-ci-runner:latest",
-            "Volumes": {},
-            "ExposedPorts": {},
-            "ArgsEscaped": False,
-            "NetworkDisabled": False,
-            "OnBuild": None,
-            "HostConfig": {
-                "Binds": [
-                    f"{cargo_dir}:/home/runner/.cargo/registry",
-                    f"{runner_bin}:/usr/local/bin/runner-up:ro",
-                    f"{fork_guard}:/tmp/fork-guard.sh:ro",
-                ],
-                "CgroupParent": "runnerup.slice",
-                "PidsLimit": 8192,
-                "Privileged": False,
-                "CapAdd": None,
-                "CapDrop": None,
-                "SecurityOpt": None,
-                "PidMode": "",
-                "IpcMode": "",
-                "UTSMode": "",
-                "UsernsMode": "",
-                "CgroupnsMode": "",
-                "Devices": [],
-                "DeviceCgroupRules": None,
-                "Mounts": None,
-                "VolumesFrom": None,
-                "Links": None,
-                "ExtraHosts": None,
-                "PortBindings": {},
-                "PublishAllPorts": False,
-                "Sysctls": None,
-                "MaskedPaths": None,
-                "ReadonlyPaths": None,
-                "RestartPolicy": {"Name": "no", "MaximumRetryCount": 0},
-                "ConsoleSize": [0, 0],
-                "Isolation": "",
-                "LogConfig": {"Type": "", "Config": {}},
-                "ShmSize": 0,
-            },
-            "NetworkingConfig": {"EndpointsConfig": {}},
-        }
-    ).encode()
-    rebuilt, err = proxy.check_request(
-        "POST",
-        "/v1.45/containers/create",
-        cli_create,
-        allowed_paths,
-        allowed_ro_files=ro_files,
-        state_roots=state_roots,
-        staging_dir=str(staging_dir),
-        allowed_images=allowed_imgs,
-        required_slice="runnerup.slice",
-        peer_uid=1001,
+    # Translate a real runner-up + runner-up-docker CLI invocation and verify fixed argv.
+    req = helper.translate_docker_cli(
+        [
+            "run",
+            "--cgroup-parent", "runnerup.slice",
+            "--pids-limit", "8192",
+            "--rm", "-i",
+            "--name", "repo-a-1",
+            "--cpus", "4",
+            "--memory", "8192m",
+            "-v", f"{cache_dir}/cargo-registry:/home/runner/.cargo/registry",
+            "-v", f"{runner_bin}:/usr/local/bin/runner-up:ro",
+            "-v", f"{fg_a}:/tmp/fork-guard.sh:ro",
+            "-e", "MOLD_JOBS=1",
+            "crewship-ci-runner:latest",
+            "/usr/local/bin/runner-up", "agent",
+        ]
     )
+    argv, err = helper.build_docker_command(req, 1001, policy)
     assert err is None, f"unexpected error: {err}"
-    rebuilt_obj = json.loads(rebuilt)
-    assert rebuilt_obj["Labels"]["crewship.ci.uid"] == "1001"
-    assert "Privileged" not in rebuilt_obj["HostConfig"]
-    assert "Volumes" not in rebuilt_obj
-    # TOCTOU protection: fork-guard.sh bind source is rewritten to root-owned staging_dir.
-    fg_bind = [
-        b for b in rebuilt_obj["HostConfig"]["Binds"] if b.endswith(":/tmp/fork-guard.sh:ro")
-    ][0]
+    assert argv is not None
+    assert argv[:8] == [
+        "/nix/store/docker/bin/docker",
+        "run", "--rm", "-i",
+        "--cgroup-parent", "runnerup.slice",
+        "--pids-limit", "8192",
+    ]
+    assert "crewship.ci.uid=1001" in argv
+    assert f"{runner_bin.resolve()}:/usr/local/bin/runner-up:ro" in argv
+    fg_bind = [a for a in argv if a.endswith(":/tmp/fork-guard.sh:ro")][0]
     staged_src = fg_bind.split(":")[0]
     assert staged_src.startswith(str(staging_dir) + "/")
-    # Swapping the original fork-guard.sh to a symlink after create does not alter the staged file.
-    fork_guard.unlink()
-    fork_guard.symlink_to("/etc/hosts")
+    # Swapping fork-guard.sh to a symlink after create does not alter the staged root-owned file.
+    fg_a.unlink()
+    fg_a.symlink_to("/etc/hosts")
     assert Path(staged_src).read_text() == "#!/bin/sh\nexit 0\n"
-
-    # Empty allowed_images must fail closed.
-    _, err = proxy.check_request(
-        "POST",
-        "/v1.45/containers/create",
-        json.dumps({"Image": "alpine:latest"}).encode(),
-        allowed_paths,
-        allowed_images=(),
-        peer_uid=1001,
-    )
+    # Subsequent create with symlink fork-guard.sh must be refused by O_NOFOLLOW.
+    _, err = helper.build_docker_command(req, 1001, policy)
     assert err is not None
 
-    forbidden_hc_fields = {
-        "Privileged": True,
-        "CapAdd": ["SYS_ADMIN"],
-        "CapDrop": [],
-        "SecurityOpt": ["seccomp=unconfined"],
-        "PidMode": "host",
-        "IpcMode": "host",
-        "UTSMode": "host",
-        "UsernsMode": "host",
-        "CgroupnsMode": "host",
-        "Devices": [{"PathOnHost": "/dev/sda"}],
-        "DeviceCgroupRules": ["a *:* rwm"],
-        "Mounts": [{"Type": "bind", "Source": "/etc", "Target": "/x"}],
-        "VolumesFrom": ["other"],
-        "Links": ["db:db"],
-        "ExtraHosts": ["a:127.0.0.1"],
-        "PortBindings": {"80/tcp": [{"HostPort": "80"}]},
-        "PublishAllPorts": True,
-        "Sysctls": {"net.ipv4.ip_forward": "1"},
-        "MaskedPaths": [],
-        "ReadonlyPaths": [],
-        "RestartPolicy": {"Name": "always", "MaximumRetryCount": 0},
-        "LogConfig": {"Type": "syslog", "Config": {}},
-    }
-    for key, val in forbidden_hc_fields.items():
-        body = json.dumps({"Image": "crewship-ci-runner:latest", "HostConfig": {key: val}}).encode()
-        _, err = proxy.check_request(
-            "POST",
-            "/v1.45/containers/create",
-            body,
-            allowed_paths,
-            allowed_images=allowed_imgs,
-            peer_uid=1001,
-        )
-        assert err is not None, f"expected denial for HostConfig.{key}"
-
-    # NetworkingConfig joining an unowned network must be refused.
-    bad_net_cfg = json.dumps(
-        {
-            "Image": "crewship-ci-runner:latest",
-            "NetworkingConfig": {"EndpointsConfig": {"other-repo-net": {}}},
-        }
-    ).encode()
-    _, err = proxy.check_request(
-        "POST",
-        "/v1.45/containers/create",
-        bad_net_cfg,
-        allowed_paths,
-        allowed_images=allowed_imgs,
-        peer_uid=1001,
-        ownership=proxy.OwnershipStore(),
-    )
+    # Cross-repo fork-guard.sh must be refused.
+    bad_fg = {**req, "fork_guard_repo": "repo-b"}
+    _, err = helper.build_docker_command(bad_fg, 1001, policy)
     assert err is not None
 
-    # Network create with host name or non-bridge driver must be refused.
-    for bad_net in ({"Name": "host"}, {"Name": "x", "Driver": "macvlan"}):
-        _, err = proxy.check_request(
-            "POST",
-            "/v1.45/networks/create",
-            json.dumps(bad_net).encode(),
-            allowed_paths,
-            peer_uid=1001,
-        )
-        assert err is not None
-
-    for raw in (
-        b'{"Image":"crewship-ci-runner:latest","hostconfig":{"privileged":true}}',
-        b'{"Image":"crewship-ci-runner:latest","HostConfig":{},"hostconfig":{"Privileged":true}}',
+    # Direct malicious JSON requests attempting escalation must all be refused.
+    for bad_req in (
+        {"op": "run", "image": "crewship-ci-runner:latest", "privileged": True},
+        {"op": "run", "image": "crewship-ci-runner:latest", "binds": ["/:/host"]},
+        {"op": "run", "image": "alpine:latest"},
+        {"op": "run", "image": "crewship-ci-runner:latest", "network": "host"},
+        {"op": "run", "image": "crewship-ci-runner:latest", "env": ["DOCKER_HOST=unix:///var/run/docker.sock"]},
+        {"op": "run", "image": "crewship-ci-runner:latest", "detached": True},
+        {"op": "exec", "name": "repo-a-1"},
+        {"op": "network-create", "name": "host"},
+        {"op": "info", "field": "{{json .}}"},
     ):
-        _, err = proxy.check_request(
-            "POST",
-            "/v1.45/containers/create",
-            raw,
-            allowed_paths,
-            allowed_images=allowed_imgs,
-            peer_uid=1001,
-        )
-        assert err is not None
+        _, err = helper.build_docker_command(bad_req, 1001, policy)
+        assert err is not None, f"expected denial for {bad_req}"
 
-    for bad_binds in (
-        [f"{escape_link}:/host-etc:ro"],
-        [f"{cache_dir}/unlisted-subdir:/x:rw"],
-        ["/var/run/docker.sock:/var/run/docker.sock"],
-        [f"{runner_bin}:/usr/local/bin/runner-up:rw"],
-        [f"{fork_guard}:/tmp/fork-guard.sh:ro"],  # now a symlink to /etc/hosts!
+    # CLI translator must reject escalation flags and disallowed subcommands.
+    for bad_cli in (
+        ["run", "--privileged", "crewship-ci-runner:latest"],
+        ["run", "--cap-add=SYS_ADMIN", "crewship-ci-runner:latest"],
+        ["run", "--pid=host", "crewship-ci-runner:latest"],
+        ["run", "-v", "/etc:/host-etc:ro", "crewship-ci-runner:latest"],
+        ["exec", "c1", "sh"],
+        ["build", "."],
     ):
-        body = json.dumps(
-            {"Image": "crewship-ci-runner:latest", "HostConfig": {"Binds": bad_binds}}
-        ).encode()
-        _, err = proxy.check_request(
-            "POST",
-            "/v1.45/containers/create",
-            body,
-            allowed_paths,
-            allowed_ro_files=ro_files,
-            state_roots=state_roots,
-            staging_dir=str(staging_dir),
-            allowed_images=allowed_imgs,
-            peer_uid=1001,
-        )
-        assert err is not None, f"expected denial for binds {bad_binds}"
+        try:
+            helper.translate_docker_cli(bad_cli)
+            raise AssertionError(f"expected ValueError for {bad_cli}")
+        except ValueError:
+            pass
 
-    store = proxy.OwnershipStore()
-    store.record_container("abc123456789", 1001)
-    store.record_network("net123456789", 1001, "runner-up-dind-1")
-    _, err = proxy.check_request(
-        "POST",
-        "/v1.45/containers/abc123456789/kill",
-        b"",
-        allowed_paths,
-        peer_uid=1001,
-        ownership=store,
+    # Detached kvz container allowed for svc-cf-runner UID (2001).
+    kvz_req = helper.translate_docker_cli(
+        ["run", "--rm", "-d", "--name", "kvz-42-1", "-e", "JITCONFIG=abc", "--entrypoint", "/bin/sh", "ghcr.io/i098/kvz:1", "-c", "true"]
     )
-    assert err is None
-    _, err = proxy.check_request(
-        "POST",
-        "/v1.45/containers/abc123456789/kill",
-        b"",
-        allowed_paths,
-        peer_uid=1002,
-        ownership=store,
-    )
-    assert err is not None
-    _, err = proxy.check_request(
-        "DELETE",
-        "/v1.45/networks/net123456789",
-        b"",
-        allowed_paths,
-        peer_uid=1002,
-        ownership=store,
-    )
-    assert err is not None
-
-    # Builder-only routes are refused for ci-* UIDs and allowed only for builder_uids.
-    for m, path in (
-        ("POST", "/v1.45/build"),
-        ("POST", "/v1.45/containers/abc/exec"),
-        ("POST", "/v1.45/images/create"),
-    ):
-        _, err = proxy.check_request(m, path, b"", allowed_paths, peer_uid=1001)
-        assert err is not None
-    _, err = proxy.check_request(
-        "POST", "/v1.45/build", b"", allowed_paths, peer_uid=2001, builder_uids=frozenset({2001})
-    )
-    assert err is None
+    kvz_argv, err = helper.build_docker_command(kvz_req, 2001, policy)
+    assert err is None and kvz_argv is not None and "-d" in kvz_argv
 
 
-def test_ci_docker_proxy_streams_wait_and_attach_over_unix_sockets() -> None:
-    """Intent: proxy handles keep-alive create, half-closed attach, wait streaming, label recovery, and rejects pipelining."""
-    import socket
+def test_ci_docker_helper_streams_stdin_stdout_and_enforces_ownership_over_unix_socket(
+    tmp_path: Path,
+) -> None:
+    """Intent: helper streams stdin/stdout with half-close and enforces crewship.ci.uid ownership on inspect/rm."""
     import tempfile
     import threading
 
-    spec = importlib.util.spec_from_file_location(
-        "ci_docker_proxy_mod", ROOT / "blueprint/maintenance/ci-docker-proxy.py"
+    helper = _load_docker_helper()
+
+    fake_docker = tmp_path / "fake-docker"
+    fake_docker.write_text(
+        """#!/bin/sh
+case "$1" in
+  run)
+    cat | sed 's/^/JOB-OUT:/'
+    exit 0 ;;
+  inspect)
+    name=""
+    for a in "$@"; do name="$a"; done
+    case "$name" in
+      owned-c1) echo "1001"; exit 0 ;;
+      other-c2) echo "1002"; exit 0 ;;
+      *) echo "Error: No such container: $name" >&2; exit 1 ;;
+    esac ;;
+  rm)
+    echo "removed"
+    exit 0 ;;
+esac
+exit 1
+"""
     )
-    assert spec is not None and spec.loader is not None
-    proxy = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(proxy)
+    fake_docker.chmod(0o755)
 
-    with tempfile.TemporaryDirectory(dir="/tmp", prefix="ci-px-") as td:
-        upstream_sock = str(Path(td) / "up.sock")
-        proxy_sock = str(Path(td) / "px.sock")
-        ready = threading.Event()
-        release_wait = threading.Event()
-        stop_up = threading.Event()
+    policy = helper.HelperPolicy(
+        docker_bin=str(fake_docker),
+        required_slice="runnerup.slice",
+        allowed_images=("crewship-ci-runner:latest",),
+    )
 
-        def mock_upstream() -> None:
-            srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-            srv.bind(upstream_sock)
-            srv.listen(8)
-            srv.settimeout(0.2)
-            ready.set()
-            while not stop_up.is_set():
-                try:
-                    conn, _ = srv.accept()
-                except TimeoutError:
-                    continue
-                conn.settimeout(5)
-                req = conn.recv(8192)
-                if b"POST /v1.45/containers/create" in req:
-                    resp_body = b'{"Id":"c1-full-id-123456","Warnings":[]}'
-                    # Keep connection open briefly to verify proxy reads by Content-Length, not EOF!
-                    conn.sendall(
-                        f"HTTP/1.1 201 Created\r\nContent-Type: application/json\r\n"
-                        f"Content-Length: {len(resp_body)}\r\n\r\n".encode()
-                        + resp_body
-                    )
-                    # Wait until proxy closes connection.
-                    try:
-                        conn.recv(16)
-                    except OSError:
-                        pass
-                elif b"POST /v1.45/networks/create" in req:
-                    # Simulate refused 409 Conflict — must NOT grant ownership!
-                    err_body = b'{"message":"network exists"}'
-                    conn.sendall(
-                        f"HTTP/1.1 409 Conflict\r\nContent-Type: application/json\r\n"
-                        f"Content-Length: {len(err_body)}\r\n\r\n".encode()
-                        + err_body
-                    )
-                elif b"GET /containers/recovered-cid/json" in req:
-                    info = b'{"Config":{"Labels":{"crewship.ci.uid":"1001"}}}'
-                    conn.sendall(
-                        f"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"
-                        f"Content-Length: {len(info)}\r\n\r\n".encode()
-                        + info
-                    )
-                elif b"DELETE /v1.45/containers/recovered-cid" in req:
-                    conn.sendall(b"HTTP/1.1 204 No Content\r\n\r\n")
-                elif b"/wait" in req:
-                    conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n")
-                    release_wait.wait(timeout=5)
-                    conn.sendall(b'{"StatusCode":0}\n')
-                elif b"/attach" in req:
-                    conn.sendall(
-                        b"HTTP/1.1 101 UPGRADED\r\nConnection: Upgrade\r\nUpgrade: tcp\r\n\r\n"
-                    )
-                    # Read until client half-closes stdin (SHUT_WR), then send job output!
-                    chunks = []
-                    while True:
-                        part = conn.recv(1024)
-                        if not part:
-                            break
-                        chunks.append(part)
-                    conn.sendall(b"JOB-OUT:" + b"".join(chunks))
-                conn.close()
-            srv.close()
-
-        up_thread = threading.Thread(target=mock_upstream, daemon=True)
-        up_thread.start()
-        assert ready.wait(timeout=5)
-
-        store = proxy.OwnershipStore()
-        server = proxy.ThreadingUnixStreamServer(
-            proxy_sock,
-            proxy.make_handler(
-                upstream_sock,
-                allowed_bind_paths=(),
-                allowed_images=("crewship-ci-runner:latest",),
-                required_slice="runnerup.slice",
-                ownership=store,
-                peer_uid_override=1001,
-            ),
+    with tempfile.TemporaryDirectory(dir="/tmp", prefix="ci-hlp-") as td:
+        sock_path = str(Path(td) / "helper.sock")
+        server = helper.ThreadingUnixStreamServer(
+            sock_path, helper.make_handler(policy, peer_uid_override=1001)
         )
-        srv_thread = threading.Thread(target=server.serve_forever, daemon=True)
-        srv_thread.start()
+        t = threading.Thread(target=server.serve_forever, daemon=True)
+        t.start()
         try:
-            # 1. Create container over keep-alive upstream -> 201 records ownership immediately.
-            create_body = json.dumps(
-                {"Image": "crewship-ci-runner:latest", "HostConfig": {"Privileged": False}}
-            ).encode()
-            c0 = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-            c0.settimeout(5)
-            c0.connect(proxy_sock)
-            c0.sendall(
-                f"POST /v1.45/containers/create?name=job1 HTTP/1.1\r\nHost: docker\r\n"
-                f"Content-Length: {len(create_body)}\r\n\r\n".encode()
-                + create_body
+            # 1. Interactive run streams stdin (with EOF) and returns stdout + exit 0.
+            res = subprocess.run(
+                [
+                    sys.executable,
+                    str(ROOT / "blueprint/maintenance/ci-docker-helper.py"),
+                    "--client", "--socket", sock_path,
+                    "run", "--rm", "-i", "--name", "owned-c1", "crewship-ci-runner:latest",
+                ],
+                input=b"jit-config-token\n",
+                capture_output=True,
+                timeout=10,
             )
-            resp0 = c0.recv(4096)
-            assert b"201 Created" in resp0 and b"c1-full-id-123456" in resp0
-            c0.close()
-            assert store.owns_container("c1-full-id-123456", 1001)
-            assert store.owns_container("job1", 1001)
+            assert res.returncode == 0
+            assert res.stdout == b"JOB-OUT:jit-config-token\n"
 
-            # 2. Refused 409 network create must NOT record ownership.
-            net_body = json.dumps({"Name": "stolen-net"}).encode()
-            cn = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-            cn.settimeout(5)
-            cn.connect(proxy_sock)
-            cn.sendall(
-                f"POST /v1.45/networks/create HTTP/1.1\r\nHost: docker\r\n"
-                f"Content-Length: {len(net_body)}\r\n\r\n".encode()
-                + net_body
+            # 2. Owned container inspect and rm succeed.
+            for args in (["inspect", "--type", "container", "owned-c1"], ["rm", "-f", "owned-c1"]):
+                r = subprocess.run(
+                    [sys.executable, str(ROOT / "blueprint/maintenance/ci-docker-helper.py"), "--client", "--socket", sock_path, *args],
+                    capture_output=True,
+                    timeout=10,
+                )
+                assert r.returncode == 0
+
+            # 3. Another UID's container is refused.
+            r_other = subprocess.run(
+                [sys.executable, str(ROOT / "blueprint/maintenance/ci-docker-helper.py"), "--client", "--socket", sock_path, "rm", "-f", "other-c2"],
+                capture_output=True,
+                timeout=10,
             )
-            resp_n = cn.recv(4096)
-            assert b"409" in resp_n
-            cn.close()
-            assert not store.owns_network("stolen-net", 1001)
+            assert r_other.returncode != 0
+            assert b"not owned" in r_other.stderr
 
-            # 3. Pipelined second request on the same connection must be refused with 400.
-            cp = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-            cp.settimeout(5)
-            cp.connect(proxy_sock)
-            cp.sendall(
-                b"GET /_ping HTTP/1.1\r\nHost: docker\r\n\r\n"
-                b"POST /containers/create HTTP/1.1\r\nHost: docker\r\n\r\n"
+            # 4. Missing container preserves Docker's 'No such container' error.
+            r_miss = subprocess.run(
+                [sys.executable, str(ROOT / "blueprint/maintenance/ci-docker-helper.py"), "--client", "--socket", sock_path, "rm", "-f", "missing-c3"],
+                capture_output=True,
+                timeout=10,
             )
-            resp_p = cp.recv(4096)
-            assert b"400 Bad Request" in resp_p
-            cp.close()
-
-            # 4. /wait streams headers immediately before container finishes.
-            c = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-            c.settimeout(5)
-            c.connect(proxy_sock)
-            c.sendall(b"POST /v1.45/containers/job1/wait HTTP/1.1\r\nHost: docker\r\n\r\n")
-            head = c.recv(4096)
-            assert b"200 OK" in head
-            release_wait.set()
-            body = c.recv(4096)
-            assert b'"StatusCode":0' in body
-            c.close()
-
-            # 5. /attach keeps stdout open after client half-closes stdin (SHUT_WR).
-            c2 = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-            c2.settimeout(5)
-            c2.connect(proxy_sock)
-            c2.sendall(
-                b"POST /v1.45/containers/job1/attach?stdin=1&stdout=1 HTTP/1.1\r\n"
-                b"Host: docker\r\nUpgrade: tcp\r\nConnection: Upgrade\r\n\r\n"
-            )
-            up_head = c2.recv(4096)
-            assert b"101 UPGRADED" in up_head
-            c2.sendall(b"jit-config-token\n")
-            c2.shutdown(socket.SHUT_WR)
-            echoed = c2.recv(4096)
-            assert echoed == b"JOB-OUT:jit-config-token\n"
-            c2.close()
-
-            # 6. Ownership recovery from Docker label after proxy restart.
-            cr = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-            cr.settimeout(5)
-            cr.connect(proxy_sock)
-            cr.sendall(b"DELETE /v1.45/containers/recovered-cid HTTP/1.1\r\nHost: docker\r\n\r\n")
-            resp_r = cr.recv(4096)
-            assert b"204 No Content" in resp_r
-            cr.close()
+            assert r_miss.returncode != 0
+            assert b"No such container" in r_miss.stderr
         finally:
-            stop_up.set()
             server.shutdown()
             server.server_close()

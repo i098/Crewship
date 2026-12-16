@@ -1,6 +1,6 @@
 # Native Nix system-manager module for the CI area:
 # - Docker engine from Nix (modeled on crewship-fleet/hosts/spare/system.nix) + preActivation data-root guard
-# - Filtered root-owned Docker Unix socket proxy for CI runners (crewship-ci-docker-proxy)
+# - Small root-owned fixed-command Docker helper for CI runners (crewship-ci-docker-helper)
 # - runner-up slice, per-repository ci-* JIT coordinators (SCR-581 fix 3), and timers
 # - Forgejo under svc-forgejo (SCR-581 fix 8) with Secrets-backed encrypted keys, preActivation migration guard, and init units
 # - Cloudflare container runner deploy + dispatcher under svc-cf-runner with encrypted credentials
@@ -65,10 +65,18 @@ let
   runnerUpPath = "${runnerUpShimDir}:${runnerUpPkg}/bin:${ghPkg}/bin:${pkgs.docker}/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
   buildGateDir = "/run/crewship-build-gate";
   ciDockerSockDir = "/run/crewship-ci-docker";
-  ciDockerSock = "${ciDockerSockDir}/docker.sock";
-  # Reference the single proxy script directly (not ${repo}) so unrelated repo releases never restart the proxy.
-  ciDockerProxyScript = ../../blueprint/maintenance/ci-docker-proxy.py;
-  useDockerProxy = ru.enabled || (cfEnabled && dockerEnabled);
+  ciDockerHelperSock = "${ciDockerSockDir}/helper.sock";
+  # Reference the single helper script directly (not ${repo}) so unrelated repo releases never restart the helper.
+  ciDockerHelperScript = ../../blueprint/maintenance/ci-docker-helper.py;
+  ciDockerClientDir = pkgs.runCommand "crewship-ci-docker-client" { } ''
+    mkdir -p $out
+    cat > $out/docker <<'EOF'
+#!/bin/sh
+exec ${pkgs.python3}/bin/python3 ${ciDockerHelperScript} --client --socket ${ciDockerHelperSock} "$@"
+EOF
+    chmod 0755 $out/docker
+  '';
+  useDockerHelper = ru.enabled || (cfEnabled && dockerEnabled);
 
   runnerUpWrapper = pkgs.writeShellScript "crewship-runner-up-serve" ''
     set -euo pipefail
@@ -93,7 +101,7 @@ let
   ) ru.repoPairs);
 
   # Per-repository ci-* users when lockdown.ciJitRunners is true; otherwise coordinators run as doc.user.
-  # ci-* users join only ci-docker (the filtered Docker socket), never docker, sudo, admin, or lxd.
+  # ci-* users join only ci-docker (the root Docker helper socket), never docker, sudo, admin, or lxd.
   ciUsers = lib.optionalAttrs (ru.enabled && lockdown.ciJitRunners) (
     lib.listToAttrs (map (inst: lib.nameValuePair "ci-${inst}" {
       isSystemUser = true;
@@ -105,7 +113,7 @@ let
     }) ru.instances)
   );
   ciGroups =
-    lib.optionalAttrs useDockerProxy { "ci-docker" = { }; }
+    lib.optionalAttrs useDockerHelper { "ci-docker" = { }; }
     // lib.optionalAttrs (ru.enabled && lockdown.ciJitRunners) (
       lib.listToAttrs (map (inst: lib.nameValuePair "ci-${inst}" { }) ru.instances)
     );
@@ -139,12 +147,12 @@ let
         rwPaths =
           [ ru.sharedCache "${ru.stateBaseDir}/${inst}" ]
           ++ lib.optionals ru.buildGate [ buildGateDir ]
-          ++ lib.optionals useDockerProxy [ ciDockerSockDir ];
+          ++ lib.optionals useDockerHelper [ ciDockerSockDir ];
         baseSvc = {
           Slice = ru.slice;
           Environment = [
             "PATH=${runnerUpPath}"
-            "RUNNER_UP_DOCKER=${runnerUpDockerBin}"
+            "RUNNER_UP_DOCKER=${if useDockerHelper then "${ciDockerClientDir}/docker" else runnerUpDockerBin}"
             "RUNNER_UP_SLICE=${ru.slice}"
             "RUNNER_UP_SHARED_CACHE=${ru.sharedCache}"
             "RUNNER_UP_CACHE_MAX_GB=${toString ru.cacheMaxGb}"
@@ -152,9 +160,8 @@ let
             "RUNNER_UP_IMAGE=${ru.image}"
             "RUNNER_UP_DOCKERFILE=${runnerUpDockerfile}"
           ]
-          ++ lib.optionals useDockerProxy [
-            "DOCKER_HOST=unix://${ciDockerSock}"
-            "RUNNER_UP_DOCKER_SOCK=${ciDockerSock}"
+          ++ lib.optionals useDockerHelper [
+            "RUNNER_UP_DOCKER_SOCK=${ciDockerHelperSock}"
           ]
           ++ lib.optionals ru.buildGate [
             "RUNNER_UP_BUILD_GATE=${runnerUpBuildGateBin}"
@@ -182,12 +189,12 @@ let
         description = "runner-up JIT coordinator for ${inst} (Crewship managed, Nix)";
         wantedBy = [ "system-manager.target" ];
         after = [ "network-online.target" "docker.service" "runner-up-image-boot.service" ]
-          ++ lib.optionals useDockerProxy [ "crewship-ci-docker-proxy.service" ];
+          ++ lib.optionals useDockerHelper [ "crewship-ci-docker-helper.service" ];
         wants = [ "network-online.target" ]
           ++ lib.optionals (!ru.hasDind) [ "runner-up-image-boot.service" ];
         requires =
           lib.optionals ru.hasDind [ "runner-up-image-boot.service" ]
-          ++ lib.optionals useDockerProxy [ "crewship-ci-docker-proxy.service" ];
+          ++ lib.optionals useDockerHelper [ "crewship-ci-docker-helper.service" ];
         serviceConfig =
           if lockdown.serviceSandbox then
             ciLib.sandboxBlock {
@@ -784,9 +791,9 @@ in
         };
       };
     }
-    // lib.optionalAttrs useDockerProxy {
-      crewship-ci-docker-proxy = {
-        description = "Filtered Docker Unix socket proxy for CI runners (Crewship managed, Nix)";
+    // lib.optionalAttrs useDockerHelper {
+      crewship-ci-docker-helper = {
+        description = "Root-owned fixed-command Docker helper for CI runners (Crewship managed, Nix)";
         wantedBy = [ "system-manager.target" ];
         after = [ "docker.service" ];
         requires = [ "docker.service" ];
@@ -796,32 +803,38 @@ in
           RuntimeDirectoryMode = "0755";
           ExecStart =
             let
-              allowedBindPaths = lib.optionals ru.enabled (
-                map (p: "${ru.sharedCache}/${p}") (sharedCacheSubdirs ++ sharedCacheLocks)
-              );
-              allowedRoFiles = lib.optionals ru.enabled [
-                "${runnerUpPkg}/bin/runner-up"
-                "${runnerUpPkg}/bin/.runner-up-wrapped"
-              ];
               allowedImages = lib.unique (
                 lib.optionals ru.enabled [ ru.image ru.dindImage ] ++ cfKvzImages
+              );
+              userStateArgs = lib.optionals ru.enabled (
+                lib.concatMap (inst:
+                  let runUser = if lockdown.ciJitRunners then "ci-${inst}" else doc.user;
+                  in [ "--user-state-dir" "${runUser}:${ru.stateBaseDir}/${inst}" ]
+                ) ru.instances
               );
             in
             lib.concatStringsSep " " (
               [
                 "${pkgs.python3}/bin/python3"
-                "${ciDockerProxyScript}"
-                "--listen" ciDockerSock
-                "--upstream" "/var/run/docker.sock"
+                "${ciDockerHelperScript}"
+                "--listen" ciDockerHelperSock
                 "--group" "ci-docker"
+                "--docker-bin" runnerUpDockerBin
                 "--staging-dir" "${ciDockerSockDir}/staged"
                 "--required-slice" ru.slice
               ]
-              ++ lib.concatMap (p: [ "--allowed-bind-path" p ]) allowedBindPaths
-              ++ lib.concatMap (f: [ "--allowed-ro-file" f ]) allowedRoFiles
-              ++ lib.optionals ru.enabled [ "--state-root" ru.stateBaseDir ]
+              ++ lib.optionals ru.enabled [
+                "--dind-image" ru.dindImage
+                "--shared-cache" ru.sharedCache
+                "--cache-max-gb" (toString ru.cacheMaxGb)
+                "--runner-up-bin" "${runnerUpPkg}/bin/.runner-up-wrapped"
+              ]
+              ++ userStateArgs
               ++ lib.concatMap (img: [ "--allowed-image" img ]) allowedImages
-              ++ lib.optionals cfEnabled [ "--builder-user" cfUser ]
+              ++ lib.optionals cfEnabled [
+                "--cf-builder-user" cfUser
+                "--cf-source-dir" "${../../blueprint/containers/cf-runner}"
+              ]
             );
           Restart = "always";
           RestartSec = 2;
@@ -1071,7 +1084,7 @@ in
         description = "Deploy Cloudflare container runner Worker using encrypted credentials (Crewship managed, Nix)";
         wantedBy = [ "system-manager.target" ];
         after = [ "network-online.target" "cf-runner-init-token.service" ]
-          ++ lib.optionals dockerEnabled [ "crewship-ci-docker-proxy.service" ];
+          ++ lib.optionals dockerEnabled [ "crewship-ci-docker-helper.service" ];
         before = [ "cf-runner-dispatch.service" ];
         unitConfig.ConditionPathExists = "${credDir}/cf-runner-cloudflare.cred";
         serviceConfig =
@@ -1088,8 +1101,8 @@ in
               SystemCallFilter = [ "@system-service" "@mount" ];
               Environment = [
                 "CF_RUNNER_CONFIG=/etc/crewship/cf-runner/config.json"
-                "PATH=${ghPkg}/bin:${pkgs.python3}/bin:${pkgs.nodejs}/bin:${pkgs.bubblewrap}/bin:${pkgs.docker}/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
-              ] ++ lib.optionals dockerEnabled [ "DOCKER_HOST=unix://${ciDockerSock}" ];
+                "PATH=${lib.optionalString dockerEnabled "${ciDockerClientDir}:"}${ghPkg}/bin:${pkgs.python3}/bin:${pkgs.nodejs}/bin:${pkgs.bubblewrap}/bin:${pkgs.docker}/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+              ] ++ lib.optionals dockerEnabled [ "CI_DOCKER_HELPER_SOCK=${ciDockerHelperSock}" ];
               LoadCredentialEncrypted = [
                 "dispatch-token:${credDir}/cf-runner-dispatch-token.cred"
                 "github-token:${credDir}/cf-runner-github-token.cred"
@@ -1112,15 +1125,15 @@ in
         description = "Cloudflare container runner dispatcher (Crewship managed, Nix)";
         wantedBy = [ "system-manager.target" ];
         after = [ "network-online.target" "cf-runner-init-token.service" "cf-runner-deploy.service" ]
-          ++ lib.optionals dockerEnabled [ "crewship-ci-docker-proxy.service" ];
+          ++ lib.optionals dockerEnabled [ "crewship-ci-docker-helper.service" ];
         wants = [ "network-online.target" "cf-runner-init-token.service" ];
         serviceConfig =
           let
             baseSvc = {
               Environment = [
                 "CF_RUNNER_CONFIG=/etc/crewship/cf-runner/config.json"
-                "PATH=${ghPkg}/bin:${pkgs.python3}/bin:${pkgs.docker}/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
-              ] ++ lib.optionals dockerEnabled [ "DOCKER_HOST=unix://${ciDockerSock}" ];
+                "PATH=${lib.optionalString dockerEnabled "${ciDockerClientDir}:"}${ghPkg}/bin:${pkgs.python3}/bin:${pkgs.docker}/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+              ] ++ lib.optionals dockerEnabled [ "CI_DOCKER_HELPER_SOCK=${ciDockerHelperSock}" ];
               LoadCredentialEncrypted = cfDispatchCreds;
               ExecStart = "${cfDispatchWrapper}";
               Restart = "on-failure";
