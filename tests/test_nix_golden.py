@@ -398,3 +398,59 @@ def test_checked_in_render_manifest_matches_rendered_home_entries(tmp_path: Path
         "sudoers.d/91-crew-infinitary-update",
         "sudoers.d/91-infinitary-user-infinitary-update",
     }
+
+
+def test_ported_agent_area_files_are_skipped_by_renderer_and_kept_for_ansible(
+    tmp_path: Path,
+) -> None:
+    """Intent: CREW-10 nix-agent-area — renderer stops reading the 15 agent-area task files while Ansible keeps them."""
+    expected_ported = {
+        "rex.yml",
+        "chat.yml",
+        "agents.yml",
+        "omp_models.yml",
+        "usage.yml",
+        "token_suggestions.yml",
+        "browser_prune.yml",
+        "firstmate.yml",
+        "dead_man_switch.yml",
+        "gh_webhook.yml",
+        "token_accel.yml",
+        "gh_replies.yml",
+        "github_board.yml",
+        "board.yml",
+        "project_databases.yml",
+        "blaze_xfs.yml",
+    }
+    ported = set(_collect_list(ROOT, "ported"))
+    tasks = set(_collect_list(ROOT, "tasks"))
+    assert expected_ported <= ported
+    assert expected_ported.isdisjoint(tasks)
+
+    # Every legacy Ansible task file stays in place for ship.sh launch.
+    for name in expected_ported:
+        assert (ROOT / "blueprint/ansible/tasks" / name).is_file(), f"missing Ansible file {name}"
+
+    # Running the renderer live produces no unported entries for any ported agent-area file.
+    rendered_agent = _render_golden(ROOT, "agent", tmp_path / "clean-agent")
+    for name in expected_ported:
+        assert f"unported {name}:" not in rendered_agent
+
+    # Neither golden listing contains any unported entry from the ported agent-area files.
+    for role in ("agent", "fleet"):
+        listing = (ROOT / "nix/tests/golden" / role).read_text()
+        for name in expected_ported:
+            assert f"unported {name}:" not in listing
+
+    # Removing a ported file from crewship.ported makes render.py flag its steps as unported again.
+    unported_repo = tmp_path / "unported-repo"
+    unported_repo.mkdir()
+    shutil.copytree(ROOT / "nix", unported_repo / "nix", symlinks=True)
+    for sub in ("blueprint", "apps", "tools", "scripts", "docs"):
+        (unported_repo / sub).symlink_to(ROOT / sub)
+    agents_nix = unported_repo / "nix/system/agents.nix"
+    agents_nix.write_text(agents_nix.read_text().replace('"rex.yml"\n', ""))
+
+    reverted = _render_golden(unported_repo, "agent", tmp_path / "reverted-agent")
+    assert "unported rex.yml: task file not in crewship.tasks" in reverted
+    assert "unported rex.yml: Install the Rex user socket and server" in reverted

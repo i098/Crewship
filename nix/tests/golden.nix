@@ -501,6 +501,129 @@ PY
         '') (lib.attrNames roles)}
         touch $out
       '';
+
+  # Additional fixtures for SCR-581 lockdown toggle, blaze_xfs, and full agent-area coverage.
+  lockdownOffSystem = system-manager.lib.makeSystemConfig {
+    modules = [
+      ../system/base.nix
+      (host { })
+      {
+        crewship.lockdown.agentUser.enable = false;
+        crewship.lockdown.packageGuards.enable = false;
+      }
+    ];
+  };
+  blazeXfsSystem = system-manager.lib.makeSystemConfig {
+    modules = [
+      ../system/base.nix
+      (host {
+        runner_up = {
+          build_gate = true;
+          blaze_xfs_mount = "/mnt/blaze-xfs";
+        };
+      })
+    ];
+  };
+  allAgentHome = home-manager.lib.homeManagerConfiguration {
+    inherit pkgs;
+    modules = [
+      ../home/crew.nix
+      (host {
+        data_dir = "/srv/data";
+        profiles = {
+          agents = true;
+          firstmate = true;
+          development = true;
+          chat = true;
+          project_databases = true;
+          public_skills = true;
+          agent_instructions = true;
+        };
+        usage = {
+          endpoint = "https://usage.example.invalid/v1/traces";
+          mount = "/srv/data";
+        };
+        token_suggestions = {
+          enabled = true;
+          fm_home = "/home/crew/Dev/firstmate";
+        };
+        gh_replies = {
+          account = "octocat";
+        };
+        github_board = {
+          repo = "i098/crewship";
+          project = 42;
+        };
+        board = {
+          github_sink = {
+            repo = "i098/board";
+            issue = 7;
+          };
+        };
+        runner_up = {
+          build_gate = true;
+          blaze_xfs_mount = "/mnt/blaze-xfs";
+        };
+      })
+    ];
+  };
+
+  agentSys = systemConfigs.agent.config;
+  offSys = lockdownOffSystem.config;
+  blazeSys = blazeXfsSystem.config;
+  allHome = allAgentHome.config;
+
+  assertTrue = cond: msg: if cond then true else throw "agent-area-check failed: ${msg}";
+  agentAreaAssertions = [
+    # SCR-581 fix 2: dedicated agent user with no sudo and one work folder
+    (assertTrue (agentSys.users.users ? agent) "agent user missing")
+    (assertTrue (agentSys.users.users.agent.home == "/srv/agent") "agent home must be /srv/agent")
+    (assertTrue (agentSys.users.users.agent.extraGroups == [ ]) "agent user must have no extra groups (no sudo)")
+    (assertTrue (lib.elem "d /srv/agent/work 0700 agent agent -" agentSys.systemd.tmpfiles.rules) "agent work dir tmpfile missing")
+    (assertTrue (lib.any (p: (p.name or "") == "crewship-agent-session") agentSys.environment.systemPackages) "crewship-agent-session wrapper missing")
+    # SCR-581 fix 9: npm ignore-scripts + min-release-age=3 and uv exclude-newer 3 days
+    (assertTrue (lib.hasInfix ''exclude-newer = "3 days"'' agentSys.environment.etc."uv/uv.toml".text) "/etc/uv/uv.toml missing exclude-newer")
+    (assertTrue (lib.hasInfix "ignore-scripts=true" agentSys.environment.etc."crewship/agent-npmrc".text) "agent-npmrc missing ignore-scripts=true")
+    (assertTrue (lib.hasInfix "min-release-age=3" agentSys.environment.etc."crewship/agent-npmrc".text) "agent-npmrc missing min-release-age=3")
+    (assertTrue (lib.elem "L+ /srv/agent/.npmrc - agent agent - /etc/crewship/agent-npmrc" agentSys.systemd.tmpfiles.rules) "/srv/agent/.npmrc tmpfile link missing")
+    # Lockdown options off: omitted cleanly
+    (assertTrue (!(offSys.users.users ? agent)) "agent user must be omitted when lockdown.agentUser.enable = false")
+    (assertTrue (!(offSys.environment.etc ? "uv/uv.toml")) "uv.toml must be omitted when lockdown.packageGuards.enable = false")
+    (assertTrue (!(offSys.environment.etc ? "crewship/agent-npmrc")) "agent-npmrc must be omitted when lockdown.packageGuards.enable = false")
+    # blaze_xfs system units and one-time cargo config seed
+    (assertTrue (blazeSys.systemd.services ? blaze-pinned) "blaze-pinned.service missing")
+    (assertTrue (blazeSys.systemd.services ? crewship-blaze-xfs-cargo-config) "crewship-blaze-xfs-cargo-config.service missing")
+    (assertTrue (blazeSys.systemd.services.crewship-blaze-xfs-cargo-config.unitConfig.ConditionPathExists == "!/home/crew/.local/share/crewship/tools/blaze/cargo-home/config.toml") "blaze cargo ConditionPathExists mismatch")
+    (assertTrue (blazeSys.systemd.timers ? crewship-blaze-xfs-clean) "crewship-blaze-xfs-clean.timer missing")
+    # All-agent home services, timers, and ConditionPathExists one-time seeds
+    (assertTrue (allHome.systemd.user.services ? crewship-rex-setup) "crewship-rex-setup missing")
+    (assertTrue (allHome.systemd.user.services ? crewship-seed-omp-config) "crewship-seed-omp-config missing")
+    (assertTrue (allHome.systemd.user.services ? crewship-seed-omp-models) "crewship-seed-omp-models missing")
+    (assertTrue (allHome.systemd.user.services ? crewship-seed-no-mistakes-config) "crewship-seed-no-mistakes-config missing")
+    (assertTrue (allHome.systemd.user.services ? crewship-seed-acpx-config) "crewship-seed-acpx-config missing")
+    (assertTrue (allHome.systemd.user.services ? crewship-seed-chat-concord) "crewship-seed-chat-concord missing")
+    (assertTrue (allHome.systemd.user.services ? crewship-seed-chat-slk) "crewship-seed-chat-slk missing")
+    (assertTrue (allHome.systemd.user.services ? crewship-firstmate-checkout-setup) "crewship-firstmate-checkout-setup missing")
+    (assertTrue (allHome.systemd.user.services ? crewship-firstmate-config-setup) "crewship-firstmate-config-setup missing")
+    (assertTrue (allHome.systemd.user.services ? fm-gh-webhook) "fm-gh-webhook missing")
+    (assertTrue (allHome.systemd.user.services ? fm-token-accel) "fm-token-accel missing")
+    (assertTrue (allHome.systemd.user.services ? crewboard) "crewboard missing")
+    (assertTrue (allHome.systemd.user.services ? crewboard-github-sink) "crewboard-github-sink missing")
+    (assertTrue (allHome.systemd.user.services ? crewship-project-databases-setup) "crewship-project-databases-setup missing")
+    (assertTrue (allHome.systemd.user.timers ? chrome-autoprune) "chrome-autoprune.timer missing")
+    (assertTrue (allHome.systemd.user.timers ? fm-main-dead-man-switch) "fm-main-dead-man-switch.timer missing")
+    (assertTrue (allHome.systemd.user.timers ? crewship-usage) "crewship-usage.timer missing")
+    (assertTrue (allHome.systemd.user.timers ? crewship-token-suggestions) "crewship-token-suggestions.timer missing")
+    (assertTrue (allHome.systemd.user.timers ? github-board) "github-board.timer missing")
+    (assertTrue (allHome.systemd.user.timers ? crewship-postgres-env-seed) "crewship-postgres-env-seed.timer missing")
+    # #1738: no firstmate/state/* symlink in home.file
+    (assertTrue (!(lib.any (k: lib.hasInfix "firstmate/state/" k) (lib.attrNames allHome.home.file))) "firstmate/state/* must not be in home.file")
+  ];
+
+  agentAreaCheck = pkgs.runCommand "crewship-agent-area-check" { } ''
+    echo "Evaluated ${toString (builtins.length agentAreaAssertions)} agent-area assertions: ${toString (lib.all (x: x) agentAreaAssertions)}"
+    touch $out
+  '';
 in
 {
   inherit systemConfigs homeConfigurations;
@@ -513,6 +636,7 @@ in
     infinitary-update-right = infinitaryUpdateRightCheck;
     render-manifest-check = renderManifestCheck;
     rex-activation-check = rexActivationCheck;
+    agent-area = agentAreaCheck;
   } // lib.mapAttrs' (role: _: lib.nameValuePair "golden-${role}" (pkgs.runCommand "golden-${role}" { } ''
     ${pkgs.python3}/bin/python3 ${./golden.py} ${systemConfigs.${role}.config.crewship.rendered} \
       ${homeConfigurations.${role}.config.crewship.rendered} > listing
