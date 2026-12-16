@@ -9,18 +9,17 @@ let
   signal = cs.doc.signal or null;
   signalOn = signal != null;
 
-  # Read existing Ansible extra-var names (crewship_instagram_*) first so hosts using them keep working.
-  igCfg = cs.doc.instagram_dm or { };
-  igOperator = cs.vars.crewship_instagram_dm_operator or (igCfg.operator or "");
+  # Read existing Ansible extra-var names (crewship_instagram_*) so hosts using them keep working.
+  igOperator = cs.vars.crewship_instagram_dm_operator or "";
   igOn = firstmateOn && igOperator != "";
-  igBackend = cs.vars.crewship_instagram_dm_backend or (igCfg.backend or "instagrapi");
-  igInterval = cs.vars.crewship_instagram_dm_interval or (igCfg.interval or 300);
-  igCuratorOn = cs.vars.crewship_instagram_curator_enabled or (igCfg.curator_enabled or false);
-  igDeskModel = cs.vars.crewship_instagram_desk_model or (igCfg.desk_model or "claude-haiku-5-5");
-  igDeskOwnerName = cs.vars.crewship_instagram_desk_owner_name or (igCfg.desk_owner_name or "the owner");
-  igDeskSupervisorModel = cs.vars.crewship_instagram_desk_supervisor_model or (igCfg.desk_supervisor_model or "");
-  igDeskQuietMs = cs.vars.crewship_instagram_desk_quiet_ms or (igCfg.desk_quiet_ms or 8000);
-  igDeskReelQuietMs = cs.vars.crewship_instagram_desk_reel_quiet_ms or (igCfg.desk_reel_quiet_ms or 60000);
+  igBackend = cs.vars.crewship_instagram_dm_backend or "instagrapi";
+  igInterval = cs.vars.crewship_instagram_dm_interval or 300;
+  igCuratorOn = cs.vars.crewship_instagram_curator_enabled or false;
+  igDeskModel = cs.vars.crewship_instagram_desk_model or "claude-haiku-5-5";
+  igDeskOwnerName = cs.vars.crewship_instagram_desk_owner_name or "the owner";
+  igDeskSupervisorModel = cs.vars.crewship_instagram_desk_supervisor_model or "";
+  igDeskQuietMs = cs.vars.crewship_instagram_desk_quiet_ms or 8000;
+  igDeskReelQuietMs = cs.vars.crewship_instagram_desk_reel_quiet_ms or 60000;
 
   localBin = "${home}/.local/bin";
   shareDir = "${home}/.local/share/crewship";
@@ -61,17 +60,16 @@ let
   imessageBinFiles = [ "fm-imessage" "fm-location" "fm-call" "fm-desk" "fm-claim" "desk-claim.ts" "clean.ts" ];
   # Include every relative sibling imported by instagram-desk.ts and desk.ts.
   igDeskFiles = [
-    "instagram-desk.ts" "desk.ts" "memory.ts" "ste.ts" "zoom.ts" "instagram-graph.ts"
+    "instagram-desk.ts" "desk.ts" "desk-deadline.ts" "memory.ts" "ste.ts" "zoom.ts" "instagram-graph.ts"
     "tokenlog.ts" "desk-sandbox.ts" "transcribe.ts" "heic.ts"
   ];
 
   # Build each multi-file module tree as ONE store directory so Bun/Python relative imports
-  # resolve beside the symlink's realpath.
+  # resolve beside the symlink's realpath. node_modules stays outside stage so deploy.ts copies it into each slot.
   imessageStageDir = pkgs.runCommand "crewship-imessage-stage" { } ''
     mkdir -p $out
     ${lib.concatMapStringsSep "\n" (f: ''cp ${../../apps/imessage + "/${f}"} "$out/${f}"'') imessageStageFiles}
     cp -r ${../../apps/imessage/ste-vale} "$out/ste-vale"
-    ln -s ${imessageDepsPkg}/lib/node_modules "$out/node_modules"
   '';
 
   imessageBinDir = pkgs.runCommand "crewship-imessage-bin" { } ''
@@ -439,7 +437,10 @@ in
         lib.nameValuePair ".local/bin/${f}" { source = "${imessageBinDir}/${f}"; }
       ) (imessageBinFiles ++ [ "imessage-deploy.ts" "ownership.ts" "imessage-selfheal.ts" ]))
       // {
-        ".local/share/crewship/imessage/stage".source = imessageStageDir;
+        ".local/share/crewship/imessage/stage" = {
+          source = imessageStageDir;
+          recursive = true;
+        };
         ".local/share/crewship/imessage/node_modules".source = "${imessageDepsPkg}/lib/node_modules";
         ".config/systemd/user/fm-imessage.service".text = fmImessageService;
         ".config/systemd/user/fm-imessage@.service".text = fmImessageSlotService;
@@ -463,7 +464,10 @@ in
         cs.mkLink "fm-signal" "${userUnits}/fm-signal.service";
     }
     // lib.optionalAttrs igOn {
-      ".local/share/crewship/instagram-desk".source = igDeskDirDrv;
+      ".local/share/crewship/instagram-desk" = {
+        source = igDeskDirDrv;
+        recursive = true;
+      };
       ".local/bin/instagram_dm.py".source = "${igScriptsDir}/instagram_dm.py";
       ".local/bin/reel_curator.py".source = "${igScriptsDir}/reel_curator.py";
       ".local/bin/fm-insta-reply" = {

@@ -150,6 +150,7 @@ def test_listen_watch_allows_ssh_and_tailnet_and_flags_public_listener(tmp_path:
         "udp UNCONN 0 0 [::]:41641 [::]:*\n"
         "tcp LISTEN 0 128 [fd7a:115c:a1e0::1]:53 [::]:*\n"
         "udp UNCONN 0 0 0.0.0.0%eno1:68 0.0.0.0:*\n"
+        "udp UNCONN 0 0 [fe80::1]%eno1:546 [::]:*\n"
     )
     ok = _run_listen_watch(
         tmp_path / "ok",
@@ -201,6 +202,15 @@ def test_listen_watch_allows_ssh_and_tailnet_and_flags_public_listener(tmp_path:
     )
     assert bad.returncode == 1
     assert "0.0.0.0:8080" in bad.stderr
+
+    # With Tailscale off, 41641/udp is unexpected and must be flagged.
+    ts_off = _run_listen_watch(
+        tmp_path / "tsoff",
+        "udp UNCONN 0 0 0.0.0.0:41641 0.0.0.0:*\n",
+        {"CREWSHIP_TAILSCALE_ENABLED": "0", "CREWSHIP_TAILNET_ADDRESS": ""},
+    )
+    assert ts_off.returncode == 1
+    assert "0.0.0.0:41641" in ts_off.stderr
 
     # Extra allowed patterns via file preserve backslashes and multiple lines.
     extra_file = tmp_path / "extra.txt"

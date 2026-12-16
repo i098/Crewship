@@ -18,15 +18,17 @@ let
 
   fleetBrowsersDir = "${home}/oss-fleet/browsers";
   userUnits = "${home}/.config/systemd/user";
-  voxlWebPort = cs.vars.crewship_fleet_browser_voxl_web_port or (cs.doc.fleet_browser_voxl_web_port or 6913);
+  voxlWebPort = cs.vars.crewship_fleet_browser_voxl_web_port or 6913;
 
   obscuraPkg = cs.callPkg ../pkgs/obscura.nix { };
   voxlPkg = cs.callPkg ../pkgs/voxl.nix { };
   chromiumBin = "${pkgs.chromium}/bin/chromium";
   xvfbBin = "${pkgs.xorg.xorgserver}/bin/Xvfb";
 
-  desktopPath = lib.concatStringsSep ":" [
+  desktopStoreBins = lib.concatStringsSep ":" [
     "${pkgs.xfce.xfce4-session}/bin"
+    "${pkgs.xfce.xfconf}/bin"
+    "${pkgs.xfce.xfce4-settings}/bin"
     "${pkgs.xfce.xfwm4}/bin"
     "${pkgs.xfce.xfce4-panel}/bin"
     "${pkgs.xfce.xfdesktop}/bin"
@@ -37,10 +39,27 @@ let
     "${pkgs.xorg.xsetroot}/bin"
     "${pkgs.chromium}/bin"
     "/run/system-manager/sw/bin"
-    "%h/.nix-profile/bin"
-    "%h/.local/bin"
-    "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
   ];
+
+  desktopDataDirs = lib.concatStringsSep ":" [
+    "${pkgs.xfce.xfconf}/share"
+    "${pkgs.xfce.xfce4-session}/share"
+    "${pkgs.xfce.xfce4-settings}/share"
+    "${pkgs.xfce.xfwm4}/share"
+    "${pkgs.xfce.xfce4-panel}/share"
+    "${pkgs.xfce.xfdesktop}/share"
+    "/run/system-manager/sw/share"
+    "/usr/local/share:/usr/share"
+  ];
+
+  desktopConfigDirs = lib.concatStringsSep ":" [
+    "${pkgs.xfce.xfce4-session}/etc/xdg"
+    "${pkgs.xfce.xfce4-settings}/etc/xdg"
+    "${pkgs.xfce.xfce4-panel}/etc/xdg"
+    "/etc/xdg"
+  ];
+
+  desktopPath = "${desktopStoreBins}:%h/.nix-profile/bin:%h/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
 
   voxlPath = lib.concatStringsSep ":" [
     "${pkgs.xorg.xorgserver}/bin"
@@ -55,7 +74,9 @@ let
   vncXstartup = ''
     #!/bin/sh
     # Crewship managed (Nix)
-    export PATH="${pkgs.xfce.xfce4-session}/bin:${pkgs.xfce.xfwm4}/bin:${pkgs.xfce.xfce4-panel}/bin:${pkgs.xfce.xfdesktop}/bin:${pkgs.xfce.xfce4-terminal}/bin:${pkgs.dbus}/bin:${pkgs.xorg.xrdb}/bin:${pkgs.xorg.xauth}/bin:${pkgs.xorg.xsetroot}/bin:/run/system-manager/sw/bin:$PATH"
+    export PATH="${desktopStoreBins}:$PATH"
+    export XDG_DATA_DIRS="${desktopDataDirs}''${XDG_DATA_DIRS:+:$XDG_DATA_DIRS}"
+    export XDG_CONFIG_DIRS="${desktopConfigDirs}''${XDG_CONFIG_DIRS:+:$XDG_CONFIG_DIRS}"
     unset SESSION_MANAGER
     unset DBUS_SESSION_BUS_ADDRESS
     if [ -r "$HOME/.Xresources" ]; then
@@ -81,9 +102,10 @@ let
                 ;;
         esac
     done
-    BROWSER="${chromiumBin}"
-    if [ ! -x "$BROWSER" ] && [ -x /usr/bin/google-chrome ]; then
-        BROWSER=/usr/bin/google-chrome
+    # Prefer existing /usr/bin/google-chrome so hosts with an established Chrome profile keep their logins.
+    BROWSER=/usr/bin/google-chrome
+    if [ ! -x "$BROWSER" ]; then
+        BROWSER="${chromiumBin}"
     fi
     if [ ! -x "$BROWSER" ]; then
         echo "vnc-chrome: no Chrome or Chromium binary is installed." >&2
@@ -170,8 +192,7 @@ let
     [Service]
     Type=simple
     Environment=PATH=${voxlPath}
-    Environment=FLEET_CHROME_BIN=${chromiumBin}
-    ExecStart=${fleetBrowsersDir}/fleet-browser _run-chrome
+    ExecStart=/bin/sh -c 'if [ ! -x /usr/bin/google-chrome ]; then export FLEET_CHROME_BIN=${chromiumBin}; fi; exec ${fleetBrowsersDir}/fleet-browser _run-chrome'
     Restart=on-failure
     RestartSec=5
     MemoryMax=4G
@@ -188,10 +209,9 @@ let
     [Service]
     Type=simple
     Environment=PATH=${voxlPath}
-    Environment=FLEET_CHROME_BIN=${chromiumBin}
     Environment=VOXL_WEB_PORT=${toString voxlWebPort}
     ExecStartPre=${fleetBrowsersDir}/fleet-browser _wait-jar
-    ExecStart=${fleetBrowsersDir}/fleet-browser _run-voxl
+    ExecStart=/bin/sh -c 'if [ ! -x /usr/bin/google-chrome ]; then export FLEET_CHROME_BIN=${chromiumBin}; fi; exec ${fleetBrowsersDir}/fleet-browser _run-voxl'
     Restart=on-failure
     RestartSec=5
     TimeoutStartSec=180

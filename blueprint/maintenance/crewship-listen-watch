@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # SCR-581 fix 4: check listening TCP/UDP sockets and fail if any unexpected listener appears.
-# Allowed by default: loopback, DHCP client (port 68), configured SSH ports (unless
-# sshOnTailnetOnly), configured tailnetAddress (or Tailscale 100.64.0.0/10 when unset),
+# Allowed by default: loopback, DHCP/DHCPv6 client (ports 68 and 546), configured SSH ports
+# (unless sshOnTailnetOnly), configured tailnetAddress (or Tailscale 100.64.0.0/10 when unset),
 # and Tailscale WireGuard (41641) + Tailscale ULA (fd7a:115c:a1e0::/48) when Tailscale is on.
 set -euo pipefail
 
@@ -15,6 +15,8 @@ patterns=(
   '^.*%lo:'
   '^0\.0\.0\.0:68$'
   '^.*%[^:]+:68$'
+  '^.*%[^:]+:546$'
+  '^\[::\]:546$'
 )
 
 if [ "${CREWSHIP_SSH_TAILNET_ONLY:-0}" != "1" ] && [ -n "${CREWSHIP_SSH_PORTS:-}" ]; then
@@ -58,10 +60,6 @@ if [ -n "${CREWSHIP_EXTRA_ALLOWED_FILE:-}" ] && [ -f "${CREWSHIP_EXTRA_ALLOWED_F
   while IFS= read -r extra || [ -n "$extra" ]; do
     [ -n "$extra" ] && patterns+=("$extra")
   done < "${CREWSHIP_EXTRA_ALLOWED_FILE}"
-elif [ -n "${CREWSHIP_EXTRA_ALLOWED_LISTENERS:-}" ]; then
-  while IFS= read -r extra || [ -n "$extra" ]; do
-    [ -n "$extra" ] && patterns+=("$extra")
-  done <<< "${CREWSHIP_EXTRA_ALLOWED_LISTENERS}"
 fi
 
 joined=$(IFS='|'; printf '%s' "${patterns[*]}")

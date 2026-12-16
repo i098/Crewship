@@ -57,9 +57,11 @@ Tailscale is the private-network option. Its installation, authentication, and S
 
 On hosts that start services (`start_services: true`), `./ship.sh launch` installs and enables a default-deny UFW firewall in a lockout-safe order: it allows every SSH port from `sshd -T` (falling back to `22/tcp`) and, with `profiles.tailscale` enabled, allows `in on tailscale0` and `41641/udp`, verifies those rules are present in `ufw show added`, and only then sets default deny incoming, default allow outgoing, and enables UFW. Verification (`crewship-verify.service` on Nix hosts and `tasks/verify.yml` on Ansible runs) fails when no active host firewall is detected on a host that starts services. Provisioning does not rewrite `sshd` policy, account membership, or credentials. Review those changes separately before applying a new-host profile.
 
-On Nix-managed hosts (`nix/system/edge-system.nix`), the firewall is one boot-persisted nftables ruleset at `/etc/nftables.d/crewship-firewall.nft`, loaded before `network-pre.target` by `crewship-firewall.service`: default-deny inbound, allowed SSH TCP ports from `crewship.host.sshPorts` (optionally restricted to `tailscale0` with `crewship.lockdown.firewall.sshOnTailnetOnly`), link-local DHCPv6 replies, and `tailscale0` plus `41641/udp` when `profiles.tailscale` is enabled.
-A 5-minute root timer (`crewship-listen-watch.timer`) checks listening sockets against loopback, DHCP, configured SSH ports (unless tailnet-only), `crewship.host.tailnetAddress`, and Tailscale ports and logs unexpected public listeners.
-Hardened OpenSSH daemon settings (`crewship.lockdown.sshd.*`) are written to `/etc/ssh/sshd_config.d/00-crewship-hardening.conf` (sorting before cloud-init drop-ins) and verified with `sshd -t` and effective `sshd -T` checks before reloading `sshd`.
+On Nix-managed hosts (`nix/system/edge-system.nix`), the firewall is one boot-persisted nftables ruleset at `/etc/nftables.d/crewship-firewall.nft`, loaded before `network-pre.target` (after `local-fs.target` and `ufw.service`) by `crewship-firewall.service`: default-deny inbound, allowed SSH TCP ports from `crewship.host.sshPorts` (optionally restricted to `tailscale0` with `crewship.lockdown.firewall.sshOnTailnetOnly`), link-local DHCPv6 replies, and `tailscale0` plus `41641/udp` when `profiles.tailscale` is enabled.
+Before loading, `crewship-firewall.service` checks both `sshd -T` and live `sshd` listening sockets against `crewship.host.sshPorts` and refuses to load (keeping any existing rules intact) if a live SSH port is missing; add the missing port to `crewship.host.sshPorts` and switch again.
+On a host taken over from Ansible, UFW is disabled only after `table inet crewship_firewall` has loaded and is restored only if `crewship-firewall.service` is explicitly stopped on undo.
+A 5-minute root timer (`crewship-listen-watch.timer`) checks listening sockets against loopback, DHCP/DHCPv6, configured SSH ports (unless tailnet-only), `crewship.host.tailnetAddress`, and Tailscale ports and logs unexpected public listeners.
+Hardened OpenSSH daemon settings (`crewship.lockdown.sshd.*`) are written to `/etc/ssh/sshd_config.d/00-crewship-hardening.conf` (sorting before cloud-init drop-ins) and verified with `sshd -t` and effective `sshd -T` checks before reloading `sshd` (and restarting `ssh.socket` on Ubuntu 24.04 when active).
 
 ### SSH to a Mac
 
@@ -291,15 +293,16 @@ Crewship's firewall step already allowed SSH (and `tailscale0` plus `41641/udp` 
 
 If something goes wrong (from upstream's README):
 
-| Problem                          | Fix                                                                       |
-| -------------------------------- | ------------------------------------------------------------------------- |
-| Can't SSH after harden           | `sudo koncreet ssh undo`                                                  |
-| Locked out by ufw                | Console: `sudo ufw disable`                                               |
-| Banned by fail2ban               | `sudo koncreet fail2ban unban YOUR.IP`                                    |
-| Undo baseline drop-ins           | `sudo koncreet baseline undo` (keeps users/swap/timezone)                 |
-| Need the new user password       | `cat /root/USER.koncreet-password` (as root - save it before `ssh apply`) |
-| Forced password change fails     | `chage -d $(date -I) USER` then reconnect with your key                   |
-| Too many authentication failures | `ssh -o IdentitiesOnly=yes -i ~/.ssh/your_key user@host`                  |
+| Problem                          | Fix                                                                                                                   |
+| -------------------------------- | --------------------------------------------------------------------------------------------------------------------- |
+| Can't SSH after harden           | `sudo koncreet ssh undo`                                                                                              |
+| Locked out by ufw                | Console: `sudo ufw disable`                                                                                           |
+| Locked out by Nix nftables       | Console: `sudo nft delete table inet crewship_firewall`, then add the SSH port to `crewship.host.sshPorts` and switch |
+| Banned by fail2ban               | `sudo koncreet fail2ban unban YOUR.IP`                                                                                |
+| Undo baseline drop-ins           | `sudo koncreet baseline undo` (keeps users/swap/timezone)                                                             |
+| Need the new user password       | `cat /root/USER.koncreet-password` (as root - save it before `ssh apply`)                                             |
+| Forced password change fails     | `chage -d $(date -I) USER` then reconnect with your key                                                               |
+| Too many authentication failures | `ssh -o IdentitiesOnly=yes -i ~/.ssh/your_key user@host`                                                              |
 
 Logs: `/var/log/koncreet.log`. Backups: `*.koncreet.bak`. The provider's console, and `tailscale ssh` where Tailscale SSH is enabled, reach the host when sshd does not.
 

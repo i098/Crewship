@@ -27,22 +27,52 @@ let
     text = builtins.readFile ../../blueprint/maintenance/crewship-listen-watch;
   };
 
+  ufwMarker = "/var/lib/crewship/firewall-disabled-ufw";
+
   firewallLoadScript = pkgs.writeShellScript "crewship-firewall-load" ''
     set -euo pipefail
     allowed_ports=" ${lib.concatMapStringsSep " " toString sortedSshPorts} "
-    # Guard against SSH lockout: refuse to load if live sshd listens on a port absent from crewship.host.sshPorts.
-    if [ -x /usr/sbin/sshd ]; then
-      live_ports=$(/usr/sbin/sshd -T 2>/dev/null | ${pkgs.gawk}/bin/awk '$1 == "port" { print $2 }' || true)
-      for p in $live_ports; do
+    sshd_bin=""
+    for cand in /usr/sbin/sshd /usr/bin/sshd; do
+      if [ -x "$cand" ]; then
+        sshd_bin="$cand"
+        break
+      fi
+    done
+
+    # Guard against SSH lockout: check both sshd -T configured ports and live sshd listening ports.
+    if [ -n "$sshd_bin" ]; then
+      if ! sshd_cfg=$("$sshd_bin" -T 2>&1); then
+        echo "crewship-firewall: refusing to load ruleset because $sshd_bin -T failed: $sshd_cfg" >&2
+        exit 1
+      fi
+      cfg_ports=$(printf '%s\n' "$sshd_cfg" | ${pkgs.gawk}/bin/awk '$1 == "port" { print $2 }')
+      if [ -z "$cfg_ports" ]; then
+        echo "crewship-firewall: refusing to load ruleset because $sshd_bin -T returned no ports" >&2
+        exit 1
+      fi
+      for p in $cfg_ports; do
         case "$allowed_ports" in
           *" $p "*) ;;
           *)
-            echo "crewship-firewall: refusing to load ruleset because sshd listens on port $p, which is missing from crewship.host.sshPorts ($allowed_ports)" >&2
+            echo "crewship-firewall: refusing to load ruleset because sshd config port $p is missing from crewship.host.sshPorts ($allowed_ports)" >&2
             exit 1
             ;;
         esac
       done
     fi
+
+    # Also verify every live sshd listening socket port is allowed (catches Ubuntu 24.04 ssh.socket drift).
+    live_ssh_ports=$(${pkgs.iproute2}/bin/ss -Htlnp 2>/dev/null | ${pkgs.gawk}/bin/awk '/users:\(\("sshd"/{ split($4, a, ":"); print a[length(a)] }' | sort -u || true)
+    for p in $live_ssh_ports; do
+      case "$allowed_ports" in
+        *" $p "*) ;;
+        *)
+          echo "crewship-firewall: refusing to load ruleset because live sshd listens on port $p, missing from crewship.host.sshPorts ($allowed_ports)" >&2
+          exit 1
+          ;;
+      esac
+    done
 
     ${pkgs.nftables}/bin/nft -f /etc/nftables.d/crewship-firewall.nft
 
@@ -50,16 +80,17 @@ let
     if [ -x /usr/sbin/ufw ]; then
       if /usr/sbin/ufw status 2>/dev/null | ${pkgs.gnugrep}/bin/grep -q '^Status: active'; then
         /usr/sbin/ufw disable
-        ${pkgs.coreutils}/bin/touch /run/crewship-firewall-disabled-ufw
+        ${pkgs.coreutils}/bin/mkdir -p /var/lib/crewship
+        ${pkgs.coreutils}/bin/touch ${ufwMarker}
       fi
     fi
   '';
 
   firewallStopScript = pkgs.writeShellScript "crewship-firewall-stop" ''
     set -euo pipefail
-    if [ -f /run/crewship-firewall-disabled-ufw ] && [ -x /usr/sbin/ufw ]; then
+    if [ -f ${ufwMarker} ] && [ -x /usr/sbin/ufw ]; then
       /usr/sbin/ufw --force enable || true
-      rm -f /run/crewship-firewall-disabled-ufw
+      rm -f ${ufwMarker}
     fi
     ${pkgs.nftables}/bin/nft delete table inet crewship_firewall 2>/dev/null || true
   '';
@@ -97,8 +128,8 @@ let
       fi
     done
     if [ -z "$sshd_bin" ]; then
-      echo "crewship-sshd-reload: sshd binary not found at /usr/sbin/sshd" >&2
-      exit 1
+      echo "crewship-sshd-reload: sshd is not installed; skipping check and reload"
+      exit 0
     fi
 
     "$sshd_bin" -t
@@ -107,6 +138,9 @@ let
       key="$1"
       want="$2"
       got=$(printf '%s\n' "$effective" | ${pkgs.gawk}/bin/awk -v k="$key" '$1 == k { print $2; exit }')
+      if [ "$key" = "permitrootlogin" ] && [ "$want" = "prohibit-password" ] && [ "$got" = "without-password" ]; then
+        return 0
+      fi
       if [ "$got" != "$want" ]; then
         echo "crewship-sshd-reload: effective sshd -T $key=$got, expected $want" >&2
         exit 1
@@ -120,6 +154,11 @@ let
     check_setting maxauthtries ${lib.escapeShellArg (toString sshd.maxAuthTries)}
     check_setting logingracetime ${lib.escapeShellArg (toString sshd.loginGraceTime)}
 
+    # On Ubuntu 24.04 socket-activated ssh.socket holds the listening port; reload generator and restart it when active.
+    systemctl daemon-reload
+    if systemctl is-active --quiet ssh.socket; then
+      systemctl restart ssh.socket
+    fi
     for svc in ssh.service sshd.service; do
       if systemctl is-active --quiet "$svc"; then
         systemctl reload "$svc"
@@ -186,17 +225,20 @@ in
     // lib.optionalAttrs (fw.enable && startServices) {
       crewship-firewall = {
         description = "Load Crewship nftables host firewall ruleset (Crewship managed)";
+        # Order after local-fs.target and ufw.service (like Ubuntu's ufw unit) and before network-pre.target
+        # to avoid a boot cycle with cloud-init networking. Use ExecReload so changes reload in place without
+        # dropping the existing table if the port guard refuses the new ruleset.
         unitConfig.DefaultDependencies = false;
         wants = [ "network-pre.target" ];
-        before = [ "network-pre.target" "shutdown.target" ];
-        after = [ "sysinit.target" ];
-        conflicts = [ "shutdown.target" ];
-        wantedBy = [ "sysinit.target" "system-manager.target" ];
-        restartTriggers = [ firewallRulesetFile ];
+        before = [ "network-pre.target" ];
+        after = [ "local-fs.target" "ufw.service" ] ++ lib.optional sshd.enable "crewship-sshd-reload.service";
+        wantedBy = [ "multi-user.target" "system-manager.target" ];
+        reloadTriggers = [ firewallRulesetFile ];
         serviceConfig = {
           Type = "oneshot";
           RemainAfterExit = true;
           ExecStart = firewallLoadScript;
+          ExecReload = firewallLoadScript;
           ExecStop = firewallStopScript;
         };
       };
@@ -220,6 +262,7 @@ in
     // lib.optionalAttrs (sshd.enable && startServices) {
       crewship-sshd-reload = {
         description = "Validate and reload sshd after hardening config changes (Crewship managed)";
+        before = lib.optional fw.enable "crewship-firewall.service";
         wantedBy = [ "system-manager.target" ];
         restartTriggers = [ sshdConfigFile ];
         serviceConfig = {

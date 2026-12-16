@@ -32,6 +32,30 @@ in
   home.activation.retireDispatcher = lib.hm.dag.entryBetween [ "linkGeneration" ] [ "writeBoundary" ] ''
     run ${pkgs.runtimeShell} ${../../blueprint/maintenance/retire-dispatcher.sh} offline ${config.systemd.user.systemctlPath}
   '';
+  # Move pre-existing non-Nix-store paths out of the way before home-manager checks link targets,
+  # so upgrading an Ansible or earlier-Nix host never aborts with "would be clobbered".
+  home.activation.crewshipBackupOldPaths = lib.hm.dag.entryBefore [ "checkLinkTargets" ] ''
+    if [ -z "''${DRY_RUN:-}" ]; then
+      backup_dir="$HOME/.local/state/crewship/pre-nix-backup/$(date +%Y%m%d-%H%M%S)"
+      for rel in \
+        ".local/share/crewship/imessage/node_modules" \
+        "oss-fleet/browsers/obscura" \
+        "oss-fleet/browsers/obscura-worker" \
+        "oss-fleet/browsers/voxl"; do
+        target="$HOME/$rel"
+        if [ -e "$target" ] || [ -L "$target" ]; then
+          resolved=$(readlink -f "$target" 2>/dev/null || true)
+          case "$resolved" in
+            /nix/store/*) ;;
+            *)
+              run mkdir -p "$backup_dir/$(dirname "$rel")"
+              run mv "$target" "$backup_dir/$rel"
+              ;;
+          esac
+        fi
+      done
+    fi
+  '';
   home.activation.startUserTimers = lib.hm.dag.entryAfter [ "linkGeneration" ] ''
     xdg_runtime="''${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
     if [ -z "''${DRY_RUN:-}" ] && [ -S "$xdg_runtime/bus" ]; then
@@ -39,16 +63,29 @@ in
       sctl=${config.systemd.user.systemctlPath}
       "$sctl" --user daemon-reload || true
       "$sctl" --user list-unit-files --type=timer --state=enabled --no-legend | cut -d" " -f1 | grep -v "@" | xargs -r "$sctl" --user start --no-block || true
-      # Start enabled non-template services that are not running; restart changed ones except VNC (kills live desktop) and fm-imessage (rolling deploy).
+      # Converge only the services owned by the four ported areas (never herdr or unrelated units).
+      # On a first switch with no saved hash, record the hash without restarting already-running services.
       stamp_dir="$HOME/.local/state/crewship/unit-hashes"
       mkdir -p "$stamp_dir"
-      for svc in $("$sctl" --user list-unit-files --type=service --state=enabled --no-legend | cut -d" " -f1 | grep -v "@"); do
+      for svc in \
+        crewship-gateway.service \
+        crewship-tunnel.service \
+        crewship-novnc.service \
+        fleet-browser-obscura.service \
+        fleet-browser-voxl.service \
+        fm-signal.service \
+        instagram-desk.service \
+        instagram-dm-listen.service; do
+        wants_link="$HOME/.config/systemd/user/default.target.wants/$svc"
         unit_file="$HOME/.config/systemd/user/$svc"
+        [ -L "$wants_link" ] || [ -e "$wants_link" ] || continue
         new_hash=$([ -r "$unit_file" ] && ${pkgs.coreutils}/bin/sha256sum "$unit_file" | cut -d" " -f1 || true)
         old_hash=$([ -r "$stamp_dir/$svc" ] && cat "$stamp_dir/$svc" || true)
         if ! "$sctl" --user is-active --quiet "$svc"; then
-          "$sctl" --user start --no-block "$svc" || true
-        elif [ -n "$new_hash" ] && [ "$new_hash" != "$old_hash" ] && [ "$svc" != "crewship-vnc.service" ] && [ "$svc" != "fm-imessage.service" ]; then
+          if [ -z "$old_hash" ]; then
+            "$sctl" --user start --no-block "$svc" || true
+          fi
+        elif [ -n "$old_hash" ] && [ -n "$new_hash" ] && [ "$new_hash" != "$old_hash" ]; then
           "$sctl" --user restart --no-block "$svc" || true
         fi
         if [ -n "$new_hash" ]; then
@@ -60,7 +97,7 @@ in
         rc=0
         FM_IMESSAGE_DIR="$HOME/.local/share/crewship/imessage" "$bun_bin" "$HOME/.local/bin/imessage-deploy.ts" needed || rc=$?
         if [ "$rc" -eq 3 ]; then
-          FM_IMESSAGE_DIR="$HOME/.local/share/crewship/imessage" "$bun_bin" "$HOME/.local/bin/imessage-deploy.ts" || true
+          FM_IMESSAGE_DIR="$HOME/.local/share/crewship/imessage" "$bun_bin" "$HOME/.local/bin/imessage-deploy.ts"
         fi
       fi
     fi

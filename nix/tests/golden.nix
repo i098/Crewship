@@ -274,25 +274,39 @@ let
       test ! -L "${agentHomeFiles}/.config/systemd/user/$u" -a ! -e "${agentHomeFiles}/.config/systemd/user/$u"
     done
 
-    # 3. Content invariants on native units: real CI image names, workspace FM_HOME, Chrome/Xvfb.
+    # 3. Content invariants on native units: real CI image names, workspace FM_HOME, Chrome/Xvfb, AppArmor.
     grep -q 'RUNNER_UP_IMAGE=crewship-ci-runner:latest' "${fleetHomeFiles}/.config/systemd/user/crewship-storage-guard.service"
     grep -q 'RUNNER_UP_DIND_IMAGE=crewship-ci-runner-dind:latest' "${fleetHomeFiles}/.config/systemd/user/crewship-storage-guard.service"
     grep -q 'RUNNER_UP_IMAGE=crewship-ci-runner:latest' "${fleetHomeFiles}/.config/systemd/user/crewship-pressure-guard.service"
     grep -q 'FM_HOME=/home/crew/Dev/firstmate' "${fleetHomeFiles}/.config/systemd/user/crewship-storage-guard.service"
     grep -q 'FLEET_CHROME_BIN=' "${fleetHomeFiles}/.config/systemd/user/fleet-browser-voxl.service"
     grep -q 'ConditionPathExists=.*/Xvfb' "${fleetHomeFiles}/.config/systemd/user/fleet-browser-voxl.service"
+    test -f ${fleetEtc."apparmor.d/crewship-nix-chromium".source}
 
-    # 4. Sibling-grouped realpaths for Bun and Python relative imports.
+    # 4. Sibling-grouped realpaths and real import resolution for Bun and Python entries.
+    bun_bin="${(pkgs.callPackage ../pkgs/bun.nix { ca-bundle = pkgs.callPackage ../pkgs/ca-bundle.nix { }; })}/bin/bun"
     [ "$(dirname "$(readlink -f "${fleetHomeFiles}/.local/bin/imessage-deploy.ts")")" = "$(dirname "$(readlink -f "${fleetHomeFiles}/.local/bin/ownership.ts")")" ]
     [ "$(dirname "$(readlink -f "${fleetHomeFiles}/.local/bin/fm-claim")")" = "$(dirname "$(readlink -f "${fleetHomeFiles}/.local/bin/desk-claim.ts")")" ]
     test -e "${fleetHomeFiles}/.local/share/crewship/imessage/stage/bridge.ts"
-    test -e "${fleetHomeFiles}/.local/share/crewship/imessage/stage/node_modules"
+    test ! -e "${fleetHomeFiles}/.local/share/crewship/imessage/stage/node_modules"
+    test -e "${fleetHomeFiles}/.local/share/crewship/imessage/node_modules"
+    "$bun_bin" build --target=bun --outdir="$TMPDIR/bun-deploy" "$(readlink -f "${fleetHomeFiles}/.local/bin/imessage-deploy.ts")" >/dev/null
+    "$bun_bin" build --target=bun --outdir="$TMPDIR/bun-claim" "$(readlink -f "${fleetHomeFiles}/.local/bin/desk-claim.ts")" >/dev/null
+    "$bun_bin" build --target=bun --external=spectrum-ts --external=tz-lookup --outdir="$TMPDIR/bun-bridge" "$(readlink -f "${fleetHomeFiles}/.local/share/crewship/imessage/stage/bridge.ts")" >/dev/null
 
-    # 5. Legacy crewship_instagram_dm_operator var enables Instagram units, custom workspace, and sibling scripts.
+    # 5. Legacy crewship_instagram_dm_operator var enables Instagram units, custom workspace, and sibling imports.
     test -f "${igHomeFiles}/.config/systemd/user/instagram-desk.service"
     grep -q 'FM_HOME=/srv/work/firstmate' "${igHomeFiles}/.config/systemd/user/instagram-desk.service"
-    test -f "${igHomeFiles}/.local/share/crewship/instagram-desk/tokenlog.ts"
+    test -f "${igHomeFiles}/.local/share/crewship/instagram-desk/desk-deadline.ts"
+    "$bun_bin" build --target=bun --outdir="$TMPDIR/bun-ig" "$(readlink -f "${igHomeFiles}/.local/share/crewship/instagram-desk/instagram-desk.ts")" >/dev/null
     [ "$(dirname "$(readlink -f "${igHomeFiles}/.local/bin/reel_curator.py")")" = "$(dirname "$(readlink -f "${igHomeFiles}/.local/bin/instagram_dm.py")")" ]
+    PYTHONPYCACHEPREFIX="$TMPDIR/pycache" ${pkgs.python3}/bin/python3 - "$(readlink -f "${igHomeFiles}/.local/bin/reel_curator.py")" <<'PY'
+import ast, pathlib, sys
+curator = pathlib.Path(sys.argv[1])
+sibling_dir = curator.parent
+tree = ast.parse(curator.read_text(encoding="utf-8"), filename=str(curator))
+assert (sibling_dir / "instagram_dm.py").is_file(), "missing sibling instagram_dm.py beside reel_curator.py"
+PY
     PYTHONPYCACHEPREFIX="$TMPDIR/pycache" ${pkgs.python3}/bin/python3 -m py_compile "$(readlink -f "${igHomeFiles}/.local/bin/instagram_dm.py")" "$(readlink -f "${igHomeFiles}/.local/bin/reel_curator.py")"
     touch $out
   '';

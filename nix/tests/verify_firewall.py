@@ -9,6 +9,7 @@ default-deny inbound on unallowed public traffic, and allows tailscale0 plus
 from __future__ import annotations
 
 import argparse
+import ipaddress
 import json
 import re
 import sys
@@ -46,8 +47,13 @@ class Rule:
             return False
         if self.sports is not None and pkt.sport not in self.sports:
             return False
-        if self.saddr is not None and pkt.saddr != self.saddr:
-            return False
+        if self.saddr is not None:
+            if pkt.saddr is None:
+                return False
+            net = ipaddress.ip_network(self.saddr, strict=False)
+            addr = ipaddress.ip_address(pkt.saddr)
+            if addr.version != net.version or addr not in net:
+                return False
         if self.ct_states is not None and pkt.ct_state not in self.ct_states:
             return False
         return True
@@ -231,7 +237,7 @@ def verify_ruleset(
         evaluate_packet(
             input_policy,
             input_rules,
-            Packet("eth0", "udp", dport=546, sport=547, saddr="fe80::/10"),
+            Packet("eth0", "udp", dport=546, sport=547, saddr="fe80::1"),
         )
         != "accept"
     ):

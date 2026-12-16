@@ -110,9 +110,9 @@ Undo: as root, run `blueprint/nix/takeover.sh --flake <fleet>#<name> --user <acc
 ### What a Nix switch keeps running
 
 The home switch has no `sd-switch`: its first run stopped every active user unit while the account's login sessions closed.
-Instead, each home activation reloads the user manager (`systemctl --user daemon-reload`) and starts every enabled user timer without waiting (`nix/home/crew.nix`).
-The reload is skipped when the account has no user bus, and in a dry run.
-Running services and login sessions stay up, with two exceptions.
+Instead, each home activation reloads the user manager (`systemctl --user daemon-reload`), starts every enabled user timer without waiting, starts or restarts only changed services owned by the ported edge/messaging/desktop/guards areas (never `herdr.service`, `crewship-vnc.service`, or unrelated user units, and never restarting already-running services on the first switch), and rolls out the iMessage bridge via `imessage-deploy.ts` when a staged build differs (`nix/home/crew.nix`).
+The step is skipped when the account has no user bus, and in a dry run.
+Running agent sessions and login sessions stay up, with two exceptions.
 `nix/home/ci.nix` stops and disables the legacy user-level CI units (`forgejo.service`, `forgejo-dump.timer`, and `runner-up*`) after Home Manager's link-collision check and before `linkGeneration` when the native Nix system CI units take over; this step is skipped when the account has no user bus, and in a dry run.
 The `retireDispatcher` step in `nix/home/crew.nix` stops the retired Cloudflare dispatcher (`cf-runner-dispatch.service`) when the account has a user bus, and deletes its unit and files.
 The account has lingering on, so its user units run without a login.
