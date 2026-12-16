@@ -405,6 +405,61 @@ let
     chmod 0600 "$cred_path"
   '';
 
+  forgejoResetAdminPasswordScript = pkgs.writeShellScript "crewship-forgejo-reset-admin-password" ''
+    set -euo pipefail
+    umask 077
+    run_creds="''${RUNTIME_DIRECTORY}/creds"
+    install -d -o ${lib.escapeShellArg forgejoUser} -g ${lib.escapeShellArg forgejoUser} -m 0700 "$run_creds"
+    for f in secret-key internal-token jwt-secret; do
+      install -o ${lib.escapeShellArg forgejoUser} -g ${lib.escapeShellArg forgejoUser} -m 0400 "''${CREDENTIALS_DIRECTORY}/$f" "$run_creds/$f"
+    done
+    # Remove any leftover restore-tmp token row first so retries never fail on a duplicate name.
+    ${pkgs.python3}/bin/python3 -c 'import sqlite3; c = sqlite3.connect("${forgejoWork}/data/forgejo.db"); c.execute("DELETE FROM access_token WHERE name = ?", ("restore-tmp",)); c.commit()'
+    tok="$(${pkgs.util-linux}/bin/runuser -u ${lib.escapeShellArg forgejoUser} -- \
+      env CREDENTIALS_DIRECTORY="$run_creds" ${forgejoWrapper} admin user generate-access-token --raw \
+      --username ${lib.escapeShellArg forgejoAdmin} \
+      --token-name restore-tmp \
+      --scopes write:admin)"
+    [ -n "$tok" ] || { echo "forgejo: failed to generate temporary admin token" >&2; exit 1; }
+    printf '%s' "$tok" | ${pkgs.python3}/bin/python3 -c '
+import json, secrets, subprocess, sys, urllib.request
+tok = sys.stdin.read().strip()
+assert tok, "empty temporary admin token"
+base = "http://127.0.0.1:${toString forgejoPort}"
+admin = ${builtins.toJSON forgejoAdmin}
+cred_path = "${credDir}/forgejo-admin-password.cred"
+try:
+    pw = secrets.token_urlsafe(24)
+    assert pw, "generated empty password"
+    body = json.dumps({"password": pw, "must_change_password": False}).encode("utf-8")
+    req = urllib.request.Request(
+        f"{base}/api/v1/admin/users/{admin}",
+        data=body,
+        method="PATCH",
+        headers={"Authorization": f"token {tok}", "Content-Type": "application/json"},
+    )
+    with urllib.request.urlopen(req, timeout=30) as resp:
+        assert resp.status == 200, f"unexpected status {resp.status}"
+    subprocess.run(
+        ["systemd-creds", "encrypt", "--with-key=auto", "--name=forgejo-admin-password", "-", f"{cred_path}.new"],
+        input=pw.encode("utf-8"),
+        check=True,
+    )
+    subprocess.run(["mv", "-f", f"{cred_path}.new", cred_path], check=True)
+    subprocess.run(["chmod", "0600", cred_path], check=True)
+finally:
+    del_req = urllib.request.Request(
+        f"{base}/api/v1/admin/users/{admin}/tokens/restore-tmp",
+        method="DELETE",
+        headers={"Authorization": f"token {tok}"},
+    )
+    try:
+        urllib.request.urlopen(del_req, timeout=30).close()
+    except Exception:
+        pass
+'
+  '';
+
   forgejoDumpScript = pkgs.writeShellScript "crewship-forgejo-dump" ''
     set -euo pipefail
     umask 077
@@ -915,6 +970,19 @@ in
           ExecStart = "${forgejoInitAdminScript}";
         };
       };
+      forgejo-reset-admin-password = {
+        description = "Reset Forgejo admin password and refresh forgejo-admin-password.cred after restore (manual, Crewship managed, Nix)";
+        after = [ "forgejo.service" ];
+        requires = [ "forgejo.service" ];
+        serviceConfig = {
+          Type = "oneshot";
+          UMask = "0077";
+          RuntimeDirectory = "forgejo-reset-admin-password";
+          RuntimeDirectoryMode = "0711";
+          LoadCredentialEncrypted = forgejoCreds;
+          ExecStart = "${forgejoResetAdminPasswordScript}";
+        };
+      };
       forgejo-dump = {
         description = "Forgejo nightly dump (Crewship managed, Nix)";
         serviceConfig =
@@ -1005,8 +1073,9 @@ in
               Restart = "no";
               RestartForceExitStatus = 75;
               RestartSec = 300;
-              # Allow namespaces and mount syscalls in this one unit for bubblewrap deploys.
+              # Allow namespaces, mount syscalls, and /proc mount in this one unit for bubblewrap deploys.
               RestrictNamespaces = false;
+              ProtectKernelTunables = false;
               SystemCallFilter = [ "@system-service" "@mount" ];
               Environment = [
                 "CF_RUNNER_CONFIG=/etc/crewship/cf-runner/config.json"

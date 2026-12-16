@@ -129,6 +129,7 @@ let
     "runner-up-i098-stargazing"
     "forgejo"
     "forgejo-init-admin"
+    "forgejo-reset-admin-password"
     "forgejo-init-no-mistakes-token"
     "forgejo-no-mistakes-token@"
     "forgejo-dump"
@@ -329,6 +330,9 @@ let
       ok = (fullSys.systemd.services ? forgejo-check-secrets)
         && !(fullSys.systemd.services ? forgejo-init-secrets)
         && (fullSys.system-manager.preActivationAssertions ? crewship-forgejo-old-data)
+        && (fullSys.systemd.services ? forgejo-reset-admin-password)
+        && !(fullSys.systemd.services.forgejo-reset-admin-password ? wantedBy)
+        && fullSys.systemd.services.forgejo-reset-admin-password.serviceConfig.RuntimeDirectoryMode == "0711"
         && fullSys.systemd.services.forgejo-init-admin.serviceConfig.RuntimeDirectoryMode == "0711"
         && fullSys.systemd.services.forgejo-init-no-mistakes-token.serviceConfig.RuntimeDirectoryMode == "0711"
         && fullSys.systemd.services.forgejo.serviceConfig.TimeoutStartSec == 900
@@ -357,6 +361,7 @@ let
         && fullSys.systemd.services.cf-runner-deploy.serviceConfig.Restart == "no"
         && fullSys.systemd.services.cf-runner-deploy.serviceConfig.RestartForceExitStatus == 75
         && fullSys.systemd.services.cf-runner-deploy.serviceConfig.RestrictNamespaces == false
+        && fullSys.systemd.services.cf-runner-deploy.serviceConfig.ProtectKernelTunables == false
         && builtins.elem "@mount" fullSys.systemd.services.cf-runner-deploy.serviceConfig.SystemCallFilter
         && builtins.any (e: lib.hasPrefix "PATH=" e && lib.hasInfix "gh-" e) fullSys.systemd.services.cf-runner-dispatch.serviceConfig.Environment
         && builtins.any (c: lib.hasPrefix "kvz-ssh-key:" c) fullSys.systemd.services.cf-runner-dispatch.serviceConfig.LoadCredentialEncrypted
