@@ -1512,6 +1512,15 @@ def test_dind_image_maintenance_uses_the_base_without_rebuilding_it(stubs, tmp_p
     ]
 
 
+def gate_path(*first):
+    # build-gate takes its slot with flock (util-linux). A NixOS host links coreutils into
+    # /usr/bin and /bin but not util-linux, so without flock's folder the gate waits for a
+    # slot forever. On Ubuntu that folder is /usr/bin, already listed, so the PATH is unchanged.
+    flock = shutil.which("flock")
+    folders = [*map(str, first), "/usr/bin", "/bin", *([str(Path(flock).parent)] if flock else [])]
+    return ":".join(dict.fromkeys(folders))
+
+
 def gate(tmp_path, *args, env=None, timeout=20, stdin=None):
     if not (tmp_path / "slots").exists():
         (tmp_path / "slots").write_text("4\n")
@@ -1521,7 +1530,7 @@ def gate(tmp_path, *args, env=None, timeout=20, stdin=None):
             "some avg10=0.00 avg60=0.00 avg300=0.00 total=0\nfull avg10=0.00 avg60=1.00 avg300=0.00 total=0\n"
         )
     environment = {
-        "PATH": "/usr/bin:/bin",
+        "PATH": gate_path(),
         "BUILD_GATE_DIR": str(tmp_path / "gate"),
         "BUILD_GATE_SLOTS_FILE": str(tmp_path / "slots"),
         "BUILD_GATE_PRESSURE_FILE": str(pressure),
@@ -1595,7 +1604,7 @@ def test_build_gate_slot_count_comes_from_the_shared_file(tmp_path):
     time.sleep(1.5)
     assert second.poll() is None
     assert second.communicate(timeout=20)[0] == "second\n"
-    first.communicate()
+    first.communicate(timeout=20)
 
 
 def test_build_gate_worker_commands_take_worker_slots_and_not_ci_slots(tmp_path):
@@ -1605,7 +1614,7 @@ def test_build_gate_worker_commands_take_worker_slots_and_not_ci_slots(tmp_path)
     second = worker_gate(tmp_path, "echo", "second", slots="1\n")
     time.sleep(1.5)
     assert second.poll() is None  # waits: the one worker slot is taken, CI slots are not used
-    occupied.communicate()
+    occupied.communicate(timeout=20)
     assert second.communicate(timeout=20)[0] == "second\n"
 
 
@@ -1617,7 +1626,7 @@ def test_build_gate_ci_commands_take_ci_slots_and_leave_worker_slots_free(tmp_pa
     time.sleep(1.5)
     assert worker.poll() is not None  # the worker pool is free while the CI slot is held
     assert worker.communicate(timeout=20)[0] == "worker\n"
-    occupied.communicate()
+    occupied.communicate(timeout=20)
 
 
 def test_build_gate_fifth_worker_command_waits_for_a_slot(tmp_path):
@@ -1681,7 +1690,7 @@ def shim(tmp_path, tool, *args, io="99.00", wrap=False):
     pressure = tmp_path / "pressure"
     pressure.write_text(f"full avg10=0.00 avg60={io} avg300=0.00 total=0\n")
     environment = {
-        "PATH": f"{bindir}:{realdir}:/usr/bin:/bin",
+        "PATH": gate_path(bindir, realdir),
         "BUILD_GATE_WORKER": "1",
         "BUILD_GATE_WORKER_DIR": str(tmp_path / "worker-gate"),
         "BUILD_GATE_WORKER_SLOTS_FILE": str(tmp_path / "worker-slots"),
