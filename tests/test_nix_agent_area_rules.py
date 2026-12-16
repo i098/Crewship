@@ -9,9 +9,12 @@ Formal verification rules covered here (and in nix/tests/golden.nix for Nix modu
    (Sampled check across 4 evaluated Nix host configs in nix/tests/golden.nix.)
 3. A Nix switch never stops or restarts a running Blaze build.
    (Checked via restartIfChanged = false in nix/tests/golden.nix and live system-manager switch proof.)
-4. A Firstmate checkout update never loses a person's edit or file, and an update stopped at any step
+4. A Firstmate checkout update never loses a person's edit or file. One exception: after a killed
+   update, the next run restores every file that Firstmate ships. An update stopped at any step
    finishes on the next run.
-   (Bounded check across every stop point and refusal case in test_firstmate_checkout_preserves_untracked_and_ignored_files_on_pin_bump.)
+   (Checked across five stop points—after git init, after marker write before merge, mid-merge with
+   .git/index.lock, after merge before marker unlink, and after marker unlink before stamp write—plus
+   refusal cases in test_firstmate_checkout_preserves_untracked_and_ignored_files_on_pin_bump.)
 """
 
 from __future__ import annotations
@@ -365,15 +368,39 @@ def test_firstmate_checkout_preserves_untracked_and_ignored_files_on_pin_bump(
             check=True,
             env=git_env,
         ).stdout.strip()
+    # Stop point 2: marker written with target commit SHA, killed before git merge started.
     (fm_dir / ".git/crewship-updating").write_text(f"{commit_v3}\n", encoding="utf-8")
+    assert run_checkout(src_v3, "/nix/store/fm-v3", "rev3").returncode == 0
+    assert (fm_dir / "bin/run").read_text(encoding="utf-8") == "v3\n"
+    assert (fm_dir / "notes.md").read_text(encoding="utf-8") == "tracked-new\n"
+    assert not (fm_dir / ".git/crewship-updating").exists()
+
+    # Reset back to head_sha (v2) to exercise stop points 3, 4, and 5 cleanly.
+    subprocess.run(["git", "-C", str(fm_dir), "reset", "-q", "--hard", head_sha], check=True)
+    (fm_dir / ".crewship-store-path").write_text("/nix/store/fm-v2\n", encoding="utf-8")
+
+    # Stop point 3: merge killed hard (SIGKILL) halfway — marker holds target commit SHA,
+    # .git/index.lock is left behind, and working tree has partial tracked + partial new file.
+    (fm_dir / ".git/crewship-updating").write_text(f"{commit_v3}\n", encoding="utf-8")
+    (fm_dir / ".git/index.lock").write_text("stale-lock\n", encoding="utf-8")
     (fm_dir / "bin/run").write_text("half-written\n", encoding="utf-8")
     (fm_dir / "notes.md").write_text("partial-new-file\n", encoding="utf-8")
     assert run_checkout(src_v3, "/nix/store/fm-v3", "rev3").returncode == 0
     assert (fm_dir / "bin/run").read_text(encoding="utf-8") == "v3\n"
     assert (fm_dir / "notes.md").read_text(encoding="utf-8") == "tracked-new\n"
     assert not (fm_dir / ".git/crewship-updating").exists()
+    assert not (fm_dir / ".git/index.lock").exists()
 
-    # Stop point 3: killed after merge before stamp written -> next run finishes cleanly
+    # Stop point 4: merge completed (HEAD at commit_v3), killed before marker unlinked or stamp written.
+    (fm_dir / ".git/crewship-updating").write_text(f"{commit_v3}\n", encoding="utf-8")
+    (fm_dir / ".crewship-store-path").write_text("/nix/store/fm-v2\n", encoding="utf-8")
+    assert run_checkout(src_v3, "/nix/store/fm-v3", "rev3").returncode == 0
+    assert not (fm_dir / ".git/crewship-updating").exists()
+    assert (fm_dir / ".crewship-store-path").read_text(
+        encoding="utf-8"
+    ).strip() == "/nix/store/fm-v3"
+
+    # Stop point 5: killed after merge and marker unlinked, before stamp written -> next run finishes cleanly.
     (fm_dir / ".crewship-store-path").write_text("/nix/store/fm-v2\n", encoding="utf-8")
     assert run_checkout(src_v3, "/nix/store/fm-v3", "rev3").returncode == 0
     assert (fm_dir / ".crewship-store-path").read_text(

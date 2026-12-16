@@ -402,6 +402,7 @@ let
             sys.exit(f"refusing to update Firstmate checkout on branch {branch or 'none'} (expected main)")
         marker = dest / ".git/crewship-updating"
         if marker.is_file():  # an earlier merge passed Git's own checks and was killed: finish it
+            (dest / ".git/index.lock").unlink(missing_ok=True)  # a hard kill leaves Git's lock behind
             run_git("reset", "-q", "--hard", marker.read_text(encoding="utf-8").strip())
             marker.unlink()
         head = ask("rev-parse", "-q", "--verify", "HEAD") or None

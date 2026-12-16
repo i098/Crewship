@@ -737,11 +737,21 @@ PY
     fake_home="$TMPDIR/fake-home"
     mkdir -p "$fixture/demo-priv" "$fixture/break-it" "$fixture/rules" \
       "$fake_home/.omp/agent/skills/mine" "$fake_home/.claude/skills/mine" \
+      "$fake_home/.omp/agent/skills/priv-grp/alpha" "$fake_home/.omp/agent/skills/priv-grp/beta" \
+      "$fake_home/.claude/skills/priv-grp/alpha" "$fake_home/.claude/skills/priv-grp/beta" \
       "$fake_home/.omp/agent/rules" "$fake_home/.local/share/crewship"
     printf '# Hand-placed private skill\n' > "$fake_home/.omp/agent/skills/mine/SKILL.md"
     printf '# Hand-placed private skill\n' > "$fake_home/.claude/skills/mine/SKILL.md"
+    printf '# Grouped private alpha\n' > "$fake_home/.omp/agent/skills/priv-grp/alpha/SKILL.md"
+    printf '# Grouped private beta\n' > "$fake_home/.omp/agent/skills/priv-grp/beta/SKILL.md"
+    printf '# Grouped private alpha\n' > "$fake_home/.claude/skills/priv-grp/alpha/SKILL.md"
+    printf '# Grouped private beta\n' > "$fake_home/.claude/skills/priv-grp/beta/SKILL.md"
+    ln -s priv-grp/alpha "$fake_home/.omp/agent/skills/alpha"
+    ln -s priv-grp/beta "$fake_home/.omp/agent/skills/beta"
+    ln -s priv-grp/alpha "$fake_home/.claude/skills/alpha"
+    ln -s priv-grp/beta "$fake_home/.claude/skills/beta"
     printf '# Hand-placed private rule\n' > "$fake_home/.omp/agent/rules/mine.md"
-    printf '{"skills/private":[],"rules/private":[],".omp/agent/skills":["mine"],".claude/skills":["mine"],".omp/agent/rules":["mine.md"]}\n' \
+    printf '{"skills/private":[],"rules/private":[],".omp/agent/skills":["alpha","beta","mine","priv-grp"],".claude/skills":["alpha","beta","mine","priv-grp"],".omp/agent/rules":["mine.md"]}\n' \
       > "$fake_home/.local/share/crewship/skills.json"
     printf '# Demo private skill\n' > "$fixture/demo-priv/SKILL.md"
     printf '# Private override of break-it\n' > "$fixture/break-it/SKILL.md"
@@ -753,6 +763,9 @@ PY
     HOME="$fake_home" "$TMPDIR/run-priv.sh"
     test -f "$fake_home/.omp/agent/skills/mine/SKILL.md"
     test -f "$fake_home/.claude/skills/mine/SKILL.md"
+    test -f "$fake_home/.omp/agent/skills/alpha/SKILL.md"
+    test -f "$fake_home/.omp/agent/skills/beta/SKILL.md"
+    test -L "$fake_home/.omp/agent/skills/alpha"
     test -f "$fake_home/.omp/agent/rules/mine.md"
     test -f "$fake_home/.omp/agent/skills/demo-priv/SKILL.md"
     test -f "$fake_home/.claude/skills/demo-priv/SKILL.md"
