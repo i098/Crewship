@@ -70,9 +70,30 @@ ARG CREWSHIP_WORKSPACE=/home/coder/Dev
 # checksum-verifying tool installer (curl/ca-certificates/unzip/xz), the
 # development profile (rustup toolchains need a C toolchain and pkg-config),
 # and the behavior smoke script (procps/iproute2/jq).
+#
+# This step reads the Ubuntu archive as snapshot.ubuntu.com kept it an hour
+# before the build, not from the archive.ubuntu.com and security.ubuntu.com
+# mirrors. A mirror in mid-sync can serve an index that no longer matches its
+# InRelease ("File has unexpected size ... Mirror sync in progress?"), and that
+# failed this step. The hour lets an archive publication that was running at
+# that time finish, so the snapshot no longer changes while apt reads it.
+# `apt-get --snapshot` is no help: apt then downloads the mirrors' indexes as
+# well. The snapshot sources live in a scratch directory for this step only,
+# so the image and `launch` keep the regular sources and the live archive.
+# snapshot.ubuntu.com answers only over HTTPS, and the base image has no CA
+# store until this step installs ca-certificates, so these two apt commands
+# skip the certificate check for that host alone. apt still checks the archive
+# signature on each InRelease and the hashes of every index and package, as it
+# does over the mirrors' plain HTTP. ports.ubuntu.com (arm64) has no snapshot
+# service, so arm64 builds keep their sources.
 RUN set -eux; \
-    apt-get update; \
-    apt-get install -y --no-install-recommends \
+    snapshot="$(date -u -d '1 hour ago' +%Y%m%dT%H%M%SZ)"; \
+    mkdir /tmp/snapshot-sources; \
+    sed -E "s#^URIs: https?://(archive|security)\.ubuntu\.com/ubuntu/?\$#URIs: https://snapshot.ubuntu.com/ubuntu/${snapshot}/#" \
+        /etc/apt/sources.list.d/ubuntu.sources > /tmp/snapshot-sources/ubuntu.sources; \
+    apt_snapshot="-o Dir::Etc::SourceParts=/tmp/snapshot-sources -o Acquire::https::snapshot.ubuntu.com::Verify-Peer=false"; \
+    apt-get ${apt_snapshot} update; \
+    apt-get ${apt_snapshot} install -y --no-install-recommends \
         bash \
         build-essential \
         ca-certificates \
@@ -93,7 +114,7 @@ RUN set -eux; \
         unzip \
         xz-utils \
         zstd; \
-    rm -rf /var/lib/apt/lists/*
+    rm -rf /tmp/snapshot-sources /var/lib/apt/lists/*
 
 # Ubuntu 24.04 ships an "ubuntu" account on uid/gid 1000. Release the id before
 # claiming it for the Crewship user so uid/gid stay configurable and stable.
