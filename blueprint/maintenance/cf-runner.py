@@ -20,6 +20,7 @@ import shlex
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.error
 import urllib.request
@@ -46,14 +47,23 @@ KVZ_DEFAULTS = {"namespace": "crewship-ci", "max": 1, "cpu": "2", "memory": "4Gi
 KVZ_NEVER_EVENTS = {"pull_request_target", "workflow_run"}
 IDLE_CHECK = Path(__file__).with_name("kvz-idle-check.sh")
 RUNNER_COMMAND = ["sh", "-c", 'exec /home/runner/run.sh --jitconfig "$JITCONFIG"']
-# `npm install` runs the install scripts of every dependency, so it gets only these: never the credentials
-# file or the rest of the caller's environment. npm reads its registry and proxy settings from ~/.npmrc.
-NPM_ENV = ("HOME", "PATH", "LANG", "TMPDIR")
-# Wrangler is an npm package as well, and it runs `docker build` and `docker push` with its own environment.
-# So the Wrangler steps get only NPM_ENV, the variables that tell Docker which daemon to use and where its
-# config is, and the two Cloudflare values, which credentials_file overrides. Its other lines reach nothing.
-DOCKER_ENV = ("DOCKER_HOST", "DOCKER_CONTEXT", "DOCKER_CONFIG", "DOCKER_CERT_PATH", "DOCKER_TLS_VERIFY")
+# `npm install` runs the install scripts of every dependency, and Wrangler runs code from npm packages too.
+# Both run in sandbox(), which mounts no file of this account but the build folder and the Node install.
+# Neither gets the Docker socket, which could mount any file of the host, so this script builds and pushes
+# the job image itself (push_image()), and Wrangler deploys the pushed image.
+# The docker commands get only these variables from the caller.
+DOCKER_ENV = ("HOME", "PATH", "LANG", "TMPDIR", "DOCKER_HOST", "DOCKER_CONTEXT", "DOCKER_CONFIG",
+              "DOCKER_CERT_PATH", "DOCKER_TLS_VERIFY")
+# The Wrangler steps get these two from credentials_file, or from the caller where the file has none.
 CLOUDFLARE_ENV = ("CLOUDFLARE_API_TOKEN", "CLOUDFLARE_ACCOUNT_ID")
+# The sandbox HOME is a new empty /tmp on every run. Wrangler counts usage unless a saved opt-out says
+# otherwise, and that opt-out lives in the real HOME, so the Wrangler steps turn it off.
+SANDBOX_ENV = {"HOME": "/tmp", "TMPDIR": "/tmp"}
+WRANGLER_ENV = {"WRANGLER_SEND_METRICS": "false"}
+API = "https://api.cloudflare.com/client/v4"
+REGISTRY = "registry.cloudflare.com"
+# The repository name Wrangler gave the image: the container's `<worker>-<class>` in lower case.
+IMAGE = f"{WORKER}-runner"
 
 
 def load_config(path=CONFIG):
@@ -435,14 +445,14 @@ def source_hash(config):
     return digest.hexdigest()
 
 
-def wrangler_config(config):
+def wrangler_config(config, image):
     return {
         "name": WORKER,
         "main": "src/index.ts",
         "compatibility_date": "2026-11-01",
         "upload_source_maps": False,
         "containers": [{
-            "class_name": "Runner", "image": "./Dockerfile",
+            "class_name": "Runner", "image": image,
             "instance_type": INSTANCE_TYPE, "max_instances": config["max_instances"],
         }],
         "durable_objects": {"bindings": [{"class_name": "Runner", "name": "RUNNER"}]},
@@ -450,13 +460,92 @@ def wrangler_config(config):
     }
 
 
-def account_api(path, env):
+def account_api(path, env, payload=None):
     request = urllib.request.Request(
-        f"https://api.cloudflare.com/client/v4/{path}",
-        headers={"authorization": f"Bearer {env['CLOUDFLARE_API_TOKEN']}"},
+        f"{API}/{path}",
+        data=None if payload is None else json.dumps(payload).encode(),
+        headers={"authorization": f"Bearer {env['CLOUDFLARE_API_TOKEN']}", "content-type": "application/json"},
     )
     with urllib.request.urlopen(request, timeout=HTTP_TIMEOUT) as reply:
         return json.load(reply)["result"]
+
+
+def sandbox(build, source, protected):
+    """The bwrap command that runs an npm or Wrangler step in `build`, and the PATH it needs.
+
+    The step sees /usr, /etc, the node program, the npm package and `build`, and no other file of the
+    host: not the home, not /run with the Docker socket and the user bus. It has its own pid space, so it
+    cannot read the environment of another process, and a new empty /tmp. Where a mount, or `source`,
+    which `build` copies, would hold one of `protected` (the home, credentials_file, the state folder),
+    the deploy stops instead.
+    """
+    bwrap, node, npm = (shutil.which(name) for name in ("bwrap", "node", "npm"))
+    if not (bwrap and node and npm):
+        raise SystemExit("cf-runner: deploying needs bwrap (the bubblewrap package), node and npm on PATH")
+    # npm is a link to <npm package>/bin/npm-cli.js. The package and node are mounted at /node, and not
+    # the folder they came from, which could be one that holds other files of the home, such as ~/.local.
+    node, npm = Path(node).resolve(), Path(npm).resolve().parents[1]
+    links, mounts = [], [(Path("/usr"),) * 2, (Path("/etc"),) * 2]
+    for top in ("bin", "sbin", "lib", "lib32", "lib64", "libx32"):
+        path = Path("/", top)
+        if path.is_symlink():
+            links += ["--symlink", os.readlink(path), str(path)]
+        elif path.is_dir():
+            mounts.append((path, path))
+    # systemd-resolved points /etc/resolv.conf into /run, which the sandbox does not mount.
+    resolv = Path("/etc/resolv.conf").resolve()
+    if resolv.is_relative_to("/run") and resolv.is_file():
+        mounts.append((resolv, resolv))
+    mounts += [(node, Path("/node/bin/node")), (npm, Path("/node/lib/node_modules/npm"))]
+    shown = [(folder, os.path.realpath(folder)) for folder in [*(host for host, _ in mounts), build, source]]
+    for path in protected:
+        real = Path(os.path.realpath(path))
+        for folder, folder_real in shown:
+            if real.is_relative_to(folder_real):
+                raise SystemExit(f"cf-runner: the deploy sandbox would show {folder}, which holds {path}")
+    command = [bwrap, "--die-with-parent", "--new-session", "--unshare-pid", "--unshare-ipc", "--unshare-uts",
+               "--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp", *links]
+    for host, inside in mounts:
+        command += ["--ro-bind", str(host), str(inside)]
+    command += ["--symlink", "../lib/node_modules/npm/bin/npm-cli.js", "/node/bin/npm",
+                "--symlink", "../lib/node_modules/npm/bin/npx-cli.js", "/node/bin/npx",
+                "--bind", str(build), str(build), "--chdir", str(build), "--"]
+    return command, "/node/bin:/usr/bin:/bin"
+
+
+def push_image(source, cloudflare, env):
+    """Build the job image from `source`, push it to the account's Cloudflare registry, return its reference.
+
+    The tag is the start of the image id, so an unchanged image keeps its reference. The registry login
+    lasts 15 minutes and is removed from the Docker config after the push.
+    """
+    with tempfile.TemporaryDirectory() as temp:
+        iid = Path(temp) / "iid"
+        subprocess.run(
+            ["docker", "build", "--load", "--platform", "linux/amd64", "--provenance=false",
+             "--iidfile", str(iid), str(source)],
+            env=env, check=True,
+        )
+        image_id = iid.read_text().strip()
+    account = cloudflare["CLOUDFLARE_ACCOUNT_ID"]
+    # The registry keeps the account's images under the id that the Containers API gives, as in
+    # Wrangler's own push.
+    namespace = account_api(f"accounts/{account}/containers/me", cloudflare)["external_account_id"]
+    image = f"{REGISTRY}/{namespace}/{IMAGE}:{image_id.removeprefix('sha256:')[:12]}"
+    login = account_api(
+        f"accounts/{account}/containers/registries/{REGISTRY}/credentials", cloudflare,
+        {"expiration_minutes": 15, "permissions": ["push", "pull"]},
+    )
+    subprocess.run(["docker", "tag", image_id, image], env=env, check=True)
+    subprocess.run(
+        ["docker", "login", "--password-stdin", "--username", login["username"], REGISTRY],
+        env=env, check=True, input=login["password"], text=True,
+    )
+    try:
+        subprocess.run(["docker", "push", image], env=env, check=True)
+    finally:
+        subprocess.run(["docker", "logout", REGISTRY], env=env, check=False)
+    return image
 
 
 def deploy(config):
@@ -473,21 +562,29 @@ def deploy(config):
     busy = in_flight(config, read_state(state_dir / "state.json"))
     if busy:
         raise SystemExit(f"cf-runner: {busy} job(s) in flight; deploy again when they end")
-    env = {key: os.environ[key] for key in NPM_ENV + DOCKER_ENV + CLOUDFLARE_ENV if key in os.environ}
-    env |= {key: value for key, value in read_env_file(config["credentials_file"]).items() if key in CLOUDFLARE_ENV}
+    cloudflare = {key: os.environ[key] for key in CLOUDFLARE_ENV if key in os.environ}
+    cloudflare |= {
+        key: value for key, value in read_env_file(config["credentials_file"]).items() if key in CLOUDFLARE_ENV
+    }
+    docker_env = {key: os.environ[key] for key in DOCKER_ENV if key in os.environ}
     build = Path(config["source_dir"]).parent / "build"
+    # sandbox() refuses a host whose sources hold a protected file before they are copied.
+    jail, path = sandbox(build, config["source_dir"], [HOME, config["credentials_file"], state_dir])
     shutil.rmtree(build, ignore_errors=True)
     shutil.copytree(config["source_dir"], build)
-    (build / "wrangler.jsonc").write_text(json.dumps(wrangler_config(config), indent=2))
-    token_file = state_dir / "dispatch-token"
-    npm_env = {key: os.environ[key] for key in NPM_ENV if key in os.environ}
-    subprocess.run(["npm", "install", "--no-audit", "--no-fund"], cwd=build, env=npm_env, check=True)
-    subprocess.run(["npx", "wrangler", "deploy"], cwd=build, env=env, check=True)
+    npm_env = SANDBOX_ENV | {"PATH": path} | {key: os.environ[key] for key in ["LANG"] if key in os.environ}
+    subprocess.run([*jail, "npm", "install", "--no-audit", "--no-fund"], env=npm_env, check=True)
+    # From the sources, not the build folder, which the sandboxed steps can change.
+    image = push_image(config["source_dir"], cloudflare, docker_env)
+    (build / "wrangler.jsonc").write_text(json.dumps(wrangler_config(config, image), indent=2))
+    wrangler_env = npm_env | WRANGLER_ENV | cloudflare
+    subprocess.run([*jail, "npx", "wrangler", "deploy"], env=wrangler_env, check=True)
     subprocess.run(
-        ["npx", "wrangler", "secret", "put", "DISPATCH_TOKEN", "--name", WORKER],
-        cwd=build, env=env, check=True, input=token_file.read_text().strip(), text=True,
+        [*jail, "npx", "wrangler", "secret", "put", "DISPATCH_TOKEN", "--name", WORKER],
+        env=wrangler_env, check=True, input=(state_dir / "dispatch-token").read_text().strip(), text=True,
     )
-    subdomain = account_api(f"accounts/{env['CLOUDFLARE_ACCOUNT_ID']}/workers/subdomain", env)["subdomain"]
+    account = cloudflare["CLOUDFLARE_ACCOUNT_ID"]
+    subdomain = account_api(f"accounts/{account}/workers/subdomain", cloudflare)["subdomain"]
     (state_dir / "worker-url").write_text(f"https://{WORKER}.{subdomain}.workers.dev\n")
     stamp.write_text(digest)
     print("cf-runner: Worker deployed")

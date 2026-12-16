@@ -21,7 +21,7 @@ crewship:
 `inspect` refuses a label that every runner has (`self-hosted`, `linux`, ...) or that looks GitHub-hosted, and a repository named twice.
 `./ship.sh launch` installs the dispatcher and the Worker sources, makes the token between them, deploys the Worker, and starts `cf-runner-dispatch.service`.
 A second apply changes nothing.
-Deploying needs `node` and Docker on the host; the first image build is slow on a busy host.
+Deploying needs `node`, `npm`, Docker and `bwrap` (the `bubblewrap` package, which every apply installs) on the host; the first image build is slow on a busy host.
 
 ## How it works
 
@@ -35,17 +35,36 @@ At most `max_instances` jobs run at one time; the Worker's own limit is the same
 ## Deploying and changing it
 
 `cf-runner.py deploy` runs a deploy only when the Worker source or its settings changed, and refuses while a dispatched job is in flight, because a deploy replaces running containers.
-Each step of the deploy gets only the variables it needs, never the whole environment of the shell or Ansible run that started the deploy:
 
-- `npm install` runs the install scripts of every dependency, so it gets only `HOME`, `PATH`, `LANG` and `TMPDIR`, and no credential.
-- `wrangler deploy` and `wrangler secret put` also run code from npm packages, and Wrangler runs `docker build` and `docker push` with its own environment.
-  They get the same four variables, `DOCKER_HOST`, `DOCKER_CONTEXT`, `DOCKER_CONFIG`, `DOCKER_CERT_PATH` and `DOCKER_TLS_VERIFY` when they are set, and `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID`.
+`npm install` runs the install scripts of every dependency, and `wrangler deploy` and `wrangler secret put` run code from npm packages too.
+So the deploy runs these three steps in a [bubblewrap](https://github.com/containers/bubblewrap) sandbox, as [`cf-sandbox`](security.md#test-sandbox) does for tests.
+A step sees only these files of the host:
+
+- `/usr`, `/etc` and the system libraries, read-only.
+- The `node` program and the npm package, read-only at `/node`.
+- The build folder, a copy of the Worker sources next to them, read-write.
+- An empty `/tmp`, which is also its `HOME`.
+
+So a step cannot read the home: not `credentials_file`, `~/super.env`, `~/.ssh`, `~/.npmrc` or the dispatch token.
+`/run` is not mounted, so a step cannot reach the Docker socket or the user bus.
+A step has its own pid space, so it cannot read the files or environment of another process through `/proc`.
+The deploy stops before it copies or runs anything when one of these folders, or the Worker sources, holds the home, `credentials_file` or the state folder, for example a `credentials_file` under `/etc` or in the Worker sources.
+
+The Docker socket gives access to every file of the host, so no sandboxed step gets it.
+`cf-runner.py` builds the job image itself, pushes it to the account's Cloudflare registry with a push login that lasts 15 minutes, and logs out again.
+Wrangler then deploys the pushed image and needs no Docker.
+
+Each step gets only the variables it needs, never the whole environment of the shell or Ansible run that started the deploy:
+
+- `npm install` gets `HOME=/tmp`, `TMPDIR=/tmp`, `PATH=/node/bin:/usr/bin:/bin` and the caller's `LANG`.
+- The two Wrangler steps get the same, `WRANGLER_SEND_METRICS=false`, and `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID`.
   The two Cloudflare values come from `credentials_file`; a value the file does not have comes from the caller's environment.
-  No other line of `credentials_file` reaches any step.
+- The `docker` commands get the caller's `HOME`, `PATH`, `LANG`, `TMPDIR`, `DOCKER_HOST`, `DOCKER_CONTEXT`, `DOCKER_CONFIG`, `DOCKER_CERT_PATH` and `DOCKER_TLS_VERIFY` when they are set.
 
-Set an npm registry or proxy in `~/.npmrc`, not in the environment.
-Wrangler gets no proxy variable, so the host must reach the Cloudflare API directly.
-Install scripts and Wrangler still run as your account, so they can read the files it can read, `credentials_file` included.
+No other line of `credentials_file` reaches any step.
+A step cannot read `~/.npmrc`, so npm uses its default registry.
+No step gets a proxy variable, so the host must reach the npm registry and the Cloudflare API directly.
+Wrangler cannot read a usage opt-out saved in the home, so the deploy turns its usage data off.
 Point `credentials_file` at a file of mode `600` that holds only the two Cloudflare values, not at a shared env file such as `~/super.env`.
 
 - The Worker is always `crewship-cf-runner` on `standard-4` (4 vCPU, 12 GiB, 20 GB disk).
