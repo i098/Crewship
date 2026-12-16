@@ -665,6 +665,8 @@ PY
       && (timer.Unit.Requires or [ ]) == [ "crewship-token-suggestions-check.service" ]
       && (timer.Unit.After or [ ]) == [ "crewship-token-suggestions-check.service" ]
     ) "token-suggestions: the report must run ungated, and the timer must require a --check-cycle unit that reruns on new inputs")
+    (assertTrue ((allHome.systemd.user.services.crewship-token-suggestions-check.Unit.DefaultDependencies or true) == false)
+      "token-suggestions-check must set DefaultDependencies=false, or it forms an ordering cycle with its timer")
     (assertTrue (!(allHome.systemd.user.services.crewship-skills-setup.Service ? RemainAfterExit)) "skills-setup must not set RemainAfterExit so every switch refreshes skills")
     (assertTrue (!(allHome.home.file ? ".omp/agent/skills/break-it")) "public skills must not be in home.file (skills.py owns them uniformly)")
     (assertTrue (!(pubSkillsHome.home.file ? ".omp/agent/skills/break-it")) "public skills must not be in home.file even without private_source")

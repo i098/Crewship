@@ -112,7 +112,7 @@ def test_full_cli_cycle_is_private_read_only_and_deduplicated(tmp_path, report, 
     reader = assets / "token_suggestions.py"
     reader.chmod(0o755)
     if linked_config:
-        # The Nix home installs config.json as a link to a store file; the reader refused every run through it.
+        # The Nix home installs config.json as a link to a store file.
         (assets / "config.json").symlink_to(config)
         config = assets / "config.json"
     before_assets = {path.name: path.read_bytes() for path in assets.iterdir()}

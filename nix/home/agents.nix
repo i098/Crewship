@@ -859,9 +859,9 @@ in
         };
       };
     }
-    # token_suggestions.yml: the report runs by hand or from the timer without a gate, so the first manual cycle and the
-    # day after a failed one still run. Only the schedule needs a completed cycle for these exact inputs: the timer
-    # requires the check unit, which reruns when the inputs change.
+    # token_suggestions.yml: the report itself has no gate, so the first manual cycle runs. Only the schedule needs a
+    # completed cycle for these exact inputs: the timer requires the check unit, which reruns when the inputs change and
+    # each time the user's systemd starts, so a failed latest cycle then keeps the timer stopped (docs/usage.md).
     // lib.optionalAttrs tsConfigured {
       crewship-token-suggestions = {
         Unit.Description = "Write private metadata-only token suggestions (Crewship managed)";
@@ -879,6 +879,10 @@ in
       crewship-token-suggestions-check = {
         Unit = {
           Description = "Require a completed token suggestions cycle for these inputs (Crewship managed)";
+          # A user service is ordered after basic.target, which waits for timers.target and so for the timer that waits
+          # for this unit. systemd breaks that ordering cycle by dropping a job, often the timer's. The check reads
+          # only files, so it can start before basic.target.
+          DefaultDependencies = false;
           X-Restart-Triggers = [ "${tsScripts}" (builtins.toJSON tsInputs) ];
         };
         Service = {

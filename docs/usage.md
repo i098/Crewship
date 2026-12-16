@@ -567,6 +567,15 @@ A changed `fm_home`, `ledger`, `snapshots`, or `omp_sessions` value requires a s
 A failed latest cycle also blocks activation until a successful cycle completes.
 Reports from older reader versions lack this receipt and also need one new manual cycle.
 The activation check reads the receipt without opening metadata sources or writing files.
+On a Nix host the timer requires `crewship-token-suggestions-check.service`, which also checks the receipt each time the user's systemd starts, such as after a restart.
+A failed latest cycle then leaves the timer stopped.
+To resume the schedule, run the service manually and, once it succeeds, start the timer:
+
+```sh
+systemctl --user start crewship-token-suggestions.service
+systemctl --user start crewship-token-suggestions.timer
+```
+
 Apply stops the timer and any active report, and removes the timer activation link, before replacing changed report inputs.
 With service management off, it rejects changed inputs while a timer activation link exists.
 
