@@ -5,7 +5,6 @@ the decisions bridge.ts makes, free of spectrum-ts, and the outage test runs bri
 fake spectrum-ts whose upstream returns UNAVAILABLE.
 """
 
-import atexit
 import functools
 import importlib.util
 import itertools
@@ -253,7 +252,7 @@ def natives_modules():
     The pin follows the pi-natives that omp resolves, so an omp upgrade cannot
     leave the addon and its loader on different versions.
     """
-    folder = Path(tempfile.mkdtemp(prefix="pi-natives-"))
+    folder = Path(tempfile.mkdtemp(prefix="pi-natives-", dir=os.environ["CREWSHIP_TEST_NATIVES_ROOT"]))
     try:
         version = REAL_OMP and subprocess.run(["bun", "-e", """
 const { dirname } = await import("node:path");
@@ -271,8 +270,14 @@ console.log(JSON.parse(readFileSync(`${dir}/package.json`, "utf8")).version);
     except BaseException:
         shutil.rmtree(folder, ignore_errors=True)
         raise
-    atexit.register(shutil.rmtree, folder, ignore_errors=True)
     return str(folder / "node_modules")
+
+
+@pytest.mark.skipif(not shutil.which("bun"), reason="needs bun")
+def test_natives_install_is_owned_by_the_pytest_controller():
+    """A worker can exit without running its own cleanup."""
+    install = Path(natives_modules()).parent
+    assert install.parent == Path(os.environ["CREWSHIP_TEST_NATIVES_ROOT"])
 
 
 def bun_env():

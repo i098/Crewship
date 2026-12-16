@@ -10,6 +10,7 @@ import subprocess
 import tempfile
 from pathlib import Path
 
+import pytest
 from changed_tests import (
     pytest_collection_modifyitems as _changed_only,
 )
@@ -53,6 +54,17 @@ if _SCALE != 1:
 
     subprocess.Popen.communicate = _communicate_scaled
     subprocess.Popen.wait = _wait_scaled
+
+
+def pytest_configure(config):
+    # Local xdist workers inherit this directory, but only the controller
+    # removes it: a crashed worker never runs its atexit callbacks.
+    if not hasattr(config, "workerinput"):
+        root = tempfile.TemporaryDirectory(prefix="crewship-natives-")
+        config.add_cleanup(root.cleanup)
+        env = pytest.MonkeyPatch()
+        env.setenv("CREWSHIP_TEST_NATIVES_ROOT", root.name)
+        config.add_cleanup(env.undo)
 
 
 def pytest_collection_modifyitems(config, items):
