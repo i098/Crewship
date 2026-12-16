@@ -303,11 +303,52 @@ jobs:
         shard: [1, 2, 3, 4]
     permissions:
       contents: read
+    env:
+      CREWSHIP_LAB_IMAGE: mirror.gcr.io/library/docker:dind
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+
+      # A registry can refuse the lab image pull (Docker Hub and mirror.gcr.io both have), which stops a
+      # shard before any test, so the image comes from the Actions cache: only a shard without this ISO
+      # week's copy pulls it, and if that pull fails it loads an older copy.
+      - name: Name this week's lab image cache
+        id: lab-week
+        run: echo "key=database-lab-$RUNNER_ARCH-$(date -u +%G-W%V)" >> "$GITHUB_OUTPUT"
+
+      - name: Restore the lab image
+        id: lab-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/database-lab.tar
+          key: ${{ steps.lab-week.outputs.key }}
+          restore-keys: database-lab-${{ runner.arch }}-
+
+      - name: Load the lab image
+        id: lab-image
+        env:
+          ARCHIVE: ${{ runner.temp }}/database-lab.tar
+          CURRENT: ${{ steps.lab-cache.outputs.cache-hit }}
+        run: |
+          if [[ "$CURRENT" != true ]] && docker pull --quiet "$CREWSHIP_LAB_IMAGE"; then
+            docker save --output "$ARCHIVE" "$CREWSHIP_LAB_IMAGE"
+            echo "fresh=true" >> "$GITHUB_OUTPUT"
+          elif [[ -f "$ARCHIVE" ]]; then
+            [[ "$CURRENT" == true ]] || echo "::warning::Could not pull $CREWSHIP_LAB_IMAGE; this shard uses the cached copy from an earlier week."
+            docker load --input "$ARCHIVE"
+          else
+            echo "::error::Could not pull $CREWSHIP_LAB_IMAGE, and the Actions cache holds no copy of it."
+            exit 1
+          fi
+
+      - name: Save the lab image for later runs
+        if: steps.lab-image.outputs.fresh == 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/database-lab.tar
+          key: ${{ steps.lab-week.outputs.key }}
 
       - name: Project database disposable service smoke
         env:
