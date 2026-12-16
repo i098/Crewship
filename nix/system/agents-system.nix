@@ -67,7 +67,6 @@ let
       --pty \
       --expand-environment=no \
       --working-directory=${lib.escapeShellArg agentCfg.workDir} \
-      -p ExecSearchPath=${lib.escapeShellArg "${agentSessionPath}:/usr/bin:/bin"} \
       --setenv=HOME=${lib.escapeShellArg agentStateHome} \
       --setenv=XDG_CONFIG_HOME=${lib.escapeShellArg "${agentStateHome}/.config"} \
       --setenv=XDG_DATA_HOME=${lib.escapeShellArg "${agentStateHome}/.local/share"} \

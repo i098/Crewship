@@ -734,7 +734,6 @@ PY
     grep -q -- 'sudo --' "${agentSessionPkg}/bin/crewship-agent-session"
     grep -q -- '--expand-environment=no' "${agentSessionPkg}/bin/crewship-agent-session"
     grep -q -- '--working-directory=/srv/agent/work' "${agentSessionPkg}/bin/crewship-agent-session"
-    grep -q -- 'ExecSearchPath=' "${agentSessionPkg}/bin/crewship-agent-session"
     grep -q -- 'HOME=/srv/agent/work/.agent-home' "${agentSessionPkg}/bin/crewship-agent-session"
     grep -q -- 'ReadOnlyPaths=/srv/agent/.npmrc' "${agentSessionPkg}/bin/crewship-agent-session"
     grep -q -- 'ReadOnlyPaths=/srv/agent/.config/uv/uv.toml' "${agentSessionPkg}/bin/crewship-agent-session"
