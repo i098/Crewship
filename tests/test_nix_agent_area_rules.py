@@ -87,7 +87,8 @@ def test_rule_one_time_setup_never_overwrites_existing_file(tmp_path: Path) -> N
             .replace("${fileMode}", file_mode)
             .replace('${lib.escapeShellArg "${src}"}', f"'{ROOT / rel_src}'")
         )
-        # A stale replacement leaves Nix text that bash rejects before the guard runs, which no longer tests the guard.
+        # Stale Nix text would go unseen: the guard exits before bash reaches it, and a missing guard fails as a bad
+        # substitution, not as an overwrite.
         assert "${" not in script, f"seed {name}: Nix text left in the rendered script"
         subprocess.run(["bash", "-c", script], check=True)
         assert dest.read_bytes() == payload, f"seed {name} overwrote existing {state_name} file"

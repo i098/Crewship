@@ -673,7 +673,7 @@ PY
     set -euo pipefail
     echo "Evaluated ${toString (builtins.length agentAreaAssertions)} agent-area assertions: ${toString (lib.all (x: x) agentAreaAssertions)}"
     # The home generation with every agent-area profile builds: home.packages merge into one buildEnv,
-    # which fails when two packages carry the same file.
+    # which fails when two packages carry the same path with different contents.
     test -x ${allAgentHome.activationPackage}/activate
 
     # 1. Parse every ExecStart and ExecStartPre from every built .service unit and verify its executable.
@@ -838,7 +838,8 @@ in
     find ${homeConfigurations.${role}.config.crewship.rendered} -name '*.json' -exec ${pkgs.jq}/bin/jq empty {} +
     # No firstmate/state file is a home.file link: the Firstmate watcher refuses a symlink check (#1738).
     [ -z "$(find ${homeConfigurations.${role}.config.home-files} -path '*/firstmate/state/*')" ]
-    # The home generation a switch activates builds (its home.packages buildEnv fails on a shared file).
+    # The home generation a switch activates builds (its home.packages buildEnv fails when two packages carry the
+    # same path with different contents).
     test -x ${homeConfigurations.${role}.activationPackage}/activate
     touch $out
   '')) roles;
