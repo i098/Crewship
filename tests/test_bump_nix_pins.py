@@ -911,7 +911,7 @@ def test_sgrep_bump_refreshes_and_gates_tslp_bundle(tmp_path: Path) -> None:
 def test_ratchet_bump_promotes_mature_release_for_both_linux_arches(
     tmp_path: Path, platform_key: str, gnu_arch: str, new_sha: str
 ) -> None:
-    """Intent (SCR-1063 part 5): ratchet pin update promotes a newer release >=72h old for both Linux CPU types and skips younger ones."""
+    """Ratchet pin update promotes a newer release >=72h old for both Linux CPU types and skips younger ones."""
     now = dt.datetime(2026, 12, 20, 12, 0, 0, tzinfo=UTC)
     old_ts = (now - dt.timedelta(days=10)).isoformat().replace("+00:00", "Z")
     mature_ts = (now - dt.timedelta(hours=80)).isoformat().replace("+00:00", "Z")
