@@ -398,4 +398,7 @@ On Nix-managed hosts (`nix/system/ci.nix`, `nix/system/ci-system.nix`, `nix/home
   Set `crewship.ci.runnerUpKnownHosts` to the remote machines' public SSH host keys (written to `/etc/crewship/runner-up/known_hosts`); evaluation fails if `runner_up.machines` is non-empty while `runnerUpKnownHosts` is empty.
   Provision each credential from Secrets with `systemd-creds encrypt --with-key=auto --name=<name> - /etc/credstore.encrypted/<file>.cred`.
 - **Per-repository overrides**: use `crewship.ci.runnerUpOverrides.<instance>` (a function from the generated config attrset to a modified attrset) for host-specific core, memory, image, place, or machine adjustments.
-  Removing a repository from `runner_up.repos` removes its coordinator unit, `/etc/crewship/runner-up/<instance>.json`, and `ci-<instance>` user on the next switch.
+  Removing a repository from `runner_up.repos` stops and removes its coordinator unit and `/etc/crewship/runner-up/<instance>.json` on the next switch.
+  The `ci-<instance>` account stays in `/etc/passwd`, because system-manager's user manager (userborn) never deletes an account, so its UID is never given to another one.
+  It keeps no login shell and no password, and userborn takes it out of `ci-docker`, so it can no longer reach the Docker helper.
+  Its folders `/var/lib/ci-<instance>` and `/var/lib/runner-up/<instance>` also stay; delete them by hand when the repository is gone for good.
