@@ -1,4 +1,11 @@
 ---
+- name: Ensure the usage card script directory
+  ansible.builtin.file:
+    path: "{{ crewship_local_bin }}"
+    state: directory
+  when: crewship_cfg.profiles.firstmate | bool
+
+# A remote-source copy fails on a missing parent even in check mode, and a preview creates no directory.
 - name: Install the usage card scripts
   ansible.builtin.copy:
     src: "{{ crewship_blueprint }}/maintenance/{{ item }}"
@@ -6,7 +13,9 @@
     mode: "0755"
     remote_src: true
   loop: "{{ crewship_usage_scripts }}"
-  when: crewship_cfg.profiles.firstmate | bool
+  when:
+    - crewship_cfg.profiles.firstmate | bool
+    - not ansible_check_mode or crewship_local_bin is directory
 
 - name: Stop disabled usage export
   when: not (crewship_usage_enabled | bool)
