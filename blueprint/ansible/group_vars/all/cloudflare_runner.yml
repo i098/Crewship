@@ -10,4 +10,4 @@ crewship_cf_runner_config_dir: "{{ crewship_cfg.home }}/.config/cf-runner"
 crewship_cf_runner_bin: "{{ crewship_local_bin }}/cf-runner.py"
 crewship_cf_runner_unit: cf-runner-dispatch.service
 # Source files of the Worker and its image, relative to blueprint/containers/cf-runner.
-crewship_cf_runner_files: [Dockerfile, entrypoint.sh, package.json, src/index.ts]
+crewship_cf_runner_files: [Dockerfile, entrypoint.sh, package.json, package-lock.json, src/index.ts]

@@ -1,4 +1,5 @@
-# Keeps every SHA-pinned GitHub Action at the commit of its latest release.
+# Keeps every SHA-pinned GitHub Action at the commit of its latest release, and the locked npm packages of
+# the Cloudflare runner Worker current.
 version: 2
 updates:
   - package-ecosystem: github-actions
@@ -6,4 +7,9 @@ updates:
     schedule:
       interval: weekly
     # A pin bump has no changelog fragment (changelog.yml check).
+    labels: [dependencies, no changelog]
+  - package-ecosystem: npm
+    directory: /blueprint/containers/cf-runner
+    schedule:
+      interval: weekly
     labels: [dependencies, no changelog]
