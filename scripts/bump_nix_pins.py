@@ -42,6 +42,16 @@ DEFAULT_MIN_AGE_HOURS = 72.0
 DEFAULT_PLATFORM = "linux-x86_64"
 BLAZE_PINNED_TAG = "v0.20261105.4"
 
+# Extra GitHub release binaries beyond provisions.GITHUB_LATEST (Nix-only pins, not legacy Ansible).
+EXTRA_GITHUB_TOOLS = {
+    "ratchet": (
+        "itsthecsguy/ratchet",
+        "v",
+        "ratchet-v{v}-{gnu}-unknown-linux-gnu.tar.gz",
+        {"ratchet": "ratchet-v*/ratchet"},
+    ),
+}
+
 # Extra npm packages beyond provisions.NPM_LATEST that Ansible installs at run time.
 EXTRA_NPM_PACKAGES = {
     "spectrum-ts": "spectrum-ts",
@@ -362,7 +372,11 @@ def _resolve_github_tool(
     existing: dict[str, Any] | None,
     ignore_pin_lock: bool,
 ) -> dict[str, Any] | None:
-    repo, prefix, pattern, binaries = provisions.GITHUB_LATEST[tool]
+    repo, prefix, pattern, binaries = (
+        provisions.GITHUB_LATEST[tool]
+        if tool in provisions.GITHUB_LATEST
+        else EXTRA_GITHUB_TOOLS[tool]
+    )
     pin_locked = tool == "blaze" and not ignore_pin_lock
     api = provisions.GITHUB_API.format(repo)
 
@@ -940,6 +954,7 @@ def _refresh_npm_lock(
 
 def all_tool_names() -> list[str]:
     names = list(provisions.GITHUB_LATEST.keys())
+    names += list(EXTRA_GITHUB_TOOLS.keys())
     names += ["rex", "node", "forgejo", "rustup-init"]
     names += list(provisions.NPM_LATEST.keys())
     names += list(EXTRA_NPM_PACKAGES.keys())
@@ -958,7 +973,7 @@ def resolve_one(
     ignore_pin_lock: bool,
     dry_run: bool = False,
 ) -> dict[str, Any] | None:
-    if tool in provisions.GITHUB_LATEST:
+    if tool in provisions.GITHUB_LATEST or tool in EXTRA_GITHUB_TOOLS:
         return _resolve_github_tool(
             tool, now, platform_key, min_age_hours, existing, ignore_pin_lock
         )
