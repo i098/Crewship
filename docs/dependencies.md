@@ -129,9 +129,9 @@ Bun output stays in one labeled block per package, including command failures.
   Apply warms the code and text models; a failed warmup warns without failing the apply.
   Without this profile, apply skips the sgrep build and model downloads.
 - Always: Pyrefly ([pyrefly-org/pyrefly](https://github.com/pyrefly-org/pyrefly/releases/latest)), the static musl build for x86_64 or arm64, verified against the release's `<asset>.sha256` file.
-- Always: [Blaze](https://github.com/indexable-inc/blaze/releases), pinned by `crewship_blaze_version`.
-  Apply checks the Linux archive against its published `.sha256` file.
-  If the release has no archive for the host, apply warns and skips Blaze.
+- Always: [Blaze](https://github.com/indexable-inc/blaze/releases).
+  Nix-managed hosts install Blaze `0.20261202.1` (`nix/pkgs/blaze.nix`, built from source with its pinned `nightly-2026-10-27` stage-0 Rust toolchain and offline-cut toolchain shelf until upstream ships an `x86_64-unknown-linux-gnu` release under `indexable-inc/blaze#3407`) into `/run/system-manager/sw/bin/blaze`, updated through Crewship's Nix flake and `crewship-pull`.
+  Legacy Ansible `launch` installs the release pinned by `crewship_blaze_version`, verifies the Linux archive against its published `.sha256` file, and warns and skips Blaze if that release has no archive for the host.
 - Always: node, the newest stable release (pre-releases are skipped) in the [nodejs.org index](https://nodejs.org/dist/index.json) (not the LTS line), verified against that release's `SHASUMS256.txt`. node and its npm stay for `npx crewship`, which needs npm, and for the chrome-devtools-axi bridge, which runs under node; no tool of the host is installed with npm.
 - Always: Neovim ([neovim/neovim](https://github.com/neovim/neovim/releases/latest)), verified against the GitHub release-asset digest.
   The installer keeps the complete `nvim-linux-<arch>` tree and links `~/.local/bin/nvim` to its executable.

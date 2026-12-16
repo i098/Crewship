@@ -1,0 +1,181 @@
+#!/usr/bin/env python3
+"""Seed the Blaze toolchain shelf and warm offline store records after boot."""
+
+from __future__ import annotations
+
+import argparse
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+LOG_TAG = "infinitary-blaze-seed"
+
+
+def _log(message: str) -> None:
+    logger = shutil.which("logger")
+    if logger:
+        res = subprocess.run([logger, "-t", LOG_TAG, message], check=False)
+        if res.returncode == 0:
+            return
+    print(f"{LOG_TAG}: {message}", file=sys.stderr)
+
+
+def _ensure_private_dir(path: Path) -> None:
+    if path.is_symlink():
+        raise OSError(f"refusing symlink directory: {path}")
+    path.mkdir(mode=0o700, parents=True, exist_ok=True)
+    os.chmod(path, 0o700)
+
+
+def _atomic_copy_if_changed(src: Path, dst: Path) -> bool:
+    data = src.read_bytes()
+    if dst.is_file() and not dst.is_symlink():
+        try:
+            if dst.stat().st_size == len(data) and dst.read_bytes() == data:
+                return False
+        except OSError:
+            pass
+    dst.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=".seed-", dir=str(dst.parent))
+    tmp_path = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(data)
+        os.chmod(tmp_path, 0o644)
+        os.replace(tmp_path, dst)
+    except BaseException:
+        tmp_path.unlink(missing_ok=True)
+        raise
+    return True
+
+
+def sync_shelf(shelf: Path, dest: Path) -> tuple[int, int]:
+    seeded = 0
+    kept = 0
+    for dirpath, _dirnames, filenames in os.walk(shelf, followlinks=False):
+        rel_dir = Path(dirpath).relative_to(shelf)
+        for name in sorted(filenames):
+            src = Path(dirpath) / name
+            if not src.is_file() or src.is_symlink():
+                continue
+            dst = dest / rel_dir / name
+            if _atomic_copy_if_changed(src, dst):
+                seeded += 1
+            else:
+                kept += 1
+    return seeded, kept
+
+
+def seed(
+    home: Path,
+    shelf: Path,
+    blaze_bin: str,
+    store_max_gb: int,
+    skip_warm: bool = False,
+) -> int:
+    blaze_dir = home / ".blaze"
+    toolchain_dir = blaze_dir / "toolchain"
+    _ensure_private_dir(blaze_dir)
+    _ensure_private_dir(toolchain_dir)
+
+    seeded, kept = sync_shelf(shelf, toolchain_dir)
+    if seeded + kept == 0:
+        _log(f"shelf empty: {shelf}")
+        return 1
+
+    if skip_warm:
+        _log(f"home={home} shelf_seeded={seeded} shelf_kept={kept} warm=skipped")
+        return 0
+
+    env = {
+        **os.environ,
+        "HOME": str(home),
+        "BLAZE_STORE_MAX_GB": str(store_max_gb),
+    }
+    res = subprocess.run(
+        [blaze_bin, "warm-toolchain", "--offline"],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if res.returncode != 0:
+        detail = (res.stderr or res.stdout).strip().splitlines()
+        last = detail[-1] if detail else "unknown error"
+        _log(
+            f"home={home} shelf_seeded={seeded} shelf_kept={kept} "
+            f"warm=failed rc={res.returncode} detail={last}"
+        )
+        if res.stderr:
+            print(res.stderr, file=sys.stderr, end="")
+        return res.returncode
+
+    _log(f"home={home} shelf_seeded={seeded} shelf_kept={kept} warm=ok")
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        prog=LOG_TAG,
+        description="Seed the Blaze toolchain shelf and warm offline store records.",
+    )
+    parser.add_argument(
+        "--home",
+        default=os.environ.get("HOME", ""),
+        help="Target account home directory containing .blaze (default: $HOME).",
+    )
+    parser.add_argument(
+        "--shelf",
+        required=True,
+        help="Directory holding the packaged Blaze toolchain shelf files.",
+    )
+    parser.add_argument(
+        "--blaze",
+        default="blaze",
+        help="Path to the blaze executable (default: blaze).",
+    )
+    parser.add_argument(
+        "--store-max-gb",
+        type=int,
+        default=12,
+        help="BLAZE_STORE_MAX_GB value passed when warming the store (default: 12).",
+    )
+    parser.add_argument(
+        "--skip-warm",
+        action="store_true",
+        help="Sync the toolchain shelf without running blaze warm-toolchain --offline.",
+    )
+    args = parser.parse_args(argv)
+
+    if args.store_max_gb <= 0:
+        parser.error("store-max-gb must be positive")
+    if not args.home:
+        parser.error("home directory is required")
+
+    home = Path(args.home)
+    shelf = Path(args.shelf)
+    if not home.is_dir():
+        _log(f"home missing: {home}")
+        return 1
+    if not shelf.is_dir():
+        _log(f"shelf missing: {shelf}")
+        return 1
+
+    try:
+        return seed(
+            home=home,
+            shelf=shelf,
+            blaze_bin=args.blaze,
+            store_max_gb=args.store_max_gb,
+            skip_warm=args.skip_warm,
+        )
+    except OSError as exc:
+        _log(f"error={exc}")
+        return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

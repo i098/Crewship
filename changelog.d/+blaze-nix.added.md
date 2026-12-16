@@ -1,0 +1,1 @@
+Crewship's Nix modules now package Blaze 0.20261202.1 with its toolchain shelf, mount a 16 GiB `ConditionMemory=>=240G` tmpfs at `~/.blaze/store` for built-in `blaze gc`, and seed offline toolchain records at boot.

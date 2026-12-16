@@ -104,6 +104,23 @@ let
       assertion = !cfg.rustRamDisk.enable || cfg.rustRamDisk.uid > 0;
       message = "crewship.rustRamDisk.uid must be a positive non-root integer (got ${toString cfg.rustRamDisk.uid})";
     }
+    {
+      assertion = !cfg.blaze.enable
+        || (builtins.match canonicalPathRe cfg.blaze.home != null && !(lib.elem cfg.blaze.home [ "/" "/root" "/home" ]));
+      message = "crewship.blaze.home must be a canonical non-root absolute path (got ${toString cfg.blaze.home})";
+    }
+    {
+      assertion = !cfg.blaze.enable || cfg.blaze.uid > 0;
+      message = "crewship.blaze.uid must be a positive non-root integer (got ${toString cfg.blaze.uid})";
+    }
+    {
+      assertion = !cfg.blaze.enable || (builtins.isString cfg.blaze.group && cfg.blaze.group != "");
+      message = "crewship.blaze.group must be a non-empty string";
+    }
+    {
+      assertion = !cfg.blaze.enable || cfg.blaze.storeMaxGb > 0;
+      message = "crewship.blaze.storeMaxGb must be a positive integer (got ${toString cfg.blaze.storeMaxGb})";
+    }
   ];
 
   repo = lib.fileset.toSource {
@@ -209,6 +226,43 @@ in
         description = "Numeric UID of the crew-session account owning the tmpfs and running the prune service.";
       };
     };
+    blaze = {
+      enable = mkOption {
+        type = types.bool;
+        default = true;
+        description = "Install Blaze 0.20261202.1, mount its capped tmpfs store on hosts meeting minMemory, and seed toolchain records offline at boot.";
+      };
+      home = mkOption {
+        type = types.str;
+        default = doc.home;
+        description = "Home directory of the crew-session account whose ~/.blaze/store and ~/.blaze/toolchain are managed.";
+      };
+      uid = mkOption {
+        type = types.int;
+        default = cfg.host.uid;
+        description = "Numeric UID of the crew-session account owning the Blaze store tmpfs and running the boot seed service.";
+      };
+      group = mkOption {
+        type = types.str;
+        default = cfg.host.group;
+        description = "Primary group of the crew-session account owning the Blaze store and toolchain directories.";
+      };
+      storeSize = mkOption {
+        type = types.str;
+        default = "16G";
+        description = "Size cap passed to the ~/.blaze/store tmpfs mount options.";
+      };
+      storeMaxGb = mkOption {
+        type = types.int;
+        default = 12;
+        description = "BLAZE_STORE_MAX_GB budget for built-in blaze gc (12 GiB evicts from 85% down to 75% inside the 16 GiB tmpfs).";
+      };
+      minMemory = mkOption {
+        type = types.str;
+        default = "240G";
+        description = "Minimum host RAM for systemd ConditionMemory=>= on the Blaze store tmpfs mount.";
+      };
+    };
     facts = mkOption {
       type = types.attrsOf types.anything;
       default = { };
@@ -256,6 +310,7 @@ in
     host = cfg.host // { architecture = normalizedArch; };
     lockdown = cfg.lockdown;
     rustRamDisk = cfg.rustRamDisk;
+    blaze = cfg.blaze;
     # The file tasks of `crewship.tasks` below `root` (minus `exclude`) as <out>/files, and the tasks that
     # stay at run time in <out>/unported.
     render = name: root: exclude: pkgs.runCommand "crewship-render-${name}" {
