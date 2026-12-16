@@ -20,7 +20,6 @@ import shlex
 import shutil
 import subprocess
 import sys
-import tempfile
 import time
 import urllib.error
 import urllib.request
@@ -513,30 +512,24 @@ def sandbox(build, source, protected):
     return command, "/node/bin:/usr/bin:/bin"
 
 
-def push_image(source, cloudflare, env):
-    """Build the job image from `source`, push it to the account's Cloudflare registry, return its reference.
-
-    The tag is the start of the image id, so an unchanged image keeps its reference. The registry login
-    lasts 15 minutes and is removed from the Docker config after the push.
+def push_image(source, tag, cloudflare, env):
+    """Build the job image from `source`, push it to the account's Cloudflare registry as `tag`, return its
+    reference. The registry login lasts 15 minutes and is removed from the Docker config after the push.
     """
-    with tempfile.TemporaryDirectory() as temp:
-        iid = Path(temp) / "iid"
-        subprocess.run(
-            ["docker", "build", "--load", "--platform", "linux/amd64", "--provenance=false",
-             "--iidfile", str(iid), str(source)],
-            env=env, check=True,
-        )
-        image_id = iid.read_text().strip()
     account = cloudflare["CLOUDFLARE_ACCOUNT_ID"]
     # The registry keeps the account's images under the id that the Containers API gives, as in
     # Wrangler's own push.
     namespace = account_api(f"accounts/{account}/containers/me", cloudflare)["external_account_id"]
-    image = f"{REGISTRY}/{namespace}/{IMAGE}:{image_id.removeprefix('sha256:')[:12]}"
+    image = f"{REGISTRY}/{namespace}/{IMAGE}:{tag}"
+    # Named at build time: with Docker's containerd image store, the id that --iidfile writes names no image.
+    subprocess.run(
+        ["docker", "build", "--load", "--platform", "linux/amd64", "--provenance=false", "-t", image, str(source)],
+        env=env, check=True,
+    )
     login = account_api(
         f"accounts/{account}/containers/registries/{REGISTRY}/credentials", cloudflare,
         {"expiration_minutes": 15, "permissions": ["push", "pull"]},
     )
-    subprocess.run(["docker", "tag", image_id, image], env=env, check=True)
     subprocess.run(
         ["docker", "login", "--password-stdin", "--username", login["username"], REGISTRY],
         env=env, check=True, input=login["password"], text=True,
@@ -575,7 +568,7 @@ def deploy(config):
     npm_env = SANDBOX_ENV | {"PATH": path} | {key: os.environ[key] for key in ["LANG"] if key in os.environ}
     subprocess.run([*jail, "npm", "install", "--no-audit", "--no-fund"], env=npm_env, check=True)
     # From the sources, not the build folder, which the sandboxed steps can change.
-    image = push_image(config["source_dir"], cloudflare, docker_env)
+    image = push_image(config["source_dir"], digest[:12], cloudflare, docker_env)
     (build / "wrangler.jsonc").write_text(json.dumps(wrangler_config(config, image), indent=2))
     wrangler_env = npm_env | WRANGLER_ENV | cloudflare
     subprocess.run([*jail, "npx", "wrangler", "deploy"], env=wrangler_env, check=True)

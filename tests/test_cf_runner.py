@@ -2,6 +2,7 @@ import importlib.util
 import json
 import os
 import random
+import re
 import shutil
 import string
 import subprocess
@@ -196,7 +197,6 @@ OTHER_NAMES = [
 ]
 # What each sandboxed step gets whatever the caller holds: an empty /tmp as HOME, and node and npm at /node.
 SANDBOXED = {"HOME": "/tmp", "TMPDIR": "/tmp", "PATH": "/node/bin:/usr/bin:/bin"}
-IMAGE_ID = "sha256:" + "ab12" * 16
 REGISTRY_LOGIN = {"username": "v1", "password": "registry-pass"}
 # Files of the home that no deploy step may read, and the Docker socket, which would let it mount them.
 HOME_SECRETS = ["super.env", ".ssh/id_ed25519", ".npmrc"]
@@ -248,8 +248,6 @@ def prepare_deploy(monkeypatch, home, node, source, state, credentials):
 
     def run(argv, **kwargs):
         calls.append((argv, kwargs.get("env"), kwargs.get("input")))
-        if argv[:2] == ["docker", "build"]:
-            Path(argv[argv.index("--iidfile") + 1]).write_text(IMAGE_ID + "\n")
 
     def account_api(path, env, payload=None):
         if path.endswith("/containers/me"):
@@ -320,7 +318,7 @@ def test_each_deploy_step_gets_only_the_variables_it_needs(host):
             assert npm == [SANDBOXED | only(caller, {"LANG"})], (caller, file_env)
             expected = SANDBOXED | only(caller, {"LANG"}) | {"WRANGLER_SEND_METRICS": "false"} | CLOUDFLARE_FILE
             assert wrangler == [expected, expected], (caller, file_env)
-            assert len(docker) == 5, (caller, file_env)
+            assert len(docker) == 4, (caller, file_env)
             assert all(env == only(caller, DOCKER_NEEDS) for env in docker), (caller, file_env)
 
 
@@ -353,7 +351,7 @@ def test_each_deploy_step_gets_only_its_variables_whatever_the_names(host):
         expected = SANDBOXED | only(caller, {"LANG"}) | {"WRANGLER_SEND_METRICS": "false"}
         expected |= only(caller, CLOUDFLARE_NAMES) | only(file_env, CLOUDFLARE_NAMES)
         assert wrangler == [expected, expected], (caller, file_env)
-        assert len(docker) == 5, (caller, file_env)
+        assert len(docker) == 4, (caller, file_env)
         assert all(env == only(caller, DOCKER_NEEDS) for env in docker), (caller, file_env)
 
 
@@ -458,14 +456,14 @@ def test_deploy_pushes_the_job_image_itself_and_wrangler_deploys_it(host):
     """
     deploy, source = host
     calls = deploy({"PATH": "/usr/bin:/bin"}, CLOUDFLARE_FILE)
-    image = "registry.cloudflare.com/cf-namespace/crewship-cf-runner-runner:ab12ab12ab12"
     docker = [(argv, stdin) for argv, _, stdin in calls if argv[0] == "docker"]
-    build, iid = docker[0][0], docker[0][0][docker[0][0].index("--iidfile") + 1]
-    assert build == [
-        "docker", "build", "--load", "--platform", "linux/amd64", "--provenance=false", "--iidfile", iid, str(source),
-    ]
-    assert docker[1:] == [
-        (["docker", "tag", IMAGE_ID, image], None),
+    image = docker[0][0][-2]
+    repository, tag = image.split(":")
+    assert repository == "registry.cloudflare.com/cf-namespace/crewship-cf-runner-runner"
+    assert re.fullmatch("[0-9a-f]{12}", tag), image
+    assert docker == [
+        (["docker", "build", "--load", "--platform", "linux/amd64", "--provenance=false", "-t", image, str(source)],
+         None),
         (["docker", "login", "--password-stdin", "--username", "v1", "registry.cloudflare.com"], "registry-pass"),
         (["docker", "push", image], None),
         (["docker", "logout", "registry.cloudflare.com"], None),
@@ -523,7 +521,7 @@ def test_deploy_steps_cannot_read_the_homes_secrets_in_a_real_sandbox(monkeypatc
     config = {**CONFIG, "state_dir": str(state), "source_dir": str(source), "credentials_file": str(credentials)}
     monkeypatch.setattr(cf, "HOME", home)
     monkeypatch.setattr(cf, "in_flight", lambda config, state: 0)
-    monkeypatch.setattr(cf, "push_image", lambda source, cloudflare, env: "registry.example/crew/runner:1")
+    monkeypatch.setattr(cf, "push_image", lambda source, tag, cloudflare, env: "registry.example/crew/runner:1")
     monkeypatch.setattr(cf, "account_api", lambda path, env, payload=None: {"subdomain": "crew"})
     cf.deploy(config)
     results = [json.loads(line) for line in (build / "probe-results").read_text().splitlines()]
