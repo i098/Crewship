@@ -27,6 +27,7 @@ let
     { user
     , group ? user
     , stateDir ? null
+    , stateDirMode ? "0700"
     , readWritePaths ? [ ]
     , extraServiceConfig ? { }
     }:
@@ -47,7 +48,8 @@ let
       SystemCallFilter = [ "@system-service" ];
       CapabilityBoundingSet = "";
     }
-    // lib.optionalAttrs (stateDir != null) { StateDirectory = stateDir; }
+    # systemd sets StateDirectoryMode (default 0755) on the folder at every start, over the tmpfiles mode.
+    // lib.optionalAttrs (stateDir != null) { StateDirectory = stateDir; StateDirectoryMode = stateDirMode; }
     // lib.optionalAttrs (readWritePaths != [ ]) { ReadWritePaths = readWritePaths; }
     // extraServiceConfig;
 

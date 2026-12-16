@@ -208,11 +208,12 @@ EOF
             ciLib.sandboxBlock {
               user = runUser;
               stateDir = "runner-up/${inst}";
+              stateDirMode = "0750";
               readWritePaths = rwPaths;
               extraServiceConfig = baseSvc;
             }
           else
-            baseSvc // { User = runUser; Group = runUser; StateDirectory = "runner-up/${inst}"; };
+            baseSvc // { User = runUser; Group = runUser; StateDirectory = "runner-up/${inst}"; StateDirectoryMode = "0750"; };
       }
     ) ru.repoPairs)
   );

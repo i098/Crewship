@@ -362,6 +362,14 @@ let
       !(lib.hasPrefix "${top}/" path) || builtins.all (dir: builtins.elem dir ruled) (parentsBelow top path)
     ) ruled) tops;
 
+  # Live proof: systemd sets StateDirectoryMode, 0755 unless the unit names one, at every start, so the tmpfiles
+  # modes alone left /var/lib/forgejo open to every account on a live host. The CI units all set User=; units
+  # without one, such as system-manager's userborn, run as root and are not this module's.
+  stateDirsClosedToOthers = sys: builtins.all (svc:
+    !(svc.serviceConfig ? StateDirectory && svc.serviceConfig ? User)
+    || builtins.match "0?[0-7][0-7]0" (svc.serviceConfig.StateDirectoryMode or "0755") != null
+  ) (builtins.attrValues sys.systemd.services);
+
   checks = [
     {
       name = "valid-full-doc-assertions-pass";
@@ -525,6 +533,10 @@ let
     {
       name = "tmpfiles-parents-below-a-service-account-folder-have-rules";
       ok = builtins.all tmpfilesParentsRuled [ fullSys optOutSandboxedSys optOutUnsandboxedSys ];
+    }
+    {
+      name = "state-directories-closed-to-other-accounts";
+      ok = builtins.all stateDirsClosedToOthers [ fullSys optOutSandboxedSys optOutUnsandboxedSys ];
     }
   ];
 
