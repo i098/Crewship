@@ -267,7 +267,7 @@ EOF
   ];
 in
 {
-  imports = [ ./host.nix ./rust-ram-disk.nix ../cache.nix ];
+  imports = [ ./host.nix ./rust-ram-disk.nix ./blaze.nix ../cache.nix ];
 
   nixpkgs.hostPlatform = lib.mkDefault (
     if cs.host.architecture == "aarch64" then "aarch64-linux" else "x86_64-linux"

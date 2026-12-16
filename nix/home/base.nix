@@ -175,10 +175,21 @@ in
     fi
   '';
 
-  # tools.yml: link ~/.local/bin/blaze to blaze-bin when the runner-up build gate does not own the shim.
+  # tools.yml: link ~/.local/bin/blaze to the Nix-managed blaze when enabled (the Nix package bundles
+  # share/blaze/library beside the binary and updates via Nix, whereas blaze-bin does not), or to blaze-bin when disabled.
   home.activation.linkBlaze = lib.mkIf (!(cs.doc ? runner_up) || !runnerUpBuildGate) (lib.hm.dag.entryAfter [ "writeBoundary" ] ''
-    if [ -z "''${DRY_RUN:-}" ] && [ -e "$HOME/.local/bin/blaze-bin" ]; then
-      ln -sfn "$HOME/.local/bin/blaze-bin" "$HOME/.local/bin/blaze"
+    if [ -z "''${DRY_RUN:-}" ]; then
+      ${if cs.blaze.enable then ''
+        if [ -x /run/system-manager/sw/bin/blaze ]; then
+          ln -sfn /run/system-manager/sw/bin/blaze "$HOME/.local/bin/blaze"
+        elif [ -L "$HOME/.local/bin/blaze" ] && [ "$(readlink "$HOME/.local/bin/blaze")" = "$HOME/.local/bin/blaze-bin" ]; then
+          rm -f "$HOME/.local/bin/blaze"
+        fi
+      '' else ''
+        if [ -e "$HOME/.local/bin/blaze-bin" ]; then
+          ln -sfn "$HOME/.local/bin/blaze-bin" "$HOME/.local/bin/blaze"
+        fi
+      ''}
     fi
   '');
 

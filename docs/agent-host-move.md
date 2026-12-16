@@ -141,11 +141,12 @@ To leave Nix and go back to Ansible, use the undo step above.
 
 ### Host module options
 
-`nix/system/host.nix` exposes four option groups beside `crewship.config`:
+`nix/system/host.nix` exposes five option groups beside `crewship.config`:
 
 - `crewship.host` (`uid`, `group`, `architecture`, `distribution`, `distributionVersion`, `allowUnsupportedOs`, `dataMount`, `userSudo`, `manageProfilePath`): typed host values that replace live-host Ansible probes and feed build-time assertions.
 - `crewship.lockdown` (`privateHomeAndTokens` for mode `0700` on home and token directories, `sysctl` for `fs.suid_dumpable = 0` and `log_martians = 1`, both `true` by default).
 - `crewship.rustRamDisk` (`enable`, `mountPoint`, `size`, `minMemory`, `uid`): capped tmpfs mount, hourly prune timer, and conditional Cargo `target-dir` wiring for hosts with at least 240 GiB of RAM.
+- `crewship.blaze` (`enable`, `home`, `uid`, `group`, `minMemory`): prebuilt Blaze `0.20261105.4` with its pinned `nightly-2026-10-27` Rust toolchain and standard-library source archive (enabled by default on `x86_64` hosts), a 16 GiB `ConditionMemory=>=240G` RAM-backed XFS (`reflink=1`) cache at `~/.cache/blaze` with `gc.json`, an offline boot-time toolchain seed service (`infinitary-blaze-seed.service`), and an hourly `blaze cache gc` prune timer (`infinitary-blaze-prune.timer`).
 - `crewship.ported`: Ansible task files already ported to native Nix; `nix/render.py` skips their own tasks while still walking unported nested imports.
 
 ### Rust RAM disk
@@ -158,3 +159,20 @@ The mount, prune service, and prune timer all carry `ConditionMemory=>=240G`, so
 When crew sessions run under a separate worker account instead of the Crewship account, set `crewship.rustRamDisk.uid` to that worker's UID in the fleet config (and remove any pre-existing hand-made `/etc/fstab` entry or `/etc/systemd/system/infinitary-rust-prune.{service,timer}` files before switching so `system-manager` owns the units).
 Home Manager manages only the Crewship account's `~/.cargo/config.toml`: it writes `target-dir = "/var/cache/infinitary-rust-build/target"` while the account can write the mounted tmpfs and removes that managed line otherwise (leaving any user-chosen `target-dir` untouched), so a separate worker account named by the `uid` override needs its own `target-dir` line.
 Set `crewship.rustRamDisk.enable = false` to opt out on a host.
+
+### Blaze and RAM store
+
+`nix/pkgs/blaze.nix` packages prebuilt Blaze `0.20261105.4` (`blaze` and `blaze-engine` for `x86_64-unknown-linux-gnu`) alongside its pinned `nightly-2026-10-27` Rust toolchain (`rustc`, `cargo`, `rust-std`, `rust-std-wasm32-wasip1`, `multirust-channel-manifest.toml`, and rustup component metadata) and standard-library source archive (`share/blaze/library`), because newer Blaze releases (`0.20261202.1` through `0.20261208.0`) do not ship a working `x86_64-unknown-linux-gnu` execution release yet (`indexable-inc/blaze#3407`, `#3588`).
+`nix/system/blaze.nix` adds `blaze` to `environment.systemPackages` on `x86_64` hosts so every account (including separate worker accounts) resolves `blaze` on `PATH` via `/run/system-manager/sw/bin/blaze`; the wrapper defaults `CARGO_TARGET_DIR` to a per-checkout directory under `${BLAZE_HOME:-${XDG_CACHE_HOME:-$HOME/.cache}/blaze}/build/<name>-<sha256[:32]>` so Blaze's `FICLONE` links stay on the XFS cache even when `~/.cargo/config.toml` sets a `tmpfs` `target-dir`, parallel worktrees stay isolated, and `blaze cache gc` collects them.
+Home Manager updates `~/.local/bin/blaze` to point at `/run/system-manager/sw/bin/blaze` when `crewship.blaze.enable` is true and `runner_up.build_gate` does not own the shim, preventing any older administrator-only `blaze-bin` pin from shadowing it.
+
+Because Blaze `0.20261105.4` requires `FICLONE` reflinks on `~/.cache/blaze` (which bare `tmpfs` does not support), hosts with at least 240 GiB of RAM mount a 17 GiB `tmpfs` at `/run/infinitary-blaze-ram` (`ConditionMemory=>=240G`), and `infinitary-blaze-ram-xfs.service` formats a 16 GiB sparse XFS (`reflink=1,crc=1`) image inside it, loopback-mounts it at `${crewship.blaze.home}/.cache/blaze` (`mode=0700`, owned by `${crewship.blaze.uid}:${crewship.blaze.group}`), and writes `gc.json` sized to the 16 GiB volume (`comfortable_gib=4`, `floor_gib=2`, `share_percent=80`) so the collector does not run at full pressure on a healthy cache.
+Smaller hosts skip both units cleanly and keep `~/.cache/blaze` on disk.
+`infinitary-blaze-seed.service` runs as `${crewship.blaze.uid}` after the RAM XFS mount to symlink the pinned `nightly-2026-10-27-x86_64-unknown-linux-gnu` toolchain into `${crewship.blaze.home}/.blaze/toolchains/` and verify `blaze toolchain --json` offline without internet access.
+`infinitary-blaze-prune.timer` runs `blaze cache gc` hourly as `${crewship.blaze.uid}` to keep the RAM cache bounded.
+
+When crew sessions run under a separate worker account (such as `infworker`, uid `987`, home `/var/lib/infinitary-worker`), set `crewship.blaze.home`, `crewship.blaze.uid`, and `crewship.blaze.group` in the fleet config.
+Set `crewship.blaze.enable = false` to opt out on a host; `aarch64` hosts default it to `false`.
+
+Update path: `blaze` is a pinned Nix package in `nix/pkgs/blaze.nix` distributed to hosts via Crewship's Nix binary cache and `crewship-pull`.
+Once upstream ships a newer complete `x86_64-unknown-linux-gnu` release (`indexable-inc/blaze#3407`), update `nix/pkgs/blaze.nix` to package that release; a scheduled bump job for `nix/pkgs/blaze.nix` is tracked in a follow-up task.
