@@ -7,6 +7,7 @@
   stdenv,
   fetchurl,
   autoPatchelfHook,
+  coreutils,
   zlib,
 }:
 let
@@ -73,12 +74,17 @@ stdenv.mkDerivation {
     install -m 0755 "$TMPDIR/blaze/blaze" "$out/libexec/blaze"
     install -m 0755 "$TMPDIR/blaze/blaze-engine" "$out/libexec/blaze-engine"
 
-    # Keep Blaze's build targets on the same XFS reflink filesystem as ~/.cache/blaze even when
-    # ~/.cargo/config.toml sets a tmpfs target-dir (which would otherwise fail FICLONE with EXDEV).
+    # Keep Blaze's per-checkout target directory under <root>/build/<name>-<sha256[:32]> so
+    # FICLONE stays on the XFS cache even when ~/.cargo/config.toml sets a tmpfs target-dir,
+    # parallel worktrees stay isolated, BLAZE_HOME is honored, and blaze cache gc collects them.
     cat > "$out/bin/blaze" <<EOF
     #!${stdenv.shell}
     if [ -z "\''${CARGO_TARGET_DIR:-}" ]; then
-      export CARGO_TARGET_DIR="\''${XDG_CACHE_HOME:-\$HOME/.cache}/blaze/target"
+      blaze_root="\''${BLAZE_HOME:-\''${XDG_CACHE_HOME:-\$HOME/.cache}/blaze}"
+      checkout="\$(git rev-parse --show-toplevel 2>/dev/null || pwd -P)"
+      name="\$(printf '%s' "\$(${coreutils}/bin/basename "\$checkout")" | ${coreutils}/bin/tr -c 'A-Za-z0-9._-' '-')"
+      hash="\$(printf '%s' "\$checkout" | ${coreutils}/bin/sha256sum | ${coreutils}/bin/cut -c1-32)"
+      export CARGO_TARGET_DIR="\$blaze_root/build/\$name-\$hash"
     fi
     exec "$out/libexec/blaze" "\$@"
     EOF
