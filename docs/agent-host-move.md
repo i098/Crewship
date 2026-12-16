@@ -105,7 +105,7 @@ The one live host (`agents`; `ci`, `agent`, `edge`, and `photon` are role views 
 The Nix home writes the rules and the global instructions only when `public_skills` and `agent_instructions` are `true` in the host's config.
 With `instructions_mode: append`, it writes the Crewship block only: text that you added outside the block stays in the backup, so put it in a rule file.
 
-Undo: as root, run `blueprint/nix/takeover.sh --flake <fleet>#<name> --user <account> --undo`. It runs `system-manager deactivate`, moves each file in `/var/lib/crewship/ansible-backup/` back to its path (so directories keep their owner), and restores any pre-existing home paths moved aside to `~/.local/state/crewship/pre-nix-backup` as the account. Then enable the Ansible units again with `./ship.sh launch`.
+Undo: as root, run `blueprint/nix/takeover.sh --flake <fleet>#<name> --user <account> --undo`. It runs `system-manager deactivate`, puts the home paths moved aside to `~/.local/state/crewship/pre-nix-backup` back as the account in place of the Nix home's links, and then moves each file in `/var/lib/crewship/ansible-backup/` back to its path (so directories keep their owner). Then enable the Ansible units again with `./ship.sh launch`.
 
 ### What a Nix switch keeps running
 

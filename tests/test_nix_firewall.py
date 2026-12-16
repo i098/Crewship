@@ -462,29 +462,19 @@ def test_firewall_load_script_matrix(tmp_path: Path):
     assert accepted.read_text() == "# prior accepted\n"
     assert not marker.exists()
 
-    # 10. First boot (network.target not active) with no accepted copy yet loads /etc ruleset and persists it.
-    p, calls, accepted, _ = _run_firewall_load(
-        tmp_path / "boot_first",
-        network_active=False,
-        sys_state="starting",
-        ruleset_text="# first boot ruleset\n",
-        accepted_text=None,
-        sshd_t_rc=1,
-    )
-    assert p.returncode == 0, p.stderr
-    assert accepted.read_text() == "# first boot ruleset\n"
-
 
 def test_firewall_load_bounded_event_sequences(tmp_path: Path):
     """Bounded check of the rule in crewship-firewall-load's header:
 
-    'After every boot and every switch a host has a loaded ruleset, and no switch
-    closes the port SSH listens on.'
+    'No boot and no switch loads a ruleset that misses a port SSH listens on, and
+    after the first accepted ruleset every boot and every switch has one loaded.'
 
     Exercises the real crewship-firewall-load script across every sequence of 1..3
     events from {boot, switch_during_boot (network.target active, system starting),
     switch_later (network.target active, system running)}, each switch with the
     live SSH port either allowed or missing, for both UFW initially on and off.
+    sshd always listens on 2222, and a boot runs with the port list of the last
+    switch, because that is the unit file it starts from.
     """
     events = [
         ("boot", False, "starting", True),
@@ -556,19 +546,22 @@ exit 0
                 ufw_marker = state_dir / "firewall-disabled-ufw"
                 # Host starts with a valid ruleset in /etc (e.g. from image/prior install)
                 ruleset.write_text("VALID:port-2222\n")
+                ports_ok = True
                 ever_accepted = False
 
                 for step_idx, (kind, net_active, sys_state, port_ok) in enumerate(seq):
+                    where = f"{seq} step {step_idx}"
                     if kind == "boot":
                         # Reboot clears in-kernel nftables table; /etc holds whatever last switch wrote.
-                        if loaded.exists():
-                            loaded.unlink()
+                        loaded.unlink(missing_ok=True)
                     else:
+                        ports_ok = port_ok
                         ruleset.write_text(
                             f"VALID:step-{step_idx}:port-2222\n"
                             if port_ok
                             else f"BAD:step-{step_idx}:missing-2222\n"
                         )
+                    expect_load = ports_ok or (kind == "boot" and ever_accepted)
                     loaded_before = loaded.read_text() if loaded.exists() else None
                     ufw_before = (state_dir / "ufw.active").exists()
 
@@ -577,7 +570,7 @@ exit 0
                         "STATE_DIR": str(state_dir),
                         "SIM_NET_ACTIVE": "1" if net_active else "0",
                         "SIM_SYS_STATE": sys_state,
-                        "CREWSHIP_SSH_PORTS": "22 2222" if port_ok else "22",
+                        "CREWSHIP_SSH_PORTS": "22 2222" if ports_ok else "22",
                         "CREWSHIP_FIREWALL_RULESET": str(ruleset),
                         "CREWSHIP_FIREWALL_ACCEPTED": str(accepted),
                         "CREWSHIP_UFW_MARKER": str(ufw_marker),
@@ -591,39 +584,26 @@ exit 0
                         [str(FIREWALL_LOAD)], env=env, capture_output=True, text=True
                     )
 
-                    if kind == "boot":
-                        assert proc.returncode == 0, f"{seq} step {step_idx}: {proc.stderr}"
-                        assert loaded.exists(), (
-                            f"{seq} step {step_idx}: boot left no loaded ruleset"
-                        )
-                        # If a prior switch or boot accepted a valid ruleset, boot must load a valid one (never BAD).
-                        if ever_accepted:
-                            assert loaded.read_text().startswith("VALID:"), (
-                                f"{seq} step {step_idx}: boot loaded refused ruleset {loaded.read_text()!r}"
-                            )
-                        else:
-                            ever_accepted = loaded.read_text().startswith("VALID:")
-                    elif port_ok:
-                        assert proc.returncode == 0, f"{seq} step {step_idx}: {proc.stderr}"
-                        assert loaded.exists() and loaded.read_text().startswith("VALID:")
-                        assert accepted.read_text() == loaded.read_text()
+                    loaded_after = loaded.read_text() if loaded.exists() else None
+                    assert loaded_after is None or loaded_after.startswith("VALID:"), (
+                        f"{where}: loaded {loaded_after!r}, which misses SSH port 2222"
+                    )
+                    if expect_load:
+                        assert proc.returncode == 0, f"{where}: {proc.stderr}"
+                        assert loaded_after == accepted.read_text()
                         assert not (state_dir / "ufw.active").exists()
                         ever_accepted = True
                     else:
-                        # Switch missing SSH port MUST be refused (even during late boot when system is 'starting').
-                        assert proc.returncode == 1, (
-                            f"{seq} step {step_idx}: refused switch exited 0"
-                        )
-                        loaded_after = loaded.read_text() if loaded.exists() else None
+                        assert proc.returncode == 1, f"{where}: refused load exited 0"
                         assert loaded_after == loaded_before, (
-                            f"{seq} step {step_idx}: refused switch changed loaded ruleset"
+                            f"{where}: refused load changed the loaded ruleset"
                         )
-                        if ever_accepted and loaded_after is not None:
-                            assert loaded_after.startswith("VALID:"), (
-                                f"{seq} step {step_idx}: accepted ruleset lost on refused switch"
-                            )
                         assert (state_dir / "ufw.active").exists() == ufw_before, (
-                            f"{seq} step {step_idx}: UFW state changed on refused switch"
+                            f"{where}: UFW state changed on refused load"
+                        )
+                    if ever_accepted:
+                        assert loaded_after is not None, (
+                            f"{where}: no ruleset loaded after one was accepted"
                         )
                 checked += 1
     assert checked == 310

@@ -152,6 +152,8 @@ in
         serviceConfig = {
           Type = "oneshot";
           RemainAfterExit = true;
+          # sshd -T exits with 'Missing privilege separation directory' until ssh.service makes it.
+          ExecStartPre = "${pkgs.coreutils}/bin/mkdir -p -m 0755 /run/sshd";
           ExecStart = "${firewallLoadPkg}/bin/crewship-firewall-load";
           ExecReload = "${firewallLoadPkg}/bin/crewship-firewall-load";
           ExecStop = firewallStopScript;

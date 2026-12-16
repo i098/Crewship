@@ -14,6 +14,7 @@ ROOT = Path(__file__).resolve().parent.parent
 VERIFY_BIN = ROOT / "blueprint/maintenance/crewship-verify"
 PULL_BIN = ROOT / "blueprint/maintenance/crewship-pull"
 BOOTSTRAP_BIN = ROOT / "blueprint/nix/bootstrap.sh"
+RESTORE_BIN = ROOT / "blueprint/maintenance/crewship-restore-pre-nix-paths"
 
 
 def _write_exe(path: Path, content: str) -> None:
@@ -661,3 +662,35 @@ def test_bootstrap_rolls_back_when_verify_fails(tmp_path: Path) -> None:
     assert "activate:home-old" in events
     restored_voxl = home_dir / "oss-fleet/browsers/voxl"
     assert restored_voxl.is_file() and restored_voxl.read_text(encoding="utf-8") == "legacy-voxl\n"
+
+
+def test_restore_pre_nix_paths_replaces_nix_home_link_only_on_undo(tmp_path: Path) -> None:
+    """takeover.sh --undo keeps the Nix home active, so its node_modules link must give way to the
+    backed-up folder there (docs/agent-host-move.md, Undo); a rollback's run without `undo` keeps it."""
+    rel = ".local/share/crewship/imessage/node_modules"
+    store_link = f"/nix/store/7x2k9q-home-manager-files/{rel}"
+    for mode in ("", "undo"):
+        home_dir = tmp_path / (mode or "rollback")
+        backed_up = home_dir / ".local/state/crewship/pre-nix-backup/20261216-010203" / rel
+        (backed_up / "spectrum-ts").mkdir(parents=True)
+        (backed_up / "spectrum-ts/package.json").write_text(
+            '{"version": "0.4.1"}\n', encoding="utf-8"
+        )
+        dest = home_dir / rel
+        dest.parent.mkdir(parents=True)
+        dest.symlink_to(store_link)
+        res = subprocess.run(
+            ["sh", str(RESTORE_BIN), str(home_dir), *([mode] if mode else [])],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert res.returncode == 0, res.stderr
+        if mode == "undo":
+            assert not dest.is_symlink()
+            assert (dest / "spectrum-ts/package.json").read_text(
+                encoding="utf-8"
+            ) == '{"version": "0.4.1"}\n'
+        else:
+            assert os.readlink(dest) == store_link
+            assert (backed_up / "spectrum-ts/package.json").is_file()
