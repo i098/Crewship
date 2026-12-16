@@ -210,7 +210,11 @@ EOF
               stateDir = "runner-up/${inst}";
               stateDirMode = "0750";
               readWritePaths = rwPaths;
-              extraServiceConfig = baseSvc;
+              # runner-up serve starts its agent without --state-dir, so the agent keeps its folder in
+              # $XDG_STATE_HOME/runner-up/agent, or else below the home, which this sandbox keeps read-only.
+              extraServiceConfig = baseSvc // {
+                Environment = baseSvc.Environment ++ [ "XDG_STATE_HOME=${ru.stateBaseDir}/${inst}" ];
+              };
             }
           else
             baseSvc // { User = runUser; Group = runUser; StateDirectory = "runner-up/${inst}"; StateDirectoryMode = "0750"; };

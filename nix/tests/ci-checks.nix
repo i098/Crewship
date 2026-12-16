@@ -370,6 +370,21 @@ let
     || builtins.match "0?[0-7][0-7]0" (svc.serviceConfig.StateDirectoryMode or "0755") != null
   ) (builtins.attrValues sys.systemd.services);
 
+  # Live proof: runner-up serve starts its agent without --state-dir, and in a sandboxed coordinator the agent failed
+  # with "mkdir /var/lib/ci-<instance>/.local: read-only file system". Each such unit must point XDG_STATE_HOME,
+  # where the agent keeps its folder, inside a folder the unit may write.
+  coordinators = sys: builtins.filter (svc: lib.hasInfix "crewship-runner-up-serve" (toString (svc.serviceConfig.ExecStart or "")))
+    (builtins.attrValues sys.systemd.services);
+  agentStateWritable = svc:
+    let
+      sc = svc.serviceConfig;
+      writable = (sc.ReadWritePaths or [ ]) ++ lib.optional (sc ? StateDirectory) "/var/lib/${sc.StateDirectory}";
+      xdg = lib.findFirst (e: lib.hasPrefix "XDG_STATE_HOME=" e) null sc.Environment;
+      dir = lib.removePrefix "XDG_STATE_HOME=" xdg;
+    in
+    (sc.ProtectSystem or null) != "strict"
+    || (xdg != null && builtins.any (w: dir == w || lib.hasPrefix "${w}/" dir) writable);
+
   checks = [
     {
       name = "valid-full-doc-assertions-pass";
@@ -537,6 +552,11 @@ let
     {
       name = "state-directories-closed-to-other-accounts";
       ok = builtins.all stateDirsClosedToOthers [ fullSys optOutSandboxedSys optOutUnsandboxedSys ];
+    }
+    {
+      name = "sandboxed-runner-up-agents-keep-state-in-writable-folders";
+      ok = builtins.all (sys: coordinators sys != [ ] && builtins.all agentStateWritable (coordinators sys))
+        [ fullSys optOutSandboxedSys optOutUnsandboxedSys ];
     }
   ];
 
