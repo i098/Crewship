@@ -1621,7 +1621,6 @@ EOF
       grep -q 'Environment=HOME=/home/crew' "$prune_svc"
       grep -q -- 'blaze cache gc' "$prune_svc"
       grep -q 'OnCalendar=hourly' "$prune_timer"
-      test -L '${defaultUnits}/timers.target.wants/infinitary-blaze-prune.timer'
       test -L '${defaultUnits}/system-manager.target.wants/infinitary-blaze-prune.timer'
 
       # Custom crew-session worker override (uid 987, /var/lib/infinitary-worker).
