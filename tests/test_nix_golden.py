@@ -71,13 +71,7 @@ def _collect_list(repo: Path, attr: str) -> list[str]:
 
 def _render_golden(repo: Path, role: str, out_dir: Path) -> str:
     out_dir.mkdir(parents=True, exist_ok=True)
-    doc = {
-        "user": "crew",
-        "home": "/home/crew",
-        "workspace": "/home/crew/Dev",
-        "data_dir": "",
-        **ROLES[role],
-    }
+    doc = {"user": "crew", "home": "/home/crew", "workspace": "/home/crew/Dev", "data_dir": "", **ROLES[role]}
     tasks = _collect_list(repo, "tasks")
     ported = _collect_list(repo, "ported")
     base_vars = {
@@ -118,12 +112,7 @@ def _render_golden(repo: Path, role: str, out_dir: Path) -> str:
             check=True,
         )
     res = subprocess.run(
-        [
-            sys.executable,
-            str(repo / "nix/tests/golden.py"),
-            str(sys_out / "files"),
-            str(home_out / "files"),
-        ],
+        [sys.executable, str(repo / "nix/tests/golden.py"), str(sys_out / "files"), str(home_out / "files")],
         check=True,
         capture_output=True,
         text=True,
@@ -138,16 +127,12 @@ def test_golden_py_includes_unported_only_when_not_live(tmp_path: Path) -> None:
     (home_out / "files/.config/systemd/user").mkdir(parents=True)
     (sys_out / "unported").write_text("foo.yml: Do thing: command acts at run time\n")
     (home_out / "unported").write_text(
-        "foo.yml: Do thing: command acts at run time\nbar.yml: Other thing: stat acts at run time\n"
+        "foo.yml: Do thing: command acts at run time\n"
+        "bar.yml: Other thing: stat acts at run time\n"
     )
 
     non_live = subprocess.run(
-        [
-            sys.executable,
-            str(ROOT / "nix/tests/golden.py"),
-            str(sys_out / "files"),
-            str(home_out / "files"),
-        ],
+        [sys.executable, str(ROOT / "nix/tests/golden.py"), str(sys_out / "files"), str(home_out / "files")],
         check=True,
         capture_output=True,
         text=True,
@@ -158,13 +143,7 @@ def test_golden_py_includes_unported_only_when_not_live(tmp_path: Path) -> None:
     ]
 
     live = subprocess.run(
-        [
-            sys.executable,
-            str(ROOT / "nix/tests/golden.py"),
-            str(sys_out / "files"),
-            str(home_out / "files"),
-            "--live",
-        ],
+        [sys.executable, str(ROOT / "nix/tests/golden.py"), str(sys_out / "files"), str(home_out / "files"), "--live"],
         check=True,
         capture_output=True,
         text=True,

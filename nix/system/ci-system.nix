@@ -1,7 +1,8 @@
 # Native Nix system-manager module for the CI area:
-# - Docker engine from Nix (modeled on crewship-fleet/hosts/spare/system.nix)
-# - runner-up slice, per-repository ci-* JIT coordinators (SCR-581 fix 3), and maintenance timers
-# - Forgejo under svc-forgejo (SCR-581 fix 8) with one-time encrypted-credential setup units
+# - Docker engine from Nix (modeled on crewship-fleet/hosts/spare/system.nix) + preActivation data-root guard
+# - Filtered root-owned Docker Unix socket proxy for CI runners (crewship-ci-docker-proxy)
+# - runner-up slice, per-repository ci-* JIT coordinators (SCR-581 fix 3), CI-only uv delay, and timers
+# - Forgejo under svc-forgejo (SCR-581 fix 8) with Secrets-backed encrypted keys, preActivation migration guard, and init units
 # - Cloudflare container runner deploy + dispatcher under svc-cf-runner with encrypted credentials
 # - Every service key arrives exclusively via LoadCredentialEncrypted (SCR-581 fix 1, SCR-469)
 { lib, config, pkgs, cs, ... }:
@@ -27,6 +28,7 @@ let
   callCrewPkg = lib.callPackageWith (pkgs // { "ca-bundle" = caBundle; callPackage = callCrewPkg; });
   runnerUpPkg = callCrewPkg ../pkgs/runner-up.nix { };
   forgejoPkg = callCrewPkg ../pkgs/forgejo.nix { };
+  ghPkg = callCrewPkg ../pkgs/gh.nix { };
 
   # --- Docker ---------------------------------------------------------------
   dockerDataRoot =
@@ -47,22 +49,6 @@ let
     // lib.optionalAttrs dockerHasCustomRoot { "data-root" = dockerDataRoot; }
   ) + "\n";
 
-  # Runs before docker.service restarts; checks only an already-active daemon so docker.socket is never triggered.
-  dockerRootGuardScript = pkgs.writeShellScript "crewship-docker-root-guard" ''
-    set -eu
-    desired="${dockerDataRoot}"
-    if systemctl is-active --quiet docker.service && [ -S /var/run/docker.sock ]; then
-      current="$(${pkgs.docker}/bin/docker info --format '{{.DockerRootDir}}' 2>/dev/null || true)"
-      if [ -n "$current" ] && [ "$current" != "$desired" ]; then
-        running="$(${pkgs.docker}/bin/docker ps -q 2>/dev/null || true)"
-        if [ -n "$running" ]; then
-          echo "crewship-docker: refusing to switch data-root ($current -> $desired) while containers are running" >&2
-          exit 1
-        fi
-      fi
-    fi
-  '';
-
   # --- runner-up ------------------------------------------------------------
   runnerUpShimDir = pkgs.runCommand "crewship-runner-up-shims" { } ''
     mkdir -p $out
@@ -76,13 +62,12 @@ let
   runnerUpDockerfile = "${repo}/blueprint/containers/ci-runner.Dockerfile";
   runnerUpDindDockerfile = "${repo}/blueprint/containers/runner-up-dind.Dockerfile";
   runnerUpDockerBin = "${pkgs.docker}/bin/docker";
-  runnerUpPath = "${runnerUpShimDir}:${runnerUpPkg}/bin:${pkgs.docker}/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
+  runnerUpPath = "${runnerUpShimDir}:${runnerUpPkg}/bin:${ghPkg}/bin:${pkgs.docker}/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
   buildGateDir = "/run/crewship-build-gate";
   ciDockerSockDir = "/run/crewship-ci-docker";
   ciDockerSock = "${ciDockerSockDir}/docker.sock";
-  useDockerProxy = ru.enabled && lockdown.ciJitRunners;
+  useDockerProxy = (ru.enabled && lockdown.ciJitRunners) || (cfEnabled && dockerEnabled);
   hasUvDelay = ru.enabled && lockdown.ciJitRunners && lockdown.uvExcludeNewer != "";
-  hasRemoteMachines = (ru.raw.machines or [ ]) != [ ];
 
   runnerUpWrapper = pkgs.writeShellScript "crewship-runner-up-serve" ''
     set -euo pipefail
@@ -94,16 +79,17 @@ let
     fi
     GH_TOKEN="$(cat "$token_file")"
     export GH_TOKEN
-    if [ -s "''${CREDENTIALS_DIRECTORY}/ssh-key" ]; then
-      export RUNNER_UP_SSH_KEY="''${CREDENTIALS_DIRECTORY}/ssh-key"
-      export GIT_SSH_COMMAND="ssh -i ''${CREDENTIALS_DIRECTORY}/ssh-key -o IdentitiesOnly=yes"
-    fi
     exec ${runnerUpPkg}/bin/runner-up serve --config "$1"
   '';
 
   dindStoragePreStart = lib.optionals (ru.hasDind && ru.ioWriteDevice != "") [
     "${repo}/blueprint/maintenance/runner-up-docker check-dind-storage ${ru.dataDir} ${ru.ioWriteDevice}"
   ];
+
+  # Pre-computed per-repo configs so both etc and ssh-key detection see post-override machines.
+  repoConfigs = lib.listToAttrs (map (pair:
+    lib.nameValuePair pair.snd (ru.mkRepoConfig pair.fst pair.snd)
+  ) ru.repoPairs);
 
   # Per-repository ci-* users when lockdown.ciJitRunners is true; otherwise coordinators run as doc.user.
   # ci-* users join only ci-docker (the filtered Docker socket), never docker, sudo, admin, or lxd.
@@ -117,15 +103,16 @@ let
       shell = "/usr/sbin/nologin";
     }) ru.instances)
   );
-  ciGroups = lib.optionalAttrs (ru.enabled && lockdown.ciJitRunners) (
-    { "ci-docker" = { }; }
-    // lib.listToAttrs (map (inst: lib.nameValuePair "ci-${inst}" { }) ru.instances)
-  );
+  ciGroups =
+    lib.optionalAttrs useDockerProxy { "ci-docker" = { }; }
+    // lib.optionalAttrs (ru.enabled && lockdown.ciJitRunners) (
+      lib.listToAttrs (map (inst: lib.nameValuePair "ci-${inst}" { }) ru.instances)
+    );
   runnerUpConfigs = lib.optionalAttrs ru.enabled (
-    lib.listToAttrs (map (pair: lib.nameValuePair "crewship/runner-up/${pair.snd}.json" {
-      text = builtins.toJSON (ru.mkRepoConfig pair.fst pair.snd) + "\n";
+    lib.mapAttrs' (inst: cfg: lib.nameValuePair "crewship/runner-up/${inst}.json" {
+      text = builtins.toJSON cfg + "\n";
       mode = "0644";
-    }) ru.repoPairs)
+    }) repoConfigs
     // lib.optionalAttrs ru.buildGate {
       "crewship/build-gate/slots" = {
         text = "${toString ru.buildGateSlots}\n";
@@ -140,18 +127,18 @@ let
   runnerUpServices = lib.optionalAttrs ru.enabled (
     lib.listToAttrs (map (pair:
       let
-        repoName = pair.fst;
         inst = pair.snd;
         runUser = if lockdown.ciJitRunners then "ci-${inst}" else doc.user;
         cfgPath = "/etc/crewship/runner-up/${inst}.json";
-        needsSshCred = hasRemoteMachines && repoName == ru.machinesRepo;
+        instCfg = repoConfigs.${inst};
+        needsSshCred = builtins.any (m: m ? ssh) (instCfg.machines or [ ]);
         creds =
           [ "github-jit-token:${credDir}/runner-up-${inst}.cred" ]
           ++ lib.optionals needsSshCred [ "ssh-key:${credDir}/runner-up-ssh-key.cred" ];
         rwPaths =
-          [ ru.sharedCache ru.stateBaseDir ]
+          [ ru.sharedCache "${ru.stateBaseDir}/${inst}" ]
           ++ lib.optionals ru.buildGate [ buildGateDir ]
-          ++ lib.optionals useDockerProxy [ ciDockerSockDir ];
+          ++ lib.optionals (ru.enabled && lockdown.ciJitRunners) [ ciDockerSockDir ];
         baseSvc = {
           Slice = ru.slice;
           Environment = [
@@ -164,7 +151,7 @@ let
             "RUNNER_UP_IMAGE=${ru.image}"
             "RUNNER_UP_DOCKERFILE=${runnerUpDockerfile}"
           ]
-          ++ lib.optionals useDockerProxy [
+          ++ lib.optionals (ru.enabled && lockdown.ciJitRunners) [
             "DOCKER_HOST=unix://${ciDockerSock}"
             "RUNNER_UP_DOCKER_SOCK=${ciDockerSock}"
           ]
@@ -182,7 +169,7 @@ let
             "RUNNER_UP_DIND_DOCKERFILE=${runnerUpDindDockerfile}"
           ];
           LoadCredentialEncrypted = creds;
-          ExecStartPre = dindStoragePreStart ++ [ "${runnerUpMaintain} start ${cfgPath}" ];
+          ExecStartPre = [ "${runnerUpMaintain} start ${cfgPath}" ];
           ExecStart = "${runnerUpWrapper} ${cfgPath}";
           TimeoutStartSec = ru.imageTimeout;
           Restart = "on-failure";
@@ -197,9 +184,12 @@ let
         description = "runner-up JIT coordinator for ${inst} (Crewship managed, Nix)";
         wantedBy = [ "system-manager.target" ];
         after = [ "network-online.target" "docker.service" "runner-up-image-boot.service" ]
-          ++ lib.optionals useDockerProxy [ "crewship-ci-docker-proxy.service" ];
-        wants = [ "network-online.target" "runner-up-image-boot.service" ];
-        requires = lib.optionals useDockerProxy [ "crewship-ci-docker-proxy.service" ];
+          ++ lib.optionals (ru.enabled && lockdown.ciJitRunners) [ "crewship-ci-docker-proxy.service" ];
+        wants = [ "network-online.target" ]
+          ++ lib.optionals (!ru.hasDind) [ "runner-up-image-boot.service" ];
+        requires =
+          lib.optionals ru.hasDind [ "runner-up-image-boot.service" ]
+          ++ lib.optionals (ru.enabled && lockdown.ciJitRunners) [ "crewship-ci-docker-proxy.service" ];
         serviceConfig =
           if lockdown.serviceSandbox then
             ciLib.sandboxBlock {
@@ -290,31 +280,32 @@ let
     exec ${forgejoPkg}/bin/forgejo --config /etc/crewship/forgejo/app.ini --work-path ${lib.escapeShellArg forgejoWork} "$@"
   '';
 
-  # Refuse to start an empty Forgejo if legacy data exists, and dump with the previous binary before upgrades.
+  # Dump with the previous Forgejo binary before upgrades, logging if absent and pruning old preupgrade dumps.
   forgejoPreStartScript = pkgs.writeShellScript "crewship-forgejo-prestart" ''
     set -euo pipefail
     work=${lib.escapeShellArg forgejoWork}
-    legacy=${lib.escapeShellArg forgejoLegacyWork}
-    if [ "$work" != "$legacy" ] && [ -f "$legacy/data/forgejo.db" ] && [ ! -f "$work/data/forgejo.db" ]; then
-      echo "forgejo: existing data found at $legacy/data/forgejo.db while $work/data/forgejo.db is absent; migrate data first (see docs/forgejo.md)" >&2
-      exit 1
-    fi
     stamp="$work/.installed-release"
     current="${forgejoPkg}/bin/forgejo"
     if [ -f "$stamp" ]; then
       prev="$(cat "$stamp")"
-      if [ -n "$prev" ] && [ "$prev" != "$current" ] && [ -x "$prev" ]; then
-        umask 077
-        t="$(date -u +%Y%m%dT%H%M%SZ)"
-        dump_tmp="${forgejoDumpDir}/forgejo-preupgrade-$t.tmp"
-        trap 'rm -rf "$dump_tmp"' EXIT
-        mkdir -p "$dump_tmp"
-        export FORGEJO__security__SECRET_KEY_URI="file:''${CREDENTIALS_DIRECTORY}/secret-key"
-        export FORGEJO__security__INTERNAL_TOKEN_URI="file:''${CREDENTIALS_DIRECTORY}/internal-token"
-        export FORGEJO__oauth2__JWT_SECRET_URI="file:''${CREDENTIALS_DIRECTORY}/jwt-secret"
-        "$prev" --config /etc/crewship/forgejo/app.ini --work-path "$work" \
-          dump --quiet --type tar.zst --tempdir "$dump_tmp" --file "$dump_tmp/dump.tar.zst"
-        mv -f "$dump_tmp/dump.tar.zst" "${forgejoDumpDir}/forgejo-preupgrade-$t.tar.zst"
+      if [ -n "$prev" ] && [ "$prev" != "$current" ]; then
+        if [ -x "$prev" ]; then
+          umask 077
+          t="$(date -u +%Y%m%dT%H%M%SZ)"
+          dump_tmp="${forgejoDumpDir}/forgejo-preupgrade-$t.tmp"
+          trap 'rm -rf "$dump_tmp"' EXIT
+          mkdir -p "$dump_tmp"
+          export FORGEJO__security__SECRET_KEY_URI="file:''${CREDENTIALS_DIRECTORY}/secret-key"
+          export FORGEJO__security__INTERNAL_TOKEN_URI="file:''${CREDENTIALS_DIRECTORY}/internal-token"
+          export FORGEJO__oauth2__JWT_SECRET_URI="file:''${CREDENTIALS_DIRECTORY}/jwt-secret"
+          "$prev" --config /etc/crewship/forgejo/app.ini --work-path "$work" \
+            dump --quiet --type tar.zst --tempdir "$dump_tmp" --file "$dump_tmp/dump.tar.zst"
+          mv -f "$dump_tmp/dump.tar.zst" "${forgejoDumpDir}/forgejo-preupgrade-$t.tar.zst"
+          ls -1t "${forgejoDumpDir}"/forgejo-preupgrade-*.tar.zst 2>/dev/null \
+            | tail -n +${toString (ciCfg.forgejoDumpKeep + 1)} | xargs -r rm -f --
+        else
+          echo "forgejo: previous release binary $prev is no longer in /nix/store; skipping pre-upgrade dump" >&2
+        fi
       fi
     fi
     printf '%s\n' "$current" > "$stamp.new"
@@ -335,7 +326,7 @@ let
     [ "$missing" = 0 ] || exit 1
   '';
 
-  # Helper that stages decrypted internal creds into systemd's tmpfs RuntimeDirectory owned by forgejoUser
+  # Stages decrypted internal creds into systemd's tmpfs RuntimeDirectory (mode 0711 so forgejoUser traverses)
   # so Forgejo CLI runs as RUN_USER (Forgejo 17 refuses root) while root encrypts output into credDir.
   forgejoInitAdminScript = pkgs.writeShellScript "crewship-forgejo-init-admin" ''
     set -euo pipefail
@@ -481,7 +472,7 @@ let
     chmod 0600 "$dest"
   '';
 
-  cfDispatchWrapper = pkgs.writeShellScript "crewship-cf-runner-dispatch" ''
+  cfRunWithGh = cmd: pkgs.writeShellScript "crewship-cf-runner-${cmd}" ''
     set -euo pipefail
     : "''${CREDENTIALS_DIRECTORY:?systemd CREDENTIALS_DIRECTORY is required}"
     gh_file="''${CREDENTIALS_DIRECTORY}/github-token"
@@ -491,8 +482,30 @@ let
     fi
     GH_TOKEN="$(cat "$gh_file")"
     export GH_TOKEN
-    exec ${pkgs.python3}/bin/python3 ${repo}/blueprint/maintenance/cf-runner.py dispatch
+    exec ${pkgs.python3}/bin/python3 ${repo}/blueprint/maintenance/cf-runner.py ${cmd}
   '';
+
+  cfDeployWrapper = pkgs.writeShellScript "crewship-cf-runner-deploy" ''
+    set -euo pipefail
+    : "''${CREDENTIALS_DIRECTORY:?systemd CREDENTIALS_DIRECTORY is required}"
+    gh_file="''${CREDENTIALS_DIRECTORY}/github-token"
+    if [ ! -s "$gh_file" ]; then
+      echo "cf-runner: missing or empty github-token credential in $CREDENTIALS_DIRECTORY" >&2
+      exit 1
+    fi
+    GH_TOKEN="$(cat "$gh_file")"
+    export GH_TOKEN
+    set +e
+    err="$(${pkgs.python3}/bin/python3 ${repo}/blueprint/maintenance/cf-runner.py deploy 2>&1)"
+    rc=$?
+    set -e
+    printf '%s\n' "$err" >&2
+    if [ "$rc" != 0 ] && printf '%s' "$err" | grep -q 'job(s) in flight'; then
+      exit 75
+    fi
+    exit "$rc"
+  '';
+  cfDispatchWrapper = cfRunWithGh "dispatch";
 
   cfDispatchCreds = [
     "dispatch-token:${credDir}/cf-runner-dispatch-token.cred"
@@ -500,8 +513,52 @@ let
   ] ++ lib.optionals (ciCfg.cfRunnerKvzSshCred != null) [
     "kvz-ssh-key:${ciCfg.cfRunnerKvzSshCred}"
   ];
+
+  # Pre-create shared cache subdirs/locks and build-gate slot files as root so a second ci-* user
+  # never hits fs.protected_regular or chmod EPERM.
+  sharedCacheSubdirs = [ "cargo-registry" "cargo-git" "sccache" "bun" "npm" "pnpm-store" ];
+  sharedCacheLocks = [ "cargo-lock" "cargo-lock-mutate" ];
+  buildGateSlotRules = lib.optionals (ru.enabled && ru.buildGate) (
+    [
+      "d /tmp/build-gate 1777 root root -"
+      "d ${buildGateDir} 1777 root root -"
+    ]
+    ++ map (n: "f ${buildGateDir}/slot-${toString n} 0666 root root -") (lib.range 1 ru.buildGateSlots)
+  );
 in
 {
+  # Run pre-activation checks before system-manager stops services or enters sandboxed units.
+  system-manager.preActivationAssertions =
+    lib.optionalAttrs dockerEnabled {
+      crewship-docker-root-guard = {
+        enable = true;
+        script = ''
+          desired=${lib.escapeShellArg dockerDataRoot}
+          if systemctl is-active --quiet docker.service && [ -S /var/run/docker.sock ]; then
+            current="$(${pkgs.docker}/bin/docker info --format '{{.DockerRootDir}}' 2>/dev/null || true)"
+            if [ -n "$current" ] && [ "$current" != "$desired" ]; then
+              running="$(${pkgs.docker}/bin/docker ps -q 2>/dev/null || true)"
+              if [ -n "$running" ]; then
+                echo "crewship-docker: refusing to switch data-root ($current -> $desired) while containers are running" >&2
+                exit 1
+              fi
+            fi
+          fi
+        '';
+      };
+    }
+    // lib.optionalAttrs (forgejoEnabled && forgejoWork != forgejoLegacyWork) {
+      crewship-forgejo-old-data = {
+        enable = true;
+        script = ''
+          if [ -f ${lib.escapeShellArg "${forgejoLegacyWork}/data/forgejo.db"} ] && [ ! -f ${lib.escapeShellArg "${forgejoWork}/data/forgejo.db"} ]; then
+            echo "forgejo: existing data found at ${forgejoLegacyWork}/data/forgejo.db while ${forgejoWork}/data/forgejo.db is absent; migrate data first (see docs/forgejo.md)" >&2
+            exit 1
+          fi
+        '';
+      };
+    };
+
   users.groups =
     lib.optionalAttrs dockerEnabled { docker = { }; }
     // ciGroups
@@ -526,6 +583,7 @@ in
       "svc-cf-runner" = {
         isSystemUser = true;
         group = "svc-cf-runner";
+        extraGroups = lib.optionals dockerEnabled [ "ci-docker" ];
         home = cfStateDir;
         createHome = true;
         shell = "/usr/sbin/nologin";
@@ -567,14 +625,19 @@ in
 
   systemd.tmpfiles.rules =
     lib.optionals anyCi [ "d ${credDir} 0700 root root -" ]
-    ++ lib.optionals (ru.enabled && ru.buildGate) [
-      "d /tmp/build-gate 1777 root root -"
-      "d ${buildGateDir} 1777 root root -"
-    ]
-    ++ lib.optionals ru.enabled [
-      "d ${ru.sharedCache} 1777 root root -"
-      "d ${ru.stateBaseDir} 0755 root root -"
-    ]
+    ++ buildGateSlotRules
+    ++ lib.optionals ru.enabled (
+      [
+        "d ${ru.sharedCache} 1777 root root -"
+        "d ${ru.stateBaseDir} 0755 root root -"
+      ]
+      ++ map (sub: "d ${ru.sharedCache}/${sub} 0777 root root -") sharedCacheSubdirs
+      ++ map (lk: "f ${ru.sharedCache}/${lk} 0666 root root -") sharedCacheLocks
+      ++ map (inst:
+        let runUser = if lockdown.ciJitRunners then "ci-${inst}" else doc.user;
+        in "d ${ru.stateBaseDir}/${inst} 0750 ${runUser} ${runUser} -"
+      ) ru.instances
+    )
     ++ lib.optionals hasUvDelay (
       lib.concatMap (inst: [
         "d /var/lib/ci-${inst}/.config 0700 ci-${inst} ci-${inst} -"
@@ -606,7 +669,7 @@ in
   systemd.sockets = lib.optionalAttrs (forgejoEnabled && on "agents") {
     forgejo-no-mistakes-token = {
       description = "Authenticated socket serving the encrypted Forgejo no-mistakes token (Crewship managed, Nix)";
-      wantedBy = [ "sockets.target" ];
+      wantedBy = [ "system-manager.target" "sockets.target" ];
       socketConfig = {
         ListenStream = "/run/crewship-forgejo/no-mistakes-token.sock";
         SocketUser = doc.user;
@@ -619,22 +682,11 @@ in
 
   systemd.services =
     lib.optionalAttrs dockerEnabled {
-      crewship-docker-root-guard = {
-        description = "Refuse to switch Docker data-root under running containers (Crewship managed, Nix)";
-        wantedBy = [ "system-manager.target" ];
-        before = [ "docker.service" ];
-        restartTriggers = [ config.environment.etc."docker/daemon.json".source ];
-        serviceConfig = {
-          Type = "oneshot";
-          RemainAfterExit = true;
-          ExecStart = "${dockerRootGuardScript}";
-        };
-      };
       docker = {
         description = "Docker engine (Crewship managed, Nix)";
         wantedBy = [ "system-manager.target" ];
-        wants = [ "network-online.target" "crewship-docker-root-guard.service" ];
-        after = [ "network-online.target" "crewship-docker-root-guard.service" ];
+        wants = [ "network-online.target" ];
+        after = [ "network-online.target" ];
         path = [ pkgs.apparmor-parser pkgs.docker ];
         restartTriggers = [ config.environment.etc."docker/daemon.json".source ];
         serviceConfig = {
@@ -734,6 +786,9 @@ in
         serviceConfig = {
           Type = "oneshot";
           Slice = ru.slice;
+          RuntimeDirectory = "runner-up-guard";
+          RuntimeDirectoryMode = "0700";
+          RuntimeDirectoryPreserve = "yes";
           Environment = [
             "PATH=${runnerUpPath}"
             "RUNNER_UP_DOCKER=${runnerUpDockerBin}"
@@ -741,6 +796,8 @@ in
             "RUNNER_UP_UNIT_PREFIX=runner-up-"
             "RUNNER_UP_SLICE=${ru.slice}"
             "RUNNER_UP_GUARD_PATH=${ru.guardPath}"
+            "RUNNER_UP_GUARD_STATE=/run/runner-up-guard/guard.paused"
+            "RUNNER_UP_IO_STATE=/run/runner-up-guard/io.paused"
             "RUNNER_UP_PAUSE_PCT=${toString ru.pausePct}"
             "RUNNER_UP_RESUME_PCT=${toString ru.resumePct}"
             "RUNNER_UP_JOB_GB=${toString ru.jobGb}"
@@ -779,6 +836,7 @@ in
               LoadCredentialEncrypted = forgejoServiceCreds;
               ExecStartPre = "${forgejoPreStartScript}";
               ExecStart = "${forgejoWrapper} web";
+              TimeoutStartSec = 900;
               Restart = "always";
               RestartSec = 5;
             };
@@ -803,7 +861,7 @@ in
           RemainAfterExit = true;
           UMask = "0077";
           RuntimeDirectory = "forgejo-init-admin";
-          RuntimeDirectoryMode = "0700";
+          RuntimeDirectoryMode = "0711";
           LoadCredentialEncrypted = forgejoCreds;
           ExecStart = "${forgejoInitAdminScript}";
         };
@@ -842,7 +900,7 @@ in
           RemainAfterExit = true;
           UMask = "0077";
           RuntimeDirectory = "forgejo-init-token";
-          RuntimeDirectoryMode = "0700";
+          RuntimeDirectoryMode = "0711";
           LoadCredentialEncrypted = forgejoCreds;
           ExecStart = "${forgejoInitTokenScript}";
         };
@@ -886,7 +944,8 @@ in
       cf-runner-deploy = {
         description = "Deploy Cloudflare container runner Worker using encrypted credentials (Crewship managed, Nix)";
         wantedBy = [ "system-manager.target" ];
-        after = [ "network-online.target" "cf-runner-init-token.service" ];
+        after = [ "network-online.target" "cf-runner-init-token.service" ]
+          ++ lib.optionals dockerEnabled [ "crewship-ci-docker-proxy.service" ];
         before = [ "cf-runner-dispatch.service" ];
         unitConfig.ConditionPathExists = "${credDir}/cf-runner-cloudflare.cred";
         serviceConfig =
@@ -894,22 +953,24 @@ in
             baseSvc = {
               Type = "oneshot";
               RemainAfterExit = true;
+              SuccessExitStatus = 75;
               Environment = [
                 "CF_RUNNER_CONFIG=/etc/crewship/cf-runner/config.json"
-                "PATH=${pkgs.python3}/bin:${pkgs.nodejs}/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
-              ];
+                "PATH=${ghPkg}/bin:${pkgs.python3}/bin:${pkgs.nodejs}/bin:${pkgs.docker}/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+              ] ++ lib.optionals dockerEnabled [ "DOCKER_HOST=unix://${ciDockerSock}" ];
               LoadCredentialEncrypted = [
                 "dispatch-token:${credDir}/cf-runner-dispatch-token.cred"
+                "github-token:${credDir}/cf-runner-github-token.cred"
                 "cloudflare-creds:${credDir}/cf-runner-cloudflare.cred"
               ];
-              ExecStart = "${pkgs.python3}/bin/python3 ${repo}/blueprint/maintenance/cf-runner.py deploy";
+              ExecStart = "${cfDeployWrapper}";
             };
           in
           if lockdown.serviceSandbox then
             ciLib.sandboxBlock {
               user = cfUser;
               stateDir = "cf-runner";
-              readWritePaths = [ cfStateDir ];
+              readWritePaths = [ cfStateDir ] ++ lib.optionals dockerEnabled [ ciDockerSockDir ];
               extraServiceConfig = baseSvc;
             }
           else
@@ -918,15 +979,16 @@ in
       cf-runner-dispatch = {
         description = "Cloudflare container runner dispatcher (Crewship managed, Nix)";
         wantedBy = [ "system-manager.target" ];
-        after = [ "network-online.target" "cf-runner-init-token.service" "cf-runner-deploy.service" ];
+        after = [ "network-online.target" "cf-runner-init-token.service" "cf-runner-deploy.service" ]
+          ++ lib.optionals dockerEnabled [ "crewship-ci-docker-proxy.service" ];
         wants = [ "network-online.target" "cf-runner-init-token.service" ];
         serviceConfig =
           let
             baseSvc = {
               Environment = [
                 "CF_RUNNER_CONFIG=/etc/crewship/cf-runner/config.json"
-                "PATH=${pkgs.python3}/bin:${pkgs.docker}/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
-              ];
+                "PATH=${ghPkg}/bin:${pkgs.python3}/bin:${pkgs.docker}/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+              ] ++ lib.optionals dockerEnabled [ "DOCKER_HOST=unix://${ciDockerSock}" ];
               LoadCredentialEncrypted = cfDispatchCreds;
               ExecStart = "${cfDispatchWrapper}";
               Restart = "on-failure";
@@ -938,7 +1000,7 @@ in
             ciLib.sandboxBlock {
               user = cfUser;
               stateDir = "cf-runner";
-              readWritePaths = [ cfStateDir ];
+              readWritePaths = [ cfStateDir ] ++ lib.optionals dockerEnabled [ ciDockerSockDir ];
               extraServiceConfig = baseSvc;
             }
           else

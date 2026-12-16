@@ -14,8 +14,10 @@
 # goes through, but a commit made only on GitHub (Update branch, a suggestion, a web
 # edit) makes the lease fail and is never overwritten. The hook then records GitHub's
 # commit (crewship-github.<branch>.ahead), and every later push of that branch warns and
-# waits until the branch contains it. The push runs in a transient user unit, so the git
-# client never waits for GitHub; it authenticates with the account's git credential helper.
+# waits until the branch contains it. The push runs in a transient user unit on user-service
+# hosts (or detached and logged to the journal under svc-forgejo on Nix hosts) so the git
+# client never waits for GitHub; it authenticates via $CREDENTIALS_DIRECTORY/github-push-token
+# when present, else the account's git credential helper.
 set -euo pipefail
 
 repos=${FORGEJO_REPOS_DIR:-$HOME/.local/share/forgejo/data/forgejo-repositories}
@@ -55,8 +57,12 @@ hook)
     done
     [ "${#refs[@]}" -gt 0 ] || exit 0
     if [ "${FORGEJO_PUSH_DIRECT:-0}" = 1 ] || [ ! -S "${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/bus" ]; then
-        # Under svc-forgejo there is no user systemd bus; detach cleanly in the background.
-        nohup "$(readlink -f "$0")" push "$dir" "$url" "${refs[@]}" >/dev/null 2>&1 </dev/null &
+        # Under svc-forgejo there is no user systemd bus; detach and log failures to the journal.
+        if command -v systemd-cat >/dev/null 2>&1; then
+            nohup systemd-cat -t forgejo-github-push "$(readlink -f "$0")" push "$dir" "$url" "${refs[@]}" </dev/null >/dev/null 2>&1 &
+        else
+            nohup "$(readlink -f "$0")" push "$dir" "$url" "${refs[@]}" </dev/null 2>&1 | logger -t forgejo-github-push &
+        fi
         exit 0
     fi
     # The unit starts from the user manager's environment, not Forgejo's git environment.
@@ -66,6 +72,10 @@ hook)
 push)
     dir=$2 url=$3
     shift 3
+    git_auth=()
+    if [ -n "${CREDENTIALS_DIRECTORY-}" ] && [ -s "$CREDENTIALS_DIRECTORY/github-push-token" ]; then
+        git_auth=(-c "credential.helper=!f() { test \"\$1\" = get && printf 'username=x-access-token\npassword=%s\n' \"\$(cat \"\$CREDENTIALS_DIRECTORY/github-push-token\")\"; }; f")
+    fi
     exec 9>"$dir/crewship-github-push.lock"
     pending=("$@") failed=0 tries=0
     while :; do
@@ -84,7 +94,7 @@ push)
             specs+=("$sha:$ref")
         done
         [ "${#specs[@]}" -gt 0 ] || exit "$failed"
-        out=$(git -C "$dir" push --porcelain "${leases[@]}" "$url" "${specs[@]}") || true
+        out=$(git "${git_auth[@]}" -C "$dir" push --porcelain "${leases[@]}" "$url" "${specs[@]}") || true
         printf '%s\n' "$out"
         left=() nap=0
         for spec in "${specs[@]}"; do
@@ -97,7 +107,7 @@ push)
                 git -C "$dir" config --unset "crewship-github.$branch.ahead" || true
                 ;;
             '!'*'(stale info)'* | '!'*'(fetch first)'* | '!'*'(non-fast-forward)'*)
-                if remote=$(git -C "$dir" ls-remote "$url" "$ref" | cut -f1) \
+                if remote=$(git "${git_auth[@]}" -C "$dir" ls-remote "$url" "$ref" | cut -f1) \
                     && { [ -z "$remote" ] || git -C "$dir" merge-base --is-ancestor "$remote" "$sha" 2>/dev/null; }; then
                     git -C "$dir" config "crewship-github.$branch.pushed" "$remote"
                     git -C "$dir" config --unset "crewship-github.$branch.ahead" || true

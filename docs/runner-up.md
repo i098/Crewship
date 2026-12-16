@@ -12,7 +12,7 @@ Add a `runner_up` block with a `repos` list to `.local/host.yml`.
 ```yaml
 crewship:
   runner_up:
-    repos: # the repositories runner-up serves
+    repos:                      # the repositories runner-up serves
       - { repo: owner/name, slots: 2, labels: [my-label] }
   #   total_slots: auto         # most jobs at one time; auto takes half of the host
   #   job_cpus: 4               # CPU cap of each job container
@@ -45,15 +45,15 @@ It needs the `docker` profile.
 A coordinator applies an edited file by itself, so a change needs no restart and no job stops.
 Every coordinator runs in `runnerup.slice` and keeps its own state in `<state dir>/<repo>`.
 
-| `runner_up`                 | runner-up config                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
-| --------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `repos[].repo`              | one entry in `github.repos`                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
-| `repos[].slots`             | that many places, named `<slot name>-<n>`                                                                                                                                                                                                                                                                                                                                                                                                                                           |
-| `repos[].name`              | the slot name; a second group of one repository (a quick group) keeps its own places                                                                                                                                                                                                                                                                                                                                                                                                |
-| `repos[].labels`            | one pool for each label except `self-hosted`, `linux` and the other labels that runner-up reserves; only the entry's own places serve it                                                                                                                                                                                                                                                                                                                                            |
+| `runner_up` | runner-up config |
+| --- | --- |
+| `repos[].repo` | one entry in `github.repos` |
+| `repos[].slots` | that many places, named `<slot name>-<n>` |
+| `repos[].name` | the slot name; a second group of one repository (a quick group) keeps its own places |
+| `repos[].labels` | one pool for each label except `self-hosted`, `linux` and the other labels that runner-up reserves; only the entry's own places serve it |
 | `job_cpus`, `job_memory_gb` | `--cpus` and `--memory` of each place; `job_cpus` is also the default `CARGO_BUILD_JOBS` of each job, so a Rust job does not start a compile for every CPU of the host, and each job also gets `MOLD_JOBS=1` (one mold link at a time; harmless without mold). The thread count of one link stays bounded by the container `--cpus` quota, not reduced. A job's own value of either variable wins. To cap a heavy repository, give its entry fewer `slots` (for example `slots: 2`) |
-| `total_slots`               | split across the coordinators by their repositories' `slots` (each share is at least 1, so with more repositories than `total_slots` the sum is a little higher). Each coordinator's machine budget is its share times the job caps; the slice caps limit all of CI together                                                                                                                                                                                                        |
-| `repos[].docker: dind`      | local places with one Docker daemon per job (see [Docker in a job](#docker-in-a-job))                                                                                                                                                                                                                                                                                                                                                                                               |
+| `total_slots` | split across the coordinators by their repositories' `slots` (each share is at least 1, so with more repositories than `total_slots` the sum is a little higher). Each coordinator's machine budget is its share times the job caps; the slice caps limit all of CI together |
+| `repos[].docker: dind` | local places with one Docker daemon per job (see [Docker in a job](#docker-in-a-job)) |
 
 A pool is a scale set of GitHub, and it is global to its coordinator: it opens in every repository that the coordinator serves.
 That is why each repository has a coordinator of its own, with only its own labels.
@@ -66,16 +66,16 @@ The workflow asks for the pool with the label alone: `runs-on: my-label`.
 
 Every job container and image build runs in `runnerup.slice`, so these caps hold for all of CI as one group:
 
-| Cap                                     | Value                                      | Effect                                                                                                                                                                                                                                                                                                                    |
-| --------------------------------------- | ------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `CPUWeight`                             | `cpu_weight` (20)                          | When the host wants the CPU, CI gets about a fifth of what an equal-weight task gets. An idle CPU is free for CI.                                                                                                                                                                                                         |
-| `IOWeight`                              | `io_weight` (20)                           | The same for disk I/O.                                                                                                                                                                                                                                                                                                    |
-| `MemoryMax`                             | `memory_max` (50%)                         | A hard limit. The kernel stops the biggest process of the slice at the limit, not a process of the host.                                                                                                                                                                                                                  |
-| `CPUQuota`                              | `cpu_share` (50)                           | A hard limit: this percent of the host's CPUs, even when the host is idle.                                                                                                                                                                                                                                                |
+| Cap | Value | Effect |
+| --- | --- | --- |
+| `CPUWeight` | `cpu_weight` (20) | When the host wants the CPU, CI gets about a fifth of what an equal-weight task gets. An idle CPU is free for CI. |
+| `IOWeight` | `io_weight` (20) | The same for disk I/O. |
+| `MemoryMax` | `memory_max` (50%) | A hard limit. The kernel stops the biggest process of the slice at the limit, not a process of the host. |
+| `CPUQuota` | `cpu_share` (50) | A hard limit: this percent of the host's CPUs, even when the host is idle. |
 | `IOWriteBandwidthMax`, `IOWriteIOPSMax` | `io_write_mb` (120), `io_write_iops` (600) | Hard limits on `io_write_device`; none without it. Lower values starve Rust builds: at 40 MB/s and 200 IOPS `cargo nextest` ran over an hour and runs queued for hours. A `systemctl set-property --runtime` value is not in the recipe and an apply does not remove it; reset it with `systemctl revert runnerup.slice`. |
-| `Nice`                                  | `nice` (10)                                | Priority of the coordinator and its place runners.                                                                                                                                                                                                                                                                        |
-| Process limit                           | 8192 for each job                          |                                                                                                                                                                                                                                                                                                                           |
-| Concurrency                             | `total_slots`                              | At most `max(total_slots, number of repositories)` jobs run at one time, because each coordinator keeps at least one slot. The slice CPU and memory caps always hold, whatever the count.                                                                                                                                 |
+| `Nice` | `nice` (10) | Priority of the coordinator and its place runners. |
+| Process limit | 8192 for each job | |
+| Concurrency | `total_slots` | At most `max(total_slots, number of repositories)` jobs run at one time, because each coordinator keeps at least one slot. The slice CPU and memory caps always hold, whatever the count. |
 
 runner-up starts a job with a plain `docker run`, which puts the container in `system.slice`.
 The unit puts a `docker` shim first in `PATH` (`~/.local/share/runner-up/shim/docker`, from `blueprint/maintenance/runner-up-docker`).
@@ -161,7 +161,6 @@ It removes the unit if active. Otherwise, it queues a start and moves the unit t
 A pressure spike resets the two minutes.
 The disk rule keeps its own units: no unit the disk rule stopped starts while the place rule holds them (or, in the percent fallback, while the disk is at `resume_pct` or above).
 There is no hard size limit for one job container, and this change does not add one. The place rule is a soft limit:
-
 - One job can still write more than `job_gb` into its container layer.
 - The guard checks the place rule once for each run (every 2 minutes), so places can start between two runs.
 
@@ -208,8 +207,8 @@ runner_up:
   machines:
     - name: laptop
       ssh: [ci@laptop]
-      provider: docker # on a Mac, Docker from OrbStack
-      slots: 1 # one place: one job at a time
+      provider: docker      # on a Mac, Docker from OrbStack
+      slots: 1              # one place: one job at a time
       job_cpus: 2
       job_memory_gb: 4
       cores: 2
@@ -285,11 +284,11 @@ Plain local runner-up jobs share one directory, `<data_dir>/ci-shared-cache/` (`
 Apply never deletes it.
 Jobs on other [machines](#other-machines) and Docker-in-Docker jobs do not get it.
 
-| Directory                                                        | Mounted at                                                                                       | Use                                                                                                                                                                                                             |
-| ---------------------------------------------------------------- | ------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `sccache`                                                        | `/sccache`                                                                                       | The compile cache. The job image has `sccache` and sets `RUSTC_WRAPPER=sccache`, `SCCACHE_DIR`, `SCCACHE_CACHE_SIZE` and `CARGO_INCREMENTAL=0` for each job, and its config sets a 60 s server startup timeout. |
-| `cargo-registry`, `cargo-git`, `cargo-lock`, `cargo-lock-mutate` | `~/.cargo/registry`, `~/.cargo/git`, `~/.cargo/.package-cache`, `~/.cargo/.package-cache-mutate` | One registry and git cache. The two lock files are mounted so cargo's lock holds across jobs.                                                                                                                   |
-| `bun`, `npm`, `pnpm-store`                                       | `~/.cache/bun`, `~/.cache/npm`, `~/.cache/pnpm-store`                                            | Package stores.                                                                                                                                                                                                 |
+| Directory | Mounted at | Use |
+| --- | --- | --- |
+| `sccache` | `/sccache` | The compile cache. The job image has `sccache` and sets `RUSTC_WRAPPER=sccache`, `SCCACHE_DIR`, `SCCACHE_CACHE_SIZE` and `CARGO_INCREMENTAL=0` for each job, and its config sets a 60 s server startup timeout. |
+| `cargo-registry`, `cargo-git`, `cargo-lock`, `cargo-lock-mutate` | `~/.cargo/registry`, `~/.cargo/git`, `~/.cargo/.package-cache`, `~/.cargo/.package-cache-mutate` | One registry and git cache. The two lock files are mounted so cargo's lock holds across jobs. |
+| `bun`, `npm`, `pnpm-store` | `~/.cache/bun`, `~/.cache/npm`, `~/.cache/pnpm-store` | Package stores. |
 
 `cache_max_gb` (default `20`, set under `runner_up`) caps the compile cache; sccache evicts the least recently used entries. Each job server counts its own use, so the cap holds roughly, not exactly. The directory is not shared with a live target directory: a job builds in its own checkout, and the job container, with its `target/`, goes when the job ends.
 
@@ -297,31 +296,31 @@ Limits: sccache caches only builds that run `rustc` through the wrapper, with th
 
 ## Files on the host
 
-| Path                                                           | Contents                                                                    |
-| -------------------------------------------------------------- | --------------------------------------------------------------------------- |
-| `~/.local/bin/runner-up`                                       | The program (installer, latest release).                                    |
-| `~/.config/runner-up/<repo>.json`                              | The setup of one repository. Apply writes it.                               |
-| `~/.config/systemd/user/runner-up@.service`                    | The coordinator unit; one instance for each repository.                     |
-| `~/.config/systemd/user/runner-up-clean.{service,timer}`       | The hourly cleanup.                                                         |
-| `~/.config/systemd/user/runner-up-image.{service,timer}`       | The hourly image build.                                                     |
-| `~/.config/systemd/user/runner-up-image-boot.service`          | The image check at boot.                                                    |
-| `/etc/systemd/system/runnerup.slice`                           | The caps.                                                                   |
-| `~/.local/bin/build-gate`                                      | The shared build gate.                                                      |
-| `~/.local/bin/cargo`                                           | The cargo shim, with `build_gate`.                                          |
-| `~/.local/share/build-gate/slots`                              | The host-wide build slot count, with `build_gate`.                          |
-| `~/.config/blaze/xfs.env`                                      | The settings of the shim and the Blaze daemon unit, with `blaze_xfs_mount`. |
-| `/etc/systemd/system/blaze-pinned.service`                     | The one Blaze daemon, with `blaze_xfs_mount`.                               |
-| `/etc/systemd/system/crewship-blaze-xfs-clean.{service,timer}` | The daily target clean-up and `fstrim`, with `blaze_xfs_mount`.             |
-| `~/.local/share/runner-up/`                                    | The docker shim and the image recipe.                                       |
-| `~/.local/bin/runner-up-maintain`                              | The image build and the cleanup.                                            |
+| Path | Contents |
+| --- | --- |
+| `~/.local/bin/runner-up` | The program (installer, latest release). |
+| `~/.config/runner-up/<repo>.json` | The setup of one repository. Apply writes it. |
+| `~/.config/systemd/user/runner-up@.service` | The coordinator unit; one instance for each repository. |
+| `~/.config/systemd/user/runner-up-clean.{service,timer}` | The hourly cleanup. |
+| `~/.config/systemd/user/runner-up-image.{service,timer}` | The hourly image build. |
+| `~/.config/systemd/user/runner-up-image-boot.service` | The image check at boot. |
+| `/etc/systemd/system/runnerup.slice` | The caps. |
+| `~/.local/bin/build-gate` | The shared build gate. |
+| `~/.local/bin/cargo` | The cargo shim, with `build_gate`. |
+| `~/.local/share/build-gate/slots` | The host-wide build slot count, with `build_gate`. |
+| `~/.config/blaze/xfs.env` | The settings of the shim and the Blaze daemon unit, with `blaze_xfs_mount`. |
+| `/etc/systemd/system/blaze-pinned.service` | The one Blaze daemon, with `blaze_xfs_mount`. |
+| `/etc/systemd/system/crewship-blaze-xfs-clean.{service,timer}` | The daily target clean-up and `fstrim`, with `blaze_xfs_mount`. |
+| `~/.local/share/runner-up/` | The docker shim and the image recipe. |
+| `~/.local/bin/runner-up-maintain` | The image build and the cleanup. |
 
 A hand install on the host (without the playbook) copies these repository files:
 
-| Source in the repository                                                  | Target on the host                                                                                  |
-| ------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------- |
-| `blueprint/fleet/doctor/pressure-guard.sh`                                | `{{ crewship_fleet_doctor_dir }}/pressure-guard.sh` (the path in `crewship-pressure-guard.service`) |
-| `blueprint/maintenance/runner-up-maintain`                                | `~/.local/bin/runner-up-maintain`                                                                   |
-| `blueprint/ansible/templates/runner-up-image-boot.service.j2` (render it) | `~/.config/systemd/user/runner-up-image-boot.service`                                               |
+| Source in the repository | Target on the host |
+| --- | --- |
+| `blueprint/fleet/doctor/pressure-guard.sh` | `{{ crewship_fleet_doctor_dir }}/pressure-guard.sh` (the path in `crewship-pressure-guard.service`) |
+| `blueprint/maintenance/runner-up-maintain` | `~/.local/bin/runner-up-maintain` |
+| `blueprint/ansible/templates/runner-up-image-boot.service.j2` (render it) | `~/.config/systemd/user/runner-up-image-boot.service` |
 
 Then run `systemctl --user daemon-reload` and `systemctl --user enable runner-up-image-boot.service`. Do not edit these files on the host: a host-only change is lost, or breaks, at the next install.
 
@@ -356,16 +355,10 @@ In the workflow, run the job on the runner, and start the workflow only for file
 ```yaml
 on:
   pull_request:
-    paths:
-      [
-        .github/workflows/mac.yml,
-        "**/*.swift",
-        "**/*.plist",
-        "**/*[mM]ac[oO][sS]*",
-      ]
+    paths: [.github/workflows/mac.yml, "**/*.swift", "**/*.plist", "**/*[mM]ac[oO][sS]*"]
 jobs:
   test:
-    runs-on: [self-hosted, macOS, mac-name] # mac-<repository name>
+    runs-on: [self-hosted, macOS, mac-name]   # mac-<repository name>
 ```
 
 What a job gets:
@@ -399,8 +392,8 @@ On Nix-managed hosts (`nix/system/ci.nix`, `nix/system/ci-system.nix`, `nix/home
 
 - **Per-repository JIT isolation**: with `crewship.lockdown.ciJitRunners = true` (default), each repository gets a dedicated `ci-<instance>` nologin system user with no sudo and no `docker` group membership; coordinators talk to Docker only through `crewship-ci-docker-proxy.service` (`/run/crewship-ci-docker/docker.sock`, group `ci-docker`), which allows only CI container/network calls and refuses privileged mode, host namespaces, unsafe capabilities, devices, and bind mounts outside the shared build cache.
   Each `ci-*` account also gets `exclude-newer = "3 days"` in `/var/lib/ci-<instance>/.config/uv/uv.toml` (and `UV_CONFIG_FILE=/etc/crewship/ci-uv.toml` on its coordinator, configurable via `crewship.lockdown.uvExcludeNewer`); use `uv sync --frozen` in repositories whose `uv.lock` does not record `exclude-newer`.
-  Setting `crewship.lockdown.ciJitRunners = false` keeps the system units and timers running under `crewship.config.user`.
-- **Encrypted credentials**: each coordinator loads its GitHub JIT token from `/etc/credstore.encrypted/runner-up-<instance>.cred` (`--name=github-jit-token`) and, when `runner_up.machines` is configured, its SSH key from `/etc/credstore.encrypted/runner-up-ssh-key.cred` (`--name=ssh-key`).
+  Setting `crewship.lockdown.ciJitRunners = false` keeps the system units and timers running under `crewship.config.user` with state and cache under `/var/lib/runner-up` and `/var/cache/runner-up`.
+- **Encrypted credentials**: each coordinator loads its GitHub JIT token from `/etc/credstore.encrypted/runner-up-<instance>.cred` (`--name=github-jit-token`) and, when `runner_up.machines` is configured, its SSH key from `/etc/credstore.encrypted/runner-up-ssh-key.cred` (`--name=ssh-key`, passed via `-i` and `/etc/crewship/runner-up/known_hosts` in the machine `ssh` list).
   Provision each credential from Secrets with `systemd-creds encrypt --with-key=auto --name=<name> - /etc/credstore.encrypted/<file>.cred`.
 - **Per-repository overrides**: use `crewship.ci.runnerUpOverrides.<instance>` (a function from the generated config attrset to a modified attrset) for host-specific core, memory, image, place, or machine adjustments.
   Removing a repository from `runner_up.repos` removes its coordinator unit, `/etc/crewship/runner-up/<instance>.json`, and `ci-<instance>` user on the next switch.

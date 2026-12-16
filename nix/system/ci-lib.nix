@@ -67,12 +67,9 @@ let
       stateBaseDir =
         if (vars.crewship_runner_up_state_dir or "") != "" then vars.crewship_runner_up_state_dir
         else if dataDir != "" then "${dataDir}/runner-up"
-        else if lockdown.ciJitRunners then "/var/lib/runner-up"
-        else "${doc.home}/.local/state/runner-up";
+        else "/var/lib/runner-up";
       sharedCache =
-        (if dataDir != "" then dataDir
-         else if lockdown.ciJitRunners then "/var/cache/runner-up"
-         else "${doc.home}/.local/share") + "/ci-shared-cache";
+        (if dataDir != "" then dataDir else "/var/cache/runner-up") + "/ci-shared-cache";
       guardPath = if dataDir != "" then dataDir else doc.home;
       repoNames = lib.unique (map (e: lib.toLower e.repo) repos);
       instances = map slugify repoNames;
@@ -159,8 +156,21 @@ let
             logKeepDays = 7;
           };
           overrideFn = overrides.${instance} or (cfg: cfg);
+          overridden = overrideFn baseConfig;
+          injectSshCred = m:
+            if (m ? ssh) && !(builtins.elem "-i" m.ssh) then
+              m // {
+                ssh = m.ssh ++ [
+                  "-i" "/run/credentials/runner-up-${instance}.service/ssh-key"
+                  "-o" "UserKnownHostsFile=/etc/crewship/runner-up/known_hosts"
+                ];
+              }
+            else
+              m;
         in
-        overrideFn baseConfig;
+        overridden // {
+          machines = map injectSshCred (overridden.machines or [ ]);
+        };
     in
     {
       enabled = doc ? runner_up;

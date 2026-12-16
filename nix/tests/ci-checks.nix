@@ -52,6 +52,8 @@ let
       runnerUpOverrides = {
         i098-crewship = cfg: cfg // { logKeepDays = 14; };
       };
+      forgejoGithubPushCred = "/etc/credstore.encrypted/forgejo-github-push.cred";
+      cfRunnerKvzSshCred = "/etc/credstore.encrypted/cf-runner-kvz-ssh.cred";
     };
   }).config;
   fullHome = (evalHome fullDoc { }).config;
@@ -72,8 +74,13 @@ let
   };
   reducedSys = (evalSystem reducedDoc { }).config;
 
-  # Opt-out lockdown check: ciJitRunners = false keeps runner-up units running as doc.user (crew).
-  optOutSys = (evalSystem fullDoc {
+  # Opt-out lockdown checks:
+  # (a) ciJitRunners = false with serviceSandbox = true (must keep state/cache outside /home).
+  optOutSandboxedSys = (evalSystem fullDoc {
+    lockdown = { ciJitRunners = false; serviceSandbox = true; };
+  }).config;
+  # (b) ciJitRunners = false with serviceSandbox = false.
+  optOutUnsandboxedSys = (evalSystem fullDoc {
     lockdown = { ciJitRunners = false; serviceSandbox = false; };
   }).config;
 
@@ -174,6 +181,35 @@ let
     { name = "cf-bad-poll-seconds"; expect = "poll_seconds >= 5"; doc = { cloudflare_runner = { poll_seconds = 2; repos = [ { repo = "a/b"; label = "cf"; } ]; }; }; facts = baseFacts; }
   ];
 
+  # Fixed expected runner-up config for i098/crewship matching Ansible's runner-up.config.json.j2
+  # plus the SSH credential options injected for remote machine `mac` and the logKeepDays = 14 override.
+  expectedCrewshipRuJson = {
+    stateDir = "/var/lib/runner-up/i098-crewship";
+    github = { repos = [ "i098/crewship" ]; };
+    pools = [ { label = "crewship"; } ];
+    machines = [
+      {
+        name = "local";
+        cores = 4;
+        memoryMB = 8192;
+        places = [
+          { id = "i098-crewship-1"; provider = "docker"; pools = [ "crewship" ]; cores = 4; memoryMB = 8192; image = "crewship-ci-runner:latest"; }
+          { id = "i098-crewship-2"; provider = "docker"; pools = [ "crewship" ]; cores = 4; memoryMB = 8192; image = "crewship-ci-runner:latest"; }
+        ];
+      }
+      {
+        name = "mac";
+        ssh = [ "mac" "-i" "/run/credentials/runner-up-i098-crewship.service/ssh-key" "-o" "UserKnownHostsFile=/etc/crewship/runner-up/known_hosts" ];
+        cores = 2;
+        memoryMB = 4096;
+        places = [
+          { id = "mac-1"; provider = "docker"; pools = [ "crewship" ]; cores = 4; memoryMB = 8192; }
+        ];
+      }
+    ];
+    logKeepDays = 14;
+  };
+
   dropInText = fullHome.home.file.".config/systemd/user/no-mistakes-daemon-.service.d/forgejo.conf".text;
   appIniText = fullSys.environment.etc."crewship/forgejo/app.ini".text;
   cfConfig = builtins.fromJSON (builtins.unsafeDiscardStringContext fullSys.environment.etc."crewship/cf-runner/config.json".text);
@@ -181,6 +217,7 @@ let
   hostDockerJson = builtins.fromJSON (builtins.unsafeDiscardStringContext hostPathSys.environment.etc."docker/daemon.json".text);
   crewshipRuJson = builtins.fromJSON (builtins.unsafeDiscardStringContext fullSys.environment.etc."crewship/runner-up/i098-crewship.json".text);
   hostRuJson = builtins.fromJSON (builtins.unsafeDiscardStringContext hostPathSys.environment.etc."crewship/runner-up/i098-crewship.json".text);
+  optOutSandboxedRuJson = builtins.fromJSON (builtins.unsafeDiscardStringContext optOutSandboxedSys.environment.etc."crewship/runner-up/i098-crewship.json".text);
 
   checks = [
     {
@@ -192,6 +229,10 @@ let
       ok = builtins.all (c:
         builtins.any (a: lib.hasInfix c.expect a.message) (failedAssertions c.doc c.facts)
       ) invalidCases;
+    }
+    {
+      name = "makeSystemConfig-aborts-on-failed-assertion";
+      ok = !(builtins.tryEval (builtins.deepSeq (evalSystem (builtins.head invalidCases).doc { }).config.assertions true)).success;
     }
     {
       name = "all-ci-services-use-encrypted-credentials-no-env-file";
@@ -213,9 +254,9 @@ let
       ok = builtins.all userIsUnprivileged ciAndSvcUsers;
     }
     {
-      name = "native-docker-config-guard-and-extra-settings";
+      name = "native-docker-config-preactivation-guard-and-extra-settings";
       ok = (fullSys.systemd.services ? docker)
-        && (fullSys.systemd.services ? crewship-docker-root-guard)
+        && (fullSys.system-manager.preActivationAssertions ? crewship-docker-root-guard)
         && (fullSys.environment.etc."docker/daemon.json".replaceExisting == true)
         && dockerJson.init == true
         && dockerJson."live-restore" == true
@@ -228,29 +269,35 @@ let
         && hostRuJson.stateDir == "/sdb-disk/runner-up/i098-crewship";
     }
     {
-      name = "native-runner-up-slice-units-guard-ssh-and-overrides";
+      name = "native-runner-up-full-config-parity-proxy-guard-gh-and-uv-delay";
       ok = (fullSys.systemd.slices ? runnerup)
         && (fullSys.systemd.services ? crewship-ci-docker-proxy)
         && fullSys.systemd.slices.runnerup.sliceConfig.CPUWeight == 20
         && fullSys.systemd.slices.runnerup.sliceConfig.MemoryMax == "50%"
-        && crewshipRuJson.logKeepDays == 14
+        && crewshipRuJson == expectedCrewshipRuJson
         && builtins.elem "ci-docker" fullSys.users.users.ci-i098-crewship.extraGroups
         && builtins.any (e: lib.hasPrefix "RUNNER_UP_DOCKER=" e) fullSys.systemd.services.runner-up-i098-crewship.serviceConfig.Environment
+        && builtins.any (e: lib.hasPrefix "PATH=" e && lib.hasInfix "gh-" e) fullSys.systemd.services.runner-up-i098-crewship.serviceConfig.Environment
         && builtins.any (e: e == "DOCKER_HOST=unix:///run/crewship-ci-docker/docker.sock") fullSys.systemd.services.runner-up-i098-crewship.serviceConfig.Environment
         && builtins.any (e: e == "UV_CONFIG_FILE=/etc/crewship/ci-uv.toml") fullSys.systemd.services.runner-up-i098-crewship.serviceConfig.Environment
         && (fullSys.environment.etc ? "crewship/ci-uv.toml")
         && !(fullSys.environment.etc ? "uv/uv.toml")
+        && fullSys.systemd.services.runner-up-guard.serviceConfig.RuntimeDirectory == "runner-up-guard"
         && builtins.any (e: e == "RUNNER_UP_SYSTEMCTL_SCOPE=system") fullSys.systemd.services.runner-up-guard.serviceConfig.Environment
         && builtins.any (e: e == "RUNNER_UP_UNIT_PREFIX=runner-up-") fullSys.systemd.services.runner-up-guard.serviceConfig.Environment
         && builtins.any (c: lib.hasPrefix "ssh-key:" c) fullSys.systemd.services.runner-up-i098-crewship.serviceConfig.LoadCredentialEncrypted;
     }
     {
-      name = "forgejo-secrets-check-init-units-socket-and-clean-app-ini";
+      name = "forgejo-secrets-check-init-units-0711-socket-preactivation-and-push-cred";
       ok = (fullSys.systemd.services ? forgejo-check-secrets)
         && !(fullSys.systemd.services ? forgejo-init-secrets)
-        && (fullSys.systemd.services ? forgejo-init-admin)
-        && (fullSys.systemd.services ? forgejo-init-no-mistakes-token)
+        && (fullSys.system-manager.preActivationAssertions ? crewship-forgejo-old-data)
+        && fullSys.systemd.services.forgejo-init-admin.serviceConfig.RuntimeDirectoryMode == "0711"
+        && fullSys.systemd.services.forgejo-init-no-mistakes-token.serviceConfig.RuntimeDirectoryMode == "0711"
+        && fullSys.systemd.services.forgejo.serviceConfig.TimeoutStartSec == 900
+        && builtins.any (c: lib.hasPrefix "github-push-token:" c) fullSys.systemd.services.forgejo.serviceConfig.LoadCredentialEncrypted
         && (fullSys.systemd.sockets ? forgejo-no-mistakes-token)
+        && builtins.elem "system-manager.target" fullSys.systemd.sockets.forgejo-no-mistakes-token.wantedBy
         && (fullSys.systemd.services ? "forgejo-no-mistakes-token@")
         && !(lib.hasInfix "SECRET_KEY =" appIniText)
         && !(lib.hasInfix "INTERNAL_TOKEN =" appIniText)
@@ -263,9 +310,12 @@ let
         && !(lib.hasInfix "LoadCredentialEncrypted" dropInText);
     }
     {
-      name = "cf-runner-deploy-and-config-have-no-plaintext-credentials-file";
+      name = "cf-runner-deploy-gh-proxy-kvz-cred-and-no-plaintext-file";
       ok = (fullSys.systemd.services ? cf-runner-deploy)
         && (fullSys.systemd.services ? cf-runner-dispatch)
+        && fullSys.systemd.services.cf-runner-deploy.serviceConfig.SuccessExitStatus == 75
+        && builtins.any (e: lib.hasPrefix "PATH=" e && lib.hasInfix "gh-" e) fullSys.systemd.services.cf-runner-dispatch.serviceConfig.Environment
+        && builtins.any (c: lib.hasPrefix "kvz-ssh-key:" c) fullSys.systemd.services.cf-runner-dispatch.serviceConfig.LoadCredentialEncrypted
         && cfConfig.credentials_file == null;
     }
     {
@@ -277,12 +327,13 @@ let
         && (reducedSys.systemd.services ? runner-up-i098-crewship);
     }
     {
-      name = "lockdown-opt-out-keeps-ci-under-main-user";
-      ok = !(optOutSys.users.users ? "svc-forgejo")
-        && !(optOutSys.users.users ? "ci-i098-crewship")
-        && (optOutSys.systemd.services ? forgejo)
-        && (optOutSys.systemd.services ? runner-up-i098-crewship)
-        && optOutSys.systemd.services.runner-up-i098-crewship.serviceConfig.User == "crew";
+      name = "lockdown-opt-out-keeps-ci-under-main-user-outside-home";
+      ok = !(optOutSandboxedSys.users.users ? "ci-i098-crewship")
+        && (optOutSandboxedSys.systemd.services ? runner-up-i098-crewship)
+        && optOutSandboxedSys.systemd.services.runner-up-i098-crewship.serviceConfig.User == "crew"
+        && optOutSandboxedRuJson.stateDir == "/var/lib/runner-up/i098-crewship"
+        && !(optOutUnsandboxedSys.users.users ? "svc-forgejo")
+        && (optOutUnsandboxedSys.systemd.services ? forgejo);
     }
   ];
 

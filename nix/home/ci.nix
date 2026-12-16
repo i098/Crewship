@@ -1,7 +1,7 @@
 # Home-manager half of the CI area:
-# - build-gate cargo/blaze shims, slot files, and shell PATH block when runner_up.build_gate is enabled
+# - build-gate cargo/blaze shims (sharing /run/crewship-build-gate with system CI) and shell PATH block
 # - forgejo-github-push helper pointed at the active Forgejo work directory and no-mistakes Forgejo drop-in
-# - activation step stopping legacy user-level CI units when native Nix system CI units take over
+# - activation step stopping legacy user-level CI units before linkGeneration removes old unit files
 { lib, config, cs, ... }:
 let
   inherit (cs) doc on repo lockdown;
@@ -32,8 +32,15 @@ in
   home.file =
     lib.optionalAttrs (ru.enabled && ru.buildGate) {
       ".local/bin/build-gate" = {
-        source = "${repo}/blueprint/maintenance/build-gate";
         executable = true;
+        text = ''
+          #!/bin/sh
+          # Managed by Crewship (Nix): share the system build-gate lock pool and slot files.
+          export BUILD_GATE_DIR="''${BUILD_GATE_DIR:-/run/crewship-build-gate}"
+          export BUILD_GATE_SLOTS_FILE="''${BUILD_GATE_SLOTS_FILE:-/etc/crewship/build-gate/slots}"
+          export BUILD_GATE_WORKER_SLOTS_FILE="''${BUILD_GATE_WORKER_SLOTS_FILE:-/etc/crewship/build-gate/worker-slots}"
+          exec ${repo}/blueprint/maintenance/build-gate "$@"
+        '';
       };
       ".local/bin/cargo" = {
         source = "${repo}/blueprint/maintenance/cargo-gate";
@@ -53,6 +60,11 @@ in
           #!/usr/bin/env bash
           # Managed by Crewship (Nix): point forgejo-github-push at the active Forgejo repository tree.
           export FORGEJO_REPOS_DIR=${lib.escapeShellArg "${forgejoWork}/data/forgejo-repositories"}
+          ${lib.optionalString lockdown.serviceSandbox ''
+          if [ "''${1-}" = enable ] || [ "''${1-}" = disable ]; then
+            exec sudo -u svc-forgejo env FORGEJO_REPOS_DIR="$FORGEJO_REPOS_DIR" ${repo}/blueprint/maintenance/forgejo-github-push "$@"
+          fi
+          ''}
           exec ${repo}/blueprint/maintenance/forgejo-github-push "$@"
         '';
       };
@@ -93,19 +105,28 @@ CREWSHIP_BUILD_GATE
     ''
   );
 
-  # Stop legacy user-level CI units so they do not hold port 20250 or race with Nix system CI units.
+  # Stop legacy user-level CI units BEFORE linkGeneration removes their unit files,
+  # stopping first and disabling separately, and reporting any unit that stays active.
   home.activation.stopLegacyCiUserUnits = lib.mkIf (stopLegacyUnits != [ ]) (
-    lib.hm.dag.entryAfter [ "linkGeneration" ] ''
+    lib.hm.dag.entryBefore [ "linkGeneration" ] ''
       xdg_runtime="''${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
       if [ -z "''${DRY_RUN:-}" ] && [ -S "$xdg_runtime/bus" ]; then
         export XDG_RUNTIME_DIR="$xdg_runtime"
         sctl="${config.systemd.user.systemctlPath}"
         for u in ${lib.escapeShellArgs stopLegacyUnits}; do
-          "$sctl" --user disable --now "$u" >/dev/null 2>&1 || true
+          "$sctl" --user stop "$u" >/dev/null 2>&1 || true
+          "$sctl" --user disable "$u" >/dev/null 2>&1 || true
+          if "$sctl" --user is-active --quiet "$u" 2>/dev/null; then
+            echo "crewship-ci: warning: legacy user unit $u is still active after stop" >&2
+          fi
         done
         ${lib.optionalString ru.enabled ''
           for u in $("$sctl" --user list-units --all --no-legend 'runner-up@*.service' 2>/dev/null | awk '{print $1}'); do
-            "$sctl" --user disable --now "$u" >/dev/null 2>&1 || true
+            "$sctl" --user stop "$u" >/dev/null 2>&1 || true
+            "$sctl" --user disable "$u" >/dev/null 2>&1 || true
+            if "$sctl" --user is-active --quiet "$u" 2>/dev/null; then
+              echo "crewship-ci: warning: legacy user unit $u is still active after stop" >&2
+            fi
           done
         ''}
       fi
