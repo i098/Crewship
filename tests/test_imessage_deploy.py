@@ -703,6 +703,7 @@ def test_deploy_handles_readonly_symlinked_stage_and_node_modules(rig):
         assert r1.returncode == 0, r1.stdout + r1.stderr
         assert rig.active() == "blue" and rig.alive("blue")
         assert rig.needed() == 0
+        rig.inbound("m1")
 
         # Changing a linked file in stage must make `needed` report exit 3.
         make_stage_gen("v2")
