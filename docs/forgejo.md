@@ -153,7 +153,9 @@ On Nix-managed hosts (`nix/system/ci.nix`, `nix/system/ci-system.nix`, `nix/home
   1. Provision the three internal secrets from Secrets into `/etc/credstore.encrypted/forgejo-{secret-key,internal-token,jwt-secret}.cred` via `systemd-creds encrypt`.
      When the host sets `crewship.ci.forgejoGithubPushCred`, provision that file too, encrypted with `--name=github-push-token`; `forgejo-check-secrets` keeps Forgejo stopped while any of these files is missing.
   2. Stop `forgejo.service` and unpack the `forgejo-dump-*.tar.zst` archive into a staging directory.
-  3. Restore the SQLite database from `forgejo-db.sql` (or `data/forgejo.db` when present in the dump) into `/var/lib/forgejo/data/forgejo.db`, move `repos/` from the dump into `/var/lib/forgejo/data/forgejo-repositories/`, and copy any `data/` attachments, avatars, and LFS objects into `/var/lib/forgejo/data/`.
+  3. Restore the SQLite database: delete `/var/lib/forgejo/data/forgejo.db`, `forgejo.db-shm` and `forgejo.db-wal`, then copy `data/forgejo.db` and `data/forgejo.db-wal` from the dump into `/var/lib/forgejo/data/`.
+     Do not load `forgejo-db.sql` with Ubuntu 24.04's SQLite 3.45: the file calls `unistr()`, which SQLite has only from 3.50.
+     Then move `repos/` from the dump into `/var/lib/forgejo/data/forgejo-repositories/`, and copy any `data/` attachments, avatars, and LFS objects into `/var/lib/forgejo/data/`.
   4. Set ownership to `svc-forgejo:svc-forgejo` (`sudo chown -R svc-forgejo:svc-forgejo /var/lib/forgejo`) and start `forgejo.service`.
   5. Delete the restored `crewship-no-mistakes` token row with Python's built-in `sqlite3` module so Forgejo accepts a fresh token, remove the stale encrypted token file, and start the two oneshot units to regenerate `forgejo-no-mistakes-token.cred` and reset `forgejo-admin-password.cred` through Forgejo's admin API:
      ```sh
