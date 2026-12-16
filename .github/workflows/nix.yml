@@ -17,9 +17,21 @@ concurrency:
 jobs:
   build:
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Configure swap headroom for from-source Blaze build
+        run: |
+          set -euo pipefail
+          if [ ! -f /swapfile-nix ]; then
+            avail_gb=$(df -BG --output=avail / | tail -n 1 | tr -dc '0-9')
+            if [ "${avail_gb:-0}" -ge 20 ]; then
+              sudo fallocate -l 16G /swapfile-nix
+              sudo chmod 600 /swapfile-nix
+              sudo mkswap /swapfile-nix
+              sudo swapon /swapfile-nix
+            fi
+          fi
       - uses: DeterminateSystems/nix-installer-action@3138316df39ed29be04236d7ffc686fa525866aa # v23
       - run: nix flake check --print-build-logs
       - name: Build every package and print its help
