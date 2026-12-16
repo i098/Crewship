@@ -750,3 +750,152 @@ def test_property_age_and_checksum_gate() -> None:
             ]
         )
         assert not bmp.is_valid_sha256(bad_candidate)
+
+
+def test_sgrep_tslp_bundle_matches_cargo_lock() -> None:
+    """sgrep.tslp_bundle in pins.json matches tree-sitter-language-pack in sgrep.Cargo.lock."""
+    tools = json.loads(PINS_PATH.read_text(encoding="utf-8"))["tools"]
+    bundle = tools["sgrep"]["tslp_bundle"]
+    lock_ver = bmp.extract_cargo_lock_crate_version(
+        (ROOT / "nix/pkgs/locks/sgrep.Cargo.lock").read_text(encoding="utf-8"),
+        "tree-sitter-language-pack",
+    )
+    assert bundle["version"] == lock_ver
+    assert bundle["url"].startswith("https://")
+    assert bundle["sha256_url"].startswith("https://")
+    assert bmp.is_valid_sha256(bundle["sha256"])
+    assert bmp.is_valid_sha256(bundle["sha256_file_sha256"])
+
+
+def test_sgrep_bump_refreshes_and_gates_tslp_bundle(tmp_path: Path) -> None:
+    """Bumping sgrep refreshes tslp_bundle after 72h and checksum checks, keeping old pin on error."""
+    import io
+    import tarfile
+
+    now = dt.datetime(2026, 12, 16, 12, 0, 0, tzinfo=UTC)
+    old_rev = "1" * 40
+    new_rev = "2" * 40
+    old_entry = {
+        "kind": "git",
+        "repo": "context-dot-dev/sgrep",
+        "version": old_rev[:12],
+        "rev": old_rev,
+        "published_at": "2026-10-16T03:56:02Z",
+        "url": f"https://github.com/context-dot-dev/sgrep/archive/{old_rev}.tar.gz",
+        "sha256": "a" * 64,
+        "tslp_bundle": {
+            "version": "1.21.0",
+            "published_at": "2026-10-04T20:26:35Z",
+            "url": "https://example.invalid/parser-sources-1.21.0.tar.zst",
+            "sha256": "b" * 64,
+            "sha256_url": "https://example.invalid/parser-sources-1.21.0.tar.zst.sha256",
+            "sha256_file_sha256": "c" * 64,
+        },
+    }
+
+    lock_content = b'[[package]]\nname = "tree-sitter-language-pack"\nversion = "1.22.0"\n'
+    arc_buf = io.BytesIO()
+    with tarfile.open(fileobj=arc_buf, mode="w:gz") as tf:
+        info = tarfile.TarInfo(name=f"sgrep-{new_rev}/Cargo.lock")
+        info.size = len(lock_content)
+        tf.addfile(info, io.BytesIO(lock_content))
+    sgrep_tarball = arc_buf.getvalue()
+
+    tslp_archive_bytes = b"fake-zst-parser-bundle-1.22.0"
+    tslp_archive_sha = hashlib.sha256(tslp_archive_bytes).hexdigest()
+    good_sidecar = f"{tslp_archive_sha}  parser-sources-1.22.0.tar.zst\n".encode()
+    bad_sidecar = f"{'0' * 64}  parser-sources-1.22.0.tar.zst\n".encode()
+
+    def _run_case(bundle_updated_at: str, sidecar_bytes: bytes) -> tuple[dict, dict]:
+        pins_file = tmp_path / "pins.json"
+        pins_file.write_text(
+            json.dumps(
+                {
+                    "schema_version": 1,
+                    "min_age_hours": 72,
+                    "platform": "linux-x86_64",
+                    "tools": {"sgrep": old_entry},
+                }
+            ),
+            encoding="utf-8",
+        )
+        rel_payload = {
+            "draft": False,
+            "prerelease": False,
+            "published_at": "2026-12-01T00:00:00Z",
+            "assets": [
+                {
+                    "name": "parser-sources-1.22.0.tar.zst",
+                    "updated_at": bundle_updated_at,
+                    "browser_download_url": "https://example.invalid/parser-sources-1.22.0.tar.zst",
+                },
+                {
+                    "name": "parser-sources-1.22.0.tar.zst.sha256",
+                    "updated_at": bundle_updated_at,
+                    "browser_download_url": "https://example.invalid/parser-sources-1.22.0.tar.zst.sha256",
+                },
+            ],
+        }
+
+        def fake_fetch(url: str, _label: str) -> bytes:
+            if "/activity?" in url:
+                return json.dumps(
+                    [
+                        {
+                            "activity_type": "push",
+                            "after": new_rev,
+                            "timestamp": "2026-12-10T00:00:00Z",
+                        }
+                    ]
+                ).encode()
+            if "/compare/" in url:
+                return json.dumps({"status": "identical"}).encode()
+            if url.endswith(f"/archive/{new_rev}.tar.gz"):
+                return sgrep_tarball
+            if "/releases/tags/v1.22.0" in url:
+                return json.dumps(rel_payload).encode()
+            if url.endswith(".tar.zst.sha256"):
+                return sidecar_bytes
+            if url.endswith(".tar.zst"):
+                return tslp_archive_bytes
+            raise AssertionError(f"unexpected URL: {url}")
+
+        def fake_download(_url: str, _sha: str, dest: Path) -> None:
+            dest.write_bytes(sgrep_tarball)
+
+        with (
+            mock.patch.object(provisions, "fetch", side_effect=fake_fetch),
+            mock.patch.object(provisions, "download", side_effect=fake_download),
+        ):
+            res = bmp.bump_pins(
+                pins_file, only={"sgrep"}, now=now, min_age_hours=72.0, dry_run=False
+            )
+        saved = json.loads(pins_file.read_text(encoding="utf-8"))
+        return res, saved
+
+    # 1. Eligible bundle >= 72h old with matching checksum promotes sgrep, tslp_bundle, and Cargo.lock.
+    ok_res, ok_saved = _run_case("2026-12-12T00:00:00Z", good_sidecar)
+    assert ok_res["errors"] == []
+    assert [c["tool"] for c in ok_res["changed"]] == ["sgrep"]
+    assert ok_saved["tools"]["sgrep"]["rev"] == new_rev
+    assert ok_saved["tools"]["sgrep"]["tslp_bundle"]["version"] == "1.22.0"
+    assert ok_saved["tools"]["sgrep"]["tslp_bundle"]["sha256"] == tslp_archive_sha
+    assert (
+        ok_saved["tools"]["sgrep"]["tslp_bundle"]["sha256_file_sha256"]
+        == hashlib.sha256(good_sidecar).hexdigest()
+    )
+    assert (tmp_path / "locks/sgrep.Cargo.lock").read_bytes() == lock_content
+
+    # 2. Bundle asset updated_at < 72h old reports an error and keeps the old sgrep pin.
+    young_res, young_saved = _run_case("2026-12-15T12:00:00Z", good_sidecar)
+    assert young_res["changed"] == []
+    assert any(
+        e["tool"] == "sgrep" and "younger than 72h" in e["error"] for e in young_res["errors"]
+    )
+    assert young_saved["tools"]["sgrep"]["rev"] == old_rev
+
+    # 3. Checksum mismatch against .sha256 sidecar reports an error and keeps the old sgrep pin.
+    bad_res, bad_saved = _run_case("2026-12-12T00:00:00Z", bad_sidecar)
+    assert bad_res["changed"] == []
+    assert any(e["tool"] == "sgrep" and "SHA-256 mismatch" in e["error"] for e in bad_res["errors"])
+    assert bad_saved["tools"]["sgrep"]["rev"] == old_rev

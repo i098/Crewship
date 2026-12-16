@@ -413,7 +413,15 @@
       "rev": "dec6122c05be553c5a60bd647d1350b221b7b9c3",
       "published_at": "2026-10-16T03:56:02Z",
       "url": "https://github.com/context-dot-dev/sgrep/archive/dec6122c05be553c5a60bd647d1350b221b7b9c3.tar.gz",
-      "sha256": "bae13655f7c65278b5aa55b7465544af5e4dadd899d13711ed758e6db20cb629"
+      "sha256": "bae13655f7c65278b5aa55b7465544af5e4dadd899d13711ed758e6db20cb629",
+      "tslp_bundle": {
+        "version": "1.21.0",
+        "published_at": "2026-10-04T20:26:35Z",
+        "url": "https://github.com/xberg-io/tree-sitter-language-pack/releases/download/v1.21.0/parser-sources-1.21.0.tar.zst",
+        "sha256": "dd34a501dd698c41447d41948f0c3c1132089ecffe0eb60dd5974853b4cfd0bf",
+        "sha256_url": "https://github.com/xberg-io/tree-sitter-language-pack/releases/download/v1.21.0/parser-sources-1.21.0.tar.zst.sha256",
+        "sha256_file_sha256": "41392a89897fc67fe4089d85a35293bbbfd21f4e177ebd6f31a755854d1c6c44"
+      }
     },
     "signal-cli": {
       "kind": "github",

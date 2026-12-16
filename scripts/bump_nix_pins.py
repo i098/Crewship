@@ -12,6 +12,7 @@ import argparse
 import base64
 import datetime as dt
 import hashlib
+import io
 import json
 import os
 import re
@@ -20,7 +21,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
-import urllib.error
+import tomllib
 import urllib.parse
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
@@ -36,6 +37,7 @@ DEFAULT_PINS_PATH = ROOT / "nix/pkgs/pins.json"
 DEFAULT_FORGEJO_KEY = ROOT / "nix/pkgs/keys/forgejo-release-key.asc"
 FORGEJO_KEY_FINGERPRINT = "EB114F5E6C0DC2BCDD183550A4B61A2DC5923710"
 FORGEJO_KEY_URL = f"https://keys.openpgp.org/vks/v1/by-fingerprint/{FORGEJO_KEY_FINGERPRINT}"
+TSLP_REPO = "xberg-io/tree-sitter-language-pack"
 DEFAULT_MIN_AGE_HOURS = 72.0
 DEFAULT_PLATFORM = "linux-x86_64"
 BLAZE_PINNED_TAG = "v0.20261105.4"
@@ -628,16 +630,118 @@ def _check_firstmate_patch_layer(archive_bytes: bytes, rev: str) -> None:
 
 def _is_commit_on_branch(repo: str, sha: str, ref: str, tool: str) -> bool:
     """Confirm sha is still reachable from ref (skips commits removed by a later force_push)."""
-    try:
-        cmp_data = _fetch_json(
-            f"https://api.github.com/repos/{repo}/compare/{sha}...{ref}",
-            f"{tool} compare {sha[:12]}...{ref}",
-        )
-    except urllib.error.HTTPError as exc:
-        if exc.code == 404:
-            return False
-        raise
+    cmp_data = _fetch_json(
+        f"https://api.github.com/repos/{repo}/compare/{sha}...{ref}",
+        f"{tool} compare {sha[:12]}...{ref}",
+    )
     return cmp_data.get("status") in ("ahead", "identical")
+
+
+def extract_cargo_lock_crate_version(lock_text: str, crate_name: str) -> str:
+    """Return the locked version of crate_name from a Cargo.lock document."""
+    doc = tomllib.loads(lock_text)
+    versions = [
+        pkg["version"]
+        for pkg in doc.get("package", [])
+        if pkg.get("name") == crate_name and isinstance(pkg.get("version"), str)
+    ]
+    if not versions:
+        raise ValueError(f"Cargo.lock missing crate {crate_name!r}")
+    if len(set(versions)) != 1:
+        raise ValueError(f"Cargo.lock has multiple versions for {crate_name!r}: {versions}")
+    return versions[0]
+
+
+def _resolve_sgrep_tslp_bundle(
+    tarball_bytes: bytes,
+    now: dt.datetime,
+    min_age_hours: float,
+    existing_bundle: dict[str, Any] | None,
+) -> dict[str, Any]:
+    """Resolve and verify the tree-sitter-language-pack parser bundle matching sgrep's Cargo.lock."""
+    with tarfile.open(fileobj=io.BytesIO(tarball_bytes)) as tf:
+        member = next((m for m in tf.getmembers() if m.name.endswith("/Cargo.lock")), None)
+        if member is None:
+            raise ValueError("sgrep archive missing Cargo.lock")
+        extracted = tf.extractfile(member)
+        if extracted is None:
+            raise ValueError("sgrep archive Cargo.lock is not a regular file")
+        lock_text = extracted.read().decode("utf-8")
+
+    ver = extract_cargo_lock_crate_version(lock_text, "tree-sitter-language-pack")
+    rel = _fetch_json(
+        f"https://api.github.com/repos/{TSLP_REPO}/releases/tags/v{ver}",
+        f"tree-sitter-language-pack release v{ver}",
+    )
+    if rel.get("draft") or rel.get("prerelease"):
+        raise ValueError(f"tree-sitter-language-pack v{ver} is draft or prerelease")
+
+    archive_name = f"parser-sources-{ver}.tar.zst"
+    sha_name = f"{archive_name}.sha256"
+    assets = {a.get("name"): a for a in rel.get("assets", []) if isinstance(a, dict)}
+    archive_asset = assets.get(archive_name)
+    sha_asset = assets.get(sha_name)
+    if not archive_asset or not sha_asset:
+        raise ValueError(
+            f"tree-sitter-language-pack v{ver} missing {archive_name} or {sha_name} release asset"
+        )
+
+    timestamps = []
+    for raw_ts, label in (
+        (rel.get("published_at") or rel.get("created_at"), "release published_at"),
+        (archive_asset.get("updated_at"), f"{archive_name} updated_at"),
+        (sha_asset.get("updated_at"), f"{sha_name} updated_at"),
+    ):
+        if not raw_ts:
+            raise ValueError(f"tree-sitter-language-pack v{ver} missing {label}")
+        timestamps.append(parse_iso8601(raw_ts))
+    effective_ts = max(timestamps)
+    if not is_release_mature(effective_ts, now, min_age_hours):
+        raise ValueError(
+            f"tree-sitter-language-pack v{ver} parser bundle is younger than {min_age_hours:g}h"
+        )
+
+    sha_url = sha_asset["browser_download_url"]
+    archive_url = archive_asset["browser_download_url"]
+    sha_bytes = provisions.fetch(sha_url, f"tree-sitter-language-pack {sha_name}")
+    sha_file_sha = hashlib.sha256(sha_bytes).hexdigest()
+    expected_sha = sha_bytes.decode("utf-8").strip().split()[0].lower()
+    if not is_valid_sha256(expected_sha):
+        raise ValueError(
+            f"tree-sitter-language-pack {sha_name} has invalid SHA-256: {expected_sha!r}"
+        )
+
+    if (
+        existing_bundle
+        and existing_bundle.get("version") == ver
+        and is_valid_sha256(existing_bundle.get("sha256"))
+        and is_valid_sha256(existing_bundle.get("sha256_file_sha256"))
+    ):
+        if (
+            existing_bundle["sha256"] != expected_sha
+            or existing_bundle["sha256_file_sha256"] != sha_file_sha
+        ):
+            raise ValueError(
+                f"tree-sitter-language-pack v{ver} checksum changed without a version bump; "
+                "refusing possible tampering"
+            )
+        return existing_bundle
+
+    archive_bytes = provisions.fetch(archive_url, f"tree-sitter-language-pack {archive_name}")
+    actual_sha = hashlib.sha256(archive_bytes).hexdigest()
+    if actual_sha != expected_sha:
+        raise ValueError(
+            f"tree-sitter-language-pack {archive_name} SHA-256 mismatch: "
+            f"expected {expected_sha}, got {actual_sha}"
+        )
+    return {
+        "version": ver,
+        "published_at": effective_ts.isoformat().replace("+00:00", "Z"),
+        "url": archive_url,
+        "sha256": actual_sha,
+        "sha256_url": sha_url,
+        "sha256_file_sha256": sha_file_sha,
+    }
 
 
 def _resolve_git_source(
@@ -688,14 +792,25 @@ def _resolve_git_source(
         pub = parse_iso8601(rel.get("published_at") or rel.get("created_at") or "")
         version = rev.removeprefix("v")
 
-    if existing and existing.get("rev") == rev and is_valid_sha256(existing.get("sha256")):
+    has_existing_extras = tool != "sgrep" or (
+        isinstance((existing or {}).get("tslp_bundle"), dict)
+        and is_valid_sha256(existing["tslp_bundle"].get("sha256"))
+        and is_valid_sha256(existing["tslp_bundle"].get("sha256_file_sha256"))
+        and bool(existing["tslp_bundle"].get("version"))
+    )
+    if (
+        existing
+        and existing.get("rev") == rev
+        and is_valid_sha256(existing.get("sha256"))
+        and has_existing_extras
+    ):
         return existing
     tarball_url = f"https://github.com/{repo}/archive/{rev}.tar.gz"
     data = provisions.fetch(tarball_url, f"{tool} archive {rev}")
     if tool == "firstmate":
         _check_firstmate_patch_layer(data, rev)
     sha256 = hashlib.sha256(data).hexdigest()
-    return {
+    entry: dict[str, Any] = {
         "kind": "git",
         "repo": repo,
         "version": version,
@@ -704,6 +819,11 @@ def _resolve_git_source(
         "url": tarball_url,
         "sha256": sha256,
     }
+    if tool == "sgrep":
+        entry["tslp_bundle"] = _resolve_sgrep_tslp_bundle(
+            data, now, min_age_hours, (existing or {}).get("tslp_bundle")
+        )
+    return entry
 
 
 def _refresh_npm_lock(
