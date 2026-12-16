@@ -5,6 +5,7 @@ import json
 import os
 import shlex
 import shutil
+import socket
 import subprocess
 import sys
 import tarfile
@@ -13,10 +14,17 @@ from pathlib import Path
 
 import pytest
 import yaml
+from system_path import system_path
 
 ROOT = Path(__file__).parents[1]
+# NixOS installs no openssl by default, and update-ca-certificates is Debian's own tool:
+# the emSign task that runs it can be checked only on an Ubuntu host.
+NEEDS_OPENSSL = pytest.mark.skipif(shutil.which("openssl") is None, reason="needs openssl")
+NEEDS_UPDATE_CA = pytest.mark.skipif(shutil.which("update-ca-certificates") is None,
+                                     reason="needs Debian's update-ca-certificates")
 
 
+@NEEDS_OPENSSL
 @pytest.mark.parametrize("subject,blocked", [
     ("/CN=emSign Root CA - G1/O=eMudhra Technologies Limited", True),
     ("/CN=Replacement Root/O=eMudhra Inc", True),
@@ -61,6 +69,8 @@ def test_chart_checks_ca_trust_without_updating_packages(tmp_path, subject, bloc
         assert "failed=0" in output
 
 
+@NEEDS_OPENSSL
+@NEEDS_UPDATE_CA
 @pytest.mark.parametrize("interrupted", [False, True])
 def test_emsign_distrust_rebuilds_the_bundle_and_is_idempotent(tmp_path, interrupted):
     tasks = yaml.safe_load((ROOT / "blueprint/ansible/tasks/preflight.yml").read_text())
@@ -133,6 +143,7 @@ def test_emsign_distrust_rebuilds_the_bundle_and_is_idempotent(tmp_path, interru
     assert "changed=0" in second.stdout
 
 
+@NEEDS_OPENSSL
 @pytest.mark.parametrize("default_path", [False, True])
 @pytest.mark.parametrize("blocked", [False, True])
 def test_ca_guard_checks_directory_roots(tmp_path, default_path, blocked):
@@ -546,7 +557,9 @@ def test_profile_selection_and_tags_preserve_chat_configuration(tmp_path, enable
     ("browser_prune.yml", "chrome-autoprune.timer", True),
 ])
 @pytest.mark.parametrize("check_mode,installed", [(True, False), (True, True), (False, False)])
-@pytest.mark.skipif(bool(os.environ.get("CF_SANDBOX")), reason="ansible become runs sudo, which cf-sandbox blocks")
+# bubblewrap (cf-sandbox, an agent's sandboxed shell) sets no_new_privs, so sudo cannot become root.
+@pytest.mark.skipif("NoNewPrivs:\t1" in Path("/proc/self/status").read_text(),
+                    reason="ansible become runs sudo, which cannot become root under no_new_privs")
 def test_service_preview_skips_only_absent_units(tmp_path, task_file, unit, handler, check_mode, installed):
     tasks = yaml.safe_load((ROOT / "blueprint/ansible/tasks" / task_file).read_text())
     probes = [
@@ -680,8 +693,12 @@ def test_voxl_release_preview_verify_build_and_install(tmp_path, check_mode, rel
     )
     built = voxl_stub % "built" if release_state != "dead-voxl" else "#!/bin/sh\n# built\nexit 1\n"
     # Stands in for cargo: the build must run in the extracted crate and write the release binary.
-    cargo.write_text("#!/bin/sh\nset -e\ntest -f Cargo.toml\nmkdir -p \"$5/release\"\n"
-                     f"cat > \"$5/release/voxl\" <<'EOF'\n{built}EOF\n")
+    # The task runs it with PATH=/usr/local/bin:/usr/bin:/bin, which on NixOS has no mkdir or cat.
+    cargo.write_text(
+        f"#!{sys.executable}\nimport pathlib, sys\nassert pathlib.Path('Cargo.toml').is_file()\n"
+        "release = pathlib.Path(sys.argv[5], 'release')\nrelease.mkdir(parents=True, exist_ok=True)\n"
+        f"(release / 'voxl').write_text({built!r})\n"
+    )
     cargo.chmod(0o755)
     units = home / ".config/systemd/user"
     units.mkdir(parents=True)
@@ -700,11 +717,21 @@ def test_voxl_release_preview_verify_build_and_install(tmp_path, check_mode, rel
     tasks = yaml.safe_load((ROOT / "blueprint/ansible/tasks/fleet-browsers.yml").read_text())
     start = next(i for i, task in enumerate(tasks) if task["name"] == "Stat the resolved voxl release")
     end = next(i for i, task in enumerate(tasks) if task["name"] == "Install the fleet browser scripts")
+    tasks = tasks[start:end]
+    if not Path("/bin/bash").exists():  # a NixOS host keeps bash in its system programs
+        check = next(task for task in tasks
+                     if task["name"] == "Confirm voxl serves before the noVNC tier is retired")
+        check["args"]["executable"] = shutil.which("bash", path=system_path())
     playbook = tmp_path / "voxl.yml"
     playbook.write_text(yaml.safe_dump([{
-        "hosts": "localhost", "connection": "local", "gather_facts": False, "tasks": tasks[start:end],
+        "hosts": "localhost", "connection": "local", "gather_facts": False, "tasks": tasks,
         "handlers": [{"name": "reload user systemd", "ansible.builtin.debug": {"msg": "reload"}}],
     }]))
+    # Each case gets its own port: on the shared default, a parallel case's live voxl would
+    # answer for a dead one.
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        check_port = probe.getsockname()[1]
     variables = {
         "crewship_cfg": {"user": getpass.getuser(), "home": str(home)},
         "crewship_group": grp.getgrgid(os.getgid()).gr_name,
@@ -720,7 +747,7 @@ def test_voxl_release_preview_verify_build_and_install(tmp_path, check_mode, rel
         "crewship_user_units": str(units),
         "crewship_user_systemd_env": {},
         "crewship_fleet_sources": str(ROOT / "blueprint/fleet"),
-        "crewship_fleet_browser_voxl_check_port": 6919,
+        "crewship_fleet_browser_voxl_check_port": check_port,
         "crewship_fleet_browser_retired_units": ["fleet-browser-vnc.service"],
         "ansible_become": False,
     }
