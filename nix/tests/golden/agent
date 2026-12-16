@@ -62,9 +62,6 @@ unported browser_prune.yml: Stat the managed uv the runtime is built with
 unported browser_prune.yml: Write the resolved pruner requirements
 unported chat.yml: Seed the chat client configs that are absent
 unported ci_pool_retired.yml: Stop the retired CI pool units
-unported cloudflare_runner.yml: Deploy the Worker and its container image
-unported cloudflare_runner.yml: Make the token that the dispatcher sends to the Worker
-unported cloudflare_runner.yml: Start the dispatcher
 unported data_dir.yml: Look for a legacy worktree pool under the home
 unported data_dir.yml: Read the data disk recorded by an earlier apply
 unported data_dir.yml: Require the recorded data disk to stay mounted

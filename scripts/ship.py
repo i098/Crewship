@@ -156,28 +156,10 @@ def validate_runner_up_apply(runner):
     validate_runner_up_pools(runner["repos"])
 
 
-def validate_cloudflare_runner(config):
-    runner = config["cloudflare_runner"]
-    if "credentials_file" not in runner and not all(entry.get("kvz") for entry in runner["repos"]):
-        raise ValueError(
-            "cloudflare_runner.credentials_file is required unless every repository has a kvz block"
-        )
-    if ".." in Path(runner.get("credentials_file", "")).parts:
-        raise ValueError("cloudflare_runner.credentials_file must not traverse; give a plain path")
-    repos = [entry["repo"].lower() for entry in runner["repos"]]
-    if len(set(repos)) != len(repos):
-        raise ValueError("cloudflare_runner.repos names a repository twice")
-    for entry in runner["repos"]:
-        label = entry["label"].lower()
-        if label in RUNNER_UP_RESERVED_LABELS or label.startswith(RUNNER_UP_HOSTED_PREFIXES):
-            raise ValueError(
-                f"{entry['repo']}: label {entry['label']} is a label every runner has or a GitHub-hosted one;"
-                " give a label of its own"
-            )
-
-
 def validate_config(document):
     config = document.get("crewship") if isinstance(document, dict) else None
+    if isinstance(config, dict) and "cloudflare_runner" in config:
+        raise ValueError("crewship.cloudflare_runner was removed. Delete that block from the host config.")
     if isinstance(config, dict) and (
         isinstance(config.get("profiles"), dict)
         and REMOVED_PROFILE in config["profiles"]
@@ -242,8 +224,6 @@ def validate_config(document):
         )
     if "runner_up" in config:
         validate_runner_up(config)
-    if "cloudflare_runner" in config:
-        validate_cloudflare_runner(config)
     if "signal" in config and platform.machine().lower() not in ("x86_64", "amd64"):
         raise ValueError("signal needs an x86_64 host: the signal-cli native build is x86_64 only")
     prune = config["browser_prune"]

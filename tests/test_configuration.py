@@ -37,6 +37,13 @@ def configuration():
     return yaml.safe_load((ROOT / "blueprint/config/default.yml").read_text())
 
 
+def test_retired_runner_is_rejected_for_every_config_value_type(configuration):
+    for value in (None, False, 0, 0.5, "", [], {}, {"repos": [{"kvz": {}}]}):
+        configuration["crewship"]["cloudflare_runner"] = value
+        with pytest.raises(ValueError, match=r"crewship\.cloudflare_runner was removed"):
+            ship.validate_config(configuration)
+
+
 def test_valid_configuration_is_accepted_by_real_schema(configuration):
     assert ship.validate_config(configuration) is configuration
 

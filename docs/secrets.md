@@ -130,7 +130,7 @@ Each repository the owner owns has its own GitHub App, named `i098-<repo>` and i
 
 Each app has read access to contents, pull requests, checks, issues, actions, statuses, metadata and administration, and write access to contents and pull requests. These callers read through it:
 
-- the Cloudflare runner dispatch (workflow runs and jobs) and the CI pool runner watch (runner list);
+- the CI pool runner watch (runner list);
 - the Herdr sidebar's PR lookup;
 - every `gh api repos/…` read that goes through the `gh` guard.
 
