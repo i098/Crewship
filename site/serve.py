@@ -14,13 +14,13 @@ class Handler(SimpleHTTPRequestHandler):
         return super().translate_path(path)
 
     def send_head(self):
-        # Match Cloudflare's default auto-trailing-slash handling for HTML files.
+        # Match the cleanUrls and trailingSlash redirects that vercel.json sets for production.
         parsed = urlsplit(self.path)
         route = unquote(parsed.path)
         canonical = route.rstrip("/").removesuffix(".html").removesuffix("/index") or "/"
         html_file = Path(super().translate_path(canonical + ".html"))
         if route != canonical and (html_file.is_file() or canonical == "/"):
-            self.send_response(307)
+            self.send_response(308)
             self.send_header("Location", canonical + ("?" + parsed.query if parsed.query else ""))
             self.send_header("Content-Length", "0")
             self.end_headers()

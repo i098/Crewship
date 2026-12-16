@@ -218,7 +218,7 @@ python3 site/serve.py
 
 Then open <http://localhost:8000>.
 The preview serves `/how`, `/about`, `/docs`, and `/docs/<slug>` without redirects and returns 404 for unknown routes.
-It matches Cloudflare's default `auto-trailing-slash` handling for these HTML files: `.html` and trailing-slash aliases redirect to the extensionless canonical URL.
+It matches the `cleanUrls` and `trailingSlash` settings in `vercel.json` for these HTML files: `.html`, `/index` and trailing-slash aliases redirect with status 308 to the extensionless canonical URL.
 Pass a port to `site/serve.py` to use a port other than 8000.
 
 ## Link preview
@@ -292,22 +292,31 @@ node chromium-check.mjs
 
 ## Deploy
 
-Cloudflare Workers serves `dist/` as static assets; `wrangler.jsonc` is the configuration. The [harbor workflow](../.github/workflows/harbor.yml) builds and deploys on every push to `main`, on each published stable release (not prereleases), and on a manual run. Each run is a GitHub deployment in the `crewship.si` environment, which accepts only `main` and `v*` tags and holds the deploy token as its `CLOUDFLARE_API_TOKEN` secret and the account id as its `CLOUDFLARE_ACCOUNT_ID` variable.
+Vercel serves `dist/` as static files from the `crewship` project; `vercel.json` is the configuration.
+It turns off Vercel's own build, removes `.html` from page URLs, drops trailing slashes, and serves `404.html` with status 404 for any path that is not a file.
+The [harbor workflow](../.github/workflows/harbor.yml) builds and deploys on every push to `main`, on each published stable release (not prereleases), and on a manual run.
+It runs `vercel build` on the runner and uploads only that output with `vercel deploy --prebuilt --prod`, so Vercel never receives the repository.
+Each run is a GitHub deployment in the `crewship.si` environment, which accepts only `main` and `v*` tags.
+The environment holds a token scoped to the `crewship` project as its `VERCEL_TOKEN` secret, and the team and project ids as its `VERCEL_ORG_ID` and `VERCEL_PROJECT_ID` variables.
+The token expires; when it does, create a new one for the project and replace the secret.
 
-To deploy by hand with a token that can edit the `crewship` Worker:
+To deploy by hand, export `VERCEL_TOKEN`, `VERCEL_ORG_ID` and `VERCEL_PROJECT_ID` as the workflow does, then run:
 
 ```bash
 python3 site/build.py
 cd site
-CLOUDFLARE_API_TOKEN=... CLOUDFLARE_ACCOUNT_ID=... npx wrangler@latest deploy
+npx vercel@latest pull --yes --environment=production
+npx vercel@latest build --prod
+npx vercel@latest deploy --prebuilt --prod
 ```
 
-The site serves on https://crewship.si, a custom domain attached to the Worker outside `wrangler.jsonc`, and each deploy records that URL under Deployments.
+The site serves on https://crewship.si, a custom domain of the Vercel project set outside `vercel.json`, and each deploy records that URL under Deployments.
+The domain's DNS stays on Cloudflare: one DNS-only record points `crewship.si` at Vercel, so no Cloudflare proxy or rule sits in front of the site.
 
 The build copies `public/robots.txt` unchanged and generates `dist/sitemap.xml`.
 The crawler policy allows all crawlers, including GPTBot and OAI-SearchBot.
 The sitemap lists the canonical home, How, About, documentation index, and every published guide URL without modification dates.
-Origin redirects and Cloudflare-managed crawler settings live outside this repository.
+Redirects come only from `vercel.json`; bot and crawler rules in the Vercel project's firewall live outside this repository.
 Check that the deployed `/robots.txt` matches the file before changing those settings.
 `public/e3c5c1952d33a0d51288552a3907210a.txt` is the [IndexNow](https://www.indexnow.org/) key file.
 After a deploy that changes page URLs or content, submit the changed URLs:
