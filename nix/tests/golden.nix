@@ -752,6 +752,20 @@ PY
     grep -q -- 'crewboard serve --socket %t/crewboard.sock' "${fleetHome.home-files}/.config/systemd/user/crewboard.service"
     grep -q -- 'crewboard github-sink --repo i098/board --issue 7' "${fleetHome.home-files}/.config/systemd/user/crewboard-github-sink.service"
 
+    # Run the token-suggestions unit's --check-cycle step as built, through the generation's links: with no completed
+    # cycle it refuses. Python looks for the script's sibling modules beside the resolved script.
+    ts_dir='${allHome.home-files}/.local/share/crewship/token-suggestions'
+    ts_pre="$(sed -n '/^ExecStartPre=/{s|^ExecStartPre=||;s|/home/crew/.local/share/crewship/token-suggestions|'"$ts_dir"'|g;p}' \
+      "${allHome.home-files}/.config/systemd/user/crewship-token-suggestions.service")"
+    if ts_out="$(eval "$ts_pre" 2>&1)"; then
+      echo "token-suggestions --check-cycle passed with no completed cycle" >&2
+      exit 1
+    fi
+    if [ "$ts_out" != "A completed cycle for this configuration is required." ]; then
+      printf 'token-suggestions --check-cycle failed another way:\n%s\n' "$ts_out" >&2
+      exit 1
+    fi
+
     # 4. Run the built crewship-skills-setup script starting from an Ansible-seeded home with a hand-placed
     # private skill (`mine`) and rule (`mine.md`), plus a private source override + executable public script + grouped skills,
     # then run the public-only crewship-skills-setup (simulating private_source removal) and verify private_source items are

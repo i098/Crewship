@@ -48,6 +48,16 @@ let
   tsCfg = { enabled = false; ledger = ""; snapshots = [ ]; omp_sessions = ""; fm_home = ""; }
     // (doc.token_suggestions or { });
   tsAssets = "${home}/.local/share/crewship/token-suggestions";
+  # One store folder for the three scripts: Python finds token_suggestions_sources and usage beside the resolved
+  # script, so each script linked from its own store file could not import its siblings.
+  tsScripts = lib.fileset.toSource {
+    root = ../../scripts;
+    fileset = lib.fileset.unions [
+      ../../scripts/token_suggestions.py
+      ../../scripts/token_suggestions_sources.py
+      ../../scripts/usage.py
+    ];
+  };
   tsInputs =
     { inherit (tsCfg) fm_home snapshots; }
     // lib.optionalAttrs (tsCfg.ledger != "") { inherit (tsCfg) ledger; }
@@ -601,9 +611,9 @@ in
     }
     # token_suggestions.yml
     // lib.optionalAttrs tsConfigured {
-      ".local/share/crewship/token-suggestions/token_suggestions.py".source = ../../scripts/token_suggestions.py;
-      ".local/share/crewship/token-suggestions/token_suggestions_sources.py".source = ../../scripts/token_suggestions_sources.py;
-      ".local/share/crewship/token-suggestions/usage.py".source = ../../scripts/usage.py;
+      ".local/share/crewship/token-suggestions/token_suggestions.py".source = "${tsScripts}/token_suggestions.py";
+      ".local/share/crewship/token-suggestions/token_suggestions_sources.py".source = "${tsScripts}/token_suggestions_sources.py";
+      ".local/share/crewship/token-suggestions/usage.py".source = "${tsScripts}/usage.py";
       ".local/share/crewship/token-suggestions/config.json".text = builtins.toJSON tsInputs + "\n";
     }
     # browser_prune.yml
@@ -852,7 +862,7 @@ in
       crewship-token-suggestions = {
         Unit = {
           Description = "Write private metadata-only token suggestions (Crewship managed)";
-          X-Restart-Triggers = [ "${../../scripts/token_suggestions.py}" (builtins.toJSON tsInputs) ];
+          X-Restart-Triggers = [ "${tsScripts}" (builtins.toJSON tsInputs) ];
         };
         Service = {
           Type = "oneshot";
