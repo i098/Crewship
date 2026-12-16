@@ -329,6 +329,26 @@ let
     null cfDeployPath;
   cfUnprivBwrapBlock = lib.last (lib.splitString "profile crewship-nix-unpriv-bwrap " cfBwrapProfileText);
 
+  # Live proof: a fresh host's first switch failed with "Detected unsafe path transition /var/lib/forgejo (owned by
+  # svc-forgejo) -> /var/lib/forgejo/data (owned by root)", because systemd-tmpfiles creates a missing parent as root.
+  # Below each directory a rule gives to an account other than root, every parent of a deeper rule needs a rule too.
+  tmpfilesParentsRuled = sys:
+    let
+      # Some modules align their columns with several spaces.
+      fields = r: builtins.filter (f: f != "") (lib.splitString " " r);
+      rules = map (r: let f = fields r; in { type = lib.head f; path = lib.elemAt f 1; user = lib.elemAt f 3; })
+        sys.systemd.tmpfiles.rules;
+      created = builtins.filter (r: builtins.elem r.type [ "d" "f" ]) rules;
+      ruled = map (r: r.path) created;
+      tops = map (r: r.path) (builtins.filter (r: r.type == "d" && r.user != "root") created);
+      parentsBelow = top: path:
+        let parts = lib.init (lib.splitString "/" (lib.removePrefix "${top}/" path));
+        in lib.genList (n: "${top}/${lib.concatStringsSep "/" (lib.take (n + 1) parts)}") (builtins.length parts);
+    in
+    builtins.all (top: builtins.all (path:
+      !(lib.hasPrefix "${top}/" path) || builtins.all (dir: builtins.elem dir ruled) (parentsBelow top path)
+    ) ruled) tops;
+
   checks = [
     {
       name = "valid-full-doc-assertions-pass";
@@ -488,6 +508,10 @@ let
         && (optOutUnsandboxedSys.systemd.services ? crewship-ci-docker-helper)
         && builtins.any (e: e == "RUNNER_UP_DOCKER_SOCK=/run/crewship-ci-docker/helper.sock") optOutUnsandboxedSys.systemd.services.runner-up-i098-crewship.serviceConfig.Environment
         && builtins.elem "ci-docker" (optOutUnsandboxedSys.users.users.crew.extraGroups or [ ]);
+    }
+    {
+      name = "tmpfiles-parents-below-a-service-account-folder-have-rules";
+      ok = builtins.all tmpfilesParentsRuled [ fullSys optOutSandboxedSys optOutUnsandboxedSys ];
     }
   ];
 

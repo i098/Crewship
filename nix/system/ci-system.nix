@@ -792,8 +792,11 @@ in
         in "d ${ru.stateBaseDir}/${inst} 0750 ${runUser} ${runUser} -"
       ) ru.instances
     )
+    # systemd-tmpfiles creates a missing parent as root and then refuses the unsafe path transition from a
+    # directory owned by another user into it, so every directory below forgejoWork needs its own rule.
     ++ lib.optionals forgejoEnabled [
       "d ${forgejoWork} 0700 ${forgejoUser} ${forgejoUser} -"
+      "d ${forgejoWork}/data 0700 ${forgejoUser} ${forgejoUser} -"
       "d ${forgejoWork}/data/forgejo-repositories 0700 ${forgejoUser} ${forgejoUser} -"
       "d ${forgejoDumpDir} 0700 ${forgejoUser} ${forgejoUser} -"
     ];
