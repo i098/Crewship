@@ -262,6 +262,21 @@ let
   helperExec = fullSys.systemd.services.crewship-ci-docker-helper.serviceConfig.ExecStart;
   kvzRepo = builtins.head (builtins.filter (r: r ? kvz) cfConfig.repos);
 
+  cfDeploy = fullSys.systemd.services.cf-runner-deploy;
+  cfBwrapLoader = fullSys.systemd.services.cf-runner-bwrap-apparmor;
+  cfBwrapProfile = fullSys.environment.etc."crewship/cf-runner/bwrap.apparmor";
+  # lib.hasInfix builds a regex, which may not hold store paths, so these compare as plain text.
+  cfBwrapProfileText = builtins.unsafeDiscardStringContext cfBwrapProfile.text;
+  cfDeployPath = lib.splitString ":" (builtins.unsafeDiscardStringContext
+    (lib.removePrefix "PATH=" (lib.findFirst (e: lib.hasPrefix "PATH=" e) "PATH=" cfDeploy.serviceConfig.Environment)));
+  # cf-runner.py runs the first bwrap on this PATH. Of its folders, only the bubblewrap package and the
+  # host's own folders can hold one, and Ubuntu 24.04 has no profile for /usr/bin/bwrap.
+  cfFirstBwrapDir = lib.findFirst
+    (d: builtins.elem d [ "/usr/local/sbin" "/usr/local/bin" "/usr/sbin" "/usr/bin" "/sbin" "/bin" ]
+      || builtins.match ".*-bubblewrap-[^/]*/bin" d != null)
+    null cfDeployPath;
+  cfUnprivBwrapBlock = lib.last (lib.splitString "profile crewship-nix-unpriv-bwrap " cfBwrapProfileText);
+
   checks = [
     {
       name = "valid-full-doc-assertions-pass";
@@ -369,8 +384,6 @@ let
     {
       name = "cf-runner-deploy-retry75-bwrap-gh-proxy-kvz-ssh-and-no-plaintext-file";
       ok = (fullSys.systemd.services ? cf-runner-deploy)
-        && (fullSys.systemd.services ? cf-runner-bwrap-apparmor)
-        && (fullSys.environment.etc ? "apparmor.d/crewship-nix-bwrap")
         && !(fullSys.systemd.timers ? cf-runner-deploy)
         && (fullSys.systemd.services ? cf-runner-dispatch)
         && fullSys.systemd.services.cf-runner-deploy.serviceConfig.Type == "exec"
@@ -386,6 +399,21 @@ let
         && kvzRepo.kvz.ssh_key == "/run/credentials/cf-runner-dispatch.service/kvz-ssh-key"
         && kvzRepo.kvz.ssh_known_hosts == "/etc/crewship/cf-runner/known_hosts"
         && (fullSys.environment.etc ? "crewship/cf-runner/known_hosts");
+    }
+    {
+      name = "cf-runner-deploy-bwrap-is-the-profiled-one-and-its-children-lose-capabilities";
+      ok = cfFirstBwrapDir != null
+        && builtins.match ".*-bubblewrap-[^/]*/bin" cfFirstBwrapDir != null
+        && lib.hasInfix "profile crewship-nix-bwrap ${cfFirstBwrapDir}/bwrap " cfBwrapProfileText
+        && lib.hasInfix "allow pix /** -> &crewship-nix-bwrap//&crewship-nix-unpriv-bwrap," cfBwrapProfileText
+        && lib.hasInfix "audit deny capability," cfUnprivBwrapBlock
+        && !(lib.hasInfix "allow capability" cfUnprivBwrapBlock)
+        && !(lib.hasInfix "unconfined" cfBwrapProfileText)
+        && (cfBwrapLoader.unitConfig.ConditionSecurity or null) == "apparmor"
+        && builtins.elem "system-manager.target" cfBwrapLoader.wantedBy
+        && lib.hasSuffix "/bin/apparmor_parser --replace ${cfBwrapProfile.source}" cfBwrapLoader.serviceConfig.ExecStart
+        && builtins.elem "cf-runner-bwrap-apparmor.service" cfDeploy.after
+        && builtins.elem "cf-runner-bwrap-apparmor.service" cfDeploy.wants;
     }
     {
       name = "repo-removal-drops-unit-config-and-ci-user";

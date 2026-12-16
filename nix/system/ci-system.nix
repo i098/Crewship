@@ -540,6 +540,53 @@ finally:
     else
       entry
   ) (cf.repos or [ ]);
+  # The deploy finds bwrap on its PATH, and this one comes first there. Ubuntu's
+  # kernel.apparmor_restrict_unprivileged_userns blocks the user namespace of any bwrap that no
+  # AppArmor profile names, and Ubuntu 24.04 ships none, even for /usr/bin/bwrap. This is Ubuntu
+  # 26.04's bwrap-userns-restrict for the Nix path under names of our own, written for abi 4.0 so
+  # 24.04's parser reads it too: bwrap may make the namespace, and every program it starts is stacked
+  # with a profile that denies all capabilities, so it gives no account a way around the restriction.
+  # Stacking, not a plain transition, because the deploy runs with NoNewPrivileges.
+  cfBwrapBin = "${pkgs.bubblewrap}/bin";
+  cfBwrapProfileText = ''
+    abi <abi/4.0>,
+
+    include <tunables/global>
+
+    profile crewship-nix-bwrap ${cfBwrapBin}/bwrap flags=(attach_disconnected,mediate_deleted) {
+      allow capability,
+      allow file rwlkm /{**,},
+      allow network,
+      allow unix,
+      allow ptrace,
+      allow signal,
+      allow mqueue,
+      allow io_uring,
+      allow userns,
+      allow mount,
+      allow umount,
+      allow pivot_root,
+      allow dbus,
+      allow pix /** -> &crewship-nix-bwrap//&crewship-nix-unpriv-bwrap,
+    }
+
+    profile crewship-nix-unpriv-bwrap flags=(attach_disconnected,mediate_deleted) {
+      allow file rwlkm /{**,},
+      allow network,
+      allow unix,
+      allow ptrace,
+      allow signal,
+      allow mqueue,
+      allow io_uring,
+      allow userns,
+      allow mount,
+      allow umount,
+      allow pivot_root,
+      allow dbus,
+      allow pix /** -> &crewship-nix-unpriv-bwrap,
+      audit deny capability,
+    }
+  '';
   cfKvzImages = lib.unique (
     lib.concatMap (r: lib.optional (r ? kvz && r.kvz ? image) r.kvz.image) (cf.repos or [ ])
   );
@@ -722,17 +769,10 @@ in
           text = cfConfigJson;
           mode = "0644";
         };
-        "apparmor.d/crewship-nix-bwrap" = {
-          text = ''
-            abi <abi/4.0>,
-            include <tunables/global>
-
-            profile crewship-nix-bwrap ${pkgs.bubblewrap}/bin/bwrap flags=(unconfined) {
-              userns,
-            }
-          '';
+        # Outside /etc/apparmor.d, so only cf-runner-bwrap-apparmor loads it, not Ubuntu's apparmor.service.
+        "crewship/cf-runner/bwrap.apparmor" = {
+          text = cfBwrapProfileText;
           mode = "0644";
-          replaceExisting = true;
         };
       }
       // lib.optionalAttrs cfHasKvzKnownHosts {
@@ -1102,20 +1142,14 @@ in
         };
       };
       cf-runner-bwrap-apparmor = {
-        description = "Load AppArmor userns profile for Nix bubblewrap (Crewship managed, Nix)";
+        description = "Load the AppArmor profiles of the Nix bubblewrap that cf-runner-deploy uses (Crewship managed, Nix)";
         wantedBy = [ "system-manager.target" ];
         before = [ "cf-runner-deploy.service" ];
-        path = [ pkgs.apparmor-parser ];
-        restartTriggers = [ config.environment.etc."apparmor.d/crewship-nix-bwrap".source ];
+        unitConfig.ConditionSecurity = "apparmor";
         serviceConfig = {
           Type = "oneshot";
           RemainAfterExit = true;
-          ExecStart = pkgs.writeShellScript "crewship-cf-runner-bwrap-apparmor" ''
-            set -euo pipefail
-            if [ -d /sys/kernel/security/apparmor ] && command -v apparmor_parser >/dev/null 2>&1; then
-              apparmor_parser -r /etc/apparmor.d/crewship-nix-bwrap
-            fi
-          '';
+          ExecStart = "${pkgs.apparmor-parser}/bin/apparmor_parser --replace ${config.environment.etc."crewship/cf-runner/bwrap.apparmor".source}";
         };
       };
       cf-runner-deploy = {
@@ -1140,7 +1174,7 @@ in
               SystemCallFilter = [ "@system-service" "@mount" ];
               Environment = [
                 "CF_RUNNER_CONFIG=/etc/crewship/cf-runner/config.json"
-                "PATH=${lib.optionalString dockerEnabled "${ciDockerClientDir}:"}${ghPkg}/bin:${pkgs.python3}/bin:${pkgs.nodejs}/bin:${pkgs.docker}/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:${pkgs.bubblewrap}/bin"
+                "PATH=${lib.optionalString dockerEnabled "${ciDockerClientDir}:"}${ghPkg}/bin:${pkgs.python3}/bin:${pkgs.nodejs}/bin:${cfBwrapBin}:${pkgs.docker}/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
               ] ++ lib.optionals dockerEnabled [
                 "CF_RUNNER_DOCKER_HELPER=${ciDockerClientDir}/cf-build-and-push"
               ];
