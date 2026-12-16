@@ -328,6 +328,32 @@ def _fetch_json(url: str, what: str) -> Any:
     return json.loads(provisions.fetch(url, what))
 
 
+def _github_publisher_sha256(
+    tool: str, release: dict[str, Any], asset: dict[str, Any], name: str, version: str
+) -> str:
+    """Return the publisher's SHA-256 for a release asset: a .sha256 file, checksums.txt, or the asset digest."""
+    assets = release.get("assets", [])
+    checksum = (asset.get("digest") or "").removeprefix("sha256:")
+    if tool in provisions.SHA256_FILE:
+        sums = next((a for a in assets if a["name"] == name + ".sha256"), None)
+        if not sums and tool == "blaze":
+            raise ValueError(f"{tool} {version} publishes no {name}.sha256")
+        if sums:
+            checksum = (
+                provisions.fetch(sums["browser_download_url"], f"{tool} sha256").decode().split()[0]
+            )
+    if tool in provisions.CHECKSUMS_TXT:
+        sums = next((a for a in assets if a["name"] == "checksums.txt"), None)
+        if not sums:
+            raise ValueError(f"{tool} {version} publishes no checksums.txt")
+        text = provisions.fetch(sums["browser_download_url"], f"{tool} checksums").decode()
+        match = re.search(rf"^([0-9a-f]{{64}})  {re.escape(name)}$", text, re.M)
+        checksum = match[1] if match else ""
+    if not is_valid_sha256(checksum):
+        raise ValueError(f"{tool} {version} publishes no valid SHA-256 for {name}")
+    return checksum
+
+
 def _resolve_github_tool(
     tool: str,
     now: dt.datetime,
@@ -337,21 +363,20 @@ def _resolve_github_tool(
     ignore_pin_lock: bool,
 ) -> dict[str, Any] | None:
     repo, prefix, pattern, binaries = provisions.GITHUB_LATEST[tool]
-    prerelease = tool in provisions.PRERELEASE_CHANNEL
+    pin_locked = tool == "blaze" and not ignore_pin_lock
     api = provisions.GITHUB_API.format(repo)
 
     def _asset_name(rel: dict[str, Any]) -> str:
         ver = rel["tag_name"].removeprefix(prefix)
         return pattern.format(v=ver, key=platform_key, **provisions.ARCH[platform_key])
 
-    if tool == "blaze" and not ignore_pin_lock:
+    if pin_locked:
         release = _fetch_json(f"{api}/tags/{urllib.parse.quote(BLAZE_PINNED_TAG, safe='')}", tool)
     else:
-        releases = _fetch_json(f"{api}?per_page=20", f"{tool} releases")
         release = select_eligible_github_release(
-            releases,
+            _fetch_json(f"{api}?per_page=20", f"{tool} releases"),
             now,
-            prerelease=prerelease,
+            prerelease=tool in provisions.PRERELEASE_CHANNEL,
             min_age_hours=min_age_hours,
             asset_name_fn=_asset_name,
         )
@@ -367,44 +392,20 @@ def _resolve_github_tool(
         raise ValueError(f"{tool} {version} has no asset {name}")
 
     effective_pub = _effective_github_timestamp(release, asset)
-    if not (tool == "blaze" and not ignore_pin_lock) and not is_release_mature(
-        effective_pub, now, min_age_hours
-    ):
+    if not pin_locked and not is_release_mature(effective_pub, now, min_age_hours):
         return None
-    published_at = effective_pub.isoformat().replace("+00:00", "Z")
-
-    checksum = (asset.get("digest") or "").removeprefix("sha256:")
-    url = asset.get("browser_download_url", "")
-    if tool in provisions.SHA256_FILE:
-        sums = next((a for a in release.get("assets", []) if a["name"] == name + ".sha256"), None)
-        if not sums and tool == "blaze":
-            raise ValueError(f"{tool} {version} publishes no {name}.sha256")
-        if sums:
-            checksum = (
-                provisions.fetch(sums["browser_download_url"], f"{tool} sha256").decode().split()[0]
-            )
-    if tool in provisions.CHECKSUMS_TXT:
-        sums = next((a for a in release.get("assets", []) if a["name"] == "checksums.txt"), None)
-        if not sums:
-            raise ValueError(f"{tool} {version} publishes no checksums.txt")
-        text = provisions.fetch(sums["browser_download_url"], f"{tool} checksums").decode()
-        match = re.search(rf"^([0-9a-f]{{64}})  {re.escape(name)}$", text, re.M)
-        checksum = match[1] if match else ""
-
-    if not is_valid_sha256(checksum):
-        raise ValueError(f"{tool} {version} publishes no valid SHA-256 for {name}")
 
     entry: dict[str, Any] = {
         "kind": "github",
         "repo": repo,
         "version": version,
-        "published_at": published_at,
-        "url": url,
-        "sha256": checksum,
+        "published_at": effective_pub.isoformat().replace("+00:00", "Z"),
+        "url": asset.get("browser_download_url", ""),
+        "sha256": _github_publisher_sha256(tool, release, asset, name, version),
         "asset": name,
         "binaries": binaries,
     }
-    if tool == "blaze" and not ignore_pin_lock:
+    if pin_locked:
         entry["pin_locked"] = True
     return entry
 
@@ -463,14 +464,10 @@ def _resolve_node(
     }
 
 
-def _resolve_forgejo(
-    now: dt.datetime,
-    platform_key: str,
-    min_age_hours: float,
-    verify_gpg: bool,
-    dry_run: bool,
+def _newest_mature_forgejo_release(
+    releases: list[dict[str, Any]], now: dt.datetime, min_age_hours: float
 ) -> dict[str, Any] | None:
-    releases = _fetch_json(provisions.FORGEJO_RELEASES + "&limit=15", "forgejo releases")
+    """Return the highest-numbered stable Forgejo release that passes the age gate."""
     eligible = []
     for rel in releases:
         if rel.get("draft") or rel.get("prerelease"):
@@ -485,7 +482,20 @@ def _resolve_forgejo(
     if not eligible:
         return None
     eligible.sort(key=lambda item: item[0], reverse=True)
-    release = eligible[0][1]
+    return eligible[0][1]
+
+
+def _resolve_forgejo(
+    now: dt.datetime,
+    platform_key: str,
+    min_age_hours: float,
+    verify_gpg: bool,
+    dry_run: bool,
+) -> dict[str, Any] | None:
+    releases = _fetch_json(provisions.FORGEJO_RELEASES + "&limit=15", "forgejo releases")
+    release = _newest_mature_forgejo_release(releases, now, min_age_hours)
+    if release is None:
+        return None
     version = release["tag_name"].removeprefix("v")
     name = f"forgejo-{version}-linux-{provisions.ARCH[platform_key]['go']}"
     urls = {a["name"]: a["browser_download_url"] for a in release.get("assets", [])}
@@ -652,13 +662,8 @@ def extract_cargo_lock_crate_version(lock_text: str, crate_name: str) -> str:
     return versions[0]
 
 
-def _resolve_sgrep_tslp_bundle(
-    tarball_bytes: bytes,
-    now: dt.datetime,
-    min_age_hours: float,
-    existing_bundle: dict[str, Any] | None,
-) -> dict[str, Any]:
-    """Resolve and verify the tree-sitter-language-pack parser bundle matching sgrep's Cargo.lock."""
+def _sgrep_cargo_lock_text(tarball_bytes: bytes) -> str:
+    """Return the Cargo.lock text from an sgrep source tarball."""
     with tarfile.open(fileobj=io.BytesIO(tarball_bytes)) as tf:
         member = next((m for m in tf.getmembers() if m.name.endswith("/Cargo.lock")), None)
         if member is None:
@@ -666,18 +671,15 @@ def _resolve_sgrep_tslp_bundle(
         extracted = tf.extractfile(member)
         if extracted is None:
             raise ValueError("sgrep archive Cargo.lock is not a regular file")
-        lock_text = extracted.read().decode("utf-8")
+        return extracted.read().decode("utf-8")
 
-    ver = extract_cargo_lock_crate_version(lock_text, "tree-sitter-language-pack")
-    rel = _fetch_json(
-        f"https://api.github.com/repos/{TSLP_REPO}/releases/tags/v{ver}",
-        f"tree-sitter-language-pack release v{ver}",
-    )
+
+def _tslp_release_assets(
+    rel: dict[str, Any], ver: str, archive_name: str, sha_name: str
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Return the parser archive and .sha256 assets of a non-draft, non-prerelease TSLP release."""
     if rel.get("draft") or rel.get("prerelease"):
         raise ValueError(f"tree-sitter-language-pack v{ver} is draft or prerelease")
-
-    archive_name = f"parser-sources-{ver}.tar.zst"
-    sha_name = f"{archive_name}.sha256"
     assets = {a.get("name"): a for a in rel.get("assets", []) if isinstance(a, dict)}
     archive_asset = assets.get(archive_name)
     sha_asset = assets.get(sha_name)
@@ -685,7 +687,18 @@ def _resolve_sgrep_tslp_bundle(
         raise ValueError(
             f"tree-sitter-language-pack v{ver} missing {archive_name} or {sha_name} release asset"
         )
+    return archive_asset, sha_asset
 
+
+def _tslp_effective_timestamp(
+    rel: dict[str, Any],
+    archive_asset: dict[str, Any],
+    sha_asset: dict[str, Any],
+    ver: str,
+    archive_name: str,
+    sha_name: str,
+) -> dt.datetime:
+    """Return the latest of the release and both asset timestamps, refusing any that is missing."""
     timestamps = []
     for raw_ts, label in (
         (rel.get("published_at") or rel.get("created_at"), "release published_at"),
@@ -695,7 +708,50 @@ def _resolve_sgrep_tslp_bundle(
         if not raw_ts:
             raise ValueError(f"tree-sitter-language-pack v{ver} missing {label}")
         timestamps.append(parse_iso8601(raw_ts))
-    effective_ts = max(timestamps)
+    return max(timestamps)
+
+
+def _reusable_tslp_bundle(
+    existing_bundle: dict[str, Any] | None, ver: str, expected_sha: str, sha_file_sha: str
+) -> dict[str, Any] | None:
+    """Return the existing bundle pin for the same version, refusing a changed checksum."""
+    if not (
+        existing_bundle
+        and existing_bundle.get("version") == ver
+        and is_valid_sha256(existing_bundle.get("sha256"))
+        and is_valid_sha256(existing_bundle.get("sha256_file_sha256"))
+    ):
+        return None
+    if (
+        existing_bundle["sha256"] != expected_sha
+        or existing_bundle["sha256_file_sha256"] != sha_file_sha
+    ):
+        raise ValueError(
+            f"tree-sitter-language-pack v{ver} checksum changed without a version bump; "
+            "refusing possible tampering"
+        )
+    return existing_bundle
+
+
+def _resolve_sgrep_tslp_bundle(
+    tarball_bytes: bytes,
+    now: dt.datetime,
+    min_age_hours: float,
+    existing_bundle: dict[str, Any] | None,
+) -> dict[str, Any]:
+    """Resolve and verify the tree-sitter-language-pack parser bundle matching sgrep's Cargo.lock."""
+    lock_text = _sgrep_cargo_lock_text(tarball_bytes)
+    ver = extract_cargo_lock_crate_version(lock_text, "tree-sitter-language-pack")
+    rel = _fetch_json(
+        f"https://api.github.com/repos/{TSLP_REPO}/releases/tags/v{ver}",
+        f"tree-sitter-language-pack release v{ver}",
+    )
+    archive_name = f"parser-sources-{ver}.tar.zst"
+    sha_name = f"{archive_name}.sha256"
+    archive_asset, sha_asset = _tslp_release_assets(rel, ver, archive_name, sha_name)
+    effective_ts = _tslp_effective_timestamp(
+        rel, archive_asset, sha_asset, ver, archive_name, sha_name
+    )
     if not is_release_mature(effective_ts, now, min_age_hours):
         raise ValueError(
             f"tree-sitter-language-pack v{ver} parser bundle is younger than {min_age_hours:g}h"
@@ -711,21 +767,9 @@ def _resolve_sgrep_tslp_bundle(
             f"tree-sitter-language-pack {sha_name} has invalid SHA-256: {expected_sha!r}"
         )
 
-    if (
-        existing_bundle
-        and existing_bundle.get("version") == ver
-        and is_valid_sha256(existing_bundle.get("sha256"))
-        and is_valid_sha256(existing_bundle.get("sha256_file_sha256"))
-    ):
-        if (
-            existing_bundle["sha256"] != expected_sha
-            or existing_bundle["sha256_file_sha256"] != sha_file_sha
-        ):
-            raise ValueError(
-                f"tree-sitter-language-pack v{ver} checksum changed without a version bump; "
-                "refusing possible tampering"
-            )
-        return existing_bundle
+    reusable = _reusable_tslp_bundle(existing_bundle, ver, expected_sha, sha_file_sha)
+    if reusable is not None:
+        return reusable
 
     archive_bytes = provisions.fetch(archive_url, f"tree-sitter-language-pack {archive_name}")
     actual_sha = hashlib.sha256(archive_bytes).hexdigest()
@@ -744,6 +788,50 @@ def _resolve_sgrep_tslp_bundle(
     }
 
 
+def _mature_branch_commit(
+    tool: str, repo: str, ref: str, now: dt.datetime, min_age_hours: float
+) -> tuple[str, dt.datetime]:
+    """Return the newest commit pushed to ref at least min_age_hours ago that is still on ref."""
+    # GitHub's repository activity API records server-side push/pr_merge timestamps
+    # that committers cannot backdate, and works for both PR merges and direct pushes.
+    activity = _fetch_json(
+        f"https://api.github.com/repos/{repo}/activity?ref=refs/heads/{ref}&direction=desc&per_page=30",
+        f"{tool} activity",
+    )
+    for ev in activity:
+        if ev.get("activity_type") not in ("push", "pr_merge", "force_push"):
+            continue
+        sha = ev.get("after") or ""
+        ts_raw = ev.get("timestamp")
+        if not re.fullmatch(r"[0-9a-f]{40}", sha) or not ts_raw:
+            continue
+        pub = parse_iso8601(ts_raw)
+        if not is_release_mature(pub, now, min_age_hours):
+            continue
+        if not _is_commit_on_branch(repo, sha, ref, tool):
+            continue
+        return sha, pub
+    raise ValueError(
+        f"{tool}: no branch activity entry on refs/heads/{ref} at least {min_age_hours:g}h old"
+    )
+
+
+def _reusable_git_pin(tool: str, existing: dict[str, Any] | None, rev: str) -> bool:
+    """Return True when the existing pin is complete and already at rev."""
+    has_existing_extras = tool != "sgrep" or (
+        isinstance((existing or {}).get("tslp_bundle"), dict)
+        and is_valid_sha256(existing["tslp_bundle"].get("sha256"))
+        and is_valid_sha256(existing["tslp_bundle"].get("sha256_file_sha256"))
+        and bool(existing["tslp_bundle"].get("version"))
+    )
+    return bool(
+        existing
+        and existing.get("rev") == rev
+        and is_valid_sha256(existing.get("sha256"))
+        and has_existing_extras
+    )
+
+
 def _resolve_git_source(
     tool: str,
     now: dt.datetime,
@@ -752,32 +840,7 @@ def _resolve_git_source(
 ) -> dict[str, Any] | None:
     repo, mode, ref = GIT_SOURCES[tool]
     if mode == "branch":
-        # GitHub's repository activity API records server-side push/pr_merge timestamps
-        # that committers cannot backdate, and works for both PR merges and direct pushes.
-        activity = _fetch_json(
-            f"https://api.github.com/repos/{repo}/activity?ref=refs/heads/{ref}&direction=desc&per_page=30",
-            f"{tool} activity",
-        )
-        chosen = None
-        for ev in activity:
-            if ev.get("activity_type") not in ("push", "pr_merge", "force_push"):
-                continue
-            sha = ev.get("after") or ""
-            ts_raw = ev.get("timestamp")
-            if not re.fullmatch(r"[0-9a-f]{40}", sha) or not ts_raw:
-                continue
-            pub = parse_iso8601(ts_raw)
-            if not is_release_mature(pub, now, min_age_hours):
-                continue
-            if not _is_commit_on_branch(repo, sha, ref, tool):
-                continue
-            chosen = (sha, pub)
-            break
-        if chosen is None:
-            raise ValueError(
-                f"{tool}: no branch activity entry on refs/heads/{ref} at least {min_age_hours:g}h old"
-            )
-        rev, pub = chosen
+        rev, pub = _mature_branch_commit(tool, repo, ref, now, min_age_hours)
         version = rev[:12]
     else:
         releases = _fetch_json(
@@ -792,18 +855,7 @@ def _resolve_git_source(
         pub = parse_iso8601(rel.get("published_at") or rel.get("created_at") or "")
         version = rev.removeprefix("v")
 
-    has_existing_extras = tool != "sgrep" or (
-        isinstance((existing or {}).get("tslp_bundle"), dict)
-        and is_valid_sha256(existing["tslp_bundle"].get("sha256"))
-        and is_valid_sha256(existing["tslp_bundle"].get("sha256_file_sha256"))
-        and bool(existing["tslp_bundle"].get("version"))
-    )
-    if (
-        existing
-        and existing.get("rev") == rev
-        and is_valid_sha256(existing.get("sha256"))
-        and has_existing_extras
-    ):
+    if _reusable_git_pin(tool, existing, rev):
         return existing
     tarball_url = f"https://github.com/{repo}/archive/{rev}.tar.gz"
     data = provisions.fetch(tarball_url, f"{tool} archive {rev}")
@@ -963,53 +1015,16 @@ def format_bump_pr_body(changed: list[dict[str, str]], tracking_issue: int) -> s
     )
 
 
-def bump_pins(
-    pins_path: Path,
-    *,
-    now: dt.datetime,
-    min_age_hours: float = DEFAULT_MIN_AGE_HOURS,
-    only: list[str] | None = None,
-    platform_key: str = DEFAULT_PLATFORM,
-    dry_run: bool = False,
-    verify_gpg: bool = True,
-    ignore_pin_lock: bool = False,
-) -> dict[str, Any]:
-    if pins_path.is_file():
-        doc = json.loads(pins_path.read_text(encoding="utf-8"))
-    else:
-        doc = {
-            "schema_version": 1,
-            "min_age_hours": int(min_age_hours),
-            "platform": platform_key,
-            "tools": {},
-        }
-
-    tools_map: dict[str, Any] = dict(doc.get("tools") or {})
-    targets = only if only else all_tool_names()
+def _record_resolved(
+    results: list[tuple[str, dict[str, Any] | None, str | None]],
+    tools_map: dict[str, Any],
+    min_age_hours: float,
+) -> dict[str, list[Any]]:
+    """Sort resolver results into changed, unchanged, skipped and errors, updating tools_map."""
     changed: list[dict[str, str]] = []
     unchanged: list[str] = []
     skipped: list[dict[str, str]] = []
     errors: list[dict[str, str]] = []
-
-    def _worker(name: str) -> tuple[str, dict[str, Any] | None, str | None]:
-        try:
-            res = resolve_one(
-                name,
-                now,
-                platform_key,
-                min_age_hours,
-                tools_map.get(name),
-                verify_gpg=verify_gpg,
-                ignore_pin_lock=ignore_pin_lock,
-                dry_run=dry_run,
-            )
-            return name, res, None
-        except Exception as exc:  # noqa: BLE001
-            return name, None, str(exc)
-
-    with ThreadPoolExecutor(max_workers=4) as pool:
-        results = list(pool.map(_worker, targets))
-
     for name, resolved, err in results:
         if err is not None:
             errors.append({"tool": name, "error": err})
@@ -1046,7 +1061,95 @@ def bump_pins(
                 }
             )
             tools_map[name] = resolved
+    return {"changed": changed, "unchanged": unchanged, "skipped": skipped, "errors": errors}
 
+
+def _write_archive_cargo_lock(entry: dict[str, Any], dest: Path) -> None:
+    """Download a pinned source archive and copy its Cargo.lock, if any, to dest."""
+    with tempfile.NamedTemporaryFile(suffix=".tar.gz") as tmp_arc:
+        provisions.download(entry["url"], entry["sha256"], Path(tmp_arc.name))
+        with tarfile.open(tmp_arc.name) as tf:
+            member = next((m for m in tf.getmembers() if m.name.endswith("/Cargo.lock")), None)
+            if member is not None:
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                dest.write_bytes(tf.extractfile(member).read())
+
+
+def _refresh_changed_locks(
+    changed: list[dict[str, str]],
+    tools_map: dict[str, Any],
+    locks_dir: Path,
+    cutoff: dt.datetime,
+) -> None:
+    """Refresh the Cargo and npm lockfiles of every changed tool."""
+    imessage_changed = False
+    for item in changed:
+        t = item["tool"]
+        entry = tools_map[t]
+        if t in ("voxl", "sgrep"):
+            _write_archive_cargo_lock(entry, locks_dir / f"{t}.Cargo.lock")
+        elif t in provisions.NPM_LATEST:
+            _refresh_npm_lock(
+                locks_dir / "npm", t, {entry["package"]: entry["version"]}, cutoff=cutoff
+            )
+        elif t in EXTRA_NPM_PACKAGES:
+            imessage_changed = True
+    if imessage_changed and "spectrum-ts" in tools_map and "tz-lookup" in tools_map:
+        _refresh_npm_lock(
+            locks_dir / "npm",
+            "imessage-deps",
+            {
+                "spectrum-ts": tools_map["spectrum-ts"]["version"],
+                "tz-lookup": tools_map["tz-lookup"]["version"],
+            },
+            cutoff=cutoff,
+        )
+
+
+def bump_pins(
+    pins_path: Path,
+    *,
+    now: dt.datetime,
+    min_age_hours: float = DEFAULT_MIN_AGE_HOURS,
+    only: list[str] | None = None,
+    platform_key: str = DEFAULT_PLATFORM,
+    dry_run: bool = False,
+    verify_gpg: bool = True,
+    ignore_pin_lock: bool = False,
+) -> dict[str, Any]:
+    if pins_path.is_file():
+        doc = json.loads(pins_path.read_text(encoding="utf-8"))
+    else:
+        doc = {
+            "schema_version": 1,
+            "min_age_hours": int(min_age_hours),
+            "platform": platform_key,
+            "tools": {},
+        }
+
+    tools_map: dict[str, Any] = dict(doc.get("tools") or {})
+    targets = only if only else all_tool_names()
+
+    def _worker(name: str) -> tuple[str, dict[str, Any] | None, str | None]:
+        try:
+            res = resolve_one(
+                name,
+                now,
+                platform_key,
+                min_age_hours,
+                tools_map.get(name),
+                verify_gpg=verify_gpg,
+                ignore_pin_lock=ignore_pin_lock,
+                dry_run=dry_run,
+            )
+            return name, res, None
+        except Exception as exc:  # noqa: BLE001
+            return name, None, str(exc)
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        results = list(pool.map(_worker, targets))
+
+    report = _record_resolved(results, tools_map, min_age_hours)
     new_doc: dict[str, Any] = {
         "schema_version": 1,
         "min_age_hours": int(min_age_hours),
@@ -1054,51 +1157,23 @@ def bump_pins(
         "tools": dict(sorted(tools_map.items())),
     }
 
-    if changed and not dry_run:
+    if report["changed"] and not dry_run:
         pins_path.parent.mkdir(parents=True, exist_ok=True)
         pins_path.write_text(
             json.dumps(new_doc, indent=2, sort_keys=False) + "\n", encoding="utf-8"
         )
-        locks_dir = pins_path.parent / "locks"
-        cutoff = now - dt.timedelta(hours=min_age_hours)
-        imessage_changed = False
-        for item in changed:
-            t = item["tool"]
-            entry = tools_map[t]
-            if t in ("voxl", "sgrep"):
-                with tempfile.NamedTemporaryFile(suffix=".tar.gz") as tmp_arc:
-                    provisions.download(entry["url"], entry["sha256"], Path(tmp_arc.name))
-                    with tarfile.open(tmp_arc.name) as tf:
-                        member = next(
-                            (m for m in tf.getmembers() if m.name.endswith("/Cargo.lock")), None
-                        )
-                        if member is not None:
-                            locks_dir.mkdir(parents=True, exist_ok=True)
-                            (locks_dir / f"{t}.Cargo.lock").write_bytes(
-                                tf.extractfile(member).read()
-                            )
-            elif t in provisions.NPM_LATEST:
-                _refresh_npm_lock(
-                    locks_dir / "npm", t, {entry["package"]: entry["version"]}, cutoff=cutoff
-                )
-            elif t in EXTRA_NPM_PACKAGES:
-                imessage_changed = True
-        if imessage_changed and "spectrum-ts" in tools_map and "tz-lookup" in tools_map:
-            _refresh_npm_lock(
-                locks_dir / "npm",
-                "imessage-deps",
-                {
-                    "spectrum-ts": tools_map["spectrum-ts"]["version"],
-                    "tz-lookup": tools_map["tz-lookup"]["version"],
-                },
-                cutoff=cutoff,
-            )
+        _refresh_changed_locks(
+            report["changed"],
+            tools_map,
+            pins_path.parent / "locks",
+            now - dt.timedelta(hours=min_age_hours),
+        )
 
     return {
-        "changed": changed,
-        "unchanged": sorted(unchanged),
-        "skipped": skipped,
-        "errors": errors,
+        "changed": report["changed"],
+        "unchanged": sorted(report["unchanged"]),
+        "skipped": report["skipped"],
+        "errors": report["errors"],
     }
 
 
