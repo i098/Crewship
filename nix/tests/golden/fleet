@@ -1,7 +1,5 @@
 etc default/google-chrome ac2084ec9d31243ced1fbd13972e9149aa279362b2e1ac1231e85bfb949eadbd
-etc docker/daemon.json 50e8fd78f4df59a913db0f7496d4368a2d82398f6016f4e5f16d8aad6371b7dd
 etc systemd/journald.conf.d/50-fleet-ratelimit.conf 8d6f1732d77c79b84aa6edee10d9d76a6364097c12efa32106670939c0baff9b
-unit system runnerup.slice
 unit user chrome-autoprune.service
 unit user chrome-autoprune.timer
 unit user crewboard-github-sink.service
@@ -30,8 +28,6 @@ unit user default.target.wants/fleet-browser-obscura.service
 unit user default.target.wants/fleet-browser-voxl.service
 unit user default.target.wants/fm-imessage.service
 unit user default.target.wants/fm-signal.service
-unit user default.target.wants/runner-up-image-boot.service
-unit user default.target.wants/runner-up@i098-crewship.service
 unit user fleet-browser-chrome.service
 unit user fleet-browser-gc.service
 unit user fleet-browser-gc.timer
@@ -46,14 +42,6 @@ unit user fm-main-dead-man-switch.service
 unit user fm-main-dead-man-switch.timer
 unit user fm-signal.service
 unit user no-mistakes-daemon-.service.d/crewship.conf
-unit user runner-up-clean.service
-unit user runner-up-clean.timer
-unit user runner-up-guard.service
-unit user runner-up-guard.timer
-unit user runner-up-image-boot.service
-unit user runner-up-image.service
-unit user runner-up-image.timer
-unit user runner-up@.service
 unit user timers.target.wants/chrome-autoprune.timer
 unit user timers.target.wants/crewship-dev-server-reaper.timer
 unit user timers.target.wants/crewship-devtools-bridge-reaper.timer
@@ -63,9 +51,6 @@ unit user timers.target.wants/crewship-storage-guard.timer
 unit user timers.target.wants/fleet-browser-gc.timer
 unit user timers.target.wants/fleet-browser-sync.timer
 unit user timers.target.wants/fm-main-dead-man-switch.timer
-unit user timers.target.wants/runner-up-clean.timer
-unit user timers.target.wants/runner-up-guard.timer
-unit user timers.target.wants/runner-up-image.timer
 unported agents.yml: Check for existing harness preference files
 unported agents.yml: Check the pi adapter of the no-mistakes release this run installs
 unported agents.yml: Find firstmate omp sessions without the stranded-wake load marker
@@ -125,7 +110,6 @@ unported browser_prune.yml: Secure Python packages present in the pruner runtime
 unported browser_prune.yml: Stat the managed uv the runtime is built with
 unported browser_prune.yml: Write the resolved pruner requirements
 unported chat.yml: Seed the chat client configs that are absent
-unported ci_pool_retired.yml: Stop the retired CI pool units
 unported data_dir.yml: Look for a legacy worktree pool under the home
 unported data_dir.yml: Read the data disk recorded by an earlier apply
 unported data_dir.yml: Require the recorded data disk to stay mounted
@@ -140,14 +124,6 @@ unported desktop.yml: Report how to reach the desktop
 unported desktop.yml: Require a private VNC password before enabling the desktop
 unported dia_cookies.yml: Check for the installed dia-cookies timer
 unported dia_cookies.yml: Start the dia-cookies timer
-unported docker.yml: Enable and start the Docker services
-unported docker.yml: Grant docker group membership where it was explicitly requested
-unported docker.yml: Install Docker engine and Compose v2
-unported docker.yml: Read the existing Docker daemon configuration
-unported docker.yml: Refuse to switch the Docker data root under running containers
-unported docker.yml: Report the deferred Docker start
-unported docker.yml: Report the docker group policy
-unported docker.yml: Warn that the first live-restore switch recycles running containers
 unported firewall.yml: Allow SSH through ufw before enabling the firewall
 unported firewall.yml: Allow Tailscale direct WireGuard UDP port before enabling the firewall
 unported firewall.yml: Allow tailnet traffic on tailscale0 before enabling the firewall
@@ -223,30 +199,6 @@ unported fleet_units.yml: Reload user systemd after deleting the retired units
 unported fleet_units.yml: Report the deferred fleet start
 unported fleet_units.yml: Stop the other retired flotilla units
 unported fleet_units.yml: Stop the retired flotilla timers and paths
-unported forgejo.yml: Ask tailscale serve to publish Forgejo
-unported forgejo.yml: Check for the resolved Forgejo release
-unported forgejo.yml: Check the admin password file
-unported forgejo.yml: Check whether the running Forgejo runs an older binary
-unported forgejo.yml: Confirm that the tailnet serves Forgejo
-unported forgejo.yml: Create the Forgejo admin account with a generated password
-unported forgejo.yml: Create the Forgejo staging directory
-unported forgejo.yml: Create the no-mistakes Forgejo token once
-unported forgejo.yml: Download Forgejo against its published SHA-256
-unported forgejo.yml: Download the release signature and the Forgejo release key
-unported forgejo.yml: Dump Forgejo with the installed release
-unported forgejo.yml: Generate the Forgejo internal secrets once
-unported forgejo.yml: List the Forgejo admin accounts
-unported forgejo.yml: Read the Forgejo release the installed unit runs
-unported forgejo.yml: Read the Tailscale state
-unported forgejo.yml: Read the installed Forgejo root URL
-unported forgejo.yml: Read the tailscale serve configuration
-unported forgejo.yml: Refuse a tailnet port that serves something else
-unported forgejo.yml: Refuse an admin account without its password file
-unported forgejo.yml: Restart Forgejo on a new release or configuration
-unported forgejo.yml: Start Forgejo and its dump timer
-unported forgejo.yml: Stop the upgrade when the backup fails
-unported forgejo.yml: Verify the signature against the Forgejo release key
-unported forgejo.yml: Wait for Forgejo to answer
 unported gateway.yml: Enable and start the gateway and tunnel
 unported gateway.yml: Look for installed gateway units
 unported gateway.yml: Set the gateway password when none is set
@@ -315,23 +267,6 @@ unported rename.yml: Stop the units that use the pre-rename paths
 unported rename.yml: Stop when a pre-rename path and its new name both exist
 unported rex.yml: Install the Rex user socket and server
 unported rex.yml: Verify the Rex server accepts local connections
-unported runner_up.yml: Build the initial Docker-in-Docker image
-unported runner_up.yml: Check for the installed runner-up unit
-unported runner_up.yml: Check that each repository has its own instance name
-unported runner_up.yml: Check that the slot count covers every job runner-up places
-unported runner_up.yml: Find the configs of repositories that left the list
-unported runner_up.yml: Load runner-up slice limits before Docker-in-Docker preparation
-unported runner_up.yml: Name the repositories that left the list
-unported runner_up.yml: Put the gate shims before rustup's binaries in the shell path
-unported runner_up.yml: Remove the config of repositories that left the list
-unported runner_up.yml: Remove the link of repositories that left the list
-unported runner_up.yml: Require a supported Docker-in-Docker host
-unported runner_up.yml: Require the Docker-in-Docker data directory on the capped device
-unported runner_up.yml: Start the coordinator of each repository
-unported runner_up.yml: Start the runner-up timers
-unported runner_up.yml: Stop and disable the single coordinator of the earlier layout
-unported runner_up.yml: Stop the coordinators of repositories that left the list
-unported runner_up.yml: Validate the runner-up settings before configuration
 unported signal.yml: Enable and start the Signal bridge
 unported site.yml: Apply pending unit reloads and restarts before verification
 unported site.yml: Archive managed Herdr files and switch idle Firstmate homes to Rex

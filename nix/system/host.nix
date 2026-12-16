@@ -105,7 +105,6 @@ let
       message = "crewship.rustRamDisk.uid must be a positive non-root integer (got ${toString cfg.rustRamDisk.uid})";
     }
   ];
-
   repo = lib.fileset.toSource {
     root = ../..;
     fileset = lib.fileset.unions [ ../../blueprint ../../apps ../../tools ../../scripts ../../docs/validation-postmortems.md ];
@@ -180,6 +179,21 @@ in
         type = types.bool;
         default = true;
         description = "Enforce fs.suid_dumpable=0 and log_martians=1 via sysctl.";
+      };
+      ciJitRunners = mkOption {
+        type = types.bool;
+        default = true;
+        description = "SCR-581 fix 3: run one-job JIT CI runners under per-repository ci-* system users with no sudo.";
+      };
+      serviceSandbox = mkOption {
+        type = types.bool;
+        default = true;
+        description = "SCR-581 fix 8: run CI services under dedicated svc-* system users with the systemd sandbox block.";
+      };
+      encryptedCredentialsDir = mkOption {
+        type = types.str;
+        default = "/etc/credstore.encrypted";
+        description = "Directory holding systemd-creds encrypted credential files (SCR-581 fix 1, SCR-469).";
       };
     };
     rustRamDisk = {
