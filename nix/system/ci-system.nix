@@ -1000,10 +1000,14 @@ in
         serviceConfig =
           let
             baseSvc = {
-              Type = "oneshot";
-              SuccessExitStatus = 75;
-              # cf-runner deploy runs npm and Wrangler inside bubblewrap (user/mount/pid/ipc/uts namespaces).
+              Type = "exec";
+              # Retry ONLY when a deploy waited for an in-flight job (exit 75), never looping on a real failure.
+              Restart = "no";
+              RestartForceExitStatus = 75;
+              RestartSec = 300;
+              # Allow namespaces and mount syscalls in this one unit for bubblewrap deploys.
               RestrictNamespaces = false;
+              SystemCallFilter = [ "@system-service" "@mount" ];
               Environment = [
                 "CF_RUNNER_CONFIG=/etc/crewship/cf-runner/config.json"
                 "PATH=${ghPkg}/bin:${pkgs.python3}/bin:${pkgs.nodejs}/bin:${pkgs.bubblewrap}/bin:${pkgs.docker}/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
@@ -1084,16 +1088,6 @@ in
           OnCalendar = "*-*-* 03:30:00";
           RandomizedDelaySec = "30min";
           Persistent = true;
-        };
-      };
-    }
-    // lib.optionalAttrs cfEnabled {
-      cf-runner-deploy = {
-        description = "Retry pending Cloudflare container runner Worker deploy after in-flight jobs finish (Crewship managed, Nix)";
-        wantedBy = [ "timers.target" ];
-        timerConfig = {
-          OnBootSec = "2min";
-          OnUnitInactiveSec = "5min";
         };
       };
     };

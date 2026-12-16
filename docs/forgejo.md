@@ -152,10 +152,15 @@ On Nix-managed hosts (`nix/system/ci.nix`, `nix/system/ci-system.nix`, `nix/home
   2. Stop `forgejo.service` and unpack the `forgejo-dump-*.tar.zst` archive into a staging directory.
   3. Restore the SQLite database from `forgejo-db.sql` (or `data/forgejo.db` when present in the dump) into `/var/lib/forgejo/data/forgejo.db`, move `repos/` from the dump into `/var/lib/forgejo/data/forgejo-repositories/`, and copy any `data/` attachments, avatars, and LFS objects into `/var/lib/forgejo/data/`.
   4. Set ownership to `svc-forgejo:svc-forgejo` (`sudo chown -R svc-forgejo:svc-forgejo /var/lib/forgejo`) and start `forgejo.service`.
-  5. Delete the restored `crewship-no-mistakes` token row so Forgejo accepts a fresh token (`sudo sqlite3 /var/lib/forgejo/data/forgejo.db "DELETE FROM access_token WHERE name = 'crewship-no-mistakes';"`), remove the stale encrypted token file (`sudo rm -f /etc/credstore.encrypted/forgejo-no-mistakes-token.cred`), and run `sudo systemctl start forgejo-init-no-mistakes-token.service` to generate and encrypt the replacement token.
-     Reset the admin password and encrypt it to match the restored database:
+  5. Delete the restored `crewship-no-mistakes` token row with Python's built-in `sqlite3` module so Forgejo accepts a fresh token, remove the stale encrypted token file, and run `forgejo-init-no-mistakes-token.service` to generate and encrypt the replacement token:
      ```sh
-     pw="$(sudo systemd-run --wait --pipe -p User=svc-forgejo -p Group=svc-forgejo \
+     sudo python3 -c 'import sqlite3; c = sqlite3.connect("/var/lib/forgejo/data/forgejo.db"); c.execute("DELETE FROM access_token WHERE name = ?", ("crewship-no-mistakes",)); c.commit()'
+     sudo rm -f /etc/credstore.encrypted/forgejo-no-mistakes-token.cred
+     sudo systemctl start forgejo-init-no-mistakes-token.service
+     ```
+     Reset the admin password through Forgejo's admin API (passing the generated password in the HTTP request body, never on a command line) and encrypt it only after confirming a non-empty password and HTTP 200:
+     ```sh
+     sudo systemd-run --wait --pipe -p User=svc-forgejo -p Group=svc-forgejo \
        -p LoadCredentialEncrypted=secret-key:/etc/credstore.encrypted/forgejo-secret-key.cred \
        -p LoadCredentialEncrypted=internal-token:/etc/credstore.encrypted/forgejo-internal-token.cred \
        -p LoadCredentialEncrypted=jwt-secret:/etc/credstore.encrypted/forgejo-jwt-secret.cred \
@@ -163,15 +168,50 @@ On Nix-managed hosts (`nix/system/ci.nix`, `nix/system/ci-system.nix`, `nix/home
          FORGEJO__security__SECRET_KEY="$(cat "$CREDENTIALS_DIRECTORY/secret-key")" \
          FORGEJO__security__INTERNAL_TOKEN="$(cat "$CREDENTIALS_DIRECTORY/internal-token")" \
          FORGEJO__oauth2__JWT_SECRET="$(cat "$CREDENTIALS_DIRECTORY/jwt-secret")"; \
-         forgejo --config /etc/crewship/forgejo/app.ini admin user change-password \
-           --username <admin> --random-password --random-password-length 32 --must-change-password=false' \
-       | sed -n "s/^.*password.*'\(.*\)'.*$/\1/p")"
-     printf '%s' "$pw" | sudo systemd-creds encrypt --with-key=auto --name=forgejo-admin-password - /etc/credstore.encrypted/forgejo-admin-password.cred
+         forgejo --config /etc/crewship/forgejo/app.ini admin user generate-access-token --raw \
+           --username <admin> --token-name restore-tmp --scopes write:admin' \
+     | sudo python3 -c '
      ```
+
+import json, secrets, subprocess, sys, urllib.request
+tok = sys.stdin.read().strip()
+assert tok, "failed to generate temporary admin token"
+pw = secrets.token_urlsafe(24)
+assert pw, "generated empty password"
+body = json.dumps({"login_name": "<admin>", "password": pw, "must_change_password": False}).encode()
+req = urllib.request.Request(
+"http://127.0.0.1:20250/api/v1/admin/users/<admin>",
+data=body,
+method="PATCH",
+headers={"Authorization": f"token {tok}", "Content-Type": "application/json"},
+)
+with urllib.request.urlopen(req, timeout=30) as resp:
+assert resp.status == 200, f"unexpected status {resp.status}"
+subprocess.run(
+["systemd-creds", "encrypt", "--with-key=auto", "--name=forgejo-admin-password", "-", "/etc/credstore.encrypted/forgejo-admin-password.cred.new"],
+input=pw.encode(), check=True,
+)
+subprocess.run(["mv", "-f", "/etc/credstore.encrypted/forgejo-admin-password.cred.new", "/etc/credstore.encrypted/forgejo-admin-password.cred"], check=True)
+subprocess.run(["chmod", "0600", "/etc/credstore.encrypted/forgejo-admin-password.cred"], check=True)
+del_req = urllib.request.Request(
+"http://127.0.0.1:20250/api/v1/users/<admin>/tokens/restore-tmp",
+method="DELETE",
+headers={"Authorization": f"token {tok}"},
+)
+urllib.request.urlopen(del_req, timeout=30).close()
+'
+```
+
 - **Options**: `crewship.ci.forgejoPort` (default `20250`), `crewship.ci.forgejoRootUrl` (default loopback URL; set to `https://<tailnet-host>:<port>/` when publishing on the tailnet), `crewship.ci.forgejoDumpKeep` (default `7`), `crewship.ci.forgejoTailscaleServe` (default `false`; opt in to publish via `tailscale serve`), and `crewship.ci.forgejoGithubPushCred` (optional encrypted GitHub token for `forgejo-github-push`).
 - **Migrating existing data**: if `~/.local/share/forgejo/data/forgejo.db` exists while `/var/lib/forgejo/data/forgejo.db` is absent, `crewship-forgejo-old-data` (a `system-manager` pre-activation check) refuses the switch so Forgejo never opens an empty database.
   Run these steps before switching again:
   1. Create the `svc-forgejo` system account and encrypted credential directory if the refused switch has not created them yet: `sudo useradd --system --home-dir /var/lib/forgejo --shell /usr/sbin/nologin svc-forgejo` and `sudo install -d -m 0700 /etc/credstore.encrypted`.
   2. Stop and disable the legacy user units: `systemctl --user disable --now forgejo.service forgejo-dump.timer`.
   3. Copy the data tree to `/var/lib/forgejo` with `svc-forgejo` ownership: `sudo cp -a ~/.local/share/forgejo /var/lib/forgejo && sudo chown -R svc-forgejo:svc-forgejo /var/lib/forgejo && sudo chmod 0700 /var/lib/forgejo`.
-  4. Encrypt the legacy secrets from `~/.config/crewship/forgejo/` (`secret-key`, `internal-token`, `jwt-secret`, `admin-password`, and the `FORGEJO_TOKEN` value from `no-mistakes.env`) into `/etc/credstore.encrypted/forgejo-{secret-key,internal-token,jwt-secret,admin-password,no-mistakes-token}.cred` via `sudo systemd-creds encrypt --with-key=auto --name=<name> - /etc/credstore.encrypted/forgejo-<name>.cred`, shred the plaintext copies, and run the Nix switch again.
+  4. Encrypt each legacy secret from `~/.config/crewship/forgejo/` into `/etc/credstore.encrypted/` using the exact credential name each service loads:
+     - `forgejo-secret-key.cred`: `--name=secret-key`
+     - `forgejo-internal-token.cred`: `--name=internal-token`
+     - `forgejo-jwt-secret.cred`: `--name=jwt-secret`
+     - `forgejo-admin-password.cred`: `--name=forgejo-admin-password`
+     - `forgejo-no-mistakes-token.cred`: `--name=forgejo-no-mistakes-token` (the `FORGEJO_TOKEN` value from `no-mistakes.env`)
+       Then shred the plaintext copies and run the Nix switch again.

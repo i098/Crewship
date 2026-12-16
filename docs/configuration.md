@@ -607,4 +607,6 @@ When managing a host with Nix (`nix/system/host.nix`, `nix/system/ci.nix`), the 
 - `crewship.ci.dockerGroupUsers` (default `[]`): explicit opt-in accounts added to the `docker` group.
 - `crewship.ci.dockerDaemonSettings` (default `{}`): extra keys merged into `/etc/docker/daemon.json` (for example `sysbox-runc` runtime or cgroup driver settings).
 - `crewship.ci.runnerUpOverrides` (default `{}`): per-repository config transform functions keyed by instance slug.
+- `crewship.ci.runnerUpKnownHosts` (default `""`): SSH public host keys written to `/etc/crewship/runner-up/known_hosts`; required whenever `runner_up.machines` is configured.
+- `crewship.ci.cfRunnerKvzKnownHosts` (default `""`): SSH public host keys written to `/etc/crewship/cf-runner/known_hosts`; required whenever any `cloudflare_runner.repos` entry has a `kvz` block.
 - `crewship.ci.forgejoPort` (`20250`), `crewship.ci.forgejoRootUrl`, `crewship.ci.forgejoDumpKeep` (`7`), `crewship.ci.forgejoTailscaleServe` (`false`), `crewship.ci.forgejoGithubPushCred` (`null`), and `crewship.ci.cfRunnerKvzSshCred` (`null`).

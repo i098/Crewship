@@ -349,12 +349,15 @@ let
         && !(lib.hasInfix "LoadCredentialEncrypted" dropInText);
     }
     {
-      name = "cf-runner-deploy-timer-bwrap-gh-proxy-kvz-ssh-and-no-plaintext-file";
+      name = "cf-runner-deploy-retry75-bwrap-gh-proxy-kvz-ssh-and-no-plaintext-file";
       ok = (fullSys.systemd.services ? cf-runner-deploy)
-        && (fullSys.systemd.timers ? cf-runner-deploy)
+        && !(fullSys.systemd.timers ? cf-runner-deploy)
         && (fullSys.systemd.services ? cf-runner-dispatch)
-        && fullSys.systemd.services.cf-runner-deploy.serviceConfig.SuccessExitStatus == 75
+        && fullSys.systemd.services.cf-runner-deploy.serviceConfig.Type == "exec"
+        && fullSys.systemd.services.cf-runner-deploy.serviceConfig.Restart == "no"
+        && fullSys.systemd.services.cf-runner-deploy.serviceConfig.RestartForceExitStatus == 75
         && fullSys.systemd.services.cf-runner-deploy.serviceConfig.RestrictNamespaces == false
+        && builtins.elem "@mount" fullSys.systemd.services.cf-runner-deploy.serviceConfig.SystemCallFilter
         && builtins.any (e: lib.hasPrefix "PATH=" e && lib.hasInfix "gh-" e) fullSys.systemd.services.cf-runner-dispatch.serviceConfig.Environment
         && builtins.any (c: lib.hasPrefix "kvz-ssh-key:" c) fullSys.systemd.services.cf-runner-dispatch.serviceConfig.LoadCredentialEncrypted
         && cfConfig.credentials_file == "/run/credentials/cf-runner-deploy.service/cloudflare-creds"
