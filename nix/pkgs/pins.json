@@ -326,6 +326,18 @@
       "integrity": "sha512-HysG5vfnerzkJYlzXfRbT7gaPZOSD6CnnEPlvZuzC14Dihx8VzgCr6y/XvMo06VzEQrWMARm6SBvPmC1XaqU8Q==",
       "sha256": "1443a13f79ee96399f3889293006325189fa32f50b8757e2bd41cf1a28c754fd"
     },
+    "ratchet": {
+      "kind": "github",
+      "repo": "itsthecsguy/ratchet",
+      "version": "0.3.0",
+      "published_at": "2026-12-13T01:17:43Z",
+      "url": "https://github.com/itsthecsguy/ratchet/releases/download/v0.3.0/ratchet-v0.3.0-x86_64-unknown-linux-gnu.tar.gz",
+      "sha256": "7c7dd908ddfc353c9475ab570a4847c4a591648acb81cd65e0cc7e5f88dc7974",
+      "asset": "ratchet-v0.3.0-x86_64-unknown-linux-gnu.tar.gz",
+      "binaries": {
+        "ratchet": "ratchet-v*/ratchet"
+      }
+    },
     "rex": {
       "kind": "rex",
       "version": "1.0.1",

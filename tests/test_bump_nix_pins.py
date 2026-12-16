@@ -899,3 +899,97 @@ def test_sgrep_bump_refreshes_and_gates_tslp_bundle(tmp_path: Path) -> None:
     assert bad_res["changed"] == []
     assert any(e["tool"] == "sgrep" and "SHA-256 mismatch" in e["error"] for e in bad_res["errors"])
     assert bad_saved["tools"]["sgrep"]["rev"] == old_rev
+
+
+@pytest.mark.parametrize(
+    ("platform_key", "gnu_arch", "new_sha"),
+    [
+        ("linux-x86_64", "x86_64", "1" * 64),
+        ("linux-aarch64", "aarch64", "2" * 64),
+    ],
+)
+def test_ratchet_bump_promotes_mature_release_for_both_linux_arches(
+    tmp_path: Path, platform_key: str, gnu_arch: str, new_sha: str
+) -> None:
+    """Ratchet pin update promotes a newer release >=72h old for both Linux CPU types and skips younger ones."""
+    now = dt.datetime(2026, 12, 20, 12, 0, 0, tzinfo=UTC)
+    old_ts = (now - dt.timedelta(days=10)).isoformat().replace("+00:00", "Z")
+    mature_ts = (now - dt.timedelta(hours=80)).isoformat().replace("+00:00", "Z")
+    young_ts = (now - dt.timedelta(hours=24)).isoformat().replace("+00:00", "Z")
+    old_sha = "0" * 64
+    old_asset = f"ratchet-v0.3.0-{gnu_arch}-unknown-linux-gnu.tar.gz"
+    mature_asset = f"ratchet-v0.4.0-{gnu_arch}-unknown-linux-gnu.tar.gz"
+    young_asset = f"ratchet-v0.5.0-{gnu_arch}-unknown-linux-gnu.tar.gz"
+
+    pins_file = tmp_path / "pins.json"
+    pins_file.write_text(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "min_age_hours": 72,
+                "platform": platform_key,
+                "tools": {
+                    "ratchet": {
+                        "kind": "github",
+                        "repo": "itsthecsguy/ratchet",
+                        "version": "0.3.0",
+                        "published_at": old_ts,
+                        "url": f"https://github.com/itsthecsguy/ratchet/releases/download/v0.3.0/{old_asset}",
+                        "sha256": old_sha,
+                        "asset": old_asset,
+                        "binaries": {"ratchet": "ratchet-v*/ratchet"},
+                    }
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    releases_payload = [
+        {
+            "tag_name": "v0.5.0",
+            "draft": False,
+            "prerelease": False,
+            "published_at": young_ts,
+            "assets": [
+                {
+                    "name": young_asset,
+                    "browser_download_url": f"https://github.com/itsthecsguy/ratchet/releases/download/v0.5.0/{young_asset}",
+                    "digest": f"sha256:{'9' * 64}",
+                    "updated_at": young_ts,
+                }
+            ],
+        },
+        {
+            "tag_name": "v0.4.0",
+            "draft": False,
+            "prerelease": False,
+            "published_at": mature_ts,
+            "assets": [
+                {
+                    "name": mature_asset,
+                    "browser_download_url": f"https://github.com/itsthecsguy/ratchet/releases/download/v0.4.0/{mature_asset}",
+                    "digest": f"sha256:{new_sha}",
+                    "updated_at": mature_ts,
+                }
+            ],
+        },
+    ]
+
+    def fake_fetch(url: str, what: str) -> bytes:
+        assert "itsthecsguy/ratchet/releases" in url, f"unexpected fetch URL: {url}"
+        return json.dumps(releases_payload).encode()
+
+    with mock.patch.object(provisions, "fetch", side_effect=fake_fetch):
+        res = bmp.bump_pins(
+            pins_file, now=now, only=["ratchet"], platform_key=platform_key, min_age_hours=72.0
+        )
+
+    assert res["errors"] == []
+    assert res["changed"] == [{"tool": "ratchet", "from": "0.3.0", "to": "0.4.0"}]
+    saved = json.loads(pins_file.read_text(encoding="utf-8"))
+    entry = saved["tools"]["ratchet"]
+    assert entry["version"] == "0.4.0"
+    assert entry["asset"] == mature_asset
+    assert entry["sha256"] == new_sha
+    assert entry["binaries"] == {"ratchet": "ratchet-v*/ratchet"}
