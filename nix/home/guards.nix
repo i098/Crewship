@@ -1,0 +1,235 @@
+# Home-manager half of the guards area: fleet doctor scripts (fleet_guards.yml)
+# and their systemd user units and timers (fleet_units.yml).
+{ lib, pkgs, cs, ... }:
+let
+  inherit (cs.doc) home data_dir;
+  guardsOn = cs.on "fleet_guards";
+
+  fleetDoctorDir = "${home}/oss-fleet/doctor";
+  firstmateDir = "${home}/Dev/firstmate";
+  userUnits = "${home}/.config/systemd/user";
+
+  fleetCfg = cs.doc.fleet or { };
+  dockerStoppedHours = (fleetCfg.docker_guard or { }).stopped_hours or 24;
+  runnerUpImage = "crewship-runner-up:latest";
+  runnerUpDindImage = "docker:27-dind";
+
+  mkLink = name: target:
+    lib.mkForce (pkgs.runCommand "link-${name}" { } "ln -s ${target} $out");
+
+  dockerGuardService = ''
+    # Crewship managed (Nix)
+    [Unit]
+    Description=Fleet Docker guard - remove stale stopped containers, report long-running ones (Crewship managed)
+    ConditionPathExists=${fleetDoctorDir}/docker-guard.sh
+
+    [Service]
+    Type=oneshot
+    Environment=PATH=%h/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+    Environment=DOCKER_GUARD_STOPPED_HOURS=${toString dockerStoppedHours}
+    ExecStart=${fleetDoctorDir}/docker-guard.sh
+    TimeoutStartSec=600
+    Nice=5
+  '';
+
+  dockerGuardTimer = ''
+    # Crewship managed (Nix)
+    [Unit]
+    Description=Fleet Docker guard every hour (Crewship managed)
+
+    [Timer]
+    OnBootSec=10min
+    OnUnitActiveSec=1h
+    Unit=crewship-docker-guard.service
+
+    [Install]
+    WantedBy=timers.target
+  '';
+
+  devServerReaperService = ''
+    # Crewship managed (Nix)
+    [Unit]
+    Description=Fleet dev-server reaper - drop dev servers that outlived their lane (Crewship managed)
+    ConditionPathExists=${fleetDoctorDir}/dev-server-reaper.sh
+
+    [Service]
+    Type=oneshot
+    Environment=PATH=%h/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+    ExecStart=${fleetDoctorDir}/dev-server-reaper.sh
+    TimeoutStartSec=120
+    Nice=5
+  '';
+
+  devServerReaperTimer = ''
+    # Crewship managed (Nix)
+    [Unit]
+    Description=Fleet dev-server reaper every 2 min (Crewship managed)
+
+    [Timer]
+    OnBootSec=4min
+    OnUnitActiveSec=2min
+    Unit=crewship-dev-server-reaper.service
+
+    [Install]
+    WantedBy=timers.target
+  '';
+
+  storageGuardService = ''
+    # Crewship managed (Nix)
+    [Unit]
+    Description=Fleet storage guard - alert on disk use, prune regenerable worktree output and Docker data at CRIT (Crewship managed)
+    ConditionPathExists=${fleetDoctorDir}/storage-guard.sh
+
+    [Service]
+    Type=oneshot
+    Environment=PATH=%h/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+    Environment=RUNNER_UP_IMAGE=${runnerUpImage}
+    Environment=RUNNER_UP_DIND_IMAGE=${runnerUpDindImage}
+    Environment=FM_HOME=${firstmateDir}
+    Environment="STORAGE_DATA_DIR=${data_dir}"
+    Environment=STORAGE_WARN_PCT=85
+    Environment=STORAGE_CRIT_PCT=92
+    Environment=STORAGE_HYSTERESIS_PCT=3
+    Environment=STORAGE_IMAGE_AGE_HOURS=168
+    Environment=STORAGE_FILL_HORIZON_HOURS=6
+    Environment=STORAGE_FILL_MIN_PCT=70
+    Environment=STORAGE_REPEAT_MIN=30
+    Environment=STORAGE_CRIT_REMIND_MIN=1440
+    Environment=WORKTREE_PRUNE_AGE_DAYS=7
+    ExecStart=${fleetDoctorDir}/storage-guard.sh
+    TimeoutStartSec=3600
+    Nice=5
+    IOSchedulingClass=best-effort
+    IOSchedulingPriority=7
+  '';
+
+  storageGuardTimer = ''
+    # Crewship managed (Nix)
+    [Unit]
+    Description=Fleet storage guard every 5 min (Crewship managed)
+
+    [Timer]
+    OnBootSec=3min
+    OnUnitActiveSec=5min
+    Unit=crewship-storage-guard.service
+
+    [Install]
+    WantedBy=timers.target
+  '';
+
+  pressureGuardService = ''
+    # Crewship managed (Nix)
+    [Unit]
+    Description=Fleet pressure guard - prune safe targets and alert above 70% disk or RAM (Crewship managed)
+    ConditionPathExists=${fleetDoctorDir}/pressure-guard.sh
+
+    [Service]
+    Type=oneshot
+    Environment=PATH=%h/.local/bin:%h/.bun/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+    Environment=RUNNER_UP_IMAGE=${runnerUpImage}
+    Environment=RUNNER_UP_DIND_IMAGE=${runnerUpDindImage}
+    Environment=FM_HOME=${firstmateDir}
+    Environment="STORAGE_DATA_DIR=${data_dir}"
+    Environment=PRESSURE_PCT=70
+    Environment=PRESSURE_REPEAT_MIN=30
+    ExecStart=${fleetDoctorDir}/pressure-guard.sh
+    TimeoutStartSec=1800
+    Nice=5
+    IOSchedulingClass=best-effort
+    IOSchedulingPriority=7
+  '';
+
+  pressureGuardTimer = ''
+    # Crewship managed (Nix)
+    [Unit]
+    Description=Fleet pressure guard every 5 min (Crewship managed)
+
+    [Timer]
+    OnBootSec=3min
+    OnUnitActiveSec=5min
+    Unit=crewship-pressure-guard.service
+
+    [Install]
+    WantedBy=timers.target
+  '';
+
+  devtoolsBridgeReaperService = ''
+    # Crewship managed (Nix)
+    [Unit]
+    Description=Fleet devtools-bridge reaper - stop idle attached chrome-devtools-axi bridges (Crewship managed)
+    ConditionPathExists=${fleetDoctorDir}/devtools-bridge-reaper.sh
+
+    [Service]
+    Type=oneshot
+    Environment=PATH=%h/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+    ExecStart=${fleetDoctorDir}/devtools-bridge-reaper.sh
+    TimeoutStartSec=300
+    Nice=5
+  '';
+
+  devtoolsBridgeReaperTimer = ''
+    # Crewship managed (Nix)
+    [Unit]
+    Description=Fleet devtools-bridge reaper every 10 min (Crewship managed)
+
+    [Timer]
+    OnBootSec=6min
+    OnUnitActiveSec=10min
+    Unit=crewship-devtools-bridge-reaper.service
+
+    [Install]
+    WantedBy=timers.target
+  '';
+in
+{
+  home.file = lib.optionalAttrs guardsOn {
+    "oss-fleet/doctor/docker-guard.sh" = {
+      source = ../../blueprint/fleet/doctor/docker-guard.sh;
+      executable = true;
+    };
+    "oss-fleet/doctor/dev-server-reaper.sh" = {
+      source = ../../blueprint/fleet/doctor/dev-server-reaper.sh;
+      executable = true;
+    };
+    "oss-fleet/doctor/storage-guard.sh" = {
+      source = ../../blueprint/fleet/doctor/storage-guard.sh;
+      executable = true;
+    };
+    "oss-fleet/doctor/pressure-guard.sh" = {
+      source = ../../blueprint/fleet/doctor/pressure-guard.sh;
+      executable = true;
+    };
+    "oss-fleet/doctor/worktree-prune.sh" = {
+      source = ../../blueprint/fleet/doctor/worktree-prune.sh;
+      executable = true;
+    };
+    "oss-fleet/doctor/treehouse-roots.py" = {
+      source = ../../blueprint/fleet/doctor/treehouse-roots.py;
+      executable = true;
+    };
+    "oss-fleet/doctor/devtools-bridge-reaper.sh" = {
+      source = ../../blueprint/fleet/doctor/devtools-bridge-reaper.sh;
+      executable = true;
+    };
+    ".config/systemd/user/crewship-docker-guard.service".text = dockerGuardService;
+    ".config/systemd/user/crewship-docker-guard.timer".text = dockerGuardTimer;
+    ".config/systemd/user/crewship-dev-server-reaper.service".text = devServerReaperService;
+    ".config/systemd/user/crewship-dev-server-reaper.timer".text = devServerReaperTimer;
+    ".config/systemd/user/crewship-storage-guard.service".text = storageGuardService;
+    ".config/systemd/user/crewship-storage-guard.timer".text = storageGuardTimer;
+    ".config/systemd/user/crewship-pressure-guard.service".text = pressureGuardService;
+    ".config/systemd/user/crewship-pressure-guard.timer".text = pressureGuardTimer;
+    ".config/systemd/user/crewship-devtools-bridge-reaper.service".text = devtoolsBridgeReaperService;
+    ".config/systemd/user/crewship-devtools-bridge-reaper.timer".text = devtoolsBridgeReaperTimer;
+    ".config/systemd/user/timers.target.wants/crewship-docker-guard.timer".source =
+      mkLink "crewship-docker-guard" "${userUnits}/crewship-docker-guard.timer";
+    ".config/systemd/user/timers.target.wants/crewship-dev-server-reaper.timer".source =
+      mkLink "crewship-dev-server-reaper" "${userUnits}/crewship-dev-server-reaper.timer";
+    ".config/systemd/user/timers.target.wants/crewship-storage-guard.timer".source =
+      mkLink "crewship-storage-guard" "${userUnits}/crewship-storage-guard.timer";
+    ".config/systemd/user/timers.target.wants/crewship-pressure-guard.timer".source =
+      mkLink "crewship-pressure-guard" "${userUnits}/crewship-pressure-guard.timer";
+    ".config/systemd/user/timers.target.wants/crewship-devtools-bridge-reaper.timer".source =
+      mkLink "crewship-devtools-bridge-reaper" "${userUnits}/crewship-devtools-bridge-reaper.timer";
+  };
+}

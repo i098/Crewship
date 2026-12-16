@@ -1,4 +1,9 @@
-# Messaging area: the iMessage bridge slots (`fm-imessage@<slot>`, heal unit, cards tunnel), Signal and Instagram DMs.
+# Messaging area: ported to native Nix (nix/home/messaging.nix).
+# The legacy Ansible task files stay on disk for ship.sh launch; nix/render.py skips them.
 {
-  crewship.tasks = [ "imessage.yml" "signal.yml" "instagram_dm.yml" ];
+  crewship.ported = [
+    "imessage.yml"
+    "signal.yml"
+    "instagram_dm.yml"
+  ];
 }

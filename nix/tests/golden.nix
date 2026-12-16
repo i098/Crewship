@@ -56,6 +56,42 @@ let
       extraMod
     ];
   };
+  # Bounded formal-verification check for the Nix firewall ruleset generator and edge assertions.
+  # Rule: every ruleset the module can produce lets SSH in on the tailnet.
+  mkFirewallRuleset = import ../system/firewall-ruleset.nix { inherit lib; };
+  boundedPortSets = [
+    [ 22 ]
+    [ 2222 ]
+    [ 22 2222 ]
+    [ 22 2222 22220 ]
+    [ 22 22 ]
+    [ 1 ]
+    [ 65535 ]
+    [ 1 65535 ]
+  ];
+  boundedValidCases = lib.concatMap (sshPorts:
+    lib.concatMap (tailscale:
+      lib.concatMap (sshOnTailnetOnly:
+        lib.optional (!sshOnTailnetOnly || tailscale) {
+          inherit sshPorts tailscale sshOnTailnetOnly;
+          file = pkgs.writeText "fw-${lib.concatMapStringsSep "-" toString sshPorts}-ts${if tailscale then "1" else "0"}-to${if sshOnTailnetOnly then "1" else "0"}.nft"
+            (mkFirewallRuleset { inherit sshPorts tailscale sshOnTailnetOnly; });
+        }
+      ) [ false true ]
+    ) [ false true ]
+  ) boundedPortSets;
+  boundedInvalidCases =
+    (map (sshPorts: { inherit sshPorts; tailscale = false; sshOnTailnetOnly = true; }) boundedPortSets)
+    ++ [
+      { sshPorts = [ ]; tailscale = false; sshOnTailnetOnly = false; }
+      { sshPorts = [ 0 ]; tailscale = true; sshOnTailnetOnly = false; }
+      { sshPorts = [ 65536 ]; tailscale = true; sshOnTailnetOnly = false; }
+    ];
+  invalidRejected = lib.all (c: !(builtins.tryEval (builtins.deepSeq (mkFirewallRuleset c) true)).success) boundedInvalidCases;
+  boundedManifest = pkgs.writeText "firewall-bounded-manifest.json" (builtins.toJSON (map (c: {
+    file = "${c.file}";
+    inherit (c) sshPorts tailscale sshOnTailnetOnly;
+  }) boundedValidCases));
   badHosts = {
     bad-arch = { mod = { crewship.host.architecture = "mips"; }; expect = "crewship.host.architecture"; };
     bad-os = { mod = { crewship.host.distributionVersion = "20.04"; }; expect = "Ubuntu 24.04 / 26.04"; };
@@ -159,12 +195,41 @@ let
       test ! -e '${disabledUnits}/infinitary-rust-prune.timer'
       touch $out
     '';
+  badEdgeConfigs = {
+    empty-ssh-ports = { mod = { crewship.host.sshPorts = [ ]; }; expect = "crewship.host.sshPorts"; };
+    tailnet-only-without-ts = {
+      mod = { crewship.lockdown.firewall.sshOnTailnetOnly = true; };
+      expect = "sshOnTailnetOnly requires profiles.tailscale";
+    };
+    sshd-port-not-in-firewall = {
+      mod = { crewship.host.sshPorts = [ 22 ]; crewship.lockdown.sshd.ports = [ 2222 ]; };
+      expect = "crewship.lockdown.sshd.ports";
+    };
+  };
+  firewallBoundedCheck =
+    if !invalidRejected then
+      throw "expected all invalid firewall-ruleset.nix inputs to be rejected"
+    else
+      pkgs.runCommand "crewship-firewall-bounded-check" { } (''
+        ${pkgs.python3}/bin/python3 ${./verify_firewall.py} ${boundedManifest}
+      '' + lib.concatStringsSep "\n" (lib.mapAttrsToList (name: spec:
+        let
+          eval = evalHost spec.mod;
+          failed = lib.filter (a: !a.assertion) eval.config.assertions;
+          matched = lib.any (a: lib.hasInfix spec.expect a.message) failed;
+        in
+        if !matched then
+          throw "expected ${name} to fail edge assertion matching '${spec.expect}'"
+        else
+          "echo 'ok: ${name} rejected'"
+      ) badEdgeConfigs) + "\ntouch $out\n");
 in
 {
   inherit systemConfigs homeConfigurations;
   checks = {
     bad-host-assertions = badHostCheck;
     rust-ram-disk = rustRamDiskCheck;
+    firewall-bounded-check = firewallBoundedCheck;
   } // lib.mapAttrs' (role: _: lib.nameValuePair "golden-${role}" (pkgs.runCommand "golden-${role}" { } ''
     ${pkgs.python3}/bin/python3 ${./golden.py} ${systemConfigs.${role}.config.crewship.rendered} \
       ${homeConfigurations.${role}.config.crewship.rendered} > listing

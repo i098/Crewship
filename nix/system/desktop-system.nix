@@ -1,0 +1,104 @@
+# System-manager half of the desktop area: XFCE/TigerVNC/noVNC packages, /etc/default/google-chrome,
+# journald rate limit for fleet browsers, voxl Xvfb/xfwm4 runtime packages, and tailscale serve for voxl.
+{ lib, pkgs, cs, ... }:
+let
+  startServices = cs.doc.start_services or true;
+  desktopOn = cs.on "desktop";
+  fleetBrowsersOn = (cs.on "fleet_browsers") || (cs.on "fleet_guards");
+  tailscaleOn = cs.on "tailscale";
+  chromeInstall = lib.toLower (toString (cs.doc.chrome_install or "auto"));
+  chromeConfigOn = chromeInstall == "true" || (chromeInstall == "auto" && desktopOn);
+  voxlWebPort = toString (cs.doc.fleet_browser_voxl_web_port or 6913);
+  pkgSets = import ../pkgs/lib/pkg-sets.nix pkgs;
+
+  googleChromeDefault = pkgs.writeText "google-chrome" ''
+    # Managed by Crewship (Nix).
+    # The apt source is declared in /etc/apt/sources.list.d/google-chrome.sources,
+    # so the package postinst must not add a second copy of it.
+    repo_add_once=false
+    repo_reenable_on_distupgrade=false
+  '';
+
+  journaldRatelimit = pkgs.writeText "50-fleet-ratelimit.conf" ''
+    # Managed by Crewship (Nix).
+    [Journal]
+    RateLimitIntervalSec=30s
+    RateLimitBurst=1000
+  '';
+
+  voxlServeScript = pkgs.writeShellScript "crewship-voxl-serve" ''
+    set -euo pipefail
+    if ! command -v tailscale >/dev/null 2>&1; then
+      exit 0
+    fi
+    tailnet_host=${lib.escapeShellArg (if cs.host.tailnetHost != null then cs.host.tailnetHost else "")}
+    if [ -z "$tailnet_host" ]; then
+      status_json=$(tailscale status --json 2>/dev/null || true)
+      [ -n "$status_json" ] || exit 0
+      tailnet_host=$(printf '%s' "$status_json" | ${pkgs.jq}/bin/jq -r '
+        if .BackendState == "Running" and ((.CertDomains // []) | length > 0)
+        then (.Self.DNSName // "" | sub("\\.$"; ""))
+        else ""
+        end
+      ')
+    fi
+    [ -n "$tailnet_host" ] || exit 0
+
+    port=${lib.escapeShellArg voxlWebPort}
+    target="http://127.0.0.1:$port"
+    serve_json=$(tailscale serve status --json 2>/dev/null || printf '{}')
+    existing=$(printf '%s' "$serve_json" | ${pkgs.jq}/bin/jq -r --arg k "$tailnet_host:$port" '
+      (.Web[$k].Handlers["/"].Proxy // "")
+    ')
+    has_other=$(printf '%s' "$serve_json" | ${pkgs.jq}/bin/jq -r --arg k "$tailnet_host:$port" '
+      if (.Web[$k].Handlers // {} | length) > 0 then "1" else "0" end
+    ')
+    if [ "$existing" = "$target" ]; then
+      exit 0
+    fi
+    if [ "$has_other" = "1" ]; then
+      echo "crewship-voxl-serve: tailscale serve already uses HTTPS port $port for something else" >&2
+      exit 1
+    fi
+    ${pkgs.coreutils}/bin/timeout 60 tailscale serve --bg "--https=$port" "$target"
+  '';
+in
+{
+  environment.systemPackages =
+    lib.optionals desktopOn pkgSets.desktop
+    ++ lib.optionals fleetBrowsersOn pkgSets.voxlRuntime;
+
+  environment.etc =
+    lib.optionalAttrs chromeConfigOn {
+      "default/google-chrome".source = googleChromeDefault;
+    }
+    // lib.optionalAttrs fleetBrowsersOn {
+      "systemd/journald.conf.d/50-fleet-ratelimit.conf".source = journaldRatelimit;
+    };
+
+  systemd.services =
+    lib.optionalAttrs (fleetBrowsersOn && startServices) {
+      crewship-journald-ratelimit = {
+        description = "Restart journald after fleet rate-limit drop-in changes (Crewship managed)";
+        wantedBy = [ "system-manager.target" ];
+        restartTriggers = [ journaldRatelimit ];
+        serviceConfig = {
+          Type = "oneshot";
+          RemainAfterExit = true;
+          ExecStart = "/bin/sh -c 'systemctl restart systemd-journald.service || true'";
+        };
+      };
+    }
+    // lib.optionalAttrs (fleetBrowsersOn && tailscaleOn && startServices) {
+      crewship-voxl-serve = {
+        description = "Publish the permanent voxl fleet browser tier over tailscale serve (Crewship managed)";
+        after = [ "tailscaled.service" "network-online.target" ];
+        wantedBy = [ "system-manager.target" ];
+        serviceConfig = {
+          Type = "oneshot";
+          RemainAfterExit = true;
+          ExecStart = voxlServeScript;
+        };
+      };
+    };
+}
