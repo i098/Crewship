@@ -408,6 +408,15 @@ let
   forgejoResetAdminPasswordScript = pkgs.writeShellScript "crewship-forgejo-reset-admin-password" ''
     set -euo pipefail
     umask 077
+    ready=0
+    for _ in $(seq 1 30); do
+      if ${pkgs.curl}/bin/curl -fsS "http://127.0.0.1:${toString forgejoPort}/api/healthz" >/dev/null 2>&1; then
+        ready=1
+        break
+      fi
+      sleep 2
+    done
+    [ "$ready" = 1 ] || { echo "forgejo did not answer /api/healthz" >&2; exit 1; }
     run_creds="''${RUNTIME_DIRECTORY}/creds"
     install -d -o ${lib.escapeShellArg forgejoUser} -g ${lib.escapeShellArg forgejoUser} -m 0700 "$run_creds"
     for f in secret-key internal-token jwt-secret; do

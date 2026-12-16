@@ -156,8 +156,8 @@ On Nix-managed hosts (`nix/system/ci.nix`, `nix/system/ci-system.nix`, `nix/home
      ```sh
      sudo python3 -c 'import sqlite3; c = sqlite3.connect("/var/lib/forgejo/data/forgejo.db"); c.execute("DELETE FROM access_token WHERE name = ?", ("crewship-no-mistakes",)); c.commit()'
      sudo rm -f /etc/credstore.encrypted/forgejo-no-mistakes-token.cred
-     sudo systemctl start forgejo-init-no-mistakes-token.service
      sudo systemctl start forgejo-reset-admin-password.service
+     sudo systemctl start forgejo-init-no-mistakes-token.service
      ```
 - **Options**: `crewship.ci.forgejoPort` (default `20250`), `crewship.ci.forgejoRootUrl` (default loopback URL; set to `https://<tailnet-host>:<port>/` when publishing on the tailnet), `crewship.ci.forgejoDumpKeep` (default `7`), `crewship.ci.forgejoTailscaleServe` (default `false`; opt in to publish via `tailscale serve`), and `crewship.ci.forgejoGithubPushCred` (optional encrypted GitHub token for `forgejo-github-push`).
 - **Migrating existing data**: if `~/.local/share/forgejo/data/forgejo.db` exists while `/var/lib/forgejo/data/forgejo.db` is absent, `crewship-forgejo-old-data` (a `system-manager` pre-activation check) refuses the switch so Forgejo never opens an empty database.

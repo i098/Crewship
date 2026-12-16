@@ -331,7 +331,7 @@ let
         && !(fullSys.systemd.services ? forgejo-init-secrets)
         && (fullSys.system-manager.preActivationAssertions ? crewship-forgejo-old-data)
         && (fullSys.systemd.services ? forgejo-reset-admin-password)
-        && !(fullSys.systemd.services.forgejo-reset-admin-password ? wantedBy)
+        && fullSys.systemd.services.forgejo-reset-admin-password.wantedBy == [ ]
         && fullSys.systemd.services.forgejo-reset-admin-password.serviceConfig.RuntimeDirectoryMode == "0711"
         && fullSys.systemd.services.forgejo-init-admin.serviceConfig.RuntimeDirectoryMode == "0711"
         && fullSys.systemd.services.forgejo-init-no-mistakes-token.serviceConfig.RuntimeDirectoryMode == "0711"
