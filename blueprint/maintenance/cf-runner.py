@@ -46,8 +46,8 @@ KVZ_DEFAULTS = {"namespace": "crewship-ci", "max": 1, "cpu": "2", "memory": "4Gi
 KVZ_NEVER_EVENTS = {"pull_request_target", "workflow_run"}
 IDLE_CHECK = Path(__file__).with_name("kvz-idle-check.sh")
 RUNNER_COMMAND = ["sh", "-c", 'exec /home/runner/run.sh --jitconfig "$JITCONFIG"']
-# `npm ci` runs the install scripts of every dependency, and Wrangler runs code from npm packages too.
-# Both run in sandbox(), which mounts no file of this account but the build folder and the Node install.
+# Wrangler runs code from npm packages, so it runs in sandbox(), as `npm ci` does, which mounts no file of
+# this account but the build folder and the Node install.
 # Neither gets the Docker socket, which could mount any file of the host, so this script builds and pushes
 # the job image itself (push_image()), and Wrangler deploys the pushed image.
 # The docker commands get only these variables from the caller.
@@ -587,12 +587,14 @@ def deploy(config):
     shutil.rmtree(build, ignore_errors=True)
     shutil.copytree(config["source_dir"], build)
     npm_env = SANDBOX_ENV | {"PATH": path} | {key: os.environ[key] for key in ["LANG"] if key in os.environ}
-    subprocess.run([*jail, "npm", "ci", "--no-audit", "--no-fund"], env=npm_env, check=True)
+    # No package code may run before Wrangler, which holds the Cloudflare token, and node_modules must hold only
+    # the lockfile's packages. esbuild and workerd find their platform package without their postinstall.
+    subprocess.run([*jail, "npm", "ci", "--ignore-scripts", "--no-audit", "--no-fund"], env=npm_env, check=True)
     # From the sources, not the build folder, which the sandboxed steps can change.
     image = push_image(config["source_dir"], digest[:12], cloudflare, docker_env)
-    # An install script can write to the build folder. This check comes after the push because a process the
-    # script left behind can live for a moment after npm ends, and before the write below because a
-    # wrangler.jsonc that is a link would send that write to any file of the account.
+    # Wrangler must find only the Worker sources and npm's packages, so this check comes after every earlier
+    # step, and before the write below because a wrangler.jsonc that is a link would send that write to any
+    # file of the account.
     changed = folder_content(config["source_dir"]).items() ^ folder_content(build).items()
     if changed:
         names = ", ".join(sorted({repr(name) for name, _ in changed}))
