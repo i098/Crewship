@@ -1,0 +1,221 @@
+#!/usr/bin/env python3
+"""Prune the Rust build tmpfs by age and pressure (80% -> 60%)."""
+
+from __future__ import annotations
+
+import argparse
+import os
+import shutil
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+LOG_TAG = "infinitary-rust-prune"
+
+
+def _usage_percent(mount: Path, target: Path, cap_bytes: int | None) -> int:
+    if cap_bytes is not None:
+        if cap_bytes <= 0:
+            return 0
+        used = _dir_bytes(target) if target.is_dir() else 0
+        return min(100, (used * 100 + cap_bytes - 1) // cap_bytes)
+    st = os.statvfs(mount)
+    if st.f_blocks <= 0:
+        return 0
+    used = st.f_blocks - st.f_bfree
+    return min(100, (used * 100 + st.f_blocks - 1) // st.f_blocks)
+
+
+def _dir_bytes(root: Path) -> int:
+    total = 0
+    for dirpath, _dirnames, filenames in os.walk(root, followlinks=False):
+        for name in filenames:
+            p = Path(dirpath) / name
+            try:
+                st = p.lstat()
+            except OSError:
+                continue
+            total += st.st_size
+    return total
+
+
+def _log(message: str) -> None:
+    logger = shutil.which("logger")
+    if logger:
+        res = subprocess.run([logger, "-t", LOG_TAG, message], check=False)
+        if res.returncode == 0:
+            return
+    print(f"{LOG_TAG}: {message}", file=sys.stderr)
+
+
+def _find_old_incremental(target: Path, cutoff: float) -> list[Path]:
+    # Snapshot before _dir_bytes walks into incremental children, which would bump directory atime under relatime.
+    expired: list[Path] = []
+    for dirpath, dirnames, _filenames in os.walk(target, topdown=True, followlinks=False):
+        if "incremental" in dirnames:
+            inc_dir = Path(dirpath) / "incremental"
+            dirnames.remove("incremental")
+            try:
+                entries = list(inc_dir.iterdir())
+            except OSError:
+                continue
+            for entry in entries:
+                try:
+                    st = entry.lstat()
+                except OSError:
+                    continue
+                if st.st_atime < cutoff and st.st_mtime < cutoff:
+                    expired.append(entry)
+    return expired
+
+
+def _delete_paths(paths: list[Path]) -> None:
+    for entry in paths:
+        if entry.is_dir() and not entry.is_symlink():
+            shutil.rmtree(entry, ignore_errors=True)
+        else:
+            entry.unlink(missing_ok=True)
+
+
+def _remove_all_incremental(target: Path, dry_run: bool) -> None:
+    for dirpath, dirnames, _filenames in os.walk(target, topdown=True, followlinks=False):
+        if "incremental" in dirnames:
+            inc_dir = Path(dirpath) / "incremental"
+            dirnames.remove("incremental")
+            if not dry_run:
+                shutil.rmtree(inc_dir, ignore_errors=True)
+
+
+def _iter_deep_files(target: Path, min_depth: int = 3) -> list[tuple[float, float, Path]]:
+    results: list[tuple[float, float, Path]] = []
+    target_parts = len(target.parts)
+    for dirpath, _dirnames, filenames in os.walk(target, followlinks=False):
+        cur = Path(dirpath)
+        file_depth = len(cur.parts) - target_parts + 1
+        if file_depth < min_depth:
+            continue
+        for name in filenames:
+            p = cur / name
+            try:
+                st = p.lstat()
+            except OSError:
+                continue
+            if os.path.isfile(p) and not p.is_symlink():
+                results.append((st.st_mtime, st.st_atime, p))
+    return results
+
+
+def _prune_empty_dirs(target: Path, dry_run: bool) -> None:
+    for dirpath, _dirnames, _filenames in os.walk(target, topdown=False, followlinks=False):
+        cur = Path(dirpath)
+        if cur == target:
+            continue
+        try:
+            if not any(cur.iterdir()) and not dry_run:
+                cur.rmdir()
+        except OSError:
+            continue
+
+
+def prune(
+    mount: Path,
+    age_minutes: int,
+    incremental_minutes: int,
+    high_percent: int,
+    low_percent: int,
+    cap_bytes: int | None = None,
+    dry_run: bool = False,
+) -> str:
+    target = mount / "target"
+    if not target.is_dir():
+        pct = _usage_percent(mount, target, cap_bytes)
+        msg = f"pct={pct} nothing to prune"
+        _log(msg)
+        return msg
+
+    now = time.time()
+    expired_inc = _find_old_incremental(target, now - incremental_minutes * 60)
+    mb_before = _dir_bytes(target) // (1024 * 1024)
+    p0 = _usage_percent(mount, target, cap_bytes)
+
+    if not dry_run:
+        _delete_paths(expired_inc)
+    age_cutoff = now - age_minutes * 60
+    for mtime, atime, path in _iter_deep_files(target, min_depth=3):
+        if atime < age_cutoff and mtime < age_cutoff and not dry_run:
+            path.unlink(missing_ok=True)
+    _prune_empty_dirs(target, dry_run)
+    act = "age"
+
+    if _usage_percent(mount, target, cap_bytes) >= high_percent:
+        act = "age+pressure"
+        _remove_all_incremental(target, dry_run)
+        if not dry_run and _usage_percent(mount, target, cap_bytes) > low_percent:
+            candidates = sorted(_iter_deep_files(target, min_depth=3), key=lambda item: item[0])
+            for idx, (_mtime, _atime, path) in enumerate(candidates, start=1):
+                path.unlink(missing_ok=True)
+                # Re-check every file under a cap or every 32 files on tmpfs to stop near low_percent.
+                if (cap_bytes is not None or idx % 32 == 0) and _usage_percent(mount, target, cap_bytes) <= low_percent:
+                    break
+        _prune_empty_dirs(target, dry_run)
+
+    mb_after = _dir_bytes(target) // (1024 * 1024)
+    p1 = _usage_percent(mount, target, cap_bytes)
+    msg = f"mode={act} pct_before={p0} pct_after={p1} mb_before={mb_before} mb_after={mb_after}"
+    _log(msg)
+    return msg
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        prog=LOG_TAG,
+        description="Prune Rust build artifacts in a tmpfs mount by age and usage pressure.",
+    )
+    parser.add_argument(
+        "--mount",
+        default="/var/cache/infinitary-rust-build",
+        help="Mount point of the Rust build tmpfs (default: /var/cache/infinitary-rust-build).",
+    )
+    parser.add_argument("--age-minutes", type=int, default=1440, help="Delete files untouched for this many minutes.")
+    parser.add_argument(
+        "--incremental-minutes",
+        type=int,
+        default=360,
+        help="Delete incremental/ entries untouched for this many minutes.",
+    )
+    parser.add_argument("--high-percent", type=int, default=80, help="Trigger pressure pruning at or above this usage.")
+    parser.add_argument("--low-percent", type=int, default=60, help="Prune oldest files down to this usage percent.")
+    parser.add_argument(
+        "--cap-bytes",
+        type=int,
+        default=None,
+        help="Optional byte cap used to calculate usage percent instead of statvfs.",
+    )
+    parser.add_argument("--dry-run", action="store_true", help="Report current usage without deleting files.")
+    args = parser.parse_args(argv)
+
+    if args.age_minutes <= 0 or args.incremental_minutes <= 0:
+        parser.error("age-minutes and incremental-minutes must be positive")
+    if not (0 <= args.low_percent < args.high_percent <= 100):
+        parser.error("require 0 <= low-percent < high-percent <= 100")
+
+    mount = Path(args.mount)
+    if not mount.is_dir():
+        _log(f"mount missing: {mount}")
+        return 1
+
+    prune(
+        mount=mount,
+        age_minutes=args.age_minutes,
+        incremental_minutes=args.incremental_minutes,
+        high_percent=args.high_percent,
+        low_percent=args.low_percent,
+        cap_bytes=args.cap_bytes,
+        dry_run=args.dry_run,
+    )
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

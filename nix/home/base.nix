@@ -220,6 +220,17 @@ EOF
     fi
   '');
 
+  # Point ~/.cargo/config.toml target-dir at the Rust RAM disk when this account can write the mounted tmpfs, and remove the managed line otherwise.
+  home.activation.rustRamDiskCargoConfig = lib.mkIf cs.rustRamDisk.enable (
+    lib.hm.dag.entryAfter ([ "writeBoundary" ] ++ lib.optionals (cs.on "development") [ "seedCargoConfig" ]) ''
+      if [ -z "''${DRY_RUN:-}" ]; then
+        ${pkgs.python3}/bin/python3 ${cs.repo}/scripts/rust-ram-disk-cargo-config.py \
+          --cargo-config "$HOME/.cargo/config.toml" \
+          --mount ${lib.escapeShellArg cs.rustRamDisk.mountPoint}
+      fi
+    ''
+  );
+
   # omp_models.yml: seed or merge shipped provider overrides (excluding inception) into ~/.omp/agent/models.yml (mode 0600).
   home.activation.mergeOmpModels = lib.mkIf (cs.on "agents") (lib.hm.dag.entryAfter [ "writeBoundary" ] ''
     if [ -z "''${DRY_RUN:-}" ]; then

@@ -592,7 +592,7 @@ Missing tools create no output until installed.
 Go uses its native default environment file unless `GOENV` or another configuration root selects a different file.
 
 New Cargo install scratch builds from the installer use the configured temporary directory.
-Crewship does not own an arbitrary project's Cargo output policy or an existing Cargo wrapper.
-Existing `target/` directories, explicit `CARGO_TARGET_DIR`, and the crew board's explicit build directory remain unchanged.
+Except for the RAM-backed Cargo `target-dir` set on Nix-managed hosts with at least 240 GiB of RAM (see [Rust RAM disk](agent-host-move.md#rust-ram-disk)), Crewship does not own an arbitrary project's Cargo output policy or an existing Cargo wrapper.
+Existing `target/` directories, explicit `CARGO_TARGET_DIR`, a user-configured `target-dir`, and the crew board's explicit build directory remain unchanged.
 This change does not provide a general per-project Rust output wrapper.
 Running processes keep their inherited paths until a new process receives new settings.

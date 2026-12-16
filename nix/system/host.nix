@@ -95,6 +95,15 @@ let
         || (cfg.host.distribution == "Ubuntu" && lib.elem cfg.host.distributionVersion supportedUbuntu);
       message = "Crewship targets Ubuntu 24.04 / 26.04; host reports ${cfg.host.distribution} ${cfg.host.distributionVersion}. Set crewship.host.allowUnsupportedOs = true to override.";
     }
+    {
+      assertion = !cfg.rustRamDisk.enable
+        || builtins.match canonicalPathRe cfg.rustRamDisk.mountPoint != null;
+      message = "crewship.rustRamDisk.mountPoint must be a canonical non-root absolute path (got ${toString cfg.rustRamDisk.mountPoint})";
+    }
+    {
+      assertion = !cfg.rustRamDisk.enable || cfg.rustRamDisk.uid > 0;
+      message = "crewship.rustRamDisk.uid must be a positive non-root integer (got ${toString cfg.rustRamDisk.uid})";
+    }
   ];
 
   repo = lib.fileset.toSource {
@@ -173,6 +182,33 @@ in
         description = "Enforce fs.suid_dumpable=0 and log_martians=1 via sysctl.";
       };
     };
+    rustRamDisk = {
+      enable = mkOption {
+        type = types.bool;
+        default = true;
+        description = "Mount a capped tmpfs for Rust builds and prune it hourly on hosts meeting minMemory.";
+      };
+      mountPoint = mkOption {
+        type = types.str;
+        default = "/var/cache/infinitary-rust-build";
+        description = "Mount point for the Rust build tmpfs.";
+      };
+      size = mkOption {
+        type = types.str;
+        default = "24G";
+        description = "Size cap passed to tmpfs mount options.";
+      };
+      minMemory = mkOption {
+        type = types.str;
+        default = "240G";
+        description = "Minimum host RAM for systemd ConditionMemory=>= (240G matches 256 GB hosts reporting ~247 GiB).";
+      };
+      uid = mkOption {
+        type = types.int;
+        default = cfg.host.uid;
+        description = "Numeric UID of the crew-session account owning the tmpfs and running the prune service.";
+      };
+    };
     facts = mkOption {
       type = types.attrsOf types.anything;
       default = { };
@@ -219,6 +255,7 @@ in
     inherit doc on repo;
     host = cfg.host // { architecture = normalizedArch; };
     lockdown = cfg.lockdown;
+    rustRamDisk = cfg.rustRamDisk;
     # The file tasks of `crewship.tasks` below `root` (minus `exclude`) as <out>/files, and the tasks that
     # stay at run time in <out>/unported.
     render = name: root: exclude: pkgs.runCommand "crewship-render-${name}" {
