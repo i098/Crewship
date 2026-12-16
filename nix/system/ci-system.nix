@@ -722,6 +722,18 @@ in
           text = cfConfigJson;
           mode = "0644";
         };
+        "apparmor.d/crewship-nix-bwrap" = {
+          text = ''
+            abi <abi/4.0>,
+            include <tunables/global>
+
+            profile crewship-nix-bwrap ${pkgs.bubblewrap}/bin/bwrap flags=(unconfined) {
+              userns,
+            }
+          '';
+          mode = "0644";
+          replaceExisting = true;
+        };
       }
       // lib.optionalAttrs cfHasKvzKnownHosts {
         "crewship/cf-runner/known_hosts" = {
@@ -1089,11 +1101,29 @@ in
           ExecStart = "${cfInitTokenScript}";
         };
       };
+      cf-runner-bwrap-apparmor = {
+        description = "Load AppArmor userns profile for Nix bubblewrap (Crewship managed, Nix)";
+        wantedBy = [ "system-manager.target" ];
+        before = [ "cf-runner-deploy.service" ];
+        path = [ pkgs.apparmor-parser ];
+        restartTriggers = [ config.environment.etc."apparmor.d/crewship-nix-bwrap".source ];
+        serviceConfig = {
+          Type = "oneshot";
+          RemainAfterExit = true;
+          ExecStart = pkgs.writeShellScript "crewship-cf-runner-bwrap-apparmor" ''
+            set -euo pipefail
+            if [ -d /sys/kernel/security/apparmor ] && command -v apparmor_parser >/dev/null 2>&1; then
+              apparmor_parser -r /etc/apparmor.d/crewship-nix-bwrap
+            fi
+          '';
+        };
+      };
       cf-runner-deploy = {
         description = "Deploy Cloudflare container runner Worker using encrypted credentials (Crewship managed, Nix)";
         wantedBy = [ "system-manager.target" ];
-        after = [ "network-online.target" "cf-runner-init-token.service" ]
+        after = [ "network-online.target" "cf-runner-init-token.service" "cf-runner-bwrap-apparmor.service" ]
           ++ lib.optionals dockerEnabled [ "crewship-ci-docker-helper.service" ];
+        wants = [ "cf-runner-bwrap-apparmor.service" ];
         before = [ "cf-runner-dispatch.service" ];
         unitConfig.ConditionPathExists = "${credDir}/cf-runner-cloudflare.cred";
         serviceConfig =
@@ -1110,7 +1140,7 @@ in
               SystemCallFilter = [ "@system-service" "@mount" ];
               Environment = [
                 "CF_RUNNER_CONFIG=/etc/crewship/cf-runner/config.json"
-                "PATH=${lib.optionalString dockerEnabled "${ciDockerClientDir}:"}${ghPkg}/bin:${pkgs.python3}/bin:${pkgs.nodejs}/bin:${pkgs.bubblewrap}/bin:${pkgs.docker}/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+                "PATH=${lib.optionalString dockerEnabled "${ciDockerClientDir}:"}${ghPkg}/bin:${pkgs.python3}/bin:${pkgs.nodejs}/bin:${pkgs.docker}/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:${pkgs.bubblewrap}/bin"
               ] ++ lib.optionals dockerEnabled [
                 "CF_RUNNER_DOCKER_HELPER=${ciDockerClientDir}/cf-build-and-push"
               ];

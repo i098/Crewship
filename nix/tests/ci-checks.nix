@@ -369,6 +369,8 @@ let
     {
       name = "cf-runner-deploy-retry75-bwrap-gh-proxy-kvz-ssh-and-no-plaintext-file";
       ok = (fullSys.systemd.services ? cf-runner-deploy)
+        && (fullSys.systemd.services ? cf-runner-bwrap-apparmor)
+        && (fullSys.environment.etc ? "apparmor.d/crewship-nix-bwrap")
         && !(fullSys.systemd.timers ? cf-runner-deploy)
         && (fullSys.systemd.services ? cf-runner-dispatch)
         && fullSys.systemd.services.cf-runner-deploy.serviceConfig.Type == "exec"
