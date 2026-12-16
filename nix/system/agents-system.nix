@@ -146,11 +146,9 @@ in
     ]
     ++ lib.optionals blazeXfsEnabled [
       # Parent directories under home listed explicitly so tmpfiles never creates them as root.
-      "d ${home}/.config 0755 ${user} ${group} -"
+      # base.nix lists ~/.config, ~/.local, ~/.local/share and ~/.local/share/crewship with a mode it sets only on
+      # creation; a second line here for one of them would win and reset the person's mode at each boot and switch.
       "d ${home}/.config/blaze 0755 ${user} ${group} -"
-      "d ${home}/.local 0755 ${user} ${group} -"
-      "d ${home}/.local/share 0755 ${user} ${group} -"
-      "d ${home}/.local/share/crewship 0755 ${user} ${group} -"
       "d ${home}/.local/share/crewship/tools 0755 ${user} ${group} -"
       "d ${home}/.local/share/crewship/tools/blaze 0755 ${user} ${group} -"
       "d ${blazeXfsCargoHome} 0755 ${user} ${group} -"

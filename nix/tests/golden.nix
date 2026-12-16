@@ -637,6 +637,12 @@ PY
     (assertTrue (lib.hasInfix "/bin/blaze-bin serve --memory-gb 24" blazeSys.systemd.services.blaze-pinned.serviceConfig.ExecStart) "blaze-pinned must run bin/blaze-bin serve")
     (assertTrue (lib.elem "d /home/crew/.cargo 0755 crew crew -" blazeSys.systemd.tmpfiles.rules) "blaze tmpfiles must own ~/.cargo parent")
     (assertTrue (lib.elem "d /home/crew/.local/share/crewship/tools 0755 crew crew -" blazeSys.systemd.tmpfiles.rules) "blaze tmpfiles must own ~/.local/share/crewship/tools parent")
+    # systemd-tmpfiles keeps the first line for a path and drops the rest, so a Blaze line for a home folder would
+    # replace base.nix's line that keeps the person's mode.
+    (let
+      typeAndPath = map (rule: lib.concatStringsSep " " (lib.take 2 (lib.splitString " " rule))) blazeSys.systemd.tmpfiles.rules;
+      repeated = lib.filter (key: lib.count (k: k == key) typeAndPath > 1) (lib.unique typeAndPath);
+    in assertTrue (repeated == [ ]) "a tmpfiles path has two lines of the same type: ${toString repeated}")
     (assertTrue (!(blazeSys.systemd.services ? crewship-blaze-xfs-cargo-config)) "duplicate system-level blaze cargo unit must not exist")
     (assertTrue (allHome.systemd.user.services.crewship-blaze-xfs-cargo-config.Unit.ConditionPathExists == [ "/home/crew/.cargo/config.toml" "!/home/crew/.local/share/crewship/tools/blaze/cargo-home/config.toml" ]) "blaze user cargo ConditionPathExists must require source and absent dest")
     (assertTrue (lib.elem "seedCargoConfig" allHome.home.activation.manageUserUnits.after) "manageUserUnits must run after seedCargoConfig, or a fresh Blaze host gets no cargo config")
