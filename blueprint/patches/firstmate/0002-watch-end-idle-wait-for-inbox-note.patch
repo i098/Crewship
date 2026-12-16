@@ -1,21 +1,21 @@
-From 6a632cb7a4235652ad5f3cb76da0f20b41a31e3f Mon Sep 17 00:00:00 2001
+From 87fa1d09fd8d90e692567b3b7cf54093053f3f5d Mon Sep 17 00:00:00 2001
 From: Crewship <noreply@example.invalid>
 Date: Sat, 28 Nov 2026 20:33:31 +0000
 Subject: [PATCH 2/7] fix(watch): end the idle wait within a second for a
  captain inbox note
 
 ---
- bin/backends/herdr.sh             | 24 +++++++++++++++++--
- bin/fm-watch.sh                   | 40 +++++++++++++++++++++++++++----
- tests/fm-watch-queue-wait.test.sh | 29 ++++++++++++++++++++++
- 3 files changed, 87 insertions(+), 6 deletions(-)
+ bin/backends/herdr.sh             | 24 +++++++++++++--
+ bin/fm-watch.sh                   | 43 ++++++++++++++++++++++++--
+ tests/fm-watch-queue-wait.test.sh | 50 +++++++++++++++++++++++++++++++
+ 3 files changed, 112 insertions(+), 5 deletions(-)
  create mode 100755 tests/fm-watch-queue-wait.test.sh
 
 diff --git a/bin/backends/herdr.sh b/bin/backends/herdr.sh
-index 73a06120..0944dfe5 100644
+index 389ca3c7..1a31d5b2 100644
 --- a/bin/backends/herdr.sh
 +++ b/bin/backends/herdr.sh
-@@ -4124,7 +4124,7 @@ fm_backend_herdr_wait_transition() {  # <session> <timeout_secs> <state_dir> <pa
+@@ -4181,7 +4181,7 @@ fm_backend_herdr_wait_transition() {  # <session> <timeout_secs> <state_dir> <pa
    done < <(fm_backend_herdr_event_reader_cmd)
    [ "${#reader[@]}" -gt 0 ] || return 2
  
@@ -24,7 +24,7 @@ index 73a06120..0944dfe5 100644
    fifo_dir=$(mktemp -d "${TMPDIR:-/tmp}/fm-herdr-eventwait.XXXXXX") || return 2
    fifo="$fifo_dir/events"
    if ! mkfifo "$fifo" 2>/dev/null; then
-@@ -4171,7 +4171,26 @@ fm_backend_herdr_wait_transition() {  # <session> <timeout_secs> <state_dir> <pa
+@@ -4228,7 +4228,26 @@ fm_backend_herdr_wait_transition() {  # <session> <timeout_secs> <state_dir> <pa
    # with `cut`, NOT `IFS=$'\t' read`: a tab is IFS-whitespace, so `read` would
    # collapse an empty middle field (e.g. an absent workspace_id) and shift the
    # status into the wrong column. `cut` preserves empty fields.
@@ -52,19 +52,19 @@ index 73a06120..0944dfe5 100644
      [ -n "$line" ] || continue
      pane_id=$(printf '%s' "$line" | cut -f1)
      ws=$(printf '%s' "$line" | cut -f2)
-@@ -4198,6 +4217,7 @@ fm_backend_herdr_wait_transition() {  # <session> <timeout_secs> <state_dir> <pa
+@@ -4262,6 +4281,7 @@ fm_backend_herdr_wait_transition() {  # <session> <timeout_secs> <state_dir> <pa
    wait "$reader_pid" 2>/dev/null || reader_rc=$?
    exec 9<&-
    rm -rf "$fifo_dir" 2>/dev/null || true
 +  [ "$interrupted" -eq 1 ] && return 1
    [ "$rc" -eq 0 ] && return 0
    [ "$rc" -eq 2 ] && return 2
-   [ "$reader_rc" -eq 0 ] && return 1
+   [ "$rc" -eq 3 ] && return 1
 diff --git a/bin/fm-watch.sh b/bin/fm-watch.sh
-index e1a97716..b1b19e7d 100755
+index d4463418..d7761de4 100755
 --- a/bin/fm-watch.sh
 +++ b/bin/fm-watch.sh
-@@ -3325,6 +3325,37 @@ inbox_surface_queued() {
+@@ -3670,6 +3670,42 @@ inbox_surface_queued() {
    wake "${reasons#; }"
  }
  
@@ -87,14 +87,19 @@ index e1a97716..b1b19e7d 100755
 +  return 1
 +}
 +
-+# queue_wait_sleep <secs>: the blind poll sleep, taken in 1 s slices that end
-+# early on queued_inbox_pending. A non-integer budget (tests only) sleeps blind.
++# queue_wait_sleep <secs>: the blind poll sleep, taken in 1 s doorbell_sleep
++# slices that end early on queued_inbox_pending or on a doorbell rung during
++# this wait. A doorbell rung earlier in the cycle stays recorded but does not
++# cut this wait short. A non-integer budget (tests only) sleeps in one piece.
 +queue_wait_sleep() {
-+  local left=$1
-+  case "$left" in ''|*[!0-9]*) sleep "$left"; return ;; esac
++  local left=$1 rung=${FM_DOORBELL_RUNG:-0}
++  case "$left" in ''|*[!0-9]*) doorbell_sleep "$left"; return ;; esac
 +  while [ "$left" -gt 0 ]; do
 +    queued_inbox_pending && return
-+    sleep 1
++    FM_DOORBELL_RUNG=0
++    doorbell_sleep 1
++    [ "$FM_DOORBELL_RUNG" = 1 ] && return
++    FM_DOORBELL_RUNG=$rung
 +    left=$((left - 1))
 +  done
 +}
@@ -102,49 +107,47 @@ index e1a97716..b1b19e7d 100755
  procevent_surfaced_marker() {  # <queue-key>
    printf '%s/.seen-procevent-%s' "$STATE" "$(printf '%s' "$1" | LC_ALL=C od -An -tx1 | tr -d ' \n')"
  }
-@@ -3705,7 +3736,7 @@ event_wait_or_sleep() {
+@@ -4179,7 +4215,7 @@ event_wait_or_sleep() {
    fi
  
    if [ "${#windows[@]}" -eq 0 ]; then
--    sleep "$POLL"
+-    doorbell_sleep "$POLL"
 +    queue_wait_sleep "$POLL"
      return
    fi
  
-@@ -3721,7 +3752,7 @@ event_wait_or_sleep() {
+@@ -4195,7 +4231,7 @@ event_wait_or_sleep() {
      _event_cap_fails=0
    fi
    if [ "$_event_cap_ok" != 1 ]; then
--    sleep "$POLL"
+-    doorbell_sleep "$POLL"
 +    queue_wait_sleep "$POLL"
      return
    fi
  
-@@ -3729,7 +3760,8 @@ event_wait_or_sleep() {
-   # signal for all of it (watcher_waited).
+@@ -4204,6 +4240,7 @@ event_wait_or_sleep() {
    fm_wait_tmp_cleanup
    WATCHER_WAIT_TMP=$(mktemp -d "${TMPDIR:-/tmp}/fm-watch-wait.XXXXXX") || WATCHER_WAIT_TMP=
--  TMPDIR=${WATCHER_WAIT_TMP:-${TMPDIR:-/tmp}} FM_BACKEND_EVENTS_CAPABILITY_CONFIRMED=1 watcher_waited \
-+  TMPDIR=${WATCHER_WAIT_TMP:-${TMPDIR:-/tmp}} FM_EVENT_WAIT_INTERRUPT=queued_inbox_pending \
-+    FM_BACKEND_EVENTS_CAPABILITY_CONFIRMED=1 watcher_waited \
+   TMPDIR=${WATCHER_WAIT_TMP:-${TMPDIR:-/tmp}} FM_WAIT_ALLOW_DOORBELL=${FAST_WAKE_ENABLED:-0} \
++    FM_EVENT_WAIT_INTERRUPT=queued_inbox_pending \
+     FM_BACKEND_EVENTS_CAPABILITY_CONFIRMED=1 watcher_waited \
      fm_backend_wait_transition "$first_backend" "$first_session" "$POLL" "$STATE" "${windows[@]}"
    rc=$?
-   rec=$WATCHER_CAPTURE
-@@ -3745,7 +3777,7 @@ event_wait_or_sleep() {
+@@ -4220,7 +4257,7 @@ event_wait_or_sleep() {
        # pure polling for the rest of this watcher process.
        _event_cap_fails=$((_event_cap_fails + 1))
        [ "$_event_cap_fails" -ge "$EVENT_CAP_FAIL_MAX" ] && _event_cap_ok=0
--      sleep "$POLL"
+-      doorbell_sleep "$POLL"
 +      queue_wait_sleep "$POLL"
        ;;
      *)
        # 1: a clean full-budget wait with no actionable edge - the reader already
 diff --git a/tests/fm-watch-queue-wait.test.sh b/tests/fm-watch-queue-wait.test.sh
 new file mode 100755
-index 00000000..71b7c6a1
+index 00000000..eebd8076
 --- /dev/null
 +++ b/tests/fm-watch-queue-wait.test.sh
-@@ -0,0 +1,29 @@
+@@ -0,0 +1,50 @@
 +#!/usr/bin/env bash
 +# The idle wait ends within about a second when an unsurfaced captain inbox
 +# note lands on the wake queue; a quiet queue sleeps the full budget.
@@ -173,8 +176,28 @@ index 00000000..71b7c6a1
 +queue_wait_sleep 30
 +elapsed=$(( $(date +%s) - start ))
 +[ "$elapsed" -le 5 ] || { echo "FAIL: inbox note did not end the wait (${elapsed}s)"; exit 1; }
++# config/watch-fast-wake: a doorbell rung during the wait ends it within about
++# a second, and a doorbell rung earlier in the cycle stays recorded through a
++# quiet wait without cutting it short.
++# Sourcing fm-watch.sh points STATE at the checkout; keep the doorbell in TMP.
++STATE=$TMP/state
++: > "$FM_WAKE_QUEUE"
++FAST_WAKE_ENABLED=1
++printf 't0\n' > "$STATE/.watch-doorbell"
++WATCH_DOORBELL_SEEN=t0 FM_DOORBELL_RUNG=0
++( sleep 2; printf 't1\n' > "$STATE/.watch-doorbell" ) &
++start=$(date +%s)
++queue_wait_sleep 30
++elapsed=$(( $(date +%s) - start ))
++wait
++[ "$elapsed" -le 5 ] || { echo "FAIL: doorbell did not end the wait (${elapsed}s)"; exit 1; }
++[ "$FM_DOORBELL_RUNG" = 1 ] || { echo "FAIL: doorbell wake not recorded"; exit 1; }
++start=$(date +%s)
++queue_wait_sleep 2
++elapsed=$(( $(date +%s) - start ))
++[ "$elapsed" -ge 2 ] || { echo "FAIL: earlier doorbell cut a quiet wait short (${elapsed}s)"; exit 1; }
++[ "$FM_DOORBELL_RUNG" = 1 ] || { echo "FAIL: earlier doorbell wake was lost"; exit 1; }
 +echo "ok"
 -- 
-2.53.0
-
+2.56.1
 
