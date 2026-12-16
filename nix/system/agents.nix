@@ -1,6 +1,6 @@
 # Agent area: Rex, agent harnesses, usage and token reports, Firstmate timers,
-# chat clients, crew board, project databases, Blaze XFS, and SCR-581 lockdown
-# fixes 2 and 9. Shared by system-manager and home-manager via nix/system/host.nix.
+# chat clients, crew board, project databases, Blaze XFS, and agent isolation
+# options. Shared by system-manager and home-manager via nix/system/host.nix.
 { lib, ... }:
 let
   inherit (lib) mkOption types;
@@ -11,27 +11,17 @@ in
       enable = mkOption {
         type = types.bool;
         default = true;
-        description = "SCR-581 fix 2: run agent sessions as an unprivileged agent user with no sudo and one work folder.";
-      };
-      user = mkOption {
-        type = types.str;
-        default = "agent";
-        description = "Account name for sandboxed agent sessions.";
-      };
-      home = mkOption {
-        type = types.str;
-        default = "/srv/agent";
-        description = "Home directory for the agent user.";
+        description = ''
+          Provision the dedicated unprivileged `agent` system account (home `/srv/agent`,
+          no sudo or container groups, one writable work folder) and the `crewship-agent-session`
+          sandbox launcher. Rex and Firstmate sessions remain on the crew account until the
+          host switchover moves them.
+        '';
       };
       workDir = mkOption {
         type = types.str;
         default = "/srv/agent/work";
         description = "Single writable work folder bound into sandboxed agent sessions (mode 0700).";
-      };
-      extraBindPaths = mkOption {
-        type = types.listOf types.str;
-        default = [ ];
-        description = "Optional extra paths bound into sandboxed agent sessions.";
       };
     };
 
@@ -39,26 +29,16 @@ in
       enable = mkOption {
         type = types.bool;
         default = true;
-        description = "SCR-581 fix 9: enforce npm ignore-scripts with a 3-day release cooldown and uv exclude-newer of 3 days.";
-      };
-      npmIgnoreScripts = mkOption {
-        type = types.bool;
-        default = true;
-        description = "Set ignore-scripts=true in the managed npm configuration.";
-      };
-      npmMinReleaseAgeDays = mkOption {
-        type = types.ints.unsigned;
-        default = 3;
-        description = "Minimum npm package release age in days (npm 11.10+ min-release-age).";
-      };
-      uvExcludeNewer = mkOption {
-        type = types.str;
-        default = "3 days";
-        description = "Minimum uv package release age in /etc/uv/uv.toml (uv 0.9.17+ relative exclude-newer).";
+        description = ''
+          Enforce npm `ignore-scripts=true` with a 3-day `min-release-age` and uv `exclude-newer = "3 days"`
+          for the `agent` account (CI accounts receive the same uv delay from the CI module; the crew
+          account is left unaffected so locked uv installs continue to work).
+        '';
       };
     };
   };
 
+  # The 15 agent-area task files are ported to native Nix in nix/system/agents-system.nix and nix/home/agents.nix.
   config = {
     # infinitary.yml (the Infinitary update right) stays a rendered file task: nix/system/base.nix reads its sudoers
     # file from the rendered tree.

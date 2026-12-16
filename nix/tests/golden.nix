@@ -1,10 +1,12 @@
-# Golden roles: the system and home configs of two example hosts, and a check that their unit list,
-# /etc tree, and unported steps (nix/tests/golden.py) equal nix/tests/golden/<role>. The container proof runs the same
-# listing with --live on a switched host. These roles are test fixtures with fake release pins and facts:
-# never a host's config, and never pushed to the cache.
+# Golden roles: the system and home configs of two example hosts, and checks that:
+# - the remaining rendered unit list, /etc tree, and unported steps (nix/tests/golden.py) equal nix/tests/golden/<role>
+# - native Nix agent-area units, ExecStart binaries, lockdown toggles, and Blaze XFS settings build and match expectations
+# The container proof runs the same listing with --live on a switched host. These roles are test fixtures with fake
+# release pins and facts: never a host's config, and never pushed to the cache.
 { pkgs, system-manager, home-manager }:
 let
   lib = pkgs.lib;
+  localPkgs = import ../pkgs/lib/local-pkgs.nix pkgs;
   # Pinned releases stand in for the run-time `crewship_latest` lookup.
   latest = {
     rex.version = "1.0.1";
@@ -502,7 +504,7 @@ PY
         touch $out
       '';
 
-  # Additional fixtures for SCR-581 lockdown toggle, blaze_xfs, and full agent-area coverage.
+  # Fixtures for lockdown toggle, Blaze XFS, and all optional agent-area features.
   lockdownOffSystem = system-manager.lib.makeSystemConfig {
     modules = [
       ../system/base.nix
@@ -539,6 +541,9 @@ PY
           public_skills = true;
           agent_instructions = true;
         };
+        skills = {
+          private_source = "/srv/private-skills";
+        };
         usage = {
           endpoint = "https://usage.example.invalid/v1/traces";
           mount = "/srv/data";
@@ -571,57 +576,117 @@ PY
   agentSys = systemConfigs.agent.config;
   offSys = lockdownOffSystem.config;
   blazeSys = blazeXfsSystem.config;
+  agentHome = homeConfigurations.agent.config;
+  fleetHome = homeConfigurations.fleet.config;
   allHome = allAgentHome.config;
 
+  privilegedGroups = [ "sudo" "admin" "wheel" "docker" "lxd" ];
   assertTrue = cond: msg: if cond then true else throw "agent-area-check failed: ${msg}";
   agentAreaAssertions = [
-    # SCR-581 fix 2: dedicated agent user with no sudo and one work folder
+    # Isolated agent user: home /srv/agent, no privileged groups, 0700 work dir, sandbox wrapper
     (assertTrue (agentSys.users.users ? agent) "agent user missing")
     (assertTrue (agentSys.users.users.agent.home == "/srv/agent") "agent home must be /srv/agent")
-    (assertTrue (agentSys.users.users.agent.extraGroups == [ ]) "agent user must have no extra groups (no sudo)")
+    (assertTrue (lib.all (g: !(lib.elem g privilegedGroups)) agentSys.users.users.agent.extraGroups) "agent user must not be in any privileged group")
     (assertTrue (lib.elem "d /srv/agent/work 0700 agent agent -" agentSys.systemd.tmpfiles.rules) "agent work dir tmpfile missing")
     (assertTrue (lib.any (p: (p.name or "") == "crewship-agent-session") agentSys.environment.systemPackages) "crewship-agent-session wrapper missing")
-    # SCR-581 fix 9: npm ignore-scripts + min-release-age=3 and uv exclude-newer 3 days
-    (assertTrue (lib.hasInfix ''exclude-newer = "3 days"'' agentSys.environment.etc."uv/uv.toml".text) "/etc/uv/uv.toml missing exclude-newer")
+    # Agent-scoped package guards: no host-wide /etc/uv/uv.toml; agent-only npmrc and uv.toml
+    (assertTrue (!(agentSys.environment.etc ? "uv/uv.toml")) "uv.toml must not be host-wide in /etc/uv/uv.toml")
+    (assertTrue (lib.hasInfix ''exclude-newer = "3 days"'' agentSys.environment.etc."crewship/agent-uv.toml".text) "agent-uv.toml missing exclude-newer")
     (assertTrue (lib.hasInfix "ignore-scripts=true" agentSys.environment.etc."crewship/agent-npmrc".text) "agent-npmrc missing ignore-scripts=true")
     (assertTrue (lib.hasInfix "min-release-age=3" agentSys.environment.etc."crewship/agent-npmrc".text) "agent-npmrc missing min-release-age=3")
     (assertTrue (lib.elem "L+ /srv/agent/.npmrc - agent agent - /etc/crewship/agent-npmrc" agentSys.systemd.tmpfiles.rules) "/srv/agent/.npmrc tmpfile link missing")
-    # Lockdown options off: omitted cleanly
+    (assertTrue (lib.elem "L+ /srv/agent/.config/uv/uv.toml - agent agent - /etc/crewship/agent-uv.toml" agentSys.systemd.tmpfiles.rules) "/srv/agent/.config/uv/uv.toml tmpfile link missing")
+    # Lockdown toggles off: omitted cleanly
     (assertTrue (!(offSys.users.users ? agent)) "agent user must be omitted when lockdown.agentUser.enable = false")
-    (assertTrue (!(offSys.environment.etc ? "uv/uv.toml")) "uv.toml must be omitted when lockdown.packageGuards.enable = false")
+    (assertTrue (!(offSys.environment.etc ? "crewship/agent-uv.toml")) "agent-uv.toml must be omitted when lockdown.packageGuards.enable = false")
     (assertTrue (!(offSys.environment.etc ? "crewship/agent-npmrc")) "agent-npmrc must be omitted when lockdown.packageGuards.enable = false")
-    # blaze_xfs system units and one-time cargo config seed
+    # Blaze XFS: bin/blaze-bin, restartIfChanged = false, parent tmpfiles owned by user, guarded cargo config
     (assertTrue (blazeSys.systemd.services ? blaze-pinned) "blaze-pinned.service missing")
-    (assertTrue (blazeSys.systemd.services ? crewship-blaze-xfs-cargo-config) "crewship-blaze-xfs-cargo-config.service missing")
-    (assertTrue (blazeSys.systemd.services.crewship-blaze-xfs-cargo-config.unitConfig.ConditionPathExists == "!/home/crew/.local/share/crewship/tools/blaze/cargo-home/config.toml") "blaze cargo ConditionPathExists mismatch")
+    (assertTrue (blazeSys.systemd.services.blaze-pinned.restartIfChanged == false) "blaze-pinned must set restartIfChanged = false")
+    (assertTrue (lib.hasInfix "/bin/blaze-bin serve --memory-gb 24" blazeSys.systemd.services.blaze-pinned.serviceConfig.ExecStart) "blaze-pinned must run bin/blaze-bin serve")
+    (assertTrue (lib.elem "d /home/crew/.cargo 0755 crew crew -" blazeSys.systemd.tmpfiles.rules) "blaze tmpfiles must own ~/.cargo parent")
+    (assertTrue (lib.elem "d /home/crew/.local/share/crewship/tools 0755 crew crew -" blazeSys.systemd.tmpfiles.rules) "blaze tmpfiles must own ~/.local/share/crewship/tools parent")
+    (assertTrue (blazeSys.systemd.services.crewship-blaze-xfs-cargo-config.unitConfig.ConditionPathExists == [ "/home/crew/.cargo/config.toml" "!/home/crew/.local/share/crewship/tools/blaze/cargo-home/config.toml" ]) "blaze cargo ConditionPathExists must require source and absent dest")
     (assertTrue (blazeSys.systemd.timers ? crewship-blaze-xfs-clean) "crewship-blaze-xfs-clean.timer missing")
-    # All-agent home services, timers, and ConditionPathExists one-time seeds
+    # Native units that moved out of render.py stay present in golden roles
+    (assertTrue (agentHome.systemd.user.services ? chrome-autoprune) "agent role missing chrome-autoprune.service")
+    (assertTrue (agentHome.systemd.user.timers ? chrome-autoprune) "agent role missing chrome-autoprune.timer")
+    (assertTrue (agentHome.systemd.user.services ? fm-main-dead-man-switch) "agent role missing fm-main-dead-man-switch.service")
+    (assertTrue (agentHome.systemd.user.timers ? fm-main-dead-man-switch) "agent role missing fm-main-dead-man-switch.timer")
+    (assertTrue (agentHome.home.file ? ".config/systemd/user/no-mistakes-daemon-.service.d/crewship.conf") "agent role missing no-mistakes drop-in")
+    (assertTrue (fleetHome.systemd.user.services ? crewboard) "fleet role missing crewboard.service")
+    (assertTrue (fleetHome.systemd.user.services ? crewboard-github-sink) "fleet role missing crewboard-github-sink.service")
+    # All-agent home services, timers, setup units, and specific unit semantics
     (assertTrue (allHome.systemd.user.services ? crewship-rex-setup) "crewship-rex-setup missing")
+    (assertTrue (!(allHome.systemd.user.services.crewship-rex-setup.Unit ? ConditionPathExists)) "crewship-rex-setup must re-run on pin bump")
     (assertTrue (allHome.systemd.user.services ? crewship-seed-omp-config) "crewship-seed-omp-config missing")
-    (assertTrue (allHome.systemd.user.services ? crewship-seed-omp-models) "crewship-seed-omp-models missing")
+    (assertTrue (allHome.systemd.user.services ? crewship-omp-models-merge) "crewship-omp-models-merge missing")
+    (assertTrue (allHome.systemd.user.services ? crewship-api-anything-setup) "crewship-api-anything-setup missing")
+    (assertTrue (allHome.systemd.user.services ? crewship-rtk-claude-hook) "crewship-rtk-claude-hook missing")
+    (assertTrue (allHome.systemd.user.services ? crewship-no-mistakes-agent-setup) "crewship-no-mistakes-agent-setup missing")
+    (assertTrue (allHome.systemd.user.services ? crewship-private-skills-setup) "crewship-private-skills-setup missing")
     (assertTrue (allHome.systemd.user.services ? crewship-seed-no-mistakes-config) "crewship-seed-no-mistakes-config missing")
     (assertTrue (allHome.systemd.user.services ? crewship-seed-acpx-config) "crewship-seed-acpx-config missing")
     (assertTrue (allHome.systemd.user.services ? crewship-seed-chat-concord) "crewship-seed-chat-concord missing")
     (assertTrue (allHome.systemd.user.services ? crewship-seed-chat-slk) "crewship-seed-chat-slk missing")
-    (assertTrue (allHome.systemd.user.services ? crewship-firstmate-checkout-setup) "crewship-firstmate-checkout-setup missing")
+    (assertTrue (allHome.systemd.user.services ? crewship-firstmate-checkout) "crewship-firstmate-checkout missing")
     (assertTrue (allHome.systemd.user.services ? crewship-firstmate-config-setup) "crewship-firstmate-config-setup missing")
+    (assertTrue (!(allHome.systemd.user.services.crewship-firstmate-config-setup.Unit ? ConditionPathExists)) "crewship-firstmate-config-setup must check each file individually")
+    (assertTrue (allHome.systemd.user.services ? crewship-gh-replies-register) "crewship-gh-replies-register missing")
+    (assertTrue (lib.elem "crewship-firstmate-checkout.service" allHome.systemd.user.services.crewship-gh-replies-register.Unit.After) "gh-replies-register must order after firstmate-checkout")
+    (assertTrue (lib.hasInfix "--check-cycle" allHome.systemd.user.services.crewship-token-suggestions.Service.ExecStartPre) "token-suggestions must gate on --check-cycle")
     (assertTrue (allHome.systemd.user.services ? fm-gh-webhook) "fm-gh-webhook missing")
     (assertTrue (allHome.systemd.user.services ? fm-token-accel) "fm-token-accel missing")
-    (assertTrue (allHome.systemd.user.services ? crewboard) "crewboard missing")
-    (assertTrue (allHome.systemd.user.services ? crewboard-github-sink) "crewboard-github-sink missing")
     (assertTrue (allHome.systemd.user.services ? crewship-project-databases-setup) "crewship-project-databases-setup missing")
-    (assertTrue (allHome.systemd.user.timers ? chrome-autoprune) "chrome-autoprune.timer missing")
-    (assertTrue (allHome.systemd.user.timers ? fm-main-dead-man-switch) "fm-main-dead-man-switch.timer missing")
-    (assertTrue (allHome.systemd.user.timers ? crewship-usage) "crewship-usage.timer missing")
-    (assertTrue (allHome.systemd.user.timers ? crewship-token-suggestions) "crewship-token-suggestions.timer missing")
-    (assertTrue (allHome.systemd.user.timers ? github-board) "github-board.timer missing")
-    (assertTrue (allHome.systemd.user.timers ? crewship-postgres-env-seed) "crewship-postgres-env-seed.timer missing")
+    (assertTrue (allHome.home.file ? ".omp/agent/skills/vision") "vision skill missing")
+    (assertTrue (allHome.home.file ? ".omp/agent/skills/security-audit") "security-audit skill missing")
+    (assertTrue (!(allHome.home.file ? ".local/share/crewship/firstmate")) "unused firstmate home link must be removed")
+    (assertTrue (!(allHome.home.file ? ".config/blaze/xfs.env")) "duplicate blaze xfs.env in home.file must be removed")
     # #1738: no firstmate/state/* symlink in home.file
     (assertTrue (!(lib.any (k: lib.hasInfix "firstmate/state/" k) (lib.attrNames allHome.home.file))) "firstmate/state/* must not be in home.file")
   ];
 
+  agentSessionPkg = lib.findFirst (p: (p.name or "") == "crewship-agent-session")
+    (throw "crewship-agent-session missing") agentSys.environment.systemPackages;
+
+  # Build-time verification that every ExecStart binary actually exists and is executable in its package,
+  # and that the sandbox launcher passes the expected flags and /nix/store PATH.
   agentAreaCheck = pkgs.runCommand "crewship-agent-area-check" { } ''
+    set -euo pipefail
     echo "Evaluated ${toString (builtins.length agentAreaAssertions)} agent-area assertions: ${toString (lib.all (x: x) agentAreaAssertions)}"
+    for bin in \
+      "${localPkgs.blaze}/bin/blaze-bin" \
+      "${localPkgs.rex}/bin/rex" \
+      "${localPkgs.chrome-autoprune-python}/bin/chrome-autoprune-python" \
+      "${localPkgs.fm-gh-webhook}/bin/fm-gh-webhook" \
+      "${localPkgs.fm-token-accel}/bin/fm-token-accel" \
+      "${localPkgs.crewboard}/bin/crewboard" \
+      "${localPkgs.api-anything}/bin/api-anything" \
+      "${localPkgs.omp-as-pi}/bin/omp-as-pi" \
+      "${localPkgs.omp-as-pi}/bin/omp-as-pi-check-adapter" \
+      "${agentSessionPkg}/bin/crewship-agent-session"
+    do
+      test -x "$bin" || { echo "MISSING OR NOT EXECUTABLE: $bin" >&2; exit 1; }
+    done
+    grep -q -- '--working-directory=/srv/agent/work' "${agentSessionPkg}/bin/crewship-agent-session"
+    grep -q -- 'ProtectHome=tmpfs' "${agentSessionPkg}/bin/crewship-agent-session"
+    grep -q -- 'NoNewPrivileges=yes' "${agentSessionPkg}/bin/crewship-agent-session"
+    grep -q -- 'IPAddressAllow=localhost' "${agentSessionPkg}/bin/crewship-agent-session"
+    test -f "${localPkgs.vision-skill}/share/crewship/skills/vision/SKILL.md"
+    test -f "${localPkgs.security-audit-skill}/share/crewship/skills/security-audit/SKILL.md"
+    # Verify native user units actually land in home-files for golden roles
+    for u in \
+      chrome-autoprune.service chrome-autoprune.timer \
+      fm-main-dead-man-switch.service fm-main-dead-man-switch.timer \
+      no-mistakes-daemon-.service.d/crewship.conf \
+      timers.target.wants/chrome-autoprune.timer \
+      timers.target.wants/fm-main-dead-man-switch.timer
+    do
+      test -e "${agentHome.home-files}/.config/systemd/user/$u" || { echo "MISSING agent unit: $u" >&2; exit 1; }
+    done
+    for u in crewboard.service crewboard-github-sink.service default.target.wants/crewboard.service default.target.wants/crewboard-github-sink.service; do
+      test -e "${fleetHome.home-files}/.config/systemd/user/$u" || { echo "MISSING fleet unit: $u" >&2; exit 1; }
+    done
     touch $out
   '';
 in

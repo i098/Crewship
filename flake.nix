@@ -18,13 +18,7 @@
       systems = [ "x86_64-linux" ];
       forAll = f: nixpkgs.lib.genAttrs systems (s: f nixpkgs.legacyPackages.${s});
       # One package per .nix file in nix/pkgs; the file name is the package name.
-      pkgsFor = pkgs: nixpkgs.lib.fix (self:
-        let callPkg = nixpkgs.lib.callPackageWith (pkgs // self // { callPackage = callPkg; }); in
-        nixpkgs.lib.mapAttrs' (f: _: {
-          name = nixpkgs.lib.removeSuffix ".nix" f;
-          value = callPkg (./nix/pkgs + "/${f}") { };
-        }) (nixpkgs.lib.filterAttrs (f: t: t == "regular" && nixpkgs.lib.hasSuffix ".nix" f)
-          (builtins.readDir ./nix/pkgs)));
+      pkgsFor = import ./nix/pkgs/lib/local-pkgs.nix;
       golden = import ./nix/tests/golden.nix {
         pkgs = nixpkgs.legacyPackages.x86_64-linux;
         inherit system-manager home-manager;

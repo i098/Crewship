@@ -403,7 +403,7 @@ def test_checked_in_render_manifest_matches_rendered_home_entries(tmp_path: Path
 def test_ported_agent_area_files_are_skipped_by_renderer_and_kept_for_ansible(
     tmp_path: Path,
 ) -> None:
-    """Intent: CREW-10 nix-agent-area — renderer stops reading the 15 agent-area task files while Ansible keeps them."""
+    """Renderer skips the 15 ported agent-area task files (+ omp_models.yml) while Ansible keeps them."""
     expected_ported = {
         "rex.yml",
         "chat.yml",

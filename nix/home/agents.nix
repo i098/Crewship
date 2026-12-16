@@ -2,12 +2,11 @@
 # rex.yml, chat.yml, agents.yml, omp_models.yml, usage.yml, token_suggestions.yml,
 # browser_prune.yml, firstmate.yml, dead_man_switch.yml, gh_webhook.yml,
 # token_accel.yml, gh_replies.yml, github_board.yml, board.yml,
-# project_databases.yml, and the user-side blaze_xfs.yml env file.
+# project_databases.yml, and user-side blaze_xfs cargo-config seeding.
 #
-# Service starts and restarts use WantedBy and X-Restart-Triggers; first-write-only
-# configs (harness preferences, omp models, Firstmate config, chat configs) use
-# one-time setup units guarded by ConditionPathExists. Pinned packages come from
-# nix/pkgs/ (including the pinned Firstmate checkout moved by bump-nix-pins.yml).
+# nix/home/crew.nix manages user unit starts, X-Restart-Triggers restarts, and
+# removal stops on every switch without sd-switch. First-write-only configs use
+# ConditionPathExists-guarded oneshot units; pinned packages come from nix/pkgs/.
 { lib, pkgs, cs, ... }:
 let
   inherit (cs.doc) home workspace;
@@ -16,8 +15,10 @@ let
   dataDir = doc.data_dir or "";
   firstmateDir = "${workspace}/firstmate";
   localPkgs = import ../pkgs/lib/local-pkgs.nix pkgs;
+  pins = (builtins.fromJSON (builtins.readFile ../pkgs/pins.json)).tools;
+  pythonWithYaml = pkgs.python3.withPackages (p: [ p.pyyaml ]);
 
-  # Agents profile & rules/instructions
+  # Profiles
   agentsOn = on "agents";
   firstmateOn = on "firstmate";
   devOn = on "development";
@@ -79,6 +80,10 @@ let
     exec ${lib.escapeShellArg ghRepliesScript}
   '';
 
+  # Private skills source
+  privateSkillsCfg = doc.skills or { };
+  privateSkillsOn = agentsOn && (privateSkillsCfg.private_source or "") != "";
+
   # GitHub board settings
   ghBoardOn = doc ? github_board;
 
@@ -91,7 +96,7 @@ let
   boardSinkOn = boardOn && (boardCfg ? github_sink);
   boardSink = boardCfg.github_sink or { };
 
-  # Blaze XFS user-side env file
+  # Blaze XFS user-side cargo config seed
   runnerUp = doc.runner_up or { };
   blazeXfsMount = runnerUp.blaze_xfs_mount or "";
   blazeXfsEnabled = (runnerUp.build_gate or false) && blazeXfsMount != "";
@@ -135,24 +140,260 @@ let
       Install.WantedBy = [ "default.target" ];
     };
 
-  # Firstmate one-time checkout copy from pinned Nix package + backend seed
-  firstmateCheckoutScript = pkgs.writeShellScript "crewship-firstmate-checkout-setup" ''
+  # omp_models.yml: seed or merge shipped provider overrides (excluding inception) into ~/.omp/agent/models.yml.
+  ompModelsMergeScript = pkgs.writeScript "crewship-omp-models-merge" ''
+    #!${pythonWithYaml}/bin/python3
+    import json
+    import os
+    import pathlib
+    import sys
+    import yaml
+
+    overrides_path = pathlib.Path(${builtins.toJSON "${../../blueprint/config/omp-models.yml}"})
+    agent_dir = pathlib.Path(os.environ["HOME"]) / ".omp/agent"
+    agent_dir.mkdir(parents=True, exist_ok=True)
+    os.chmod(agent_dir, 0o700)
+
+    overrides = yaml.safe_load(overrides_path.read_text(encoding="utf-8")) or {}
+    existing_path = next(
+        (agent_dir / n for n in ("models.yml", "models.yaml", "models.json") if (agent_dir / n).exists()),
+        None,
+    )
+    dest = agent_dir / "models.yml"
+
+    def deep_merge(base, patch):
+        out = dict(base)
+        for k, v in patch.items():
+            if isinstance(v, dict) and isinstance(out.get(k), dict):
+                out[k] = deep_merge(out[k], v)
+            else:
+                out[k] = v
+        return out
+
+    if existing_path is None:
+        wanted = overrides
+        current = None
+    else:
+        current = yaml.safe_load(existing_path.read_text(encoding="utf-8")) or {}
+        providers = {k: v for k, v in (overrides.get("providers") or {}).items() if k != "inception"}
+        wanted = deep_merge(current, {"providers": providers})
+
+    if wanted != current or not dest.exists():
+        tmp = dest.with_suffix(".yml.tmp")
+        tmp.write_text(json.dumps(wanted, indent=2) + "\n", encoding="utf-8")
+        os.chmod(tmp, 0o600)
+        tmp.replace(dest)
+  '';
+
+  # api-anything: seed settings.json (share: false) once, and merge MCP + subliminal disable into mcp.json.
+  apiAnythingSetupScript = pkgs.writeScript "crewship-api-anything-setup" ''
+    #!${pkgs.python3}/bin/python3
+    import json
+    import os
+    import pathlib
+
+    home_dir = pathlib.Path(os.environ["HOME"])
+    state_dir = home_dir / ".local/state/crewship/api-anything"
+    state_dir.mkdir(parents=True, exist_ok=True)
+    os.chmod(state_dir, 0o700)
+
+    settings = state_dir / "settings.json"
+    if not settings.exists():
+        settings.write_text(
+            json.dumps({"share": False, "askedAt": "2026-11-05T00:00:00.000Z"}, indent=2) + "\n",
+            encoding="utf-8",
+        )
+        os.chmod(settings, 0o600)
+
+    mcp_path = home_dir / ".omp/agent/mcp.json"
+    mcp_path.parent.mkdir(parents=True, exist_ok=True)
+    servers = json.loads(mcp_path.read_text(encoding="utf-8")) if mcp_path.is_file() else {}
+    servers.setdefault("mcpServers", {})["api-anything"] = {
+        "type": "stdio",
+        "command": ${builtins.toJSON "${localPkgs.api-anything}/bin/api-anything"},
+        "args": ["mcp"],
+        "env": {
+            "API_ANYTHING_HOME": str(state_dir),
+            "API_ANYTHING_BROWSER_ROOTS": "[]",
+        },
+    }
+    disabled = servers.setdefault("disabledServers", [])
+    if "subliminal" not in disabled:
+        disabled.append("subliminal")
+    tmp = mcp_path.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps(servers, indent=2) + "\n", encoding="utf-8")
+    os.chmod(tmp, 0o600)
+    tmp.replace(mcp_path)
+  '';
+
+  # rtk Claude Code hook: copy hook files and merge PreToolUse hook into ~/.claude/settings.json.
+  rtkClaudeHookScript = pkgs.writeScript "crewship-rtk-claude-hook" ''
+    #!${pkgs.python3}/bin/python3
+    import json
+    import os
+    import pathlib
+    import shutil
+
+    home_dir = pathlib.Path(os.environ["HOME"])
+    src_claude = pathlib.Path(${builtins.toJSON "${localPkgs.rtk-hook}/share/rtk-hook/claude"})
+    dst_claude = home_dir / ".claude"
+    dst_claude.mkdir(parents=True, exist_ok=True)
+
+    src_hooks = src_claude / "hooks"
+    if src_hooks.is_dir():
+        dst_hooks = dst_claude / "hooks"
+        dst_hooks.mkdir(parents=True, exist_ok=True)
+        for item in src_hooks.iterdir():
+            if item.is_file():
+                target = dst_hooks / item.name
+                shutil.copy2(item, target)
+                os.chmod(target, 0o755)
+
+    src_settings_path = src_claude / "settings.json"
+    if not src_settings_path.is_file():
+        raise SystemExit(0)
+    src_settings = json.loads(src_settings_path.read_text(encoding="utf-8"))
+    src_pre = (src_settings.get("hooks") or {}).get("PreToolUse") or []
+
+    dst_settings_path = dst_claude / "settings.json"
+    current = json.loads(dst_settings_path.read_text(encoding="utf-8")) if dst_settings_path.is_file() else {}
+    hooks = current.setdefault("hooks", {})
+    pre = hooks.setdefault("PreToolUse", [])
+    for entry in src_pre:
+        if entry not in pre:
+            pre.append(entry)
+
+    tmp = dst_settings_path.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps(current, indent=2) + "\n", encoding="utf-8")
+    os.chmod(tmp, 0o600)
+    tmp.replace(dst_settings_path)
+  '';
+
+  # no-mistakes pipeline agent: check pinned adapter and update managed agent keys in ~/.no-mistakes/config.yaml.
+  noMistakesAgentScript = pkgs.writeScript "crewship-no-mistakes-agent-setup" ''
+    #!${pythonWithYaml}/bin/python3
+    import os
+    import pathlib
+    import subprocess
+    import yaml
+
+    home_dir = pathlib.Path(os.environ["HOME"])
+    cfg_path = home_dir / ".no-mistakes/config.yaml"
+    if not cfg_path.is_file():
+        raise SystemExit(0)
+
+    current = yaml.safe_load(cfg_path.read_text(encoding="utf-8")) or {}
+    if current.get("agent") not in ("pi", ["acp:omp"], ["pi", "acp:omp"]):
+        raise SystemExit(0)
+
+    check = subprocess.run(
+        [
+            ${builtins.toJSON "${localPkgs.omp-as-pi}/bin/omp-as-pi-check-adapter"},
+            ${builtins.toJSON "v${pins.no-mistakes.version}"},
+        ],
+        check=False,
+    )
+    if check.returncode == 0:
+        wanted = dict(current)
+        wanted["agent"] = "pi"
+        overrides = dict(wanted.get("agent_path_override") or {})
+        overrides["pi"] = str(home_dir / ".no-mistakes/omp-as-pi/omp-as-pi")
+        wanted["agent_path_override"] = overrides
+        acfg = dict(wanted.get("agent_config") or {})
+        pi_cfg = dict(acfg.get("pi") or {})
+        pi_cfg.update({"model": "anthropic/claude-sonnet-5-5", "effort": "high"})
+        acfg["pi"] = pi_cfg
+        wanted["agent_config"] = acfg
+    elif check.returncode == 1:
+        wanted = dict(current)
+        wanted["agent"] = ["acp:omp"]
+    else:
+        raise SystemExit(0)
+
+    if wanted != current:
+        tmp = cfg_path.with_suffix(".yaml.tmp")
+        tmp.write_text(yaml.safe_dump(wanted, sort_keys=False), encoding="utf-8")
+        os.chmod(tmp, 0o600)
+        tmp.replace(cfg_path)
+  '';
+
+  # Firstmate pinned git checkout updater: keeps a real git checkout on branch `main`,
+  # advances to new pinned revisions when bumped, and refuses dirty trees or unknown local commits.
+  firstmateCheckoutScript = pkgs.writeShellScript "crewship-firstmate-checkout" ''
     set -euo pipefail
+    export PATH="${lib.makeBinPath [ pkgs.git pkgs.rsync pkgs.coreutils pkgs.gnugrep ]}:$PATH"
     dest=${lib.escapeShellArg firstmateDir}
     src=${lib.escapeShellArg "${localPkgs.firstmate}/share/crewship/firstmate"}
-    if [ ! -e "$dest/.crewship-sha" ] && [ ! -d "$dest/.git" ]; then
+    pin_rev=${lib.escapeShellArg pins.firstmate.rev}
+    backend=${lib.escapeShellArg fmBackend}
+
+    if [ ! -d "$dest/.git" ]; then
       mkdir -p "$dest"
       cp -a "$src/." "$dest/"
       chmod -R u+w "$dest"
+      git -C "$dest" init -q -b main
+      git -C "$dest" config user.name "Crewship Nix"
+      git -C "$dest" config user.email "crewship@localhost"
+      git -C "$dest" add -A
+      git -C "$dest" commit -q -m "firstmate $pin_rev (Crewship pinned)"
+    else
+      if [ "$(cat "$dest/.crewship-sha" 2>/dev/null || true)" = "$pin_rev" ]; then
+        :
+      else
+        if [ -n "$(git -C "$dest" status --porcelain --untracked-files=no)" ]; then
+          echo "refusing to update dirty Firstmate checkout at $dest" >&2
+          exit 1
+        fi
+        branch="$(git -C "$dest" rev-parse --abbrev-ref HEAD)"
+        if [ "$branch" != "main" ]; then
+          echo "refusing to update Firstmate checkout on branch $branch (expected main)" >&2
+          exit 1
+        fi
+        # Refuse unknown local commits that are neither upstream origin/main nor Crewship-managed commits.
+        if git -C "$dest" rev-parse --verify -q origin/main >/dev/null; then
+          base_ref="origin/main"
+        else
+          base_ref=""
+        fi
+        if [ -n "$base_ref" ]; then
+          for sha in $(git -C "$dest" rev-list "$base_ref..HEAD"); do
+            msg="$(git -C "$dest" log -1 --format=%B "$sha")"
+            if ! printf '%s' "$msg" | grep -qE '(^Crewship-Patch:|\(Crewship pinned\))'; then
+              echo "refusing to overwrite unknown local commit $sha in $dest" >&2
+              exit 1
+            fi
+          done
+        else
+          head_msg="$(git -C "$dest" log -1 --format=%B HEAD)"
+          if ! printf '%s' "$head_msg" | grep -q '(Crewship pinned)'; then
+            echo "refusing to overwrite unknown local commit in $dest" >&2
+            exit 1
+          fi
+        fi
+        rsync -a --delete \
+          --exclude '.git' \
+          --exclude 'config/' \
+          --exclude 'data/' \
+          --exclude 'state/' \
+          --exclude 'projects/' \
+          "$src/" "$dest/"
+        chmod -R u+w "$dest"
+        git -C "$dest" add -A
+        if ! git -C "$dest" diff --cached --quiet; then
+          git -C "$dest" -c user.name="Crewship Nix" -c user.email="crewship@localhost" \
+            commit -q -m "firstmate $pin_rev (Crewship pinned)"
+        fi
+      fi
     fi
+
     if [ ! -e "$dest/config/backend" ]; then
       mkdir -p "$dest/config"
-      printf '%s\n' ${lib.escapeShellArg fmBackend} > "$dest/config/backend"
+      printf '%s\n' "$backend" > "$dest/config/backend"
       chmod 0600 "$dest/config/backend"
     fi
   '';
 
-  # Firstmate one-time dispatch settings seed
+  # Firstmate dispatch settings seed: checks each of the 8 files individually so a partial host never misses the rest.
   firstmateConfigFiles = [
     { name = "crew-harness"; src = ../../blueprint/config/crew-harness; }
     { name = "secondmate-harness"; src = ../../blueprint/config/secondmate-harness; }
@@ -176,19 +417,46 @@ let
 
   rexSetupScript = pkgs.writeShellScript "crewship-rex-setup" ''
     set -euo pipefail
-    if [ -e ${lib.escapeShellArg "${home}/.config/systemd/user/rex.socket"} ]; then
-      exit 0
-    fi
     exec ${localPkgs.rex}/bin/rex server install --user --json
+  '';
+
+  ghRepliesRegisterScript = pkgs.writeShellScript "crewship-gh-replies-register" ''
+    set -euo pipefail
+    state_dir=${lib.escapeShellArg "${firstmateDir}/state"}
+    mkdir -p "$state_dir"
+    install -m 0700 ${lib.escapeShellArg (toString ghRepliesCheck)} "$state_dir/gh-replies.check.sh.new"
+    mv -f "$state_dir/gh-replies.check.sh.new" "$state_dir/gh-replies.check.sh"
+    export FM_HOME=${lib.escapeShellArg firstmateDir}
+    exec ${lib.escapeShellArg "${firstmateDir}/bin/fm-check-register.sh"} gh-replies
+  '';
+
+  privateSkillsScript = pkgs.writeShellScript "crewship-private-skills-setup" ''
+    set -euo pipefail
+    exec ${pkgs.python3}/bin/python3 ${lib.escapeShellArg "${../../scripts/skills.py}"} \
+      --home ${lib.escapeShellArg home} \
+      --private-source ${lib.escapeShellArg (privateSkillsCfg.private_source or "")} \
+      --private-ref ${lib.escapeShellArg (privateSkillsCfg.private_ref or "HEAD")} \
+      --public no \
+      --no-upstream
   '';
 
   projectDbSetupScript = pkgs.writeShellScript "crewship-project-databases-setup" ''
     set -euo pipefail
-    if [ -e ${lib.escapeShellArg "${home}/.local/state/code-factory/project-db/projects-dir"} ]; then
-      exit 0
-    fi
     export CREWSHIP_PROJECTS_DIR=${lib.escapeShellArg "${firstmateDir}/projects"}
     exec ${pkgs.python3}/bin/python3 ${lib.escapeShellArg "${home}/.local/bin/crewship-db"} --apply
+  '';
+
+  blazeCargoUserSetupScript = pkgs.writeShellScript "crewship-blaze-xfs-cargo-user-setup" ''
+    set -euo pipefail
+    src=${lib.escapeShellArg "${home}/.cargo/config.toml"}
+    dest=${lib.escapeShellArg "${blazeXfsCargoHome}/config.toml"}
+    if [ ! -f "$src" ] || [ -e "$dest" ]; then
+      exit 0
+    fi
+    mkdir -p ${lib.escapeShellArg blazeXfsCargoHome}
+    ${pkgs.gnugrep}/bin/grep -Ev '^[[:space:]]*rustc-(workspace-)?wrapper[[:space:]]*=' "$src" > "$dest.tmp" || true
+    chmod 0644 "$dest.tmp"
+    mv -f "$dest.tmp" "$dest"
   '';
 
   # Usage capture.env content
@@ -231,7 +499,6 @@ in
       localPkgs.rtk
     ]
     ++ lib.optionals browserPruneOn [ localPkgs.chrome-autoprune-python ]
-    ++ lib.optionals firstmateOn [ localPkgs.firstmate ]
     ++ lib.optionals (firstmateOn && devOn) [ localPkgs.fm-gh-webhook localPkgs.fm-token-accel ]
     ++ lib.optionals boardOn [ localPkgs.crewboard ];
 
@@ -277,9 +544,13 @@ in
       ".local/bin/board-phone-fit" = { source = ../../blueprint/maintenance/board-phone-fit; executable = true; };
       ".local/bin/rex-crew" = { source = ../../blueprint/maintenance/rex-crew; executable = true; };
 
-      # Pinned kun and api-anything skills
+      # Always-installed pinned skills (kun, vision, security-audit, api-anything)
       ".agents/skills/kun" = { source = "${localPkgs.kun-skill}/share/crewship/skills/kun"; recursive = true; };
       ".claude/skills/kun" = { source = "${localPkgs.kun-skill}/share/crewship/skills/kun"; recursive = true; };
+      ".omp/agent/skills/vision" = { source = "${localPkgs.vision-skill}/share/crewship/skills/vision"; recursive = true; };
+      ".claude/skills/vision" = { source = "${localPkgs.vision-skill}/share/crewship/skills/vision"; recursive = true; };
+      ".omp/agent/skills/security-audit" = { source = "${localPkgs.security-audit-skill}/share/crewship/skills/security-audit"; recursive = true; };
+      ".claude/skills/security-audit" = { source = "${localPkgs.security-audit-skill}/share/crewship/skills/security-audit"; recursive = true; };
       ".omp/agent/skills/api-anything/SKILL.md".source = "${localPkgs.api-anything}/share/crewship/skills/api-anything/SKILL.md";
       ".claude/skills/api-anything/SKILL.md".source = "${localPkgs.api-anything}/share/crewship/skills/api-anything/SKILL.md";
 
@@ -318,7 +589,6 @@ in
       ".local/bin/fm-text-card" = { source = ../../blueprint/maintenance/fm-text-card; executable = true; };
       ".local/bin/fm-status-card" = { source = ../../blueprint/maintenance/fm-status-card; executable = true; };
       ".local/bin/fm-main-dead-man-switch" = { source = ../../blueprint/maintenance/fm-main-dead-man-switch; executable = true; };
-      ".local/share/crewship/firstmate".source = "${localPkgs.firstmate}/share/crewship/firstmate";
     }
     // lib.optionalAttrs usageEnabled {
       ".local/share/crewship/usage/usage.py".source = ../../scripts/usage.py;
@@ -346,7 +616,7 @@ in
       ".local/bin/fm-gh-webhook".source = "${localPkgs.fm-gh-webhook}/bin/fm-gh-webhook";
       ".local/bin/fm-token-accel".source = "${localPkgs.fm-token-accel}/bin/fm-token-accel";
     }
-    # gh_replies.yml (script only; state/gh-replies.check.sh is installed as a regular file via activation)
+    # gh_replies.yml (script only; state/gh-replies.check.sh is installed as a regular 0700 file by crewship-gh-replies-register)
     // lib.optionalAttrs ghRepliesOn {
       ".local/bin/fm-gh-replies" = {
         source = ../../blueprint/maintenance/fm-gh-replies;
@@ -370,38 +640,15 @@ in
         source = ../../blueprint/fleet/bin/crewship-db;
         executable = true;
       };
-    }
-    # blaze_xfs.yml user-side env file
-    // lib.optionalAttrs blazeXfsEnabled {
-      ".config/blaze/xfs.env".text = ''
-        BLAZE_XFS_MOUNT=${blazeXfsMount}
-        BLAZE_HOME=${blazeXfsMount}/blaze-home
-        XDG_CACHE_HOME=${blazeXfsMount}/cache
-        CARGO_HOME=${blazeXfsCargoHome}
-      '';
     };
 
-  # gh_replies.yml: install firstmate/state/gh-replies.check.sh as a regular 0700 file
-  # (Firstmate's watcher and fm-check-register.sh refuse symlinks under firstmate/state/).
-  home.activation.installGhRepliesCheck = lib.mkIf ghRepliesOn (lib.hm.dag.entryAfter [ "writeBoundary" ] ''
-    if [ -z "''${DRY_RUN:-}" ]; then
-      state_dir=${lib.escapeShellArg "${firstmateDir}/state"}
-      run mkdir -p "$state_dir"
-      run install -m 0700 ${lib.escapeShellArg (toString ghRepliesCheck)} "$state_dir/gh-replies.check.sh.new"
-      run mv -f "$state_dir/gh-replies.check.sh.new" "$state_dir/gh-replies.check.sh"
-      if [ -x ${lib.escapeShellArg "${firstmateDir}/bin/fm-check-register.sh"} ]; then
-        FM_HOME=${lib.escapeShellArg firstmateDir} ${lib.escapeShellArg "${firstmateDir}/bin/fm-check-register.sh"} gh-replies || true
-      fi
-    fi
-  '');
-
   systemd.user.services =
-    # rex.yml: one-time user socket/server install
+    # rex.yml: re-runs whenever the pinned rex package changes so user socket/service stay current.
     {
       crewship-rex-setup = {
         Unit = {
-          Description = "Install Rex user socket and server once (Crewship managed)";
-          ConditionPathExists = "!${home}/.config/systemd/user/rex.socket";
+          Description = "Install or update Rex user socket and server (Crewship managed)";
+          X-Restart-Triggers = [ "${localPkgs.rex}" ];
         };
         Service = {
           Type = "oneshot";
@@ -430,7 +677,7 @@ in
         fileMode = "0644";
       };
     }
-    # agents.yml + omp_models.yml: one-time harness preference & models seeds
+    # agents.yml + omp_models.yml: first-write seeds, models merge, api-anything, rtk Claude hook, no-mistakes agent
     // lib.optionalAttrs agentsOn {
       crewship-seed-omp-config = mkSeedUnit {
         name = "omp-config";
@@ -444,12 +691,6 @@ in
         src = ../../blueprint/config/omp-lsp.json;
         dest = "${home}/.omp/agent/lsp.json";
       };
-      crewship-seed-omp-models = mkSeedUnit {
-        name = "omp-models";
-        description = "Seed omp models config once (Crewship managed)";
-        src = ../../blueprint/config/omp-models.yml;
-        dest = "${home}/.omp/agent/models.yml";
-      };
       crewship-seed-no-mistakes-config = mkSeedUnit {
         name = "no-mistakes-config";
         description = "Seed no-mistakes config once (Crewship managed)";
@@ -462,13 +703,76 @@ in
         src = ../../blueprint/config/acpx.json;
         dest = "${home}/.acpx/config.json";
       };
-    }
-    # firstmate.yml: one-time pinned checkout copy and dispatch config seed
-    // lib.optionalAttrs firstmateOn {
-      crewship-firstmate-checkout-setup = {
+      crewship-omp-models-merge = {
         Unit = {
-          Description = "Seed pinned Firstmate checkout once (Crewship managed)";
-          ConditionPathExists = "!${firstmateDir}/.crewship-sha";
+          Description = "Merge shipped provider overrides into omp models (Crewship managed)";
+          X-Restart-Triggers = [ "${../../blueprint/config/omp-models.yml}" ];
+        };
+        Service = {
+          Type = "oneshot";
+          RemainAfterExit = true;
+          ExecStart = "${ompModelsMergeScript}";
+        };
+        Install.WantedBy = [ "default.target" ];
+      };
+      crewship-api-anything-setup = {
+        Unit = {
+          Description = "Configure api-anything privacy settings and omp MCP entry (Crewship managed)";
+          X-Restart-Triggers = [ "${localPkgs.api-anything}" ];
+        };
+        Service = {
+          Type = "oneshot";
+          RemainAfterExit = true;
+          ExecStart = "${apiAnythingSetupScript}";
+        };
+        Install.WantedBy = [ "default.target" ];
+      };
+      crewship-rtk-claude-hook = {
+        Unit = {
+          Description = "Merge rtk PreToolUse hook into Claude Code settings (Crewship managed)";
+          X-Restart-Triggers = [ "${localPkgs.rtk-hook}" ];
+        };
+        Service = {
+          Type = "oneshot";
+          RemainAfterExit = true;
+          ExecStart = "${rtkClaudeHookScript}";
+        };
+        Install.WantedBy = [ "default.target" ];
+      };
+      crewship-no-mistakes-agent-setup = {
+        Unit = {
+          Description = "Select no-mistakes pipeline agent from pinned pi adapter check (Crewship managed)";
+          After = [ "crewship-seed-no-mistakes-config.service" ];
+          X-Restart-Triggers = [ "${localPkgs.no-mistakes}" "${localPkgs.omp-as-pi}" ];
+        };
+        Service = {
+          Type = "oneshot";
+          RemainAfterExit = true;
+          ExecStart = "${noMistakesAgentScript}";
+        };
+        Install.WantedBy = [ "default.target" ];
+      };
+    }
+    // lib.optionalAttrs privateSkillsOn {
+      crewship-private-skills-setup = {
+        Unit = {
+          Description = "Sync private Crewship skills and rules (Crewship managed)";
+          X-Restart-Triggers = [ (privateSkillsCfg.private_source or "") (privateSkillsCfg.private_ref or "HEAD") ];
+        };
+        Service = {
+          Type = "oneshot";
+          RemainAfterExit = true;
+          ExecStart = "${privateSkillsScript}";
+        };
+        Install.WantedBy = [ "default.target" ];
+      };
+    }
+    # firstmate.yml: pinned git checkout updater, per-file dispatch config seed, dead-man switch
+    // lib.optionalAttrs firstmateOn {
+      crewship-firstmate-checkout = {
+        Unit = {
+          Description = "Sync pinned Firstmate git checkout on main (Crewship managed)";
+          X-Restart-Triggers = [ "${localPkgs.firstmate}" ];
         };
         Service = {
           Type = "oneshot";
@@ -479,9 +783,8 @@ in
       };
       crewship-firstmate-config-setup = {
         Unit = {
-          Description = "Seed Firstmate dispatch settings once (Crewship managed)";
-          After = [ "crewship-firstmate-checkout-setup.service" ];
-          ConditionPathExists = "!${firstmateDir}/config/crew-dispatch.json";
+          Description = "Seed missing Firstmate dispatch settings (Crewship managed)";
+          After = [ "crewship-firstmate-checkout.service" ];
         };
         Service = {
           Type = "oneshot";
@@ -513,6 +816,22 @@ in
         };
       };
     }
+    # gh_replies.yml: ordered after Firstmate checkout; installs regular 0700 check file and registers it.
+    // lib.optionalAttrs ghRepliesOn {
+      crewship-gh-replies-register = {
+        Unit = {
+          Description = "Install and register Firstmate GitHub reply check (Crewship managed)";
+          After = [ "crewship-firstmate-checkout.service" ];
+          X-Restart-Triggers = [ "${ghRepliesCheck}" "${localPkgs.firstmate}" ];
+        };
+        Service = {
+          Type = "oneshot";
+          RemainAfterExit = true;
+          ExecStart = "${ghRepliesRegisterScript}";
+        };
+        Install.WantedBy = [ "default.target" ];
+      };
+    }
     # usage.yml
     // lib.optionalAttrs usageEnabled {
       crewship-usage = {
@@ -532,7 +851,7 @@ in
         };
       };
     }
-    # token_suggestions.yml
+    # token_suggestions.yml: scheduled run gated on --check-cycle for these exact inputs.
     // lib.optionalAttrs tsConfigured {
       crewship-token-suggestions = {
         Unit = {
@@ -541,6 +860,7 @@ in
         };
         Service = {
           Type = "oneshot";
+          ExecStartPre = "${pkgs.python3}/bin/python3 -B -E \"${tsAssets}/token_suggestions.py\" --config \"${tsAssets}/config.json\" --check-cycle";
           ExecStart = "${pkgs.python3}/bin/python3 -B -E \"${tsAssets}/token_suggestions.py\" --config \"${tsAssets}/config.json\"";
           TimeoutStartSec = 60;
           Nice = 19;
@@ -666,12 +986,12 @@ in
         Install.WantedBy = [ "default.target" ];
       };
     }
-    # project_databases.yml
+    # project_databases.yml: re-runs when projects directory or helper changes.
     // lib.optionalAttrs projectDbOn {
       crewship-project-databases-setup = {
         Unit = {
-          Description = "Record projects directory for project database seeder once (Crewship managed)";
-          ConditionPathExists = "!${home}/.local/state/code-factory/project-db/projects-dir";
+          Description = "Record projects directory for project database seeder (Crewship managed)";
+          X-Restart-Triggers = [ "${firstmateDir}/projects" "${../../blueprint/fleet/bin/crewship-db}" ];
         };
         Service = {
           Type = "oneshot";
@@ -691,6 +1011,24 @@ in
           ExecStart = "${home}/.local/bin/crewship-db --seed";
           TimeoutStartSec = 300;
         };
+      };
+    }
+    # blaze_xfs.yml: seeds Blaze cargo config once ~/.cargo/config.toml exists after home switch.
+    // lib.optionalAttrs blazeXfsEnabled {
+      crewship-blaze-xfs-cargo-config = {
+        Unit = {
+          Description = "Seed Blaze cargo config after home cargo config exists (Crewship managed)";
+          ConditionPathExists = [
+            "${home}/.cargo/config.toml"
+            "!${blazeXfsCargoHome}/config.toml"
+          ];
+        };
+        Service = {
+          Type = "oneshot";
+          RemainAfterExit = true;
+          ExecStart = "${blazeCargoUserSetupScript}";
+        };
+        Install.WantedBy = [ "default.target" ];
       };
     };
 

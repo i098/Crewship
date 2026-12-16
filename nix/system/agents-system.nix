@@ -1,25 +1,43 @@
 # System-manager half of the agent area:
-# - SCR-581 fix 2: dedicated unprivileged `agent` user (no sudo, one work folder) and systemd-run sandbox wrapper
-# - SCR-581 fix 9: npm ignore-scripts + min-release-age=3 and /etc/uv/uv.toml exclude-newer = "3 days"
-# - blaze_xfs.yml: Blaze XFS daemon, daily clean-up timer, and one-time cargo config setup unit
+# - Isolated unprivileged `agent` user (no sudo, one work folder) and `crewship-agent-session` wrapper
+# - Agent-scoped npm (ignore-scripts + 3-day min-release-age) and uv (3-day exclude-newer) guards
+# - Blaze XFS daemon (`bin/blaze-bin serve`, never restarted on switch), daily clean-up timer, and cargo config seed
 { lib, config, pkgs, cs, ... }:
 let
   inherit (cs.doc) user home;
+  group = (cs.host or { }).group or user;
   localPkgs = import ../pkgs/lib/local-pkgs.nix pkgs;
   lockdown = config.crewship.lockdown;
   agentCfg = lockdown.agentUser;
   pkgGuard = lockdown.packageGuards;
+
+  agentUser = "agent";
+  agentHome = "/srv/agent";
 
   runnerUp = cs.doc.runner_up or { };
   blazeXfsMount = runnerUp.blaze_xfs_mount or "";
   blazeXfsEnabled = (runnerUp.build_gate or false) && blazeXfsMount != "";
   blazeXfsCargoHome = "${home}/.local/share/crewship/tools/blaze/cargo-home";
 
-  bindFlags = lib.concatMapStringsSep " "
-    (p: "-p BindPaths=${lib.escapeShellArg p}")
-    ([ agentCfg.workDir ] ++ agentCfg.extraBindPaths);
+  # Pinned harnesses and core tools live in /nix/store, which remains readable under ProtectSystem=strict
+  # and ProtectHome=tmpfs, so the sandboxed agent session can launch them directly in its work folder.
+  agentSessionPath = lib.makeBinPath [
+    localPkgs.omp
+    localPkgs.acpx
+    localPkgs.rtk
+    localPkgs.gh
+    localPkgs.bun
+    localPkgs.node
+    localPkgs.uv
+    localPkgs.rex
+    pkgs.git
+    pkgs.bash
+    pkgs.coreutils
+    pkgs.python3
+    pkgs.ripgrep
+    pkgs.jq
+  ];
 
-  # SCR-581 fix 2: runs any agent command as the unprivileged agent user with strict systemd sandboxing.
   agentSessionWrapper = pkgs.writeShellScriptBin "crewship-agent-session" ''
     set -euo pipefail
     if [ "$#" -eq 0 ]; then
@@ -27,13 +45,18 @@ let
       exit 2
     fi
     exec systemd-run \
-      --uid=${lib.escapeShellArg agentCfg.user} \
-      --gid=${lib.escapeShellArg agentCfg.user} \
+      --uid=${lib.escapeShellArg agentUser} \
+      --gid=${lib.escapeShellArg agentUser} \
       --pty \
+      --working-directory=${lib.escapeShellArg agentCfg.workDir} \
+      --setenv=HOME=${lib.escapeShellArg agentHome} \
+      --setenv=PATH=${lib.escapeShellArg "${agentSessionPath}:/usr/bin:/bin"} \
+      ${lib.optionalString pkgGuard.enable "--setenv=NPM_CONFIG_USERCONFIG=${lib.escapeShellArg "${agentHome}/.npmrc"}"} \
+      ${lib.optionalString pkgGuard.enable "--setenv=UV_CONFIG_FILE=${lib.escapeShellArg "${agentHome}/.config/uv/uv.toml"}"} \
       -p NoNewPrivileges=yes \
       -p ProtectSystem=strict \
       -p ProtectHome=tmpfs \
-      ${bindFlags} \
+      -p BindPaths=${lib.escapeShellArg agentCfg.workDir} \
       -p PrivateTmp=yes \
       -p IPAddressDeny=any \
       -p IPAddressAllow=localhost \
@@ -46,35 +69,39 @@ let
 
   blazeCargoSetupScript = pkgs.writeShellScript "crewship-blaze-xfs-cargo-setup" ''
     set -euo pipefail
-    dest="${blazeXfsCargoHome}/config.toml"
     src="${home}/.cargo/config.toml"
-    mkdir -p "${blazeXfsCargoHome}"
-    if [ -f "$src" ]; then
-      ${pkgs.gnugrep}/bin/grep -Ev '^[[:space:]]*rustc-(workspace-)?wrapper[[:space:]]*=' "$src" > "$dest.tmp" || true
-    else
-      : > "$dest.tmp"
+    dest="${blazeXfsCargoHome}/config.toml"
+    if [ ! -f "$src" ] || [ -e "$dest" ]; then
+      exit 0
     fi
+    mkdir -p "${blazeXfsCargoHome}"
+    ${pkgs.gnugrep}/bin/grep -Ev '^[[:space:]]*rustc-(workspace-)?wrapper[[:space:]]*=' "$src" > "$dest.tmp" || true
     chmod 0644 "$dest.tmp"
-    chown ${lib.escapeShellArg "${user}:${user}"} "$dest.tmp"
+    chown ${lib.escapeShellArg "${user}:${group}"} "$dest.tmp"
     mv -f "$dest.tmp" "$dest"
   '';
 
-  npmrcText = lib.concatStringsSep "\n" (
-    [ "# Managed by Crewship (Nix): SCR-581 package install guard." ]
-    ++ lib.optional pkgGuard.npmIgnoreScripts "ignore-scripts=true"
-    ++ [ "min-release-age=${toString pkgGuard.npmMinReleaseAgeDays}" "" ]
-  );
+  npmrcText = ''
+    # Managed by Crewship (Nix): package install guard for the agent account.
+    ignore-scripts=true
+    min-release-age=3
+  '';
+
+  uvTomlText = ''
+    # Managed by Crewship (Nix): package release cooldown for the agent account.
+    exclude-newer = "3 days"
+  '';
 in
 {
   users.groups = lib.mkIf agentCfg.enable {
-    ${agentCfg.user} = { };
+    ${agentUser} = { };
   };
 
   users.users = lib.mkIf agentCfg.enable {
-    ${agentCfg.user} = {
+    ${agentUser} = {
       isSystemUser = true;
-      group = agentCfg.user;
-      home = agentCfg.home;
+      group = agentUser;
+      home = agentHome;
       createHome = true;
       shell = "/bin/bash";
       extraGroups = [ ];
@@ -84,12 +111,9 @@ in
   environment.systemPackages = lib.optionals agentCfg.enable [ agentSessionWrapper ];
 
   environment.etc =
-    lib.optionalAttrs pkgGuard.enable {
-      "uv/uv.toml".text = ''
-        # Managed by Crewship (Nix): SCR-581 package cooldown guard.
-        exclude-newer = ${builtins.toJSON pkgGuard.uvExcludeNewer}
-      '';
+    lib.optionalAttrs (agentCfg.enable && pkgGuard.enable) {
       "crewship/agent-npmrc".text = npmrcText;
+      "crewship/agent-uv.toml".text = uvTomlText;
     }
     // lib.optionalAttrs blazeXfsEnabled {
       "crewship/blaze-xfs.env".text = ''
@@ -102,31 +126,47 @@ in
 
   systemd.tmpfiles.rules =
     lib.optionals agentCfg.enable [
-      "d ${agentCfg.home} 0700 ${agentCfg.user} ${agentCfg.user} -"
-      "d ${agentCfg.workDir} 0700 ${agentCfg.user} ${agentCfg.user} -"
+      "d ${agentHome} 0700 ${agentUser} ${agentUser} -"
+      "d ${agentCfg.workDir} 0700 ${agentUser} ${agentUser} -"
     ]
     ++ lib.optionals (agentCfg.enable && pkgGuard.enable) [
-      "L+ ${agentCfg.home}/.npmrc - ${agentCfg.user} ${agentCfg.user} - /etc/crewship/agent-npmrc"
+      "d ${agentHome}/.config 0700 ${agentUser} ${agentUser} -"
+      "d ${agentHome}/.config/uv 0700 ${agentUser} ${agentUser} -"
+      "L+ ${agentHome}/.npmrc - ${agentUser} ${agentUser} - /etc/crewship/agent-npmrc"
+      "L+ ${agentHome}/.config/uv/uv.toml - ${agentUser} ${agentUser} - /etc/crewship/agent-uv.toml"
     ]
     ++ lib.optionals blazeXfsEnabled [
-      "d ${blazeXfsMount}/blaze-home 0755 ${user} ${user} -"
-      "d ${blazeXfsMount}/cache 0755 ${user} ${user} -"
-      "d ${blazeXfsMount}/targets 0755 ${user} ${user} -"
-      "d ${home}/.config/blaze 0755 ${user} ${user} -"
-      "d ${blazeXfsCargoHome} 0755 ${user} ${user} -"
-      "d ${home}/.cargo/registry 0755 ${user} ${user} -"
-      "d ${home}/.cargo/git 0755 ${user} ${user} -"
-      "L+ ${blazeXfsCargoHome}/registry - ${user} ${user} - ${home}/.cargo/registry"
-      "L+ ${blazeXfsCargoHome}/git - ${user} ${user} - ${home}/.cargo/git"
+      # Parent directories under home listed explicitly so tmpfiles never creates them as root.
+      "d ${home}/.config 0755 ${user} ${group} -"
+      "d ${home}/.config/blaze 0755 ${user} ${group} -"
+      "d ${home}/.local 0755 ${user} ${group} -"
+      "d ${home}/.local/share 0755 ${user} ${group} -"
+      "d ${home}/.local/share/crewship 0755 ${user} ${group} -"
+      "d ${home}/.local/share/crewship/tools 0755 ${user} ${group} -"
+      "d ${home}/.local/share/crewship/tools/blaze 0755 ${user} ${group} -"
+      "d ${blazeXfsCargoHome} 0755 ${user} ${group} -"
+      "d ${home}/.cargo 0755 ${user} ${group} -"
+      "d ${home}/.cargo/registry 0755 ${user} ${group} -"
+      "d ${home}/.cargo/git 0755 ${user} ${group} -"
+      "d ${blazeXfsMount}/blaze-home 0755 ${user} ${group} -"
+      "d ${blazeXfsMount}/cache 0755 ${user} ${group} -"
+      "d ${blazeXfsMount}/targets 0755 ${user} ${group} -"
+      "L+ ${home}/.config/blaze/xfs.env - ${user} ${group} - /etc/crewship/blaze-xfs.env"
+      "L+ ${blazeXfsCargoHome}/registry - ${user} ${group} - ${home}/.cargo/registry"
+      "L+ ${blazeXfsCargoHome}/git - ${user} ${group} - ${home}/.cargo/git"
     ];
 
   systemd.services = lib.mkIf blazeXfsEnabled {
+    # Runs only once the account's ~/.cargo/config.toml exists and Blaze's own config is still absent.
     crewship-blaze-xfs-cargo-config = {
       description = "Seed Blaze cargo config without rustc wrappers (Crewship managed)";
       wantedBy = [ "multi-user.target" ];
       before = [ "blaze-pinned.service" ];
       unitConfig = {
-        ConditionPathExists = "!${blazeXfsCargoHome}/config.toml";
+        ConditionPathExists = [
+          "${home}/.cargo/config.toml"
+          "!${blazeXfsCargoHome}/config.toml"
+        ];
       };
       serviceConfig = {
         Type = "oneshot";
@@ -135,11 +175,12 @@ in
       };
     };
 
-    # Never restarted on switch: a restart terminates in-flight builds.
+    # Never restarted on switch: a restart terminates in-flight builds (docs/runner-up.md).
     blaze-pinned = {
       description = "Pinned Blaze daemon (Crewship managed)";
       wantedBy = [ "multi-user.target" ];
       after = [ "crewship-blaze-xfs-cargo-config.service" ];
+      restartIfChanged = false;
       unitConfig = {
         RequiresMountsFor = blazeXfsMount;
         StartLimitIntervalSec = 900;
@@ -147,7 +188,7 @@ in
       };
       serviceConfig = {
         User = user;
-        Group = user;
+        Group = group;
         LimitMEMLOCK = "64M";
         MemoryMax = "32G";
         Environment = [
@@ -155,7 +196,7 @@ in
           "BLAZE_STORE_MAX_GB=12"
         ];
         EnvironmentFile = "/etc/crewship/blaze-xfs.env";
-        ExecStart = "${localPkgs.blaze}/bin/blaze serve --memory-gb 24";
+        ExecStart = "${localPkgs.blaze}/bin/blaze-bin serve --memory-gb 24";
         Restart = "on-failure";
         RestartSec = "15s";
         TimeoutStopSec = 300;

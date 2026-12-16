@@ -1,7 +1,8 @@
 # The crew account: home-manager links the home half of the rendered tasks (user units, scripts, configs).
-# No sd-switch: its first run stopped every active user unit while the account's login sessions closed (the cause is inferred from the journal).
-# The activation entry below reloads the user manager and starts the enabled timers and rex.socket when services
-# are on; running services keep running.
+# No sd-switch: its first run stopped every active user unit while the account's login sessions closed.
+# Instead, manageUserUnits reloads the user manager, starts enabled timers and oneshot setup units,
+# restarts long-running services whose unit text (including X-Restart-Triggers) changed, and stops
+# previously managed units that left the generation.
 { lib, cs, config, pkgs, ... }:
 let
   inherit (cs.doc) user home;
@@ -19,6 +20,82 @@ let
     cd ${rendered}
     find . ${stateFiles} -exec cp --parents {} $out \;
   '';
+
+  manageUserUnitsScript = pkgs.writeScript "crewship-manage-user-units" ''
+    #!${pkgs.python3}/bin/python3
+    import hashlib
+    import json
+    import os
+    import pathlib
+    import subprocess
+    import sys
+
+    home_dir = pathlib.Path(os.environ["HOME"])
+    systemctl = os.environ.get("CREWSHIP_SYSTEMCTL", ${builtins.toJSON config.systemd.user.systemctlPath})
+    unit_dir = home_dir / ".config/systemd/user"
+    state_file = home_dir / ".local/state/crewship/managed-user-units.json"
+
+    def run_ctl(*args):
+        subprocess.run([systemctl, "--user", *args], check=False)
+
+    def collect_enabled():
+        units = {}
+        for wants in ("default.target.wants", "timers.target.wants"):
+            wdir = unit_dir / wants
+            if not wdir.is_dir():
+                continue
+            for entry in sorted(wdir.iterdir()):
+                name = entry.name
+                if "@" in name or not (name.endswith(".service") or name.endswith(".timer")):
+                    continue
+                target = entry.resolve()
+                if not target.is_file():
+                    continue
+                raw = target.read_bytes()
+                digest = hashlib.sha256(raw).hexdigest()
+                is_oneshot = any(
+                    line.strip() == "Type=oneshot"
+                    for line in raw.decode("utf-8", errors="replace").splitlines()
+                )
+                units[name] = {"sha256": digest, "oneshot": is_oneshot}
+        return units
+
+    prev = {}
+    if state_file.is_file():
+        try:
+            prev = json.loads(state_file.read_text(encoding="utf-8"))
+        except Exception:
+            prev = {}
+
+    current = collect_enabled()
+    run_ctl("daemon-reload")
+
+    # Stop units that were managed in the previous generation and removed from this one.
+    for old_name in sorted(set(prev) - set(current)):
+        run_ctl("stop", old_name)
+
+    # Start enabled timers.
+    for name in sorted(n for n in current if n.endswith(".timer")):
+        run_ctl("start", "--no-block", name)
+
+    # Run enabled oneshot setup units so ConditionPathExists and ordering take effect immediately.
+    for name in sorted(n for n, meta in current.items() if n.endswith(".service") and meta["oneshot"]):
+        run_ctl("start", name)
+
+    # Start new long-running services and restart ones whose unit text or X-Restart-Triggers changed.
+    for name in sorted(n for n, meta in current.items() if n.endswith(".service") and not meta["oneshot"]):
+        old_meta = prev.get(name)
+        old_hash = old_meta["sha256"] if isinstance(old_meta, dict) else old_meta
+        if old_hash is not None and old_hash != current[name]["sha256"]:
+            run_ctl("restart", "--no-block", name)
+        else:
+            run_ctl("start", "--no-block", name)
+
+    state_file.parent.mkdir(parents=True, exist_ok=True)
+    tmp = state_file.with_suffix(".tmp")
+    tmp.write_text(json.dumps(current, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    tmp.replace(state_file)
+  '';
 in
 {
   imports = [ ../system/host.nix ./base.nix ./agents.nix ./ci.nix ./edge.nix ./messaging.nix ./desktop.nix ./guards.nix ];
@@ -33,83 +110,11 @@ in
   home.activation.retireDispatcher = lib.hm.dag.entryBetween [ "linkGeneration" ] [ "writeBoundary" ] ''
     run ${pkgs.runtimeShell} ${../../blueprint/maintenance/retire-dispatcher.sh} offline ${config.systemd.user.systemctlPath}
   '';
-  # Move pre-existing non-Nix-store paths out of the way before home-manager checks link targets,
-  # so upgrading an Ansible or earlier-Nix host never aborts with "would be clobbered".
-  home.activation.crewshipBackupOldPaths = lib.hm.dag.entryBefore [ "checkLinkTargets" ] ''
-    if [ -z "''${DRY_RUN:-}" ]; then
-      backup_dir="$HOME/.local/state/crewship/pre-nix-backup/$(date +%Y%m%d-%H%M%S)"
-      for rel in \
-        ".local/share/crewship/imessage/node_modules" \
-        "oss-fleet/browsers/obscura" \
-        "oss-fleet/browsers/obscura-worker" \
-        "oss-fleet/browsers/voxl"; do
-        target="$HOME/$rel"
-        if [ -e "$target" ] || [ -L "$target" ]; then
-          resolved=$(readlink -f "$target" 2>/dev/null || true)
-          case "$resolved" in
-            /nix/store/*) ;;
-            *)
-              run mkdir -p "$backup_dir/$(dirname "$rel")"
-              run mv "$target" "$backup_dir/$rel"
-              ;;
-          esac
-        fi
-      done
-    fi
-  '';
-  home.activation.startUserTimers = lib.hm.dag.entryAfter [ "linkGeneration" ] ''
+  home.activation.manageUserUnits = lib.hm.dag.entryAfter [ "linkGeneration" ] ''
     xdg_runtime="''${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
     if [ -z "''${DRY_RUN:-}" ] && [ -S "$xdg_runtime/bus" ]; then
       export XDG_RUNTIME_DIR="$xdg_runtime"
-      sctl=${config.systemd.user.systemctlPath}
-      "$sctl" --user daemon-reload || true
-      ${lib.optionalString (cs.doc.start_services or true) ''
-        # The socket is not a timer, so start it with them; verify expects rex.socket active after a switch.
-        "$sctl" --user start rex.socket || true
-      ''}
-      "$sctl" --user list-unit-files --type=timer --state=enabled --no-legend | cut -d" " -f1 | grep -v "@" | xargs -r "$sctl" --user start --no-block || true
-      # Converge only the services owned by the four ported areas (never herdr or unrelated units).
-      # On a first switch with no saved hash, record the hash without restarting already-running services.
-      stamp_dir="$HOME/.local/state/crewship/unit-hashes"
-      mkdir -p "$stamp_dir"
-      for svc in \
-        crewship-gateway.service \
-        crewship-tunnel.service \
-        crewship-novnc.service \
-        fleet-browser-obscura.service \
-        fleet-browser-voxl.service \
-        fm-cards-tunnel.service \
-        fm-signal.service \
-        instagram-desk.service \
-        instagram-dm-listen.service; do
-        wants_link="$HOME/.config/systemd/user/default.target.wants/$svc"
-        unit_file="$HOME/.config/systemd/user/$svc"
-        [ -L "$wants_link" ] || [ -e "$wants_link" ] || continue
-        new_hash=$([ -r "$unit_file" ] && ${pkgs.coreutils}/bin/sha256sum "$unit_file" | cut -d" " -f1 || true)
-        old_hash=$([ -r "$stamp_dir/$svc" ] && cat "$stamp_dir/$svc" || true)
-        if ! "$sctl" --user is-active --quiet "$svc"; then
-          if [ -z "$old_hash" ]; then
-            "$sctl" --user start --no-block "$svc" || true
-          fi
-        elif [ -n "$old_hash" ] && [ -n "$new_hash" ] && [ "$new_hash" != "$old_hash" ]; then
-          "$sctl" --user restart --no-block "$svc" || true
-        fi
-        if [ -n "$new_hash" ]; then
-          printf '%s\n' "$new_hash" > "$stamp_dir/$svc"
-        fi
-      done
-      if [ -x "$HOME/.local/bin/imessage-deploy.ts" ] && [ -d "$HOME/.local/share/crewship/imessage/stage" ]; then
-        bun_bin="${(cs.callPkg ../pkgs/bun.nix { })}/bin/bun"
-        (
-          # The activation PATH holds only home-manager's own tools, and the deploy tool runs flock and systemctl.
-          export FM_DEPLOY_SYSTEMCTL="$sctl" FM_IMESSAGE_DIR="$HOME/.local/share/crewship/imessage" PATH="${pkgs.util-linux}/bin:$PATH"
-          rc=0
-          "$bun_bin" "$HOME/.local/bin/imessage-deploy.ts" needed || rc=$?
-          if [ "$rc" -eq 3 ]; then
-            "$bun_bin" "$HOME/.local/bin/imessage-deploy.ts"
-          fi
-        )
-      fi
+      ${manageUserUnitsScript}
     fi
   '';
   home.activation.installChecks = lib.hm.dag.entryAfter [ "writeBoundary" ] ''
