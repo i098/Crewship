@@ -327,6 +327,16 @@
         - crewship_cfg.cloudflare_runner is defined
       tags: [cloudflare_runner]
 
+    - name: Optional worker caps - fm-job queue, fm-agent-scope and their slices
+      ansible.builtin.include_tasks:
+        file: tasks/worker_caps.yml
+        apply:
+          tags: [worker_caps]
+      when:
+        - crewship_account_ready | bool
+        - crewship_worker_caps_enabled | bool
+      tags: [worker_caps]
+
     - name: Fleet guards - Docker guard, reapers and storage guard
       ansible.builtin.include_tasks:
         file: tasks/fleet_guards.yml
