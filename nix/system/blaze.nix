@@ -4,26 +4,18 @@
 let
   b = cs.blaze;
   blazePkg = pkgs.callPackage ../pkgs/blaze.nix { };
-  infinitaryBlazeSeed = pkgs.callPackage ../pkgs/infinitary-blaze-seed.nix { };
   storePath = "${b.home}/.blaze/store";
-  mountOptions = "size=${b.storeSize},nr_inodes=2M,mode=0700,uid=${toString b.uid},nosuid,nodev";
-  # Systemd unit name escaping for mount points: strip leading '/', escape '-' to \x2d, '/' to '-'.
-  # Matches `systemd-escape --path --suffix=mount` (e.g. /home/crew/.blaze/store -> home-crew-.blaze-store.mount).
-  escapeSegment = s:
-    lib.replaceStrings [ "-" ] [ "\\x2d" ] s;
-  mountUnit =
-    let
-      stripped = lib.removePrefix "/" storePath;
-      parts = lib.splitString "/" stripped;
-    in
-    "${lib.concatMapStringsSep "-" escapeSegment parts}.mount";
+  toolchainPath = "${b.home}/.blaze/toolchain";
+  # 16G tmpfs gives headroom above blaze's built-in 12 GiB default GC budget (DEFAULT_MAX_STORE_BYTES).
+  mountOptions = "size=16G,nr_inodes=2M,mode=0700,uid=${toString b.uid},nosuid,nodev";
 in
 {
   config = lib.mkIf b.enable {
-    environment.systemPackages = [ blazePkg infinitaryBlazeSeed ];
+    environment.systemPackages = [ blazePkg ];
 
     systemd.tmpfiles.rules = [
       "d ${b.home}/.blaze 0700 ${toString b.uid} ${b.group} -"
+      "d ${toolchainPath} 0700 ${toString b.uid} ${b.group} -"
     ];
 
     systemd.mounts = [
@@ -41,26 +33,18 @@ in
 
     systemd.services.infinitary-blaze-seed = {
       description = "Seed Blaze toolchain shelf and warm offline store (Crewship managed)";
-      after = [ "local-fs.target" mountUnit ];
-      wants = [ mountUnit ];
       wantedBy = [ "multi-user.target" "system-manager.target" ];
+      unitConfig.RequiresMountsFor = storePath;
       serviceConfig = {
         Type = "oneshot";
         RemainAfterExit = true;
         User = toString b.uid;
         Group = b.group;
         NoNewPrivileges = true;
-        ExecStart = lib.concatStringsSep " " [
-          "${infinitaryBlazeSeed}/bin/infinitary-blaze-seed"
-          "--home"
-          (lib.escapeShellArg b.home)
-          "--shelf"
-          "${blazePkg}/share/blaze/toolchain"
-          "--blaze"
-          "${blazePkg}/bin/blaze"
-          "--store-max-gb"
-          (toString b.storeMaxGb)
-        ];
+        Environment = "HOME=${b.home}";
+        # Shelf files are named by content hash, so copying only missing names is idempotent across boots.
+        ExecStartPre = "${pkgs.coreutils}/bin/cp -r --update=none --no-preserve=mode ${blazePkg}/share/blaze/toolchain/. ${lib.escapeShellArg "${toolchainPath}/"}";
+        ExecStart = "${blazePkg}/bin/blaze warm-toolchain --offline";
       };
     };
   };

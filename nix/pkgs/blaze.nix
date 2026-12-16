@@ -41,6 +41,7 @@ let
       tar -xJf "${rustcTarball}" -C "$TMPDIR/stage"
       tar -xJf "${cargoTarball}" -C "$TMPDIR/stage"
       tar -xJf "${rustStdTarball}" -C "$TMPDIR/stage"
+      patchShebangs "$TMPDIR/stage"
       "$TMPDIR/stage"/rustc-nightly-x86_64-unknown-linux-gnu/install.sh --prefix="$out" --disable-ldconfig
       "$TMPDIR/stage"/cargo-nightly-x86_64-unknown-linux-gnu/install.sh --prefix="$out" --disable-ldconfig
       "$TMPDIR/stage"/rust-std-nightly-x86_64-unknown-linux-gnu/install.sh --prefix="$out" --disable-ldconfig

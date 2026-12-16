@@ -168,10 +168,6 @@ let
       assertion = !cfg.blaze.enable || (builtins.isString cfg.blaze.group && cfg.blaze.group != "");
       message = "crewship.blaze.group must be a non-empty string";
     }
-    {
-      assertion = !cfg.blaze.enable || cfg.blaze.storeMaxGb > 0;
-      message = "crewship.blaze.storeMaxGb must be a positive integer (got ${toString cfg.blaze.storeMaxGb})";
-    }
   ];
   repo = lib.fileset.toSource {
     root = ../..;
@@ -392,8 +388,8 @@ in
     blaze = {
       enable = mkOption {
         type = types.bool;
-        default = true;
-        description = "Install Blaze 0.20261202.1, mount its capped tmpfs store on hosts meeting minMemory, and seed toolchain records offline at boot.";
+        default = normalizedArch == "x86_64";
+        description = "Install Blaze 0.20261202.1, mount its capped 16 GiB tmpfs store on hosts meeting minMemory, and seed toolchain records offline at boot.";
       };
       home = mkOption {
         type = types.str;
@@ -409,16 +405,6 @@ in
         type = types.str;
         default = cfg.host.group;
         description = "Primary group of the crew-session account owning the Blaze store and toolchain directories.";
-      };
-      storeSize = mkOption {
-        type = types.str;
-        default = "16G";
-        description = "Size cap passed to the ~/.blaze/store tmpfs mount options.";
-      };
-      storeMaxGb = mkOption {
-        type = types.int;
-        default = 12;
-        description = "BLAZE_STORE_MAX_GB budget for built-in blaze gc (12 GiB evicts from 85% down to 75% inside the 16 GiB tmpfs).";
       };
       minMemory = mkOption {
         type = types.str;
