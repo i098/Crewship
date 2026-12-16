@@ -4,8 +4,6 @@
 { lib, cs, config, pkgs, ... }:
 let
   inherit (cs.doc) user home;
-  caBundle = pkgs.callPackage ../pkgs/ca-bundle.nix { };
-  caFile = "${caBundle}/etc/ssl/certs/ca-bundle.crt";
   rendered = "${cs.render "home" home null}/files";
   # Firstmate runs only regular-file checks: its watcher and fm-check-register.sh refuse a symlink.
   # So every file under firstmate/state is split out of the linked tree and installed by the activation entry below.
@@ -28,14 +26,6 @@ in
     username = user;
     homeDirectory = home;
     stateVersion = "26.11";
-  };
-  # Pass the emSign-free Nix CA bundle to the rendered 60-crewship-trust.conf so user services
-  # have one authoritative trust definition without duplicate NODE_OPTIONS flags.
-  crewship.vars.crewship_trust_env = {
-    SSL_CERT_FILE = caFile;
-    REQUESTS_CA_BUNDLE = caFile;
-    PIP_CERT = caFile;
-    PIP_USE_DEPRECATED = "legacy-certs";
   };
   crewship.rendered = rendered;
   systemd.user.startServices = false;
