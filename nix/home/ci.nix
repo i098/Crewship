@@ -125,21 +125,20 @@ CREWSHIP_BUILD_GATE
       if [ -z "''${DRY_RUN:-}" ] && [ -S "$xdg_runtime/bus" ]; then
         export XDG_RUNTIME_DIR="$xdg_runtime"
         sctl="${config.systemd.user.systemctlPath}"
-        for u in ${lib.escapeShellArgs stopLegacyUnits}; do
-          "$sctl" --user stop "$u" >/dev/null 2>&1 || true
-          "$sctl" --user disable "$u" >/dev/null 2>&1 || true
-          if "$sctl" --user is-active --quiet "$u" 2>/dev/null; then
-            echo "crewship-ci: warning: legacy user unit $u is still active after stop" >&2
+        stop_legacy() {
+          "$sctl" --user stop "$1" >/dev/null 2>&1 || true
+          "$sctl" --user disable "$1" >/dev/null 2>&1 || true
+          if "$sctl" --user is-active --quiet "$1" 2>/dev/null; then
+            echo "crewship-ci: warning: legacy user unit $1 is still active after stop" >&2
           fi
+        }
+        for u in ${lib.escapeShellArgs stopLegacyUnits}; do
+          stop_legacy "$u"
         done
         ${lib.optionalString ru.enabled ''
-          for u in $("$sctl" --user list-units --all --no-legend 'runner-up@*.service' 2>/dev/null | awk '{print $1}'); do
-            "$sctl" --user stop "$u" >/dev/null 2>&1 || true
-            "$sctl" --user disable "$u" >/dev/null 2>&1 || true
-            if "$sctl" --user is-active --quiet "$u" 2>/dev/null; then
-              echo "crewship-ci: warning: legacy user unit $u is still active after stop" >&2
-            fi
-          done
+          # Activation PATH has no awk; --plain drops the bullet that prefixes failed units.
+          "$sctl" --user list-units --all --no-legend --plain 'runner-up@*.service' 2>/dev/null \
+            | while read -r u _; do stop_legacy "$u"; done || true
         ''}
       fi
     ''

@@ -275,6 +275,29 @@ let
       touch $out
     '';
 
+  # Live proof: the activation printed "awk: command not found" and left legacy runner-up@ user units running.
+  # Run the real activation snippet with only coreutils on PATH and a systemctl that logs its calls.
+  fakeSystemctl = pkgs.writeShellScript "fake-systemctl" ''
+    printf '%s\n' "$*" >> "$SCTL_LOG"
+    case "$*" in
+      *list-units*) echo 'runner-up@i098-crewship.service loaded active running runner-up i098-crewship' ;;
+      *is-active*) exit 3 ;;
+    esac
+  '';
+  stopLegacyScript = pkgs.writeText "stop-legacy-ci-user-units"
+    (builtins.replaceStrings [ fullHome.systemd.user.systemctlPath ] [ "${fakeSystemctl}" ]
+      fullHome.home.activation.stopLegacyCiUserUnits.data);
+  homeStopCheck = pkgs.runCommand "crewship-ci-home-stops-legacy-runner-up-instances"
+    { nativeBuildInputs = [ pkgs.python3 ]; } ''
+      export XDG_RUNTIME_DIR=$TMPDIR/xdg SCTL_LOG=$TMPDIR/sctl.log
+      mkdir -p "$XDG_RUNTIME_DIR"
+      python3 -c 'import socket, sys; socket.socket(socket.AF_UNIX).bind(sys.argv[1])' "$XDG_RUNTIME_DIR/bus"
+      PATH=${lib.makeBinPath [ pkgs.coreutils ]} ${pkgs.bash}/bin/bash -euo pipefail ${stopLegacyScript}
+      grep -qx -- '--user stop runner-up@i098-crewship.service' "$SCTL_LOG"
+      grep -qx -- '--user disable runner-up@i098-crewship.service' "$SCTL_LOG"
+      touch $out
+    '';
+
   cfConfig = builtins.fromJSON (builtins.unsafeDiscardStringContext fullSys.environment.etc."crewship/cf-runner/config.json".text);
   dockerJson = builtins.fromJSON (builtins.unsafeDiscardStringContext fullSys.environment.etc."docker/daemon.json".text);
   hostDockerJson = builtins.fromJSON (builtins.unsafeDiscardStringContext hostPathSys.environment.etc."docker/daemon.json".text);
@@ -466,6 +489,7 @@ let
 in
 {
   ci-forgejo-secrets = forgejoSecretsCheck;
+  ci-home-legacy-units = homeStopCheck;
   ci-invariants =
     if failures != [ ] then
       throw "CI Nix invariant checks failed: ${lib.concatStringsSep ", " (map (f: f.name) failures)}"
