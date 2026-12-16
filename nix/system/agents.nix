@@ -31,8 +31,8 @@ in
         default = true;
         description = ''
           Enforce npm `ignore-scripts=true` with a 3-day `min-release-age` and uv `exclude-newer = "3 days"`
-          for the `agent` account (CI accounts receive the same uv delay from the CI module; the crew
-          account is left unaffected so locked uv installs continue to work).
+          for the `agent` account only. CI jobs and the crew account get no uv delay, so their locked
+          uv installs continue to work.
         '';
       };
     };

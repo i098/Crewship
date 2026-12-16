@@ -102,7 +102,9 @@ The one live host (`agents`; `ci`, `agent`, `edge`, and `photon` are role views 
 4. Check the host: the same names as in `/root/units.before` are active, the data disk hash is unchanged, and `herdr agent list` shows one copy of each home.
    A new agent session reads its global instructions (`~/.claude/CLAUDE.md`) from links into `/nix/store`, and its skills and rules (`~/.omp/agent/skills/`, `~/.claude/skills/`, `~/.omp/agent/rules/`) from the `crewship-skills-setup` unit (the four pinned skills `kun`, `vision`, `security-audit`, and `api-anything` are linked directly from `/nix/store`, so a private skill with one of those four names does not override them on a Nix host).
 
-The Nix home writes the rules and the global instructions only when `public_skills` and `agent_instructions` are `true` in the host's config.
+The Nix home writes the global instructions only when `agent_instructions` is `true` in the host's config.
+The public skills and rules follow `public_skills`; with no key, they stay current on a host that already has them.
+Private skills and rules always install.
 With `instructions_mode: append`, it writes the Crewship block only: text that you added outside the block stays in the backup, so put it in a rule file.
 
 Undo: as root, run `blueprint/nix/takeover.sh --flake <fleet>#<name> --user <account> --undo`. It runs `system-manager deactivate`, starts UFW again if the Nix firewall stopped it, puts the home paths moved aside to `~/.local/state/crewship/pre-nix-backup` back as the account in place of the Nix home's links, and then moves each file in `/var/lib/crewship/ansible-backup/` back to its path (so directories keep their owner). Then enable the Ansible units again with `./ship.sh launch`.

@@ -25,7 +25,7 @@ jobs:
       - name: Build every package and smoke check its output
         run: |
           # Data, skill, library, and non-CLI packages excused from --help checks.
-          no_cli=" ca-bundle compact-adviser crewship-skills firstmate imessage-deps kun-skill opentui-deps rtk-hook vphone-linux "
+          no_cli=" ca-bundle compact-adviser crewship-skills firstmate imessage-deps kun-skill opentui-deps rtk-hook security-audit-skill vision-skill vphone-linux "
           # Executables that do not support --help (TUI/daemons or strict arg-checked wrapper):
           # concord (TUI requires TTY), fm-gh-webhook (daemon requires GH_WEBHOOK_SECRET),
           # fm-token-accel (HTTP daemon blocks on --help), omp-as-pi (strict wrapper refuses --help),

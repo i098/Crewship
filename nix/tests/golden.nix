@@ -575,7 +575,8 @@ PY
     ];
   };
 
-  # Fixture with public_skills enabled and no private_source, to verify home.file grouped-skill links.
+  # Fixture with public_skills enabled and no private_source: home.file holds no public skill, and
+  # crewship-skills-setup runs with the public set only.
   publicSkillsHome = home-manager.lib.homeManagerConfiguration {
     inherit pkgs;
     modules = [
@@ -661,7 +662,7 @@ PY
   # Build-time verification that:
   # 1. Every ExecStart/ExecStartPre /nix/store binary across all built user and Blaze system services exists and is executable.
   # 2. Moved units exist in home-files with expected key/value lines.
-  # 3. Built crewship-private-skills-setup runs against a local fixture without touching /nix.
+  # 3. Built crewship-skills-setup runs against a local fixture without touching /nix.
   agentAreaCheck = pkgs.runCommand "crewship-agent-area-check" { nativeBuildInputs = [ pkgs.python3 ]; } ''
     set -euo pipefail
     echo "Evaluated ${toString (builtins.length agentAreaAssertions)} agent-area assertions: ${toString (lib.all (x: x) agentAreaAssertions)}"

@@ -1,7 +1,8 @@
 # System-manager half of the agent area:
 # - Isolated unprivileged `agent` user (no sudo, one work folder) and `crewship-agent-session` wrapper
 # - Agent-scoped npm (ignore-scripts + 3-day min-release-age) and uv (3-day exclude-newer) guards
-# - Blaze XFS daemon (`bin/blaze-bin serve`, never restarted on switch), daily clean-up timer, and cargo config seed
+# - Blaze XFS daemon (`bin/blaze-bin serve`, never restarted on switch), daily clean-up timer, and cargo home folders
+#   (nix/home/agents.nix seeds the cargo config)
 { lib, config, pkgs, cs, ... }:
 let
   inherit (cs.doc) user home;
