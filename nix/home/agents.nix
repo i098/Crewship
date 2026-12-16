@@ -503,7 +503,6 @@ in
     ++ lib.optionals chatOn [ localPkgs.concord localPkgs.slk ]
     ++ lib.optionals agentsOn [
       localPkgs.api-anything
-      localPkgs.compact-adviser
       localPkgs.omp-as-pi
       localPkgs.rtk
     ]

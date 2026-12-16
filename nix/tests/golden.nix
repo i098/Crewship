@@ -1,5 +1,6 @@
 # Golden roles: the system and home configs of two example hosts, and checks that:
 # - the remaining rendered unit list, /etc tree, and unported steps (nix/tests/golden.py) equal nix/tests/golden/<role>
+# - each role's home generation, and the one with every agent-area profile, builds
 # - native Nix agent-area units, every ExecStart/ExecStartPre store binary, moved unit text, private-skills setup,
 #   lockdown toggles, and Blaze XFS settings build and pass verification in `agent-area`
 # The container proof runs the same listing with --live on a switched host. These roles are test fixtures with fake
@@ -667,6 +668,9 @@ PY
   agentAreaCheck = pkgs.runCommand "crewship-agent-area-check" { nativeBuildInputs = [ pkgs.python3 ]; } ''
     set -euo pipefail
     echo "Evaluated ${toString (builtins.length agentAreaAssertions)} agent-area assertions: ${toString (lib.all (x: x) agentAreaAssertions)}"
+    # The home generation with every agent-area profile builds: home.packages merge into one buildEnv,
+    # which fails when two packages carry the same file.
+    test -x ${allAgentHome.activationPackage}/activate
 
     # 1. Parse every ExecStart and ExecStartPre from every built .service unit and verify its executable.
     python3 - "${agentHome.home-files}/.config/systemd/user" \
@@ -817,6 +821,8 @@ in
     find ${homeConfigurations.${role}.config.crewship.rendered} -name '*.json' -exec ${pkgs.jq}/bin/jq empty {} +
     # No firstmate/state file is a home.file link: the Firstmate watcher refuses a symlink check (#1738).
     [ -z "$(find ${homeConfigurations.${role}.config.home-files} -path '*/firstmate/state/*')" ]
+    # The home generation a switch activates builds (its home.packages buildEnv fails on a shared file).
+    test -x ${homeConfigurations.${role}.activationPackage}/activate
     touch $out
   '')) roles;
 }
