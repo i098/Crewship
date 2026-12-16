@@ -561,6 +561,10 @@ def test_profile_selection_and_tags_preserve_chat_configuration(tmp_path, enable
 @pytest.mark.skipif("NoNewPrivs:\t1" in Path("/proc/self/status").read_text(),
                     reason="ansible become runs sudo, which cannot become root under no_new_privs")
 def test_service_preview_skips_only_absent_units(tmp_path, task_file, unit, handler, check_mode, installed):
+    if unit == "herdr.service" and (not shutil.which("sudo") or subprocess.run(
+        ["sudo", "-n", "true"], capture_output=True,
+    ).returncode):
+        pytest.skip("herdr.service preview requires non-interactive sudo for Ansible become")
     tasks = yaml.safe_load((ROOT / "blueprint/ansible/tasks" / task_file).read_text())
     probes = [
         task for task in tasks

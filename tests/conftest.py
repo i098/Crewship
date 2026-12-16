@@ -20,7 +20,8 @@ from changed_tests import (
 )
 from sharding import assign, load_durations
 
-REFUSE = Path(tempfile.mkdtemp(prefix="crewship-no-herdr-")) / "herdr"
+_refuse_dir = tempfile.TemporaryDirectory(prefix="crewship-no-herdr-")
+REFUSE = Path(_refuse_dir.name) / "herdr"
 REFUSE.write_text(
     "#!/bin/sh\n"
     'echo "herdr: refused under pytest; stub it or use tests/herdr-lab: $*" >&2\n'
@@ -57,6 +58,7 @@ if _SCALE != 1:
 
 
 def pytest_configure(config):
+    config.add_cleanup(_refuse_dir.cleanup)
     # Local xdist workers inherit this directory, but only the controller
     # removes it: a crashed worker never runs its atexit callbacks.
     if not hasattr(config, "workerinput"):
