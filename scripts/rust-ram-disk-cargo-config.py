@@ -66,6 +66,57 @@ def _write_atomic(path: Path, content: str) -> None:
     tmp.replace(path)
 
 
+def _apply_mounted(
+    lines: list[str],
+    section: tuple[int, int] | None,
+    target_dir: str,
+    desired_line: str,
+) -> list[str] | None:
+    new_lines = list(lines)
+    if section is None:
+        if new_lines and new_lines[-1].strip() != "":
+            new_lines.append("")
+        new_lines.extend(["[build]", desired_line])
+        return new_lines
+
+    start, end = section
+    for idx in range(start + 1, end):
+        is_td, owned = _is_managed_or_same_target(new_lines[idx], target_dir)
+        if is_td:
+            if not owned or new_lines[idx] == desired_line:
+                return None
+            new_lines[idx] = desired_line
+            return new_lines
+    new_lines.insert(start + 1, desired_line)
+    return new_lines
+
+
+def _apply_unmounted(
+    lines: list[str],
+    section: tuple[int, int] | None,
+    target_dir: str,
+) -> list[str] | None:
+    if section is None:
+        return None
+    start, end = section
+    new_lines = list(lines)
+    removed = False
+    for idx in range(end - 1, start, -1):
+        is_td, owned = _is_managed_or_same_target(new_lines[idx], target_dir)
+        if is_td and owned:
+            del new_lines[idx]
+            end -= 1
+            removed = True
+    if not removed:
+        return None
+    # Drop an empty [build] header if nothing remains inside it.
+    if not any(line.strip() for line in new_lines[start + 1 : end]):
+        del new_lines[start:end]
+        while new_lines and new_lines[-1].strip() == "":
+            new_lines.pop()
+    return new_lines
+
+
 def sync_cargo_config(cargo_config: Path, mount: Path, target_dir: str, proc_mounts: Path) -> bool:
     mounted = _is_tmpfs_mounted(mount, proc_mounts)
     desired_line = f'target-dir = "{target_dir}" {MARKER}'
@@ -79,48 +130,13 @@ def sync_cargo_config(cargo_config: Path, mount: Path, target_dir: str, proc_mou
     orig = cargo_config.read_text(encoding="utf-8")
     lines = orig.splitlines()
     section = _find_build_section(lines)
-
-    if mounted:
-        if section is None:
-            new_lines = list(lines)
-            if new_lines and new_lines[-1].strip() != "":
-                new_lines.append("")
-            new_lines.extend(["[build]", desired_line])
-        else:
-            start, end = section
-            new_lines = list(lines)
-            for idx in range(start + 1, end):
-                is_td, owned = _is_managed_or_same_target(new_lines[idx], target_dir)
-                if is_td:
-                    if not owned:
-                        # Preserve a user-configured target-dir pointing elsewhere.
-                        return False
-                    if new_lines[idx] == desired_line:
-                        return False
-                    new_lines[idx] = desired_line
-                    break
-            else:
-                new_lines.insert(start + 1, desired_line)
-    else:
-        if section is None:
-            return False
-        start, end = section
-        new_lines = list(lines)
-        removed = False
-        for idx in range(end - 1, start, -1):
-            is_td, owned = _is_managed_or_same_target(new_lines[idx], target_dir)
-            if is_td and owned:
-                del new_lines[idx]
-                end -= 1
-                removed = True
-        if not removed:
-            return False
-        # Drop an empty [build] header if nothing remains inside it.
-        body = [line for line in new_lines[start + 1 : end] if line.strip() != ""]
-        if not body:
-            del new_lines[start:end]
-            while new_lines and new_lines[-1].strip() == "":
-                new_lines.pop()
+    new_lines = (
+        _apply_mounted(lines, section, target_dir, desired_line)
+        if mounted
+        else _apply_unmounted(lines, section, target_dir)
+    )
+    if new_lines is None:
+        return False
 
     updated = ("\n".join(new_lines) + "\n") if new_lines else ""
     if updated == orig:
