@@ -90,20 +90,22 @@ def test_bootstrap_runs_only_the_selected_checked_installer(tmp_path, tag, legac
         )
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
-    if failure == "lock":
-        commands = {
-            "dpkg-query": "#!/bin/sh\nexit 1\n",
-            "sudo": '#!/bin/sh\nexec "$@"\n',
-            "sleep": "#!/bin/sh\nexit 0\n",
-            "apt-get": (
-                '#!/bin/sh\nprintf "%s\\n" "$*" >> "$APT_CALLS"\n'
-                'if [ ! -f "$LOCK_SEEN" ]; then touch "$LOCK_SEEN"; '
-                'echo "E: Could not get lock /var/lib/apt/lists/lock" >&2; exit 100; fi\n'
-            ),
-        }
-        for name, body in commands.items():
-            (bin_dir / name).write_text(body)
-            (bin_dir / name).chmod(0o755)
+    # install.sh asks the Debian package database, which NixOS lacks (#1817), and installs what
+    # is missing. Every case stubs both, so none needs that database or the host's apt-get.
+    package_check = "exit 1" if failure == "lock" else "printf installed"
+    commands = {
+        "dpkg-query": f"#!/bin/sh\n{package_check}\n",
+        "sudo": '#!/bin/sh\nexec "$@"\n',
+        "sleep": "#!/bin/sh\nexit 0\n",
+        "apt-get": (
+            '#!/bin/sh\nprintf "%s\\n" "$*" >> "$APT_CALLS"\n'
+            'if [ ! -f "$LOCK_SEEN" ]; then touch "$LOCK_SEEN"; '
+            'echo "E: Could not get lock /var/lib/apt/lists/lock" >&2; exit 100; fi\n'
+        ),
+    }
+    for name, body in commands.items():
+        (bin_dir / name).write_text(body)
+        (bin_dir / name).chmod(0o755)
     curl = bin_dir / "curl"
     curl.write_text(
         f"#!{sys.executable}\n"
@@ -158,6 +160,8 @@ def test_bootstrap_runs_only_the_selected_checked_installer(tmp_path, tag, legac
         assert all("DPkg::Lock::Timeout=" in call for call in calls)
         assert "update -q" in calls[0] and "update -q" in calls[1]
         assert "install -y -q curl ca-certificates jq" in calls[2]
+    else:
+        assert not (tmp_path / "apt-calls").exists()
     if opt_in:
         assert not any(url.endswith("/releases/latest") for url in urls)
     else:
