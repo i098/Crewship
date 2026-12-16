@@ -74,9 +74,6 @@ daemon
 if [ "$(readlink -f "$home_dir/.local/state/nix/profiles/home-manager")" != "$old_home" ]; then
   runuser -u "$user" -- sh -c 'if [ -r /nix/var/nix/profiles/default/etc/profile.d/nix-daemon.sh ]; then . /nix/var/nix/profiles/default/etc/profile.d/nix-daemon.sh; fi; exec "$1/activate"' sh "$old_home"
 fi
-restore_script="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/crewship-restore-pre-nix-paths"
-if [ -x "$restore_script" ]; then
-  runuser -u "$user" -- "$restore_script" "$home_dir"
-fi
+runuser -u "$user" -- "$(dirname "${BASH_SOURCE[0]}")/crewship-restore-pre-nix-paths" "$home_dir"
 log "rolled back to $old"
 exit 1

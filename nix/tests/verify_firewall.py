@@ -132,6 +132,35 @@ def _parse_rule(line: str) -> Rule:
     raise ValueError(f"unrecognized nftables rule syntax: {line!r}")
 
 
+def _split_chains(table_body: str) -> dict[str, str]:
+    chains: dict[str, str] = {}
+    pos = 0
+    while m := re.compile(r"chain\s+([a-zA-Z0-9_]+)\s*\{").search(table_body, pos):
+        depth, idx = 1, m.end()
+        while idx < len(table_body) and depth > 0:
+            depth += {"{": 1, "}": -1}.get(table_body[idx], 0)
+            idx += 1
+        if depth != 0:
+            raise ValueError(f"unclosed chain block for {m.group(1)!r}")
+        chains[m.group(1)] = table_body[m.end() : idx - 1]
+        pos = idx
+    return chains
+
+
+def _chain(chains: dict[str, str], hook: str) -> tuple[str, list[str]]:
+    """Return (policy, rule lines) of the chain named after its hook."""
+    if hook not in chains:
+        raise ValueError(f"missing 'chain {hook}'")
+    lines = [ln.strip() for ln in chains[hook].splitlines() if ln.strip()]
+    m = re.match(
+        rf"^type\s+filter\s+hook\s+{hook}\s+priority\s+0\s*;\s*policy\s+(drop|accept)\s*;$",
+        lines[0],
+    )
+    if not m:
+        raise ValueError(f"invalid {hook} chain header: {lines[0]!r}")
+    return m.group(1), lines[1:]
+
+
 def parse_ruleset(text: str) -> tuple[str, list[Rule], str]:
     """Parse table inet crewship_firewall and return (input_policy, input_rules, output_policy)."""
     lines = [re.sub(r"#.*$", "", raw).strip() for raw in text.splitlines()]
@@ -151,53 +180,10 @@ def parse_ruleset(text: str) -> tuple[str, list[Rule], str]:
     if not m_table:
         raise ValueError("missing 'table inet crewship_firewall { ... }' block")
 
-    table_body = m_table.group(1)
-    chains: dict[str, str] = {}
-    pos = 0
-    while True:
-        m_chain = re.search(r"chain\s+([a-zA-Z0-9_]+)\s*\{", table_body[pos:])
-        if not m_chain:
-            break
-        name = m_chain.group(1)
-        start = pos + m_chain.end()
-        depth = 1
-        idx = start
-        while idx < len(table_body) and depth > 0:
-            if table_body[idx] == "{":
-                depth += 1
-            elif table_body[idx] == "}":
-                depth -= 1
-            idx += 1
-        if depth != 0:
-            raise ValueError(f"unclosed chain block for {name!r}")
-        chains[name] = table_body[start : idx - 1]
-        pos = idx
-
-    if "input" not in chains:
-        raise ValueError("missing 'chain input'")
-    if "output" not in chains:
-        raise ValueError("missing 'chain output'")
-
-    input_lines = [ln.strip() for ln in chains["input"].splitlines() if ln.strip()]
-    m_in_hook = re.match(
-        r"^type\s+filter\s+hook\s+input\s+priority\s+0\s*;\s*policy\s+(drop|accept)\s*;$",
-        input_lines[0],
-    )
-    if not m_in_hook:
-        raise ValueError(f"invalid input chain header: {input_lines[0]!r}")
-    input_policy = m_in_hook.group(1)
-    input_rules = [_parse_rule(ln) for ln in input_lines[1:]]
-
-    output_lines = [ln.strip() for ln in chains["output"].splitlines() if ln.strip()]
-    m_out_hook = re.match(
-        r"^type\s+filter\s+hook\s+output\s+priority\s+0\s*;\s*policy\s+(drop|accept)\s*;$",
-        output_lines[0],
-    )
-    if not m_out_hook:
-        raise ValueError(f"invalid output chain header: {output_lines[0]!r}")
-    output_policy = m_out_hook.group(1)
-
-    return input_policy, input_rules, output_policy
+    chains = _split_chains(m_table.group(1))
+    input_policy, input_lines = _chain(chains, "input")
+    output_policy, _ = _chain(chains, "output")
+    return input_policy, [_parse_rule(ln) for ln in input_lines], output_policy
 
 
 def evaluate_packet(policy: str, rules: list[Rule], pkt: Packet) -> str:
@@ -223,70 +209,49 @@ def verify_ruleset(
     if output_policy != "accept":
         raise AssertionError(f"output chain policy must be accept, got {output_policy!r}")
 
-    # Loopback, established, and link-local DHCPv6 replies must be accepted.
-    if evaluate_packet(input_policy, input_rules, Packet("lo", "tcp", 8080)) != "accept":
-        raise AssertionError("loopback traffic was not accepted")
-    if (
-        evaluate_packet(
-            input_policy, input_rules, Packet("eth0", "tcp", 54321, ct_state="established")
-        )
-        != "accept"
-    ):
-        raise AssertionError("established inbound traffic was not accepted")
-    if (
-        evaluate_packet(
-            input_policy,
-            input_rules,
-            Packet("eth0", "udp", dport=546, sport=547, saddr="fe80::1"),
-        )
-        != "accept"
-    ):
-        raise AssertionError("link-local DHCPv6 reply (udp 547 -> 546) was not accepted")
-    if (
-        evaluate_packet(
-            input_policy,
-            input_rules,
-            Packet("eth0", "udp", dport=546, sport=547, saddr="2001:db8::1"),
-        )
-        != "drop"
-    ):
-        raise AssertionError("non-link-local UDP 546 traffic was not dropped")
-
-    # Core rule: every configured SSH port must be accepted on the tailnet (tailscale0).
-    for port in sorted(set(ssh_ports)):
-        verdict_ts = evaluate_packet(input_policy, input_rules, Packet("tailscale0", "tcp", port))
-        if verdict_ts != "accept":
-            raise AssertionError(
-                f"SSH port {port}/tcp on tailscale0 evaluated to {verdict_ts!r}, expected 'accept'"
-            )
-
-        verdict_pub = evaluate_packet(input_policy, input_rules, Packet("eth0", "tcp", port))
-        expected_pub = "drop" if ssh_on_tailnet_only else "accept"
-        if verdict_pub != expected_pub:
-            raise AssertionError(
-                f"SSH port {port}/tcp on eth0 evaluated to {verdict_pub!r}, expected {expected_pub!r}"
-            )
-
-    # Pick a non-SSH probe port that is not in ssh_ports.
     probe_port = next(p for p in (8080, 8081, 8082, 8083) if p not in ssh_ports)
-    if evaluate_packet(input_policy, input_rules, Packet("eth0", "tcp", probe_port)) != "drop":
-        raise AssertionError(f"unallowed public TCP port {probe_port} on eth0 was not dropped")
-    if evaluate_packet(input_policy, input_rules, Packet("eth0", "udp", 9999)) != "drop":
-        raise AssertionError("unallowed public UDP port 9999 on eth0 was not dropped")
-
-    # Tailscale interface and WireGuard UDP port 41641 iff tailscale is enabled.
-    ts_probe = evaluate_packet(input_policy, input_rules, Packet("tailscale0", "tcp", probe_port))
-    wg_probe = evaluate_packet(input_policy, input_rules, Packet("eth0", "udp", 41641))
-    if tailscale:
-        if ts_probe != "accept":
-            raise AssertionError("tailscale0 traffic was not accepted when tailscale=true")
-        if wg_probe != "accept":
-            raise AssertionError("41641/udp was not accepted when tailscale=true")
-    else:
-        if ts_probe != "drop":
-            raise AssertionError("tailscale0 non-SSH traffic was accepted when tailscale=false")
-        if wg_probe != "drop":
-            raise AssertionError("41641/udp was accepted when tailscale=false")
+    public_ssh = "drop" if ssh_on_tailnet_only else "accept"
+    tailnet = "accept" if tailscale else "drop"
+    # (packet, expected verdict, what it shows); the first mismatch is reported.
+    expected = [
+        (Packet("lo", "tcp", 8080), "accept", "loopback traffic"),
+        (Packet("eth0", "tcp", 54321, ct_state="established"), "accept", "established inbound"),
+        (
+            Packet("eth0", "udp", dport=546, sport=547, saddr="fe80::1"),
+            "accept",
+            "link-local DHCPv6 reply (udp 547 -> 546)",
+        ),
+        (
+            Packet("eth0", "udp", dport=546, sport=547, saddr="2001:db8::1"),
+            "drop",
+            "non-link-local UDP 546 traffic",
+        ),
+    ]
+    # Core rule: every configured SSH port is accepted on the tailnet (tailscale0).
+    for port in sorted(set(ssh_ports)):
+        expected.append(
+            (Packet("tailscale0", "tcp", port), "accept", f"SSH port {port}/tcp on tailscale0")
+        )
+        expected.append((Packet("eth0", "tcp", port), public_ssh, f"SSH port {port}/tcp on eth0"))
+    expected += [
+        (
+            Packet("eth0", "tcp", probe_port),
+            "drop",
+            f"unallowed public TCP port {probe_port} on eth0",
+        ),
+        (Packet("eth0", "udp", 9999), "drop", "unallowed public UDP port 9999 on eth0"),
+        # Tailscale interface and WireGuard UDP port 41641 iff tailscale is enabled.
+        (
+            Packet("tailscale0", "tcp", probe_port),
+            tailnet,
+            f"tailscale0 non-SSH traffic (tailscale={tailscale})",
+        ),
+        (Packet("eth0", "udp", 41641), tailnet, f"41641/udp (tailscale={tailscale})"),
+    ]
+    for pkt, want, what in expected:
+        got = evaluate_packet(input_policy, input_rules, pkt)
+        if got != want:
+            raise AssertionError(f"{what} evaluated to {got!r}, expected {want!r}")
 
 
 def main() -> int:

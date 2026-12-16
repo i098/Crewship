@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # Load Crewship's nftables host firewall ruleset with SSH lockout protection.
 # Rule: after every boot and every switch a host has a loaded ruleset, and no
-# switch closes the port SSH listens on.
+# switch closes the port SSH listens on. Bounded check:
+# tests/test_nix_firewall.py::test_firewall_load_bounded_event_sequences runs this
+# script over every sequence of up to three boot and switch events.
 #
 # During early boot (before network.target is active), loads the last accepted
 # ruleset copy if present (falling back to /etc/nftables.d/crewship-firewall.nft

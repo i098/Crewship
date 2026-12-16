@@ -33,10 +33,7 @@ if [ -n "$undo" ]; then
     case $p in ./home/*) to=$home/${p#./home/} ;; *) to=/etc/${p#./etc/} ;; esac
     mkdir -p "$(dirname "$to")" && mv -f "$backup/$p" "$to"
   done
-  restore_script="$here/../maintenance/crewship-restore-pre-nix-paths"
-  if [ -x "$restore_script" ]; then
-    runuser -u "$user" -- "$restore_script" "$home"
-  fi
+  runuser -u "$user" -- sh -s "$home" < "$here/../maintenance/crewship-restore-pre-nix-paths"
   [ ! -e /etc/nix/nix.conf.system-manager-backup ] || mv /etc/nix/nix.conf.system-manager-backup /etc/nix/nix.conf
   systemctl daemon-reload && systemctl restart nix-daemon && rm -rf "$backup"
   echo "takeover: undone; run ./ship.sh launch to enable the Ansible units again"
