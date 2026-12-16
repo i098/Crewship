@@ -33,6 +33,7 @@ The Dockerfile's `worker` target is an isolated, non-root, devcontainer-style im
 
 The devcontainer uses the `builder` stage, with the same provisioned filesystem and non-root user before the final layer merge.
 The build requires Docker Buildx because the Dockerfile uses BuildKit secret mounts.
+The first package step installs from snapshot.ubuntu.com as the Ubuntu archive stood an hour before the build, so an archive mirror in the middle of a sync cannot fail it; the image keeps the regular archive sources.
 Dev Containers inspects the base image before building; the `worker` stage starts from `scratch`, which no registry can supply.
 The builder retains earlier build layers, so its image is larger; the published worker image and runtime isolation stay unchanged.
 
