@@ -10,7 +10,7 @@ During the transition from Ansible to Nix, legacy `./ship.sh launch` still runs 
 `nix/pkgs/ca-bundle.nix` builds a filtered Mozilla CA bundle from `pkgs.cacert` by inspecting each certificate's real X.509 subject through OpenSSL and removing all four compromised emSign roots (`emSign Root CA - C1`, `emSign Root CA - G1`, `emSign ECC Root CA - C3`, and `emSign ECC Root CA - G3`, plus any other `emSign` or `eMudhra` certificate; [GHSA-6q48-6c7w-9gw2](https://github.com/certifi/python-certifi/security/advisories/GHSA-6q48-6c7w-9gw2)).
 The derivation fails the build if any `emSign` or `eMudhra` root remains trusted.
 `nix/system/base.nix` installs the filtered bundle at `/etc/crewship/ca-bundle.crt` and exports trust variables in `/etc/profile.d/60-crewship-trust.sh`.
-`nix/home/crew.nix` passes the filtered bundle path into `crewship.vars.crewship_trust_env` so the rendered `~/.config/environment.d/60-crewship-trust.conf` is the single authoritative user-manager trust configuration:
+`nix/home/base.nix` sets `trustEnv` for both `home.sessionVariables` and `~/.config/environment.d/60-crewship-trust.conf`, giving login shells and user services one authoritative trust configuration:
 
 - `SSL_CERT_FILE`, `REQUESTS_CA_BUNDLE`, and `PIP_CERT` point to the filtered Nix CA bundle.
 - `PIP_USE_DEPRECATED=legacy-certs` disables pip's additive truststore backend.
@@ -19,7 +19,8 @@ The derivation fails the build if any `emSign` or `eMudhra` root remains trusted
 Node pins enforce security minimums of `22.23.4`, `24.22.1`, and `26.12.1` in their respective major lines (`scripts/provisions.py:require_secure_node`).
 `scripts/bump_nix_pins.py` rejects any Node release below those floors or younger than 72 hours.
 
-Legacy Ansible `launch` still disables the four Mozilla emSign entries in `/etc/ca-certificates.conf`, rebuilds `/etc/ssl/certs/ca-certificates.crt`, upgrades `ca-certificates`, and checks trust before network lookups (`blueprint/ansible/tasks/preflight.yml`).
+On Nix hosts, the `crewship-ca-trust` unit in `nix/system/base.nix` disables the four Mozilla emSign entries in `/etc/ca-certificates.conf` and refreshes `/etc/ssl/certs/ca-certificates.crt`.
+Legacy Ansible `launch` still performs the same distrust step alongside upgrading `ca-certificates` and checking trust before network lookups (`blueprint/ansible/tasks/preflight.yml`).
 `chart` checks the existing trust store without upgrading packages.
 For Python environments managed by Ansible (`onboard.sh`, pruner, and `fdu`), the recipe enforces `pip>=26.2.2` and `certifi>=2026.10.19` when those packages are present without adding them where absent.
 
@@ -95,7 +96,7 @@ The vendored [LazyVim starter](https://github.com/LazyVim/starter) lives in `blu
 `nix/pkgs/lib/pkg-sets.nix` maps the `blueprint/ansible/group_vars/all/packages.yml`, `docker.yml`, `tailscale.yml`, and `fleet-browsers.yml` package sets to `nixpkgs` packages pinned by `flake.lock`:
 
 - `base` (wired in `nix/system/base.nix`): `curl`, `git`, `gcc`, `gnupg`, `jq`, `gnutar`, `unzip`, `xz`, `zstd`, `procps`, `ripgrep`, `bubblewrap`, `acl`, `python3`, `openssl`, `rsync`, `mosh`, `zoxide`.
-- `development`: `gnumake`, `pkg-config`, `openssl.dev`, `cmake`, `mold`.
+- `development` (wired in `nix/system/base.nix`): `pkg-config`, `cmake`, `mold` (the distro keeps kernel, libc, CA store, and `-dev`/`-venv`/GTK packages).
 - `docker`: `docker`, `docker-compose`.
 - `desktop`: `xfce.xfwm4`, `xfce.xfce4-terminal`, `dbus`, `xorg.xauth`, `xorg.xsetroot`, `dejavu_fonts`, `tigervnc`, `novnc`, `python3Packages.websockify`, `iproute2`.
 - `tailscale`: `tailscale`.

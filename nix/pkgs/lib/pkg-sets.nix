@@ -24,9 +24,7 @@ pkgs: with pkgs; {
   ];
 
   development = [
-    gnumake
     pkg-config
-    openssl.dev
     cmake
     mold
   ];

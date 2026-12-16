@@ -311,13 +311,12 @@ in
       "d ${syslogDir} 2750 syslog adm -"
     ];
 
-  # packages.yml base CLI set and development tools; area modules add their own daemon and runtime sets when they switch off Ansible.
+  # packages.yml base and development sets; distro keeps kernel, libc, CA store, and -dev/-venv/GTK packages.
+  # Area modules add their own daemon and runtime sets when they switch off Ansible.
   environment.systemPackages =
     pkgSets.base
     ++ [ crewshipVerify ]
-    ++ lib.optionals (cs.on "development") (with pkgs; [
-      pkg-config cmake mold
-    ]);
+    ++ lib.optionals (cs.on "development") pkgSets.development;
 
   environment.etc =
     lib.genAttrs etcFiles (p: { source = "${files}/etc/${p}"; })
