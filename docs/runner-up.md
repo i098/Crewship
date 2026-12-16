@@ -113,7 +113,7 @@ Set `blaze_xfs_mount` under `runner_up` (with `build_gate: true`) to the mount o
 Apply asserts that the mount is XFS, then:
 
 - writes `~/.config/blaze/xfs.env` (`BLAZE_XFS_MOUNT`, `BLAZE_HOME`, `XDG_CACHE_HOME`, `CARGO_HOME`), which the blaze shim and the daemon unit both read;
-- gives Blaze its own `CARGO_HOME` (`~/.local/share/crewship/tools/blaze/cargo-home`): the account's `~/.cargo/config.toml` without `rustc-workspace-wrapper` and `rustc-wrapper` (the pinned Blaze fails on a rustc wrapper), with `registry` and `git` linked to the account's caches;
+- gives Blaze its own `CARGO_HOME` (`~/.local/share/crewship/tools/blaze/cargo-home`): the account's `~/.cargo/config.toml` without `rustc-workspace-wrapper` and `rustc-wrapper` (the pinned Blaze fails on a rustc wrapper) and, on a Nix host, without the [Rust RAM disk](agent-host-move.md#rust-ram-disk) `target-dir` line, because this copy is written once and would keep that line after the RAM disk is gone; with `registry` and `git` linked to the account's caches;
 - installs `/etc/systemd/system/blaze-pinned.service`, the one daemon (`blaze-bin serve --memory-gb 24`, `MemoryMax=32G`, `LimitMEMLOCK=64M`). It starts again every 15 s, up to 30 times in 15 minutes, because `serve` can fail with `io_uring_setup failed with ENOMEM` while the host is short of memory. Apply starts it when it is not running and never restarts it: a restart ends the builds that run;
 - installs `crewship-blaze-xfs-clean.timer` (daily, root): it removes `<mount>/targets/<hash>` when the directory in its `source` file is gone and untouched for a day, then runs `fstrim` on the mount.
 

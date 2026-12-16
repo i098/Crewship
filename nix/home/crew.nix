@@ -142,7 +142,8 @@ in
   home.activation.retireDispatcher = lib.hm.dag.entryBetween [ "linkGeneration" ] [ "writeBoundary" ] ''
     run ${pkgs.runtimeShell} ${../../blueprint/maintenance/retire-dispatcher.sh} offline ${config.systemd.user.systemctlPath}
   '';
-  home.activation.manageUserUnits = lib.hm.dag.entryAfter [ "linkGeneration" ] ''
+  # After seedCargoConfig: the Blaze cargo unit copies ~/.cargo/config.toml and is skipped while it is absent.
+  home.activation.manageUserUnits = lib.hm.dag.entryAfter [ "linkGeneration" "seedCargoConfig" ] ''
     xdg_runtime="''${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
     if [ -z "''${DRY_RUN:-}" ] && [ -S "$xdg_runtime/bus" ]; then
       export XDG_RUNTIME_DIR="$xdg_runtime"

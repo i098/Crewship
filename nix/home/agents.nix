@@ -277,6 +277,7 @@ let
     store_stamp = ${builtins.toJSON "${localPkgs.firstmate}"}
     pin_rev = ${builtins.toJSON pins.firstmate.rev}
     backend = ${builtins.toJSON fmBackend}
+    origin_url = ${builtins.toJSON doc.firstmate.url}
     stamp_file = dest / ".crewship-store-path"
     sha_file = dest / ".crewship-sha"
 
@@ -350,6 +351,8 @@ let
         run_git("init", "-q", "-b", "main")
         run_git("config", "user.name", "Crewship Nix")
         run_git("config", "user.email", "crewship@localhost")
+    if not ask("config", "--get", "remote.origin.url"):  # crewship-verify fails a checkout without one
+        run_git("remote", "add", "origin", origin_url)
     if not (stamp_file.is_file() and stamp_file.read_text(encoding="utf-8").strip() == store_stamp):
         ensure_info_exclude()
         branch = ask("symbolic-ref", "-q", "--short", "HEAD")
@@ -460,7 +463,7 @@ let
       exit 0
     fi
     mkdir -p ${lib.escapeShellArg blazeXfsCargoHome}
-    ${pkgs.gnugrep}/bin/grep -Ev '^[[:space:]]*rustc-(workspace-)?wrapper[[:space:]]*=' "$src" > "$dest.tmp" || true
+    ${pkgs.gnugrep}/bin/grep -Ev '^[[:space:]]*rustc-(workspace-)?wrapper[[:space:]]*=|# crewship:rust-ram-disk$' "$src" > "$dest.tmp" || true
     chmod 0644 "$dest.tmp"
     mv -f "$dest.tmp" "$dest"
   '';

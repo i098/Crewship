@@ -149,6 +149,7 @@ def test_rule_one_time_setup_never_overwrites_existing_file(tmp_path: Path) -> N
         .replace('${builtins.toJSON "${localPkgs.firstmate}"}', '"/nix/store/demo-v1"')
         .replace("${builtins.toJSON pins.firstmate.rev}", '"rev111"')
         .replace("${builtins.toJSON fmBackend}", '"rex"')
+        .replace("${builtins.toJSON doc.firstmate.url}", '"https://example.invalid/firstmate.git"')
     )
     fm_script = tmp_path / "fm-checkout.py"
     fm_script.write_text(fm_py, encoding="utf-8")
@@ -201,6 +202,14 @@ def test_rule_one_time_setup_never_overwrites_existing_file(tmp_path: Path) -> N
     )
     subprocess.run(["bash", "-c", blaze_sh], check=True)
     assert blaze_dest.read_text(encoding="utf-8") == "# operator blaze cargo config\n"
+    # A new copy leaves out the rustc wrapper and the RAM disk line, which only the account config keeps current
+    blaze_dest.unlink()
+    (blaze_home / ".cargo/config.toml").write_text(
+        'rustc-wrapper = "sccache"\n[build]\ntarget-dir = "/ram/target" # crewship:rust-ram-disk\njobs = 4\n',
+        encoding="utf-8",
+    )
+    subprocess.run(["bash", "-c", blaze_sh], check=True)
+    assert blaze_dest.read_text(encoding="utf-8") == "[build]\njobs = 4\n"
 
 
 def test_firstmate_checkout_preserves_untracked_and_ignored_files_on_pin_bump(
@@ -261,6 +270,9 @@ def test_firstmate_checkout_preserves_untracked_and_ignored_files_on_pin_bump(
             .replace('${builtins.toJSON "${localPkgs.firstmate}"}', json.dumps(stamp))
             .replace("${builtins.toJSON pins.firstmate.rev}", json.dumps(rev))
             .replace("${builtins.toJSON fmBackend}", '"rex"')
+            .replace(
+                "${builtins.toJSON doc.firstmate.url}", '"https://example.invalid/firstmate.git"'
+            )
         )
         p = tmp_path / f"run-{rev}.py"
         p.write_text(py, encoding="utf-8")
@@ -270,6 +282,13 @@ def test_firstmate_checkout_preserves_untracked_and_ignored_files_on_pin_bump(
     fm_dir.mkdir(parents=True)
     subprocess.run(["git", "-C", str(fm_dir), "init", "-q", "-b", "main"], check=True)
     assert run_checkout(src_v1, "/nix/store/fm-v1", "rev1").returncode == 0
+    # crewship-verify rolls a switch back when the checkout's origin is not the configured URL
+    origin = subprocess.run(
+        ["git", "-C", str(fm_dir), "config", "--get", "remote.origin.url"],
+        capture_output=True,
+        text=True,
+    )
+    assert origin.stdout.strip() == "https://example.invalid/firstmate.git"
     assert (fm_dir / ".claude/skills").is_symlink()
     assert str((fm_dir / ".claude/skills").readlink()) == "../.agents/skills"
     assert (fm_dir / ".pi/extensions/lib/helper.ts").is_symlink()
