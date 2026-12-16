@@ -63,7 +63,7 @@ let
     bad-home = { mod = { crewship.config.home = "/root"; }; expect = "crewship.config.home"; };
     bad-uid = { mod = { crewship.host.uid = 0; }; expect = "crewship.host.uid"; };
     bad-rust-ram-mount = { mod = { crewship.rustRamDisk.mountPoint = "/"; }; expect = "crewship.rustRamDisk.mountPoint"; };
-    bad-rust-ram-thresholds = { mod = { crewship.rustRamDisk = { highPercent = 60; lowPercent = 80; }; }; expect = "lowPercent < highPercent"; };
+    bad-rust-ram-uid = { mod = { crewship.rustRamDisk.uid = 0; }; expect = "crewship.rustRamDisk.uid"; };
   };
   badHostCheck = pkgs.runCommand "crewship-bad-host-assertions" { } (
     lib.concatStringsSep "\n" (lib.mapAttrsToList (name: spec:
@@ -92,14 +92,7 @@ let
         modules = [
           ../system/base.nix
           (host { })
-          {
-            crewship.rustRamDisk = {
-              owner = "infworker";
-              group = "infworker";
-              uid = 987;
-              gid = 977;
-            };
-          }
+          { crewship.rustRamDisk.uid = 987; }
         ];
       };
       customUnits = customCfg.config.environment.etc."systemd/system".source;
@@ -112,9 +105,21 @@ let
       };
       disabledUnits = disabledCfg.config.environment.etc."systemd/system".source;
       mountName = "var-cache-infinitary\\x2drust\\x2dbuild.mount";
+      assertUnit = cond: msg: if cond then true else throw "rust-ram-disk check failed: ${msg}";
+      evalOk =
+        assertUnit (systemConfigs.agent.config.systemd.units ? ${mountName}) "default mount unit missing"
+        && assertUnit (lib.hasInfix "ConditionMemory=>=240G" systemConfigs.agent.config.systemd.units.${mountName}.text) "default mount missing ConditionMemory"
+        && assertUnit (lib.hasInfix "uid=1000" systemConfigs.agent.config.systemd.units.${mountName}.text) "default mount missing uid=1000"
+        && assertUnit (lib.hasInfix "User=1000" systemConfigs.agent.config.systemd.units."infinitary-rust-prune.service".text) "default prune missing User=1000"
+        && assertUnit (lib.hasInfix "uid=987" customCfg.config.systemd.units.${mountName}.text) "custom mount missing uid=987"
+        && assertUnit (lib.hasInfix "User=987" customCfg.config.systemd.units."infinitary-rust-prune.service".text) "custom prune missing User=987"
+        && assertUnit (!(disabledCfg.config.systemd.units ? ${mountName})) "disabled config still emits mount unit"
+        && assertUnit (!(disabledCfg.config.systemd.units ? "infinitary-rust-prune.service")) "disabled config still emits prune service"
+        && assertUnit (!(disabledCfg.config.systemd.units ? "infinitary-rust-prune.timer")) "disabled config still emits prune timer";
     in
+    assert evalOk;
     pkgs.runCommand "crewship-rust-ram-disk-check" { } ''
-      # Default agent host: tmpfs mount, init oneshot, hourly prune timer and service gated by ConditionMemory=>=240G.
+      # Default agent host: tmpfs mount, hourly prune timer and service gated by ConditionMemory=>=240G.
       mount_file='${defaultUnits}/${mountName}'
       test -e "$mount_file"
       grep -q 'ConditionMemory=>=240G' "$mount_file"
@@ -125,19 +130,12 @@ let
       test -L '${defaultUnits}/system-manager.target.wants/${mountName}'
       test -L '${defaultUnits}/local-fs.target.wants/${mountName}'
 
-      init_file='${defaultUnits}/infinitary-rust-build-init.service'
-      test -e "$init_file"
-      grep -q 'ConditionMemory=>=240G' "$init_file"
-      grep -q 'ConditionPathIsMountPoint=/var/cache/infinitary-rust-build' "$init_file"
-      test -L '${defaultUnits}/system-manager.target.wants/infinitary-rust-build-init.service'
-
       prune_svc='${defaultUnits}/infinitary-rust-prune.service'
       test -e "$prune_svc"
       grep -q 'ConditionMemory=>=240G' "$prune_svc"
       grep -q 'ConditionPathIsMountPoint=/var/cache/infinitary-rust-build' "$prune_svc"
       grep -q 'RequiresMountsFor=/var/cache/infinitary-rust-build' "$prune_svc"
-      grep -q 'User=crew' "$prune_svc"
-      grep -q 'Group=crew' "$prune_svc"
+      grep -q 'User=1000' "$prune_svc"
       grep -q 'ProtectSystem=strict' "$prune_svc"
       grep -q 'ReadWritePaths=/var/cache/infinitary-rust-build' "$prune_svc"
       grep -q 'NoNewPrivileges=true' "$prune_svc"
@@ -151,16 +149,14 @@ let
       grep -q 'RandomizedDelaySec=120' "$prune_timer"
       test -L '${defaultUnits}/system-manager.target.wants/infinitary-rust-prune.timer'
 
-      # Custom owner/uid/gid (infworker 987:977).
-      grep -q 'Options=size=24G,nr_inodes=2M,mode=0700,uid=987,gid=977,nosuid,nodev' '${customUnits}/${mountName}'
-      grep -q 'User=infworker' '${customUnits}/infinitary-rust-prune.service'
-      grep -q 'Group=infworker' '${customUnits}/infinitary-rust-prune.service'
+      # Custom crew-session UID override (uid 987).
+      grep -q 'Options=size=24G,nr_inodes=2M,mode=0700,uid=987,nosuid,nodev' '${customUnits}/${mountName}'
+      grep -q 'User=987' '${customUnits}/infinitary-rust-prune.service'
 
-      # Disabled omits all four units.
-      ! test -e '${disabledUnits}/${mountName}'
-      ! test -e '${disabledUnits}/infinitary-rust-build-init.service'
-      ! test -e '${disabledUnits}/infinitary-rust-prune.service'
-      ! test -e '${disabledUnits}/infinitary-rust-prune.timer'
+      # Disabled omits all three units (use `test ! -e`, never `! test -e`, so set -e catches regressions).
+      test ! -e '${disabledUnits}/${mountName}'
+      test ! -e '${disabledUnits}/infinitary-rust-prune.service'
+      test ! -e '${disabledUnits}/infinitary-rust-prune.timer'
       touch $out
     '';
 in

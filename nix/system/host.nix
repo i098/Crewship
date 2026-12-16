@@ -97,33 +97,12 @@ let
     }
     {
       assertion = !cfg.rustRamDisk.enable
-        || (builtins.match canonicalPathRe cfg.rustRamDisk.mountPoint != null && cfg.rustRamDisk.mountPoint != "/");
+        || builtins.match canonicalPathRe cfg.rustRamDisk.mountPoint != null;
       message = "crewship.rustRamDisk.mountPoint must be a canonical non-root absolute path (got ${toString cfg.rustRamDisk.mountPoint})";
-    }
-    {
-      assertion = !cfg.rustRamDisk.enable || (builtins.isString cfg.rustRamDisk.owner && cfg.rustRamDisk.owner != "");
-      message = "crewship.rustRamDisk.owner must be a non-empty string";
-    }
-    {
-      assertion = !cfg.rustRamDisk.enable || (builtins.isString cfg.rustRamDisk.group && cfg.rustRamDisk.group != "");
-      message = "crewship.rustRamDisk.group must be a non-empty string";
     }
     {
       assertion = !cfg.rustRamDisk.enable || cfg.rustRamDisk.uid > 0;
       message = "crewship.rustRamDisk.uid must be a positive non-root integer (got ${toString cfg.rustRamDisk.uid})";
-    }
-    {
-      assertion = !cfg.rustRamDisk.enable || cfg.rustRamDisk.gid == null || cfg.rustRamDisk.gid > 0;
-      message = "crewship.rustRamDisk.gid must be null or a positive non-root integer";
-    }
-    {
-      assertion = !cfg.rustRamDisk.enable || (cfg.rustRamDisk.ageMinutes > 0 && cfg.rustRamDisk.incrementalMinutes > 0);
-      message = "crewship.rustRamDisk.ageMinutes and incrementalMinutes must be positive";
-    }
-    {
-      assertion = !cfg.rustRamDisk.enable
-        || (cfg.rustRamDisk.lowPercent >= 0 && cfg.rustRamDisk.lowPercent < cfg.rustRamDisk.highPercent && cfg.rustRamDisk.highPercent <= 100);
-      message = "crewship.rustRamDisk requires 0 <= lowPercent < highPercent <= 100";
     }
   ];
 
@@ -219,55 +198,15 @@ in
         default = "24G";
         description = "Size cap passed to tmpfs mount options.";
       };
-      inodes = mkOption {
-        type = types.str;
-        default = "2M";
-        description = "Inode limit (nr_inodes) passed to tmpfs mount options.";
-      };
       minMemory = mkOption {
         type = types.str;
         default = "240G";
         description = "Minimum host RAM for systemd ConditionMemory=>= (240G matches 256 GB hosts reporting ~247 GiB).";
       };
-      owner = mkOption {
-        type = types.str;
-        default = doc.user;
-        description = "Account owning the tmpfs and running the prune service.";
-      };
-      group = mkOption {
-        type = types.str;
-        default = cfg.host.group;
-        description = "Primary group owning the tmpfs and running the prune service.";
-      };
       uid = mkOption {
         type = types.int;
         default = cfg.host.uid;
-        description = "Numeric UID passed to the tmpfs mount uid= option.";
-      };
-      gid = mkOption {
-        type = types.nullOr types.int;
-        default = null;
-        description = "Optional numeric GID passed to the tmpfs mount gid= option.";
-      };
-      ageMinutes = mkOption {
-        type = types.int;
-        default = 1440;
-        description = "Prune build files untouched for this many minutes.";
-      };
-      incrementalMinutes = mkOption {
-        type = types.int;
-        default = 360;
-        description = "Prune incremental/ entries untouched for this many minutes.";
-      };
-      highPercent = mkOption {
-        type = types.int;
-        default = 80;
-        description = "Start pressure pruning at or above this tmpfs usage percent.";
-      };
-      lowPercent = mkOption {
-        type = types.int;
-        default = 60;
-        description = "Prune oldest files down to this tmpfs usage percent.";
+        description = "Numeric UID of the crew-session account owning the tmpfs and running the prune service.";
       };
     };
     facts = mkOption {
