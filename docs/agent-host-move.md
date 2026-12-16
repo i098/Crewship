@@ -156,5 +156,5 @@ The mount, prune service, and prune timer all carry `ConditionMemory=>=240G`, so
 
 `crewship.rustRamDisk.uid` sets the numeric UID that owns the mount and runs the prune service; it defaults to `crewship.host.uid`.
 When crew sessions run under a separate worker account instead of the Crewship account, set `crewship.rustRamDisk.uid` to that worker's UID in the fleet config (and remove any pre-existing hand-made `/etc/fstab` entry or `/etc/systemd/system/infinitary-rust-prune.{service,timer}` files before switching so `system-manager` owns the units).
-When `crewship.rustRamDisk.uid` matches `crewship.host.uid`, Home Manager writes `target-dir = "/var/cache/infinitary-rust-build/target"` into `~/.cargo/config.toml` only while the tmpfs is mounted and removes that managed line on smaller hosts while leaving any user-chosen `target-dir` untouched.
+Home Manager manages only the Crewship account's `~/.cargo/config.toml`: it writes `target-dir = "/var/cache/infinitary-rust-build/target"` while the account can write the mounted tmpfs and removes that managed line otherwise (leaving any user-chosen `target-dir` untouched), so a separate worker account named by the `uid` override needs its own `target-dir` line.
 Set `crewship.rustRamDisk.enable = false` to opt out on a host.

@@ -220,8 +220,8 @@ EOF
     fi
   '');
 
-  # Point ~/.cargo/config.toml target-dir at the Rust RAM disk when this account owns it and the tmpfs is mounted.
-  home.activation.rustRamDiskCargoConfig = lib.mkIf (cs.rustRamDisk.enable && cs.rustRamDisk.uid == cs.host.uid) (
+  # Point ~/.cargo/config.toml target-dir at the Rust RAM disk when this account can write the mounted tmpfs, and remove the managed line otherwise.
+  home.activation.rustRamDiskCargoConfig = lib.mkIf cs.rustRamDisk.enable (
     lib.hm.dag.entryAfter ([ "writeBoundary" ] ++ lib.optionals (cs.on "development") [ "seedCargoConfig" ]) ''
       if [ -z "''${DRY_RUN:-}" ]; then
         ${pkgs.python3}/bin/python3 ${cs.repo}/scripts/rust-ram-disk-cargo-config.py \
