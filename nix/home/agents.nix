@@ -1,5 +1,5 @@
 # Native home-manager module for the agent area:
-# rex.yml, chat.yml, agents.yml, omp_models.yml, usage.yml, token_suggestions.yml,
+# rex.yml, chat.yml, agents.yml, usage.yml, token_suggestions.yml,
 # browser_prune.yml, firstmate.yml, dead_man_switch.yml, gh_webhook.yml,
 # token_accel.yml, gh_replies.yml, github_board.yml, board.yml,
 # project_databases.yml, and user-side blaze_xfs cargo-config seeding.
@@ -126,51 +126,6 @@ let
       };
       Install.WantedBy = [ "default.target" ];
     };
-
-  # omp_models.yml: seed or merge shipped provider overrides (excluding inception) into ~/.omp/agent/models.yml.
-  ompModelsMergeScript = pkgs.writeScript "crewship-omp-models-merge" ''
-    #!${pythonWithYaml}/bin/python3
-    import json
-    import os
-    import pathlib
-    import sys
-    import yaml
-
-    overrides_path = pathlib.Path(${builtins.toJSON "${../../blueprint/config/omp-models.yml}"})
-    agent_dir = pathlib.Path(os.environ["HOME"]) / ".omp/agent"
-    agent_dir.mkdir(parents=True, exist_ok=True)
-    os.chmod(agent_dir, 0o700)
-
-    overrides = yaml.safe_load(overrides_path.read_text(encoding="utf-8")) or {}
-    existing_path = next(
-        (agent_dir / n for n in ("models.yml", "models.yaml", "models.json") if (agent_dir / n).exists()),
-        None,
-    )
-    dest = agent_dir / "models.yml"
-
-    def deep_merge(base, patch):
-        out = dict(base)
-        for k, v in patch.items():
-            if isinstance(v, dict) and isinstance(out.get(k), dict):
-                out[k] = deep_merge(out[k], v)
-            else:
-                out[k] = v
-        return out
-
-    if existing_path is None:
-        wanted = overrides
-        current = None
-    else:
-        current = yaml.safe_load(existing_path.read_text(encoding="utf-8")) or {}
-        providers = {k: v for k, v in (overrides.get("providers") or {}).items() if k != "inception"}
-        wanted = deep_merge(current, {"providers": providers})
-
-    if wanted != current or not dest.exists():
-        tmp = dest.with_suffix(".yml.tmp")
-        tmp.write_text(json.dumps(wanted, indent=2) + "\n", encoding="utf-8")
-        os.chmod(tmp, 0o600)
-        tmp.replace(dest)
-  '';
 
   # api-anything: seed settings.json (share: false) once, and merge MCP + subliminal disable into mcp.json.
   apiAnythingSetupScript = pkgs.writeScript "crewship-api-anything-setup" ''
@@ -720,7 +675,7 @@ in
         fileMode = "0644";
       };
     }
-    # agents.yml + omp_models.yml: first-write seeds, models merge, api-anything, rtk Claude hook, no-mistakes agent
+    # agents.yml: first-write seeds, api-anything, rtk Claude hook, no-mistakes agent
     // lib.optionalAttrs agentsOn {
       crewship-seed-omp-config = mkSeedUnit {
         name = "omp-config";
@@ -745,18 +700,6 @@ in
         description = "Seed acpx config once (Crewship managed)";
         src = ../../blueprint/config/acpx.json;
         dest = "${home}/.acpx/config.json";
-      };
-      crewship-omp-models-merge = {
-        Unit = {
-          Description = "Merge shipped provider overrides into omp models (Crewship managed)";
-          X-Restart-Triggers = [ "${../../blueprint/config/omp-models.yml}" ];
-        };
-        Service = {
-          Type = "oneshot";
-          RemainAfterExit = true;
-          ExecStart = "${ompModelsMergeScript}";
-        };
-        Install.WantedBy = [ "default.target" ];
       };
       crewship-api-anything-setup = {
         Unit = {
