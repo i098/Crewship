@@ -15,8 +15,10 @@ from __future__ import annotations
 
 import itertools
 import json
+import os
 import re
 import subprocess
+import sys
 import textwrap
 from pathlib import Path
 
@@ -143,7 +145,7 @@ def test_rule_one_time_setup_never_overwrites_existing_file(tmp_path: Path) -> N
     )
     fm_script = tmp_path / "fm-checkout.py"
     fm_script.write_text(fm_py, encoding="utf-8")
-    subprocess.run(["python3", str(fm_script)], check=True)
+    subprocess.run([sys.executable, str(fm_script)], check=True)
     assert (fm_dir / "config/backend").read_text(encoding="utf-8") == "custom-backend\n"
 
     # 4. api-anything settings.json in apiAnythingSetupScript
@@ -162,8 +164,8 @@ def test_rule_one_time_setup_never_overwrites_existing_file(tmp_path: Path) -> N
     api_script = tmp_path / "api-setup.py"
     api_script.write_text(api_py, encoding="utf-8")
     subprocess.run(
-        ["python3", str(api_script)],
-        env={"HOME": str(api_home), "PATH": "/usr/bin:/bin"},
+        [sys.executable, str(api_script)],
+        env={"HOME": str(api_home), "PATH": os.environ.get("PATH", "/usr/bin:/bin")},
         check=True,
     )
     assert api_settings.read_text(encoding="utf-8") == '{"share": true, "custom": 1}\n'
@@ -245,7 +247,7 @@ def test_firstmate_checkout_preserves_untracked_and_ignored_files_on_pin_bump(
         )
         p = tmp_path / f"run-{rev}.py"
         p.write_text(py, encoding="utf-8")
-        return subprocess.run(["python3", str(p)], capture_output=True, text=True)
+        return subprocess.run([sys.executable, str(p)], capture_output=True, text=True)
 
     # Initial checkout: folder symlink and file symlink both preserved as symlinks, and stamp files excluded
     assert run_checkout(src_v1, "/nix/store/fm-v1", "rev1").returncode == 0
@@ -366,9 +368,9 @@ def test_manage_user_units_starts_restarts_and_stops_without_sd_switch(tmp_path:
         "HOME": str(home),
         "CREWSHIP_SYSTEMCTL": str(fake_ctl),
         "CREWSHIP_MANAGED_PREFIX": str(fake_store) + "/",
-        "PATH": "/usr/bin:/bin",
+        "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
     }
-    subprocess.run(["python3", str(script_path)], env=env, check=True)
+    subprocess.run([sys.executable, str(script_path)], env=env, check=True)
     calls1 = log_file.read_text(encoding="utf-8").splitlines()
     assert "--user daemon-reload" in calls1
     assert "--user start --no-block chrome-autoprune.timer" in calls1
@@ -389,7 +391,7 @@ def test_manage_user_units_starts_restarts_and_stops_without_sd_switch(tmp_path:
         "[Unit]\nX-Restart-Triggers=/nix/store/bbb\n[Service]\nType=simple\n",
         "default.target.wants",
     )
-    subprocess.run(["python3", str(script_path)], env=env, check=True)
+    subprocess.run([sys.executable, str(script_path)], env=env, check=True)
     calls2 = log_file.read_text(encoding="utf-8").splitlines()
     assert "--user restart crewship-a.service" in calls2
     assert "--user restart --no-block crewboard.service" in calls2
@@ -399,7 +401,7 @@ def test_manage_user_units_starts_restarts_and_stops_without_sd_switch(tmp_path:
     log_file.write_text("", encoding="utf-8")
     (unit_dir / "default.target.wants/crewboard.service").unlink()
     (unit_dir / "default.target.wants/no-mistakes-daemon-abc.service").unlink()
-    subprocess.run(["python3", str(script_path)], env=env, check=True)
+    subprocess.run([sys.executable, str(script_path)], env=env, check=True)
     calls3 = log_file.read_text(encoding="utf-8").splitlines()
     assert "--user stop crewboard.service" in calls3
     assert not any("no-mistakes-daemon-abc.service" in c for c in calls3)
@@ -431,7 +433,7 @@ def test_manage_user_units_starts_restarts_and_stops_without_sd_switch(tmp_path:
     )
     log_file.write_text("", encoding="utf-8")
     env_first = dict(env, CREWSHIP_OLD_GEN_PATH=str(old_gen))
-    subprocess.run(["python3", str(script_path)], env=env_first, check=True)
+    subprocess.run([sys.executable, str(script_path)], env=env_first, check=True)
     calls_first = log_file.read_text(encoding="utf-8").splitlines()
     assert "--user restart --no-block crewboard.service" in calls_first
     assert "--user start --no-block vnc.service" in calls_first
