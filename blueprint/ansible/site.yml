@@ -318,7 +318,8 @@
       tags: [runner_up]
 
     - name: Retire the container dispatcher
-      ansible.builtin.include_tasks: tasks/retire_dispatcher.yml
+      ansible.builtin.include_tasks:
+        file: tasks/retire_dispatcher.yml
       when: crewship_account_ready | bool
 
     - name: Fleet guards - Docker guard, reapers and storage guard
