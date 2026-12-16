@@ -143,6 +143,14 @@ def apply(home, runner_up, *flags, facts=None, docker_stub=None):
         shutil.copy2(bin_dir / "cat", home / ".local/share/runner-up/shim/cat")
         if (bin_dir / "dpkg").exists():
             shutil.copy2(bin_dir / "dpkg", home / ".local/share/runner-up/shim/dpkg")
+        # The image task runs runner-up-maintain with PATH set to the shim folder, then
+        # /usr/local/sbin through /bin. A NixOS host has no flock in those folders.
+        flock = shutil.which("flock")
+        system = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+        if flock and not shutil.which("flock", path=system):
+            link = home / ".local/share/runner-up/shim/flock"
+            link.unlink(missing_ok=True)
+            link.symlink_to(flock)
         systemctl = home / ".local/bin/systemctl"
         systemctl.write_text(
             "#!/bin/sh\n"
