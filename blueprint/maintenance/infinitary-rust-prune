@@ -49,7 +49,9 @@ def _log(message: str) -> None:
     print(f"{LOG_TAG}: {message}", file=sys.stderr)
 
 
-def _prune_old_incremental(target: Path, cutoff: float, dry_run: bool) -> None:
+def _find_old_incremental(target: Path, cutoff: float) -> list[Path]:
+    # Snapshot before _dir_bytes walks into incremental children, which would bump directory atime under relatime.
+    expired: list[Path] = []
     for dirpath, dirnames, _filenames in os.walk(target, topdown=True, followlinks=False):
         if "incremental" in dirnames:
             inc_dir = Path(dirpath) / "incremental"
@@ -64,11 +66,16 @@ def _prune_old_incremental(target: Path, cutoff: float, dry_run: bool) -> None:
                 except OSError:
                     continue
                 if st.st_atime < cutoff and st.st_mtime < cutoff:
-                    if not dry_run:
-                        if entry.is_dir() and not entry.is_symlink():
-                            shutil.rmtree(entry, ignore_errors=True)
-                        else:
-                            entry.unlink(missing_ok=True)
+                    expired.append(entry)
+    return expired
+
+
+def _delete_paths(paths: list[Path]) -> None:
+    for entry in paths:
+        if entry.is_dir() and not entry.is_symlink():
+            shutil.rmtree(entry, ignore_errors=True)
+        else:
+            entry.unlink(missing_ok=True)
 
 
 def _remove_all_incremental(target: Path, dry_run: bool) -> None:
@@ -128,10 +135,12 @@ def prune(
         return msg
 
     now = time.time()
+    expired_inc = _find_old_incremental(target, now - incremental_minutes * 60)
     mb_before = _dir_bytes(target) // (1024 * 1024)
     p0 = _usage_percent(mount, target, cap_bytes)
 
-    _prune_old_incremental(target, now - incremental_minutes * 60, dry_run)
+    if not dry_run:
+        _delete_paths(expired_inc)
     age_cutoff = now - age_minutes * 60
     for mtime, atime, path in _iter_deep_files(target, min_depth=3):
         if atime < age_cutoff and mtime < age_cutoff and not dry_run:
