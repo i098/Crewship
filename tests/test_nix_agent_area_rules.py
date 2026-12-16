@@ -210,7 +210,12 @@ def test_firstmate_checkout_preserves_untracked_and_ignored_files_on_pin_bump(
     src_v3 = tmp_path / "src-v3"
 
     def populate_src(
-        root: Path, run_body: str, *, include_old: bool = False, extra_file: str | None = None
+        root: Path,
+        run_body: str,
+        *,
+        include_old: bool = False,
+        legacy_as_symlink: bool = False,
+        extra_file: str | None = None,
     ) -> None:
         (root / "bin").mkdir(parents=True)
         (root / ".agents/skills/firstmate-calm").mkdir(parents=True)
@@ -221,6 +226,11 @@ def test_firstmate_checkout_preserves_untracked_and_ignored_files_on_pin_bump(
         (root / "lib/helper.ts").write_text("export const x = 1;\n", encoding="utf-8")
         (root / ".pi/extensions/lib").mkdir(parents=True)
         (root / ".pi/extensions/lib/helper.ts").symlink_to("../../../lib/helper.ts")
+        if legacy_as_symlink:
+            (root / "legacy").symlink_to("lib")
+        else:
+            (root / "legacy").mkdir(parents=True)
+            (root / "legacy/old.txt").write_text("legacy-dir\n", encoding="utf-8")
         (root / ".gitignore").write_text(".env\n.tools/\nconfig/\n", encoding="utf-8")
         (root / "bin/run").write_text(run_body, encoding="utf-8")
         if include_old:
@@ -228,9 +238,9 @@ def test_firstmate_checkout_preserves_untracked_and_ignored_files_on_pin_bump(
         if extra_file:
             (root / extra_file).write_text("tracked-new\n", encoding="utf-8")
 
-    populate_src(src_v1, "v1\n", include_old=True)
-    populate_src(src_v2, "v2\n")
-    populate_src(src_v3, "v3\n", extra_file="notes.md")
+    populate_src(src_v1, "v1\n", include_old=True, legacy_as_symlink=False)
+    populate_src(src_v2, "v2\n", legacy_as_symlink=True)
+    populate_src(src_v3, "v3\n", legacy_as_symlink=True, extra_file="notes.md")
 
     def run_checkout(src: Path, stamp: str, rev: str) -> subprocess.CompletedProcess[str]:
         py = (
@@ -249,7 +259,9 @@ def test_firstmate_checkout_preserves_untracked_and_ignored_files_on_pin_bump(
         p.write_text(py, encoding="utf-8")
         return subprocess.run([sys.executable, str(p)], capture_output=True, text=True)
 
-    # Initial checkout: folder symlink and file symlink both preserved as symlinks, and stamp files excluded
+    # Interrupted first install (git init ran, no commit yet): recovers cleanly on next run
+    fm_dir.mkdir(parents=True)
+    subprocess.run(["git", "-C", str(fm_dir), "init", "-q", "-b", "main"], check=True)
     assert run_checkout(src_v1, "/nix/store/fm-v1", "rev1").returncode == 0
     assert (fm_dir / ".claude/skills").is_symlink()
     assert str((fm_dir / ".claude/skills").readlink()) == "../.agents/skills"
@@ -274,10 +286,11 @@ def test_firstmate_checkout_preserves_untracked_and_ignored_files_on_pin_bump(
     (fm_dir / ".tools").mkdir()
     (fm_dir / ".tools/helper").write_text("keep\n", encoding="utf-8")
 
-    # Pin/patch bump: updates tracked files, preserves folder & file symlinks and all untracked/ignored files
+    # Pin/patch bump: updates tracked files, handles tracked folder -> symlink transition, preserves symlinks & user files
     assert run_checkout(src_v2, "/nix/store/fm-v2", "rev2").returncode == 0
     assert (fm_dir / "bin/run").read_text(encoding="utf-8") == "v2\n"
     assert not (fm_dir / "bin/old").exists()
+    assert (fm_dir / "legacy").is_symlink() and str((fm_dir / "legacy").readlink()) == "lib"
     assert (fm_dir / ".claude/skills").is_symlink()
     assert str((fm_dir / ".claude/skills").readlink()) == "../.agents/skills"
     assert (fm_dir / ".pi/extensions/lib/helper.ts").is_symlink()
@@ -288,14 +301,17 @@ def test_firstmate_checkout_preserves_untracked_and_ignored_files_on_pin_bump(
     assert (fm_dir / ".omp/mcp.json").read_text(encoding="utf-8") == '{"mcp": true}\n'
     assert (fm_dir / ".tools/helper").read_text(encoding="utf-8") == "keep\n"
 
-    # Untracked file colliding with newly tracked path in src_v3 must be refused without overwriting
+    # Untracked file colliding with newly tracked path in src_v3 must be refused without overwriting,
+    # even if an earlier interrupted-update marker is present for an older stamp.
+    (fm_dir / ".git/crewship-updating").write_text("/nix/store/fm-v2\n", encoding="utf-8")
     (fm_dir / "notes.md").write_text("user-notes\n", encoding="utf-8")
     r_collision = run_checkout(src_v3, "/nix/store/fm-v3", "rev3")
     assert r_collision.returncode != 0
     assert (fm_dir / "notes.md").read_text(encoding="utf-8") == "user-notes\n"
     (fm_dir / "notes.md").unlink()
+    (fm_dir / ".git/crewship-updating").unlink(missing_ok=True)
 
-    # Interrupted update (.git/crewship-updating present with half-written file) recovers cleanly
+    # Interrupted update (.git/crewship-updating matching exact target stamp with half-written file) recovers cleanly
     (fm_dir / ".git/crewship-updating").write_text("/nix/store/fm-v3\n", encoding="utf-8")
     (fm_dir / "bin/run").write_text("half-written\n", encoding="utf-8")
     assert run_checkout(src_v3, "/nix/store/fm-v3", "rev3").returncode == 0
@@ -407,30 +423,48 @@ def test_manage_user_units_starts_restarts_and_stops_without_sd_switch(tmp_path:
     assert not any("no-mistakes-daemon-abc.service" in c for c in calls3)
 
     # First switch on an existing Nix host (no managed-user-units.json yet, oldGenPath present):
-    # restarts only units whose text changed vs oldGenPath and leaves unchanged services alone.
+    # oldGenPath wants links point into the LIVE home (as Ansible's render writes them), while the
+    # old unit files sit beside default.target.wants in oldGenPath. Changed units must restart,
+    # unchanged units must only start, and removed units must stop.
     (home / ".local/state/crewship/managed-user-units.json").unlink()
     old_gen = tmp_path / "old-gen"
     old_units = old_gen / "home-files/.config/systemd/user"
     (old_units / "default.target.wants").mkdir(parents=True)
-    old_changed = fake_store / "old-crewboard.service"
-    old_changed.write_text(
-        "[Unit]\nX-Restart-Triggers=/nix/store/old\n[Service]\nType=simple\n", encoding="utf-8"
-    )
-    (old_units / "default.target.wants/crewboard.service").symlink_to(old_changed)
-    old_unchanged = fake_store / "old-vnc.service"
-    old_unchanged.write_text("[Service]\nType=simple\nExecStart=/nix/store/vnc\n", encoding="utf-8")
-    (old_units / "default.target.wants/vnc.service").symlink_to(old_unchanged)
 
+    # New generation units already linked into live home (after linkGeneration)
     write_managed(
         "crewboard.service",
         "[Unit]\nX-Restart-Triggers=/nix/store/new\n[Service]\nType=simple\n",
         "default.target.wants",
     )
+    (unit_dir / "crewboard.service").symlink_to(fake_store / "crewboard.service")
     write_managed(
         "vnc.service",
         "[Service]\nType=simple\nExecStart=/nix/store/vnc\n",
         "default.target.wants",
     )
+    (unit_dir / "vnc.service").symlink_to(fake_store / "vnc.service")
+
+    # Old generation: unit files beside wants dir, wants symlinks pointing into the live home
+    old_changed = fake_store / "old-crewboard.service"
+    old_changed.write_text(
+        "[Unit]\nX-Restart-Triggers=/nix/store/old\n[Service]\nType=simple\n", encoding="utf-8"
+    )
+    (old_units / "crewboard.service").symlink_to(old_changed)
+    (old_units / "default.target.wants/crewboard.service").symlink_to(
+        unit_dir / "crewboard.service"
+    )
+
+    old_unchanged = fake_store / "old-vnc.service"
+    old_unchanged.write_text("[Service]\nType=simple\nExecStart=/nix/store/vnc\n", encoding="utf-8")
+    (old_units / "vnc.service").symlink_to(old_unchanged)
+    (old_units / "default.target.wants/vnc.service").symlink_to(unit_dir / "vnc.service")
+
+    old_removed = fake_store / "old-removed.service"
+    old_removed.write_text("[Service]\nType=simple\nExecStart=/nix/store/old\n", encoding="utf-8")
+    (old_units / "removed.service").symlink_to(old_removed)
+    (old_units / "default.target.wants/removed.service").symlink_to(unit_dir / "removed.service")
+
     log_file.write_text("", encoding="utf-8")
     env_first = dict(env, CREWSHIP_OLD_GEN_PATH=str(old_gen))
     subprocess.run([sys.executable, str(script_path)], env=env_first, check=True)
@@ -438,3 +472,4 @@ def test_manage_user_units_starts_restarts_and_stops_without_sd_switch(tmp_path:
     assert "--user restart --no-block crewboard.service" in calls_first
     assert "--user start --no-block vnc.service" in calls_first
     assert "--user restart --no-block vnc.service" not in calls_first
+    assert "--user stop removed.service" in calls_first

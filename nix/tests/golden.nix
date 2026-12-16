@@ -642,10 +642,9 @@ PY
     (assertTrue (lib.elem "crewship-firstmate-checkout.service" allHome.systemd.user.services.crewship-gh-replies-register.Unit.Wants) "gh-replies-register must Want firstmate-checkout")
     (assertTrue (lib.elem "crewship-firstmate-checkout.service" allHome.systemd.user.services.crewship-firstmate-config-setup.Unit.Wants) "firstmate-config-setup must Want firstmate-checkout")
     (assertTrue (lib.hasInfix "--check-cycle" allHome.systemd.user.services.crewship-token-suggestions.Service.ExecStartPre) "token-suggestions must gate on --check-cycle")
-    (assertTrue (!(allHome.systemd.user.services.crewship-private-skills-setup.Service ? RemainAfterExit)) "private-skills-setup must not set RemainAfterExit so every switch refreshes it")
-    (assertTrue (!(allHome.home.file ? ".omp/agent/skills/break-it")) "public skills must not be in home.file when private_source is enabled")
-    (assertTrue (pubSkillsHome.home.file ? ".omp/agent/skills/app-dashboard") "grouped ui-ux skill app-dashboard must be linked into ~/.omp/agent/skills")
-    (assertTrue (pubSkillsHome.home.file ? ".claude/skills/landing-marketing") "grouped ui-ux skill landing-marketing must be linked into ~/.claude/skills")
+    (assertTrue (!(allHome.systemd.user.services.crewship-skills-setup.Service ? RemainAfterExit)) "skills-setup must not set RemainAfterExit so every switch refreshes skills")
+    (assertTrue (!(allHome.home.file ? ".omp/agent/skills/break-it")) "public skills must not be in home.file (skills.py owns them uniformly)")
+    (assertTrue (!(pubSkillsHome.home.file ? ".omp/agent/skills/break-it")) "public skills must not be in home.file even without private_source")
     # #1738: no firstmate/state/* symlink in home.file
     (assertTrue (!(lib.any (k: lib.hasInfix "firstmate/state/" k) (lib.attrNames allHome.home.file))) "firstmate/state/* must not be in home.file")
   ];
@@ -706,16 +705,20 @@ PY
     print(f"Verified {len(checked)} distinct ExecStart/ExecStartPre store executables.")
     PY
 
-    # 2. Verify launcher flags, read-only guard paths, and that root never chowns inside workDir.
+    # 2. Verify launcher flags, read-only guard paths, --expand-environment=no, and that root never chowns inside workDir.
     grep -q -- 'sudo --' "${agentSessionPkg}/bin/crewship-agent-session"
+    grep -q -- '--expand-environment=no' "${agentSessionPkg}/bin/crewship-agent-session"
     grep -q -- '--working-directory=/srv/agent/work' "${agentSessionPkg}/bin/crewship-agent-session"
     grep -q -- 'ExecSearchPath=' "${agentSessionPkg}/bin/crewship-agent-session"
     grep -q -- 'HOME=/srv/agent/work/.agent-home' "${agentSessionPkg}/bin/crewship-agent-session"
     grep -q -- 'ReadOnlyPaths=/srv/agent/.npmrc' "${agentSessionPkg}/bin/crewship-agent-session"
     grep -q -- 'ReadOnlyPaths=/srv/agent/.config/uv/uv.toml' "${agentSessionPkg}/bin/crewship-agent-session"
-    ! grep -q -- 'install -d' "${agentSessionPkg}/bin/crewship-agent-session"
+    if grep -q -- 'install -d' "${agentSessionPkg}/bin/crewship-agent-session"; then
+      echo "launcher must never run install -d as root inside workDir" >&2
+      exit 1
+    fi
 
-    # 3. Verify moved units and grouped skills exist in golden home-files with expected content.
+    # 3. Verify moved units exist in golden home-files with expected content.
     grep -q -- 'chrome-autoprune-python' "${agentHome.home-files}/.config/systemd/user/chrome-autoprune.service"
     grep -q -- 'OnUnitActiveSec=300s' "${agentHome.home-files}/.config/systemd/user/chrome-autoprune.timer"
     grep -q -- 'FM_HOME=/home/crew/Dev/firstmate' "${agentHome.home-files}/.config/systemd/user/fm-main-dead-man-switch.service"
@@ -723,18 +726,16 @@ PY
     grep -q -- 'PI_CONFIG_FILES=/home/crew/.no-mistakes/omp-config.yml' "${agentHome.home-files}/.config/systemd/user/no-mistakes-daemon-.service.d/crewship.conf"
     grep -q -- 'crewboard serve --socket %t/crewboard.sock' "${fleetHome.home-files}/.config/systemd/user/crewboard.service"
     grep -q -- 'crewboard github-sink --repo i098/board --issue 7' "${fleetHome.home-files}/.config/systemd/user/crewboard-github-sink.service"
-    test -f "${pubSkillsHome.home-files}/.omp/agent/skills/app-dashboard/SKILL.md"
-    test -f "${pubSkillsHome.home-files}/.claude/skills/landing-marketing/SKILL.md"
 
-    # 4. Run the built crewship-private-skills-setup script against a local fixture repo
-    # including a private skill overriding a public skill of the same name.
+    # 4. Run the built crewship-skills-setup script with a private source (override + executable public script + grouped skills),
+    # then run the public-only crewship-skills-setup (simulating private_source removal) and verify private items are cleaned up.
     fixture="$TMPDIR/private-skills-fixture"
     fake_home="$TMPDIR/fake-home"
     mkdir -p "$fixture/demo-priv" "$fixture/break-it" "$fixture/rules" "$fake_home"
     printf '# Demo private skill\n' > "$fixture/demo-priv/SKILL.md"
     printf '# Private override of break-it\n' > "$fixture/break-it/SKILL.md"
     printf '# Demo private rule\n' > "$fixture/rules/demo-priv.md"
-    priv_script="$(sed -n 's/^ExecStart=//p' "${allHome.home-files}/.config/systemd/user/crewship-private-skills-setup.service")"
+    priv_script="$(sed -n 's/^ExecStart=//p' "${allHome.home-files}/.config/systemd/user/crewship-skills-setup.service")"
     test -x "$priv_script"
     sed "s|/tmp/crewship-private-skills-fixture|$fixture|g" "$priv_script" > "$TMPDIR/run-priv.sh"
     chmod +x "$TMPDIR/run-priv.sh"
@@ -743,8 +744,23 @@ PY
     test -f "$fake_home/.claude/skills/demo-priv/SKILL.md"
     test -f "$fake_home/.omp/agent/rules/demo-priv.md"
     test -f "$fake_home/.omp/agent/skills/app-dashboard/SKILL.md"
+    test -f "$fake_home/.claude/skills/landing-marketing/SKILL.md"
+    test -x "$fake_home/.omp/agent/skills/pr-preview/pr_preview.py"
     grep -q 'Private override of break-it' "$fake_home/.omp/agent/skills/break-it/SKILL.md"
     grep -q 'Private override of break-it' "$fake_home/.claude/skills/break-it/SKILL.md"
+
+    pub_script="$(sed -n 's/^ExecStart=//p' "${pubSkillsHome.home-files}/.config/systemd/user/crewship-skills-setup.service")"
+    test -x "$pub_script"
+    HOME="$fake_home" "$pub_script"
+    test ! -e "$fake_home/.omp/agent/skills/demo-priv"
+    test ! -e "$fake_home/.claude/skills/demo-priv"
+    test ! -e "$fake_home/.omp/agent/rules/demo-priv.md"
+    if grep -q 'Private override of break-it' "$fake_home/.omp/agent/skills/break-it/SKILL.md"; then
+      echo "removing private_source must restore public break-it skill" >&2
+      exit 1
+    fi
+    test -f "$fake_home/.omp/agent/skills/app-dashboard/SKILL.md"
+    test -x "$fake_home/.omp/agent/skills/pr-preview/pr_preview.py"
 
     touch $out
   '';

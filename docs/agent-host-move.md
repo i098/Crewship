@@ -100,7 +100,7 @@ The one live host (`agents`; `ci`, `agent`, `edge`, and `photon` are role views 
    It installs Nix with `blueprint/nix/bootstrap.sh --nix-only` and fetches both configs from the cache with `max-jobs 0`, so a cache miss stops it before it changes anything.
    Then it stops and disables each Ansible unit that the system config replaces (a slice such as `runnerup.slice` is only disabled, so its running jobs keep going and get the Nix limits at the reload), moves each Ansible file that a config replaces to `/var/lib/crewship/ansible-backup/` (`etc/` and `home/`), and switches system and home with `bootstrap.sh`.
 4. Check the host: the same names as in `/root/units.before` are active, the data disk hash is unchanged, and `herdr agent list` shows one copy of each home.
-   A new agent session reads its rules (`~/.omp/agent/rules/`) and global instructions (`~/.claude/CLAUDE.md`) from links into `/nix/store`.
+   A new agent session reads its global instructions (`~/.claude/CLAUDE.md`) from links into `/nix/store`, and its skills and rules (`~/.omp/agent/skills/`, `~/.claude/skills/`, `~/.omp/agent/rules/`) from the `crewship-skills-setup` unit.
 
 The Nix home writes the rules and the global instructions only when `public_skills` and `agent_instructions` are `true` in the host's config.
 With `instructions_mode: append`, it writes the Crewship block only: text that you added outside the block stays in the backup, so put it in a rule file.

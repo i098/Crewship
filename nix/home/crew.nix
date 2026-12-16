@@ -39,7 +39,7 @@ let
     def run_ctl(*args):
         subprocess.run([systemctl, "--user", *args], check=False)
 
-    def collect_from_dir(base_dir, require_prefix):
+    def collect_from_dir(base_dir, require_prefix, read_beside=False):
         units = {}
         for wants in ("default.target.wants", "timers.target.wants"):
             wdir = base_dir / wants
@@ -49,7 +49,15 @@ let
                 name = entry.name
                 if "@" in name or not (name.endswith(".service") or name.endswith(".timer")):
                     continue
-                target = entry.resolve()
+                if read_beside:
+                    # Rendered wants links point into the live home, which already holds the new
+                    # generation after linkGeneration; read the unit file beside the wants folder.
+                    candidate = base_dir / name
+                    if not (candidate.is_symlink() or candidate.exists()):
+                        continue
+                    target = candidate.resolve()
+                else:
+                    target = entry.resolve()
                 if not target.is_file():
                     continue
                 if require_prefix and not str(target).startswith(managed_prefix):
@@ -76,7 +84,7 @@ let
         if old_gen:
             old_units = pathlib.Path(old_gen) / "home-files/.config/systemd/user"
             if old_units.is_dir():
-                prev = collect_from_dir(old_units, require_prefix=False)
+                prev = collect_from_dir(old_units, require_prefix=False, read_beside=True)
 
     current = collect_from_dir(unit_dir, require_prefix=True)
     run_ctl("daemon-reload")

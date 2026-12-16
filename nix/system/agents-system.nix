@@ -64,6 +64,7 @@ let
       --uid=${lib.escapeShellArg agentUser} \
       --gid=${lib.escapeShellArg agentUser} \
       --pty \
+      --expand-environment=no \
       --working-directory=${lib.escapeShellArg agentCfg.workDir} \
       -p ExecSearchPath=${lib.escapeShellArg "${agentSessionPath}:/usr/bin:/bin"} \
       --setenv=HOME=${lib.escapeShellArg agentStateHome} \
