@@ -29,7 +29,7 @@ Keep existing Ansible tasks check-mode safe while they remain; follow the [`char
 Remote-source copies need existing parent directories even in check mode.
 
 Follow [Dependencies](docs/dependencies.md) for tool release selection, download verification, and exceptions.
-Only the repository's own development environments (`flake.lock`, `uv.lock`, `apps/crewboard/Cargo.lock`) and the Cloudflare runner Worker (`blueprint/containers/cf-runner/package-lock.json`) stay locked.
+Host tool releases are pinned in `nix/pkgs/pins.json` (updated after a 3-day cooldown by `.github/workflows/bump-nix-pins.yml`), alongside the repository's own lockfiles (`flake.lock`, `uv.lock`, `apps/crewboard/Cargo.lock`) and the Cloudflare runner Worker (`blueprint/containers/cf-runner/package-lock.json`).
 CI pins each GitHub Action to the commit SHA of its latest release, kept current by Dependabot.
 
 Do not add unconditional restarts or bare commands.
@@ -142,11 +142,14 @@ A test or smoke must never send a call to that session.
 
 ## Adding a new tool
 
-1. Package the tool in `nix/pkgs/` and wire it in `nix/system/` or `nix/home/`.
-2. While `ship.sh launch` remains, also register it in `scripts/provisions.py` (`GITHUB_LATEST` or `NPM_LATEST`, plus `AGENT_TOOLS` if needed) or `blueprint/ansible/group_vars/all/tools.yml` without adding new run-time Ansible steps that Nix lacks.
-3. If it needs a systemd unit or environment variables, add them to `nix/` (and to `blueprint/ansible/templates/` or `blueprint/ansible/group_vars/all/` only while `ship.sh launch` remains).
-4. Update `docs/architecture.md` diagrams and `docs/agents/architecture.md` details if the tool changes the host's architecture.
-5. Add or update a test in `tests/`.
+1. Register the release source in `scripts/bump_nix_pins.py` (or `scripts/provisions.py` when `ship.sh launch` also installs it) and run `uv run python scripts/bump_nix_pins.py --only <tool>` to add its pinned version, URL, `published_at` timestamp, and publisher SHA-256 to `nix/pkgs/pins.json`.
+   Every new pin must be at least 72 hours old and verified against a publisher checksum (or a locked `Cargo.lock`, `bun.lock`, or `nix/pkgs/locks/npm/<tool>.json` for source and JS builds).
+2. Add `nix/pkgs/<tool>.nix` using `nix/pkgs/lib/mk-pinned.nix` (for prebuilt binaries or npm packages) or `rustPlatform.buildRustPackage` (for Rust crates).
+   Wire it into `nix/system/` or `nix/home/`, and use `ca-bundle` for any tool that makes TLS connections.
+3. Verify the package builds cleanly with `nix build .#<tool>` and passes `nix flake check`.
+4. While `ship.sh launch` remains, do not add new run-time Ansible steps that Nix lacks; see the unported freeze rule above.
+5. Update `docs/dependencies.md` with the tool's source, pin policy, and verification method, and update `docs/architecture.md` if the tool changes the host's architecture.
+6. Add or update tests in `tests/`.
 
 ## Adding a new fleet guard
 
@@ -188,10 +191,10 @@ Do not use a commit prefix such as `docs:` in an issue title.
 
 Use the [bug report](.github/ISSUE_TEMPLATE/bug_report.yml) or [feature request](.github/ISSUE_TEMPLATE/feature_request.yml) form:
 
-| Form | Label | Required fields | Optional fields |
-| --- | --- | --- | --- |
-| Bug report | `bug` | `what-happened`, `steps`, `version` | `host`, `logs` |
-| Feature request | `enhancement` | `problem`, `proposal` | None |
+| Form            | Label         | Required fields                     | Optional fields |
+| --------------- | ------------- | ----------------------------------- | --------------- |
+| Bug report      | `bug`         | `what-happened`, `steps`, `version` | `host`, `logs`  |
+| Feature request | `enhancement` | `problem`, `proposal`               | None            |
 
 For bugs, describe the actual and expected results, reproduction commands, and the release tag or commit.
 Include the operating system and logs when useful; remove secrets first.
@@ -310,6 +313,7 @@ Do not change published releases, including `0.4.7`.
    ```
 
    A PR with nothing to note, for example a test-only change, gets the `no changelog` label instead.
+
 2. Prepare a release on a new branch with `uv run towncrier build --version X.Y.Z`, then open a PR.
    The command writes a dated version section below `Unreleased` and deletes the fragments it uses.
    Preview it first with `uv run towncrier build --draft --version X.Y.Z`.
@@ -319,6 +323,7 @@ Do not change published releases, including `0.4.7`.
    Batch changes and publish at most once per day.
 
    Bump the minor or major number only with the owner's approval.
+
 3. After that PR merges, tag its merge commit on `main` as `vX.Y.Z`. Never move or reuse a published tag.
 4. Create a **draft** GitHub release with the version's changelog section as its notes.
    For a prerelease, use `gh release create v0.4.8-rc.1 --draft --prerelease --latest=false --verify-tag --title v0.4.8-rc.1 --notes-file <section.md>`.

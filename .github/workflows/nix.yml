@@ -22,11 +22,29 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: DeterminateSystems/nix-installer-action@3138316df39ed29be04236d7ffc686fa525866aa # v23
       - run: nix flake check --print-build-logs
-      - name: Build every package and print its help
+      - name: Build every package and smoke check its output
         run: |
+          # Data, skill, library, and non-CLI packages excused from --help checks.
+          no_cli=" ca-bundle compact-adviser crewship-skills firstmate imessage-deps kun-skill opentui-deps rtk-hook vphone-linux "
+          # Executables that do not support --help (TUI/daemons or strict arg-checked wrapper):
+          # concord (TUI requires TTY), fm-gh-webhook (daemon requires GH_WEBHOOK_SECRET),
+          # fm-token-accel (HTTP daemon blocks on --help), omp-as-pi (strict wrapper refuses --help),
+          # rex (interactive/daemon binary blocks on --help without TTY/subcommand).
+          no_help=" concord fm-gh-webhook fm-token-accel omp-as-pi rex "
           for p in $(nix eval --raw .#packages.x86_64-linux --apply 'p: builtins.concatStringsSep " " (builtins.attrNames p)'); do
             out=$(nix build ".#$p" --no-link --print-out-paths --print-build-logs)
-            "$out/bin/$p" --help | head -n 3
+            test -e "$out"
+            if [[ "$no_cli" == *" $p "* ]]; then
+              test -n "$(ls -A "$out")"
+              continue
+            fi
+            prog=$(nix eval --raw ".#packages.x86_64-linux.$p.meta.mainProgram")
+            test -x "$out/bin/$prog"
+            if [[ "$no_help" == *" $p "* ]]; then
+              continue
+            fi
+            help_out=$(timeout 15s "$out/bin/$prog" --help </dev/null 2>&1)
+            printf '%s\n' "$help_out" | head -n 3
           done
 
   cache:
