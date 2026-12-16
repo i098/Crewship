@@ -1,9 +1,12 @@
 import importlib.util
 import json
+import os
 import random
+import re
 import shutil
 import string
 import subprocess
+import tarfile
 from pathlib import Path
 from unittest.mock import patch
 
@@ -107,13 +110,13 @@ def test_read_env_file_takes_export_and_quotes(tmp_path):
 
 
 def test_wrangler_config_sets_instance_type_and_cap():
-    container = cf.wrangler_config(CONFIG)["containers"][0]
+    container = cf.wrangler_config(CONFIG, "img")["containers"][0]
     assert (container["instance_type"], container["max_instances"]) == ("standard-4", 4)
 
 
 def test_wrangler_config_disables_source_map_upload():
     # Prevent Wrangler from uploading Worker source maps on deploy.
-    assert cf.wrangler_config(CONFIG)["upload_source_maps"] is False
+    assert cf.wrangler_config(CONFIG, "img")["upload_source_maps"] is False
 
 
 @pytest.mark.parametrize(
@@ -166,8 +169,10 @@ CALLER_ENV = {
     "NODE_OPTIONS": "--require=/tmp/crew/hook.js",
     "CLOUDFLARE_API_TOKEN": "cf-caller",
 }
-NPM_NEEDS = {"HOME", "PATH", "LANG", "TMPDIR"}
-WRANGLER_NEEDS = NPM_NEEDS | {"DOCKER_HOST", "DOCKER_CONTEXT", "DOCKER_CONFIG", "DOCKER_CERT_PATH", "DOCKER_TLS_VERIFY"}
+DOCKER_NEEDS = {
+    "HOME", "PATH", "LANG", "TMPDIR",
+    "DOCKER_HOST", "DOCKER_CONTEXT", "DOCKER_CONFIG", "DOCKER_CERT_PATH", "DOCKER_TLS_VERIFY",
+}
 CLOUDFLARE_FILE = {"CLOUDFLARE_API_TOKEN": "cf-token", "CLOUDFLARE_ACCOUNT_ID": "cf-account"}
 CREDENTIAL_EXTRAS = [
     {},
@@ -190,81 +195,340 @@ OTHER_NAMES = [
     "XDOCKER_HOST", "CLOUDFLARE_API_TOKEN_OLD", "CLOUDFLARE_API_KEY", "CLOUDFLARE_EMAIL", "HOMEBREW_PREFIX",
     "PATHEXT", "TMPDIR2",
 ]
+# What each sandboxed step gets whatever the caller holds: an empty /tmp as HOME, and node and npm at /node.
+SANDBOXED = {"HOME": "/tmp", "TMPDIR": "/tmp", "PATH": "/node/bin:/usr/bin:/bin"}
+REGISTRY_LOGIN = {"username": "v1", "password": "registry-pass"}
+# Files of the home that no deploy step may read, and the Docker socket, which would let it mount them.
+HOME_SECRETS = ["super.env", ".ssh/id_ed25519", ".npmrc"]
+DOCKER_SOCKETS = ["/run/docker.sock", "/var/run/docker.sock"]
 
 
 def only(env, names):
     return {name: value for name, value in env.items() if name in names}
 
 
-@pytest.fixture
-def run_deploy(monkeypatch, tmp_path):
-    """Runs the real deploy() with a caller environment and a credentials file; returns the env of each npm and Wrangler call."""
-    state_dir, source = tmp_path / "state", tmp_path / "src"
-    state_dir.mkdir()
-    source.mkdir()
-    (state_dir / "dispatch-token").write_text("dispatch\n")
-    credentials = tmp_path / "credentials.env"
-    config = {**CONFIG, "state_dir": str(state_dir), "source_dir": str(source), "credentials_file": str(credentials)}
-    calls = []
-    monkeypatch.setattr(cf.subprocess, "run", lambda argv, **kwargs: calls.append((argv, kwargs.get("env"))))
-    monkeypatch.setattr(cf, "in_flight", lambda config, state: 0)
-    monkeypatch.setattr(cf, "account_api", lambda path, env: {"subdomain": "crew"})
+def node_install(root):
+    """bin/node, and bin/npm linking into the npm package, as the Node release archive lays them out."""
+    cli = root / "lib/node_modules/npm/bin/npm-cli.js"
+    cli.parent.mkdir(parents=True, exist_ok=True)
+    cli.write_text("")
+    (root / "bin").mkdir(exist_ok=True)
+    (root / "bin/node").write_text("")
+    (root / "bin/npm").symlink_to("../lib/node_modules/npm/bin/npm-cli.js")
+    return root
 
-    def run(caller, file_env):
+
+def worker_sources(source):
+    (source / "src").mkdir(parents=True, exist_ok=True)
+    (source / "Dockerfile").write_text("FROM scratch\n")
+    (source / "package.json").write_text("{}\n")
+    (source / "src/index.ts").write_text("export default {}\n")
+
+
+def secret_files(home, state, credentials):
+    """Fake secrets where a deploying account keeps its real ones; returns their paths."""
+    for name in HOME_SECRETS:
+        (home / name).parent.mkdir(parents=True, exist_ok=True)
+        (home / name).write_text("FAKE-home-secret\n")
+    state.mkdir(parents=True, exist_ok=True)
+    (state / "dispatch-token").write_text("FAKE-dispatch\n")
+    credentials.parent.mkdir(parents=True, exist_ok=True)
+    credentials.write_text("export CLOUDFLARE_API_TOKEN='cf-token'\nexport CLOUDFLARE_ACCOUNT_ID='cf-account'\n")
+    return [credentials, *(home / name for name in HOME_SECRETS), state / "dispatch-token"]
+
+
+def prepare_deploy(monkeypatch, home, node, source, state, credentials):
+    """The real deploy() on a host laid out at these paths, with every command it runs recorded.
+
+    Returns deploy(caller, file_env): it writes credentials_file, runs deploy() with the caller's
+    environment and returns the commands it ran, each as (argv, env, input). deploy.calls holds them too.
+    """
+    config = {**CONFIG, "state_dir": str(state), "source_dir": str(source), "credentials_file": str(credentials)}
+    calls = []
+
+    def run(argv, **kwargs):
+        calls.append((argv, kwargs.get("env"), kwargs.get("input")))
+
+    def account_api(path, env, payload=None):
+        if path.endswith("/containers/me"):
+            return {"external_account_id": "cf-namespace"}
+        return REGISTRY_LOGIN if path.endswith("/credentials") else {"subdomain": "crew"}
+
+    tools = {"bwrap": "/usr/bin/bwrap", "node": str(node / "bin/node"), "npm": str(node / "bin/npm")}
+    monkeypatch.setattr(cf, "HOME", home)
+    monkeypatch.setattr(cf.subprocess, "run", run)
+    monkeypatch.setattr(cf.shutil, "which", tools.get)
+    monkeypatch.setattr(cf, "in_flight", lambda config, state: 0)
+    monkeypatch.setattr(cf, "account_api", account_api)
+
+    def deploy(caller, file_env):
         credentials.write_text("".join(f"export {key}='{value}'\n" for key, value in file_env.items()))
-        (state_dir / "deployed").unlink(missing_ok=True)
+        (state / "deployed").unlink(missing_ok=True)
         calls.clear()
         with patch.dict(cf.os.environ, caller, clear=True):
             cf.deploy(config)
-        npm = [env for argv, env in calls if argv[0] == "npm"]
-        return npm, [env for argv, env in calls if argv[:2] == ["npx", "wrangler"]]
+        return list(calls)
 
-    return run
+    deploy.calls = calls
+    return deploy
 
 
-def test_each_deploy_step_gets_only_the_variables_it_needs(run_deploy):
-    """No credential or other caller variable reaches npm install (#1771) or the two Wrangler steps (#1775).
+def sandboxed_steps(calls):
+    """(bwrap arguments, step command, env) of each command deploy() ran through bwrap."""
+    steps = []
+    for argv, env, _ in calls:
+        if argv[0] == "/usr/bin/bwrap":
+            split = argv.index("--")
+            steps.append((argv[1:split], argv[split + 1:], env))
+    return steps
 
-    npm install and Wrangler run code from npm packages, and Wrangler passes its environment to Docker.
+
+def step_envs(calls):
+    """The env of npm install, of the two Wrangler steps and of each docker command, in that order."""
+    steps = [(command[:2], env) for _, command, env in sandboxed_steps(calls)]
+    npm = [env for command, env in steps if command[0] == "npm"]
+    wrangler = [env for command, env in steps if command == ["npx", "wrangler"]]
+    return npm, wrangler, [env for argv, env, _ in calls if argv[0] == "docker"]
+
+
+@pytest.fixture
+def host(monkeypatch, tmp_path):
+    """A deploying account's home as Ansible lays it out (cloudflare_runner.yml); returns (deploy, source)."""
+    home = tmp_path / "home"
+    state, source = home / ".local/state/cf-runner", home / ".local/share/cf-runner/src"
+    credentials = home / ".config/cf-runner/cloudflare.env"
+    worker_sources(source)
+    secret_files(home, state, credentials)
+    node = node_install(home / ".local/share/crewship/tools/node/v24/linux-x64/node-v24")
+    return prepare_deploy(monkeypatch, home, node, source, state, credentials), source
+
+
+def test_each_deploy_step_gets_only_the_variables_it_needs(host):
+    """No credential or other caller variable reaches npm install (#1771), the Wrangler steps (#1775) or Docker (#1782).
+
     Bounded check: every subset of CALLER_ENV (1,024) with each credentials file in CREDENTIAL_EXTRAS.
     """
+    deploy, _ = host
     names = sorted(CALLER_ENV)
     for extras in CREDENTIAL_EXTRAS:
         file_env = {**CLOUDFLARE_FILE, **extras}
         for mask in range(1 << len(names)):
             caller = {name: CALLER_ENV[name] for bit, name in enumerate(names) if mask >> bit & 1}
-            npm, wrangler = run_deploy(caller, file_env)
-            assert npm == [only(caller, NPM_NEEDS)], (caller, file_env)
-            expected = only(caller, WRANGLER_NEEDS) | CLOUDFLARE_FILE
+            npm, wrangler, docker = step_envs(deploy(caller, file_env))
+            assert npm == [SANDBOXED | only(caller, {"LANG"})], (caller, file_env)
+            expected = SANDBOXED | only(caller, {"LANG"}) | {"WRANGLER_SEND_METRICS": "false"} | CLOUDFLARE_FILE
             assert wrangler == [expected, expected], (caller, file_env)
+            assert len(docker) == 4, (caller, file_env)
+            assert all(env == only(caller, DOCKER_NEEDS) for env in docker), (caller, file_env)
 
 
-def test_each_deploy_step_gets_only_its_variables_whatever_the_names(run_deploy):
+def test_each_deploy_step_gets_only_its_variables_whatever_the_names(host):
     """The same rule for any variable names (#1775), which no bounded check can list: a seeded property test.
 
     Each case varies which of the allowed names the caller sets (all five Docker variables and both Cloudflare
     values included), which OTHER_NAMES and made-up names it sets, and which names the credentials file sets,
     with or without each Cloudflare value.
     """
+    deploy, _ = host
     rng = random.Random("cf-runner deploy environment")
     letters = string.ascii_letters + string.digits + "_"
 
     def value():
         return "".join(rng.choices(letters + "/:.-", k=rng.randint(1, 20)))
 
-    allowed = sorted(WRANGLER_NEEDS | CLOUDFLARE_NAMES)
+    allowed = sorted(DOCKER_NEEDS | CLOUDFLARE_NAMES)
     for _ in range(2000):
         made_up = ["".join(rng.choices(letters, k=rng.randint(1, 12))) for _ in range(rng.randint(0, 4))]
-        names = [name for name in allowed if rng.random() < 0.5] + rng.sample(OTHER_NAMES, rng.randint(0, len(OTHER_NAMES)))
+        names = [name for name in allowed if rng.random() < 0.5]
+        names += rng.sample(OTHER_NAMES, rng.randint(0, len(OTHER_NAMES)))
         caller = {name: value() for name in names + made_up}
         file_env = {name: value() for name in rng.sample(OTHER_NAMES + allowed, rng.randint(0, 8))}
-        # The subdomain lookup after the Wrangler steps needs the account id from the file or the caller.
+        # The image push and the subdomain lookup need the account id from the file or the caller.
         if "CLOUDFLARE_ACCOUNT_ID" not in caller:
             file_env.setdefault("CLOUDFLARE_ACCOUNT_ID", value())
-        npm, wrangler = run_deploy(caller, file_env)
-        assert npm == [only(caller, NPM_NEEDS)], (caller, file_env)
-        expected = only(caller, WRANGLER_NEEDS | CLOUDFLARE_NAMES) | only(file_env, CLOUDFLARE_NAMES)
+        npm, wrangler, docker = step_envs(deploy(caller, file_env))
+        assert npm == [SANDBOXED | only(caller, {"LANG"})], (caller, file_env)
+        expected = SANDBOXED | only(caller, {"LANG"}) | {"WRANGLER_SEND_METRICS": "false"}
+        expected |= only(caller, CLOUDFLARE_NAMES) | only(file_env, CLOUDFLARE_NAMES)
         assert wrangler == [expected, expected], (caller, file_env)
+        assert len(docker) == 4, (caller, file_env)
+        assert all(env == only(caller, DOCKER_NEEDS) for env in docker), (caller, file_env)
+
+
+# bwrap options and what each shows of the host. A step sees a host path only through --bind or --ro-bind
+# of a folder or file that holds it. --tmpfs and --dev make new empty file systems and --symlink points
+# inside the sandbox. --proc shows the processes of the sandbox's own pid space, so it needs --unshare-pid.
+BWRAP_FLAGS = {"--die-with-parent", "--new-session", "--unshare-pid", "--unshare-ipc", "--unshare-uts"}
+BWRAP_OPTIONS = {"--proc": 1, "--dev": 1, "--tmpfs": 1, "--symlink": 2, "--ro-bind": 2, "--bind": 2, "--chdir": 1}
+
+
+def host_paths_shown(args):
+    """The host paths a bwrap command line mounts, as {real path: writable}; fails on an option it cannot read."""
+    shown, index = {}, 0
+    while index < len(args):
+        option = args[index]
+        if option in BWRAP_FLAGS:
+            index += 1
+            continue
+        assert option in BWRAP_OPTIONS, f"{option}: say in BWRAP_OPTIONS what it shows of the host"
+        if option in ("--bind", "--ro-bind"):
+            shown[Path(os.path.realpath(args[index + 1]))] = option == "--bind"
+        index += 1 + BWRAP_OPTIONS[option]
+    assert "--proc" not in args or "--unshare-pid" in args, "/proc of the host shows other processes' files"
+    return shown
+
+
+def sees(shown, path):
+    return any(Path(os.path.realpath(path)).is_relative_to(host) for host in shown)
+
+
+# Where a host may keep Node, credentials_file, the Worker sources and the state folder.
+NODE_PLACES = {
+    "outside the home": lambda tmp, home: tmp / "opt/node-v24",
+    "its own folder in the home": lambda tmp, home: home / ".local/share/crewship/tools/node/v24/node-v24",
+    "loose in ~/.local": lambda tmp, home: home / ".local",
+}
+CREDENTIAL_PLACES = {
+    "~/.config/cf-runner": lambda home, node, source: home / ".config/cf-runner/cloudflare.env",
+    "~/super.env": lambda home, node, source: home / "super.env",
+    "in the npm package": lambda home, node, source: node / "lib/node_modules/npm/cloudflare.env",
+    "in the Worker sources": lambda home, node, source: source / "cloudflare.env",
+}
+SOURCE_PLACES = {
+    "~/.local/share/cf-runner": lambda tmp, home: home / ".local/share/cf-runner/src",
+    "outside the home": lambda tmp, home: tmp / "srv/cf-runner/src",
+    "the home itself": lambda tmp, home: home,
+}
+STATE_PLACES = {
+    "~/.local/state/cf-runner": lambda tmp, home: home / ".local/state/cf-runner",
+    "outside the home": lambda tmp, home: tmp / "var/cf-runner",
+}
+# The placements a mount or the copied sources would show, which deploy() must refuse.
+REFUSED = {"in the npm package", "in the Worker sources", "the home itself"}
+
+
+def test_deploy_steps_see_no_secret_file_of_the_home(monkeypatch, tmp_path):
+    """npm install and both Wrangler steps can read no secret file of the home and cannot reach Docker (#1782).
+
+    Bounded check: every combination of NODE_PLACES, CREDENTIAL_PLACES, SOURCE_PLACES and STATE_PLACES
+    (72 hosts) on the real deploy(). Each deploy either stops before it copies or runs anything, or runs
+    each step in bwrap mounts that show the build folder, writable, and none of credentials_file,
+    super.env, ~/.ssh, ~/.npmrc, the dispatch token or the Docker socket.
+    """
+    cases = [
+        (node, credentials, source, state)
+        for node in NODE_PLACES
+        for credentials in CREDENTIAL_PLACES
+        for source in SOURCE_PLACES
+        for state in STATE_PLACES
+    ]
+    assert len(cases) == 72
+    for number, case in enumerate(cases):
+        node_at, credentials_at, source_at, state_at = case
+        tmp = tmp_path / str(number)
+        home = tmp / "home"
+        node = node_install(NODE_PLACES[node_at](tmp, home))
+        source = SOURCE_PLACES[source_at](tmp, home)
+        state = STATE_PLACES[state_at](tmp, home)
+        credentials = CREDENTIAL_PLACES[credentials_at](home, node, source)
+        worker_sources(source)
+        secrets = [*secret_files(home, state, credentials), *DOCKER_SOCKETS]
+        deploy = prepare_deploy(monkeypatch, home, node, source, state, credentials)
+        build = Path(os.path.realpath(source.parent / "build"))
+        if {credentials_at, source_at} & REFUSED:
+            with pytest.raises(SystemExit, match="would show"):
+                deploy({}, CLOUDFLARE_FILE)
+            assert (deploy.calls, build.exists()) == ([], False), case
+            continue
+        steps = sandboxed_steps(deploy({}, CLOUDFLARE_FILE))
+        assert [command[:2] for _, command, _ in steps] == [
+            ["npm", "install"], ["npx", "wrangler"], ["npx", "wrangler"],
+        ], case
+        for args, command, _ in steps:
+            shown = host_paths_shown(args)
+            assert [path for path, writable in shown.items() if writable] == [build], (case, command)
+            assert [secret for secret in secrets if sees(shown, secret)] == [], (case, command)
+
+
+def test_deploy_pushes_the_job_image_itself_and_wrangler_deploys_it(host):
+    """Wrangler gets no Docker socket (#1782): deploy() builds and pushes the job image and names it in the
+    Wrangler config. The registry password goes to docker login on stdin, never on a command line.
+    """
+    deploy, source = host
+    calls = deploy({"PATH": "/usr/bin:/bin"}, CLOUDFLARE_FILE)
+    docker = [(argv, stdin) for argv, _, stdin in calls if argv[0] == "docker"]
+    image = docker[0][0][-2]
+    repository, tag = image.split(":")
+    assert repository == "registry.cloudflare.com/cf-namespace/crewship-cf-runner-runner"
+    assert re.fullmatch("[0-9a-f]{12}", tag), image
+    assert docker == [
+        (["docker", "build", "--load", "--platform", "linux/amd64", "--provenance=false", "-t", image, str(source)],
+         None),
+        (["docker", "login", "--password-stdin", "--username", "v1", "registry.cloudflare.com"], "registry-pass"),
+        (["docker", "push", image], None),
+        (["docker", "logout", "registry.cloudflare.com"], None),
+    ]
+    config = json.loads((source.parent / "build/wrangler.jsonc").read_text())
+    assert config["containers"][0]["image"] == image
+
+
+# A dependency that reads each target from its install script and as the `wrangler` the Wrangler steps run,
+# and appends what it could read to <build>/probe-results.
+PROBE = r"""#!/usr/bin/env node
+const fs = require("fs");
+const build = BUILD;
+const step = process.env.npm_lifecycle_event === "postinstall" ? "npm install" : "wrangler " + process.argv[2];
+const seen = {};
+for (const path of JSON.parse(fs.readFileSync(build + "/probe-targets.json"))) {
+  try {
+    seen[path] = fs.statSync(path).isFile() ? (fs.readFileSync(path), "read") : "exists";
+  } catch (error) {
+    seen[path] = error.code;
+  }
+}
+fs.appendFileSync(build + "/probe-results", JSON.stringify({ step, seen }) + "\n");
+"""
+
+
+def bwrap_works():
+    bwrap = shutil.which("bwrap")
+    return bool(bwrap) and subprocess.run([bwrap, "--ro-bind", "/", "/", "true"], capture_output=True).returncode == 0
+
+
+@pytest.mark.skipif(not (bwrap_works() and shutil.which("npm")), reason="needs working bwrap and npm")
+def test_deploy_steps_cannot_read_the_homes_secrets_in_a_real_sandbox(monkeypatch, tmp_path):
+    """npm install and both Wrangler steps, run by the real deploy() in real bwrap, try to read the fake
+    secrets of the home and the Docker socket, and can read only the build folder (#1782).
+    """
+    home = tmp_path / "home"
+    state, source = home / ".local/state/cf-runner", home / ".local/share/cf-runner/src"
+    credentials = home / ".config/cf-runner/cloudflare.env"
+    worker_sources(source)
+    secrets = [str(path) for path in secret_files(home, state, credentials)] + DOCKER_SOCKETS
+    build = source.parent / "build"
+    probe = tmp_path / "probe"
+    probe.mkdir()
+    (probe / "package.json").write_text(json.dumps({
+        "name": "probe", "version": "1.0.0", "bin": {"wrangler": "probe.js"},
+        "scripts": {"postinstall": "node probe.js"},
+    }))
+    (probe / "probe.js").write_text(PROBE.replace("BUILD", json.dumps(str(build))))
+    (probe / "probe.js").chmod(0o755)
+    with tarfile.open(source / "probe.tgz", "w:gz") as archive:
+        archive.add(probe, "package")
+    (source / "package.json").write_text(json.dumps({"dependencies": {"probe": "file:probe.tgz"}}))
+    (source / "probe-targets.json").write_text(json.dumps([str(build / "package.json"), *secrets]))
+    config = {**CONFIG, "state_dir": str(state), "source_dir": str(source), "credentials_file": str(credentials)}
+    monkeypatch.setattr(cf, "HOME", home)
+    monkeypatch.setattr(cf, "in_flight", lambda config, state: 0)
+    monkeypatch.setattr(cf, "push_image", lambda source, tag, cloudflare, env: "registry.example/crew/runner:1")
+    monkeypatch.setattr(cf, "account_api", lambda path, env, payload=None: {"subdomain": "crew"})
+    cf.deploy(config)
+    results = [json.loads(line) for line in (build / "probe-results").read_text().splitlines()]
+    assert [result["step"] for result in results] == ["npm install", "wrangler deploy", "wrangler secret"]
+    for result in results:
+        assert result["seen"][str(build / "package.json")] == "read", result["step"]
+        assert {path: result["seen"][path] for path in secrets} == dict.fromkeys(secrets, "ENOENT"), result["step"]
 
 
 def test_repo_jobs_reads_a_run_without_our_label_once(monkeypatch):
