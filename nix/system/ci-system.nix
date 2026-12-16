@@ -728,7 +728,7 @@ in
     ++ buildGateSlotRules
     ++ lib.optionals ru.enabled (
       [
-        "d ${ru.sharedCache} 1777 root root -"
+        "d ${ru.sharedCache} 0750 root ci-docker -"
         "d ${ru.stateBaseDir} 0755 root root -"
       ]
       ++ map (sub: "d ${ru.sharedCache}/${sub} 0777 root root -") sharedCacheSubdirs
@@ -803,14 +803,17 @@ in
           RuntimeDirectoryMode = "0755";
           ExecStart =
             let
-              allowedImages = lib.unique (
-                lib.optionals ru.enabled [ ru.image ru.dindImage ] ++ cfKvzImages
+              localPlaceImages = lib.optionals ru.enabled (
+                lib.concatMap (cfg:
+                  lib.concatMap (m:
+                    lib.optionals (!(m ? ssh)) (
+                      lib.concatMap (p: lib.optional (p ? image) p.image) (m.places or [ ])
+                    )
+                  ) (cfg.machines or [ ])
+                ) (lib.attrValues repoConfigs)
               );
-              userStateArgs = lib.optionals ru.enabled (
-                lib.concatMap (inst:
-                  let runUser = if lockdown.ciJitRunners then "ci-${inst}" else doc.user;
-                  in [ "--user-state-dir" "${runUser}:${ru.stateBaseDir}/${inst}" ]
-                ) ru.instances
+              allowedImages = lib.unique (
+                lib.optionals ru.enabled [ ru.image ru.dindImage ] ++ localPlaceImages ++ cfKvzImages
               );
             in
             lib.concatStringsSep " " (
@@ -820,7 +823,6 @@ in
                 "--listen" ciDockerHelperSock
                 "--group" "ci-docker"
                 "--docker-bin" runnerUpDockerBin
-                "--staging-dir" "${ciDockerSockDir}/staged"
                 "--required-slice" ru.slice
               ]
               ++ lib.optionals ru.enabled [
@@ -829,11 +831,9 @@ in
                 "--cache-max-gb" (toString ru.cacheMaxGb)
                 "--runner-up-bin" "${runnerUpPkg}/bin/.runner-up-wrapped"
               ]
-              ++ userStateArgs
               ++ lib.concatMap (img: [ "--allowed-image" img ]) allowedImages
               ++ lib.optionals cfEnabled [
                 "--cf-builder-user" cfUser
-                "--cf-source-dir" "${../../blueprint/containers/cf-runner}"
               ]
             );
           Restart = "always";

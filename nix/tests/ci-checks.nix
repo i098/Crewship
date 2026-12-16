@@ -77,9 +77,21 @@ let
   fullSys = (evalSystem fullDoc { ci = fullCi; }).config;
   fullHome = (evalHome fullDoc { ci = fullCi; }).config;
 
-  # Host-path override check: crewship.vars.crewship_docker_data_root and crewship_runner_up_state_dir.
+  # Host-path override check: crewship.vars.crewship_docker_data_root and crewship_runner_up_state_dir,
+  # plus a custom local-place image set through runnerUpOverrides.
   hostPathSys = (evalSystem fullDoc {
-    ci = fullCi;
+    ci = fullCi // {
+      runnerUpOverrides = {
+        i098-crewship = cfg: cfg // {
+          machines = map (m:
+            if m.name == "local" then
+              m // { places = map (p: p // { image = "crewship-custom-ci:v1"; }) m.places; }
+            else
+              m
+          ) cfg.machines;
+        };
+      };
+    };
     vars = {
       crewship_docker_data_root = "/sdb-disk/docker";
       crewship_runner_up_state_dir = "/sdb-disk/runner-up";
@@ -297,7 +309,8 @@ let
     {
       name = "host-path-vars-honored-for-docker-and-runner-up";
       ok = hostDockerJson."data-root" == "/sdb-disk/docker"
-        && hostRuJson.stateDir == "/sdb-disk/runner-up/i098-crewship";
+        && hostRuJson.stateDir == "/sdb-disk/runner-up/i098-crewship"
+        && lib.hasInfix "--allowed-image crewship-custom-ci:v1" hostPathSys.systemd.services.crewship-ci-docker-helper.serviceConfig.ExecStart;
     }
     {
       name = "native-runner-up-full-config-parity-helper-guard-gh-and-no-uv-delay";
@@ -306,10 +319,12 @@ let
         && !(fullSys.systemd.services ? crewship-ci-docker-proxy)
         && lib.hasInfix "--runner-up-bin " helperExec
         && lib.hasInfix ".runner-up-wrapped" helperExec
-        && lib.hasInfix "--staging-dir /run/crewship-ci-docker/staged" helperExec
+        && !(lib.hasInfix "--staging-dir" helperExec)
+        && !(lib.hasInfix "--user-state-dir" helperExec)
+        && !(lib.hasInfix "--cf-source-dir" helperExec)
         && lib.hasInfix "--cf-builder-user svc-cf-runner" helperExec
         && lib.hasInfix "--allowed-image ghcr.io/i098/kvz-runner:latest" helperExec
-        && lib.hasInfix "--user-state-dir ci-i098-crewship:/var/lib/runner-up/i098-crewship" helperExec
+        && builtins.elem "d /var/cache/runner-up/ci-shared-cache 0750 root ci-docker -" fullSys.systemd.tmpfiles.rules
         && (fullSys.environment.etc ? "crewship/runner-up/known_hosts")
         && fullSys.systemd.slices.runnerup.sliceConfig.CPUWeight == 20
         && fullSys.systemd.slices.runnerup.sliceConfig.MemoryMax == "50%"
@@ -378,7 +393,8 @@ let
         && !(reducedSys.systemd.services ? runner-up-i098-stargazing)
         && !(reducedSys.environment.etc ? "crewship/runner-up/i098-stargazing.json")
         && !(reducedSys.users.users ? "ci-i098-stargazing")
-        && (reducedSys.systemd.services ? runner-up-i098-crewship);
+        && (reducedSys.systemd.services ? runner-up-i098-crewship)
+        && reducedSys.systemd.services.crewship-ci-docker-helper.serviceConfig.ExecStart == helperExec;
     }
     {
       name = "lockdown-opt-out-keeps-ci-under-main-user-helper-and-docker-group";
