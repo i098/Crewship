@@ -1,6 +1,7 @@
 # Prebuilt Blaze 0.20261105.4 (x86-64 Linux) packaged with its pinned nightly-2026-10-27 Rust
-# toolchain (including rust-src and wasm32-wasip1) for offline execution on worker hosts until
-# upstream ships a newer complete x86-64 Linux release (indexable-inc/blaze#3407, #3588).
+# toolchain (laid out to match blaze-cargo/src/toolchain/own.rs) and standard-library source
+# archive ($out/share/blaze/library) for offline execution on worker hosts until upstream ships
+# a newer complete x86-64 Linux release (indexable-inc/blaze#3407, #3588).
 {
   lib,
   stdenv,
@@ -12,13 +13,25 @@ let
   version = "0.20261105.4";
   toolchainDate = "2026-10-27";
   toolchainName = "nightly-${toolchainDate}-x86_64-unknown-linux-gnu";
+  libraryDigest = "7583968753f8b40892d4906a9627af6870a73eb90525c9f0712cd843cc621691";
 
   blazeTarball = fetchurl {
     url = "https://github.com/indexable-inc/blaze/releases/download/v${version}/blaze-v${version}-x86_64-unknown-linux-gnu.tar.gz";
     hash = "sha256-qLjzs2tzl2cdOlvPc55eFAfllB7iNFqvXcKwho1E2OY=";
   };
 
-  # Pinned nightly-2026-10-27 Rust toolchain components required offline by Blaze 0.20261105.4.
+  # Standard-library source archive compiled by Blaze 0.20261105.4 (blaze-cargo/src/toolchain/library.rs).
+  libraryTarball = fetchurl {
+    url = "https://github.com/indexable-inc/blaze/releases/download/v${version}/library-${libraryDigest}.tar.xz";
+    hash = "sha256-QKE+DWbIr9uGrqs65snUdHfJ+pphefM5JKkMsv02yA8=";
+  };
+
+  # Pinned nightly-2026-10-27 Rust toolchain components and channel manifest checked by
+  # blaze-cargo/src/toolchain/own.rs (whole() / complete()).
+  channelManifest = fetchurl {
+    url = "https://static.rust-lang.org/dist/${toolchainDate}/channel-rust-nightly.toml";
+    hash = "sha256-NPPZvwRkCgguVhMQ8/JYhGOX9M9korz+vOqW6/GOJXI=";
+  };
   rustcTarball = fetchurl {
     url = "https://static.rust-lang.org/dist/${toolchainDate}/rustc-nightly-x86_64-unknown-linux-gnu.tar.xz";
     hash = "sha256-IzZP8+cg5n0AjTTii8Dh6pjpwrg4N4KCSN0cBH7EkF8=";
@@ -34,10 +47,6 @@ let
   rustStdWasmTarball = fetchurl {
     url = "https://static.rust-lang.org/dist/${toolchainDate}/rust-std-nightly-wasm32-wasip1.tar.xz";
     hash = "sha256-9DKDl3fz1ptoEW07F1CXhWvZCF8m9401+ZDx3jhHvq0=";
-  };
-  rustSrcTarball = fetchurl {
-    url = "https://static.rust-lang.org/dist/${toolchainDate}/rust-src-nightly.tar.xz";
-    hash = "sha256-qTcC31WT9F/lSbOOxYnTP1A/qZZsG7/ZM/+Ni0mXcmw=";
   };
 in
 stdenv.mkDerivation {
@@ -64,11 +73,13 @@ stdenv.mkDerivation {
     install -m 0755 "$TMPDIR/blaze/blaze" "$out/bin/blaze"
     install -m 0755 "$TMPDIR/blaze/blaze-engine" "$out/bin/blaze-engine"
 
+    tar -xJf "${libraryTarball}" -C "$out/share/blaze"
+    test -f "$out/share/blaze/library/DIGEST"
+
     tar -xJf "${rustcTarball}" -C "$TMPDIR/stage"
     tar -xJf "${cargoTarball}" -C "$TMPDIR/stage"
     tar -xJf "${rustStdTarball}" -C "$TMPDIR/stage"
     tar -xJf "${rustStdWasmTarball}" -C "$TMPDIR/stage"
-    tar -xJf "${rustSrcTarball}" -C "$TMPDIR/stage"
     patchShebangs "$TMPDIR/stage"
 
     tc_out="$out/share/blaze/toolchains/${toolchainName}"
@@ -76,12 +87,20 @@ stdenv.mkDerivation {
     "$TMPDIR/stage"/cargo-nightly-x86_64-unknown-linux-gnu/install.sh --prefix="$tc_out" --disable-ldconfig
     "$TMPDIR/stage"/rust-std-nightly-x86_64-unknown-linux-gnu/install.sh --prefix="$tc_out" --disable-ldconfig
     "$TMPDIR/stage"/rust-std-nightly-wasm32-wasip1/install.sh --prefix="$tc_out" --disable-ldconfig
-    "$TMPDIR/stage"/rust-src-nightly/install.sh --prefix="$tc_out" --disable-ldconfig
+
+    # Write the channel manifest and rustup component names expected by blaze-cargo/src/toolchain/own.rs.
+    install -m 0644 "${channelManifest}" "$tc_out/lib/rustlib/multirust-channel-manifest.toml"
+    cat > "$tc_out/lib/rustlib/components" <<'EOF'
+    rustc-x86_64-unknown-linux-gnu
+    cargo-x86_64-unknown-linux-gnu
+    rust-std-x86_64-unknown-linux-gnu
+    rust-std-wasm32-wasip1
+    EOF
     runHook postInstall
   '';
 
   passthru = {
-    inherit toolchainName;
+    inherit toolchainName libraryDigest;
   };
 
   meta = {

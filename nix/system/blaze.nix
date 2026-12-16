@@ -11,6 +11,18 @@ let
   ramBackingDir = "/run/infinitary-blaze-ram";
   ramImagePath = "${ramBackingDir}/cache.xfs";
 
+  # Blaze 0.20261105.4's default collector levels assume >= 30 GiB free (comfortable 30 GiB,
+  # floor 20 GiB), which puts a 16 GiB RAM cache at full pressure immediately. Size levels to
+  # the 16 GiB XFS volume (4 GiB comfortable free, 2 GiB floor, 80% dedicated share).
+  gcSettingsFile = pkgs.writeText "infinitary-blaze-gc.json" (builtins.toJSON {
+    comfortable_percent = 25;
+    comfortable_gib = 4;
+    floor_percent = 12;
+    floor_gib = 2;
+    share_percent = 80;
+    auto = true;
+  });
+
   # Blaze 0.20261105.4 requires FICLONE reflinks on ~/.cache/blaze, which bare tmpfs does not
   # support (EOPNOTSUPP). Format a 16 GiB sparse XFS (reflink=1) image inside a 17 GiB tmpfs
   # (1 GiB headroom for sparse metadata) and loopback-mount it at ~/.cache/blaze on boot.
@@ -19,15 +31,15 @@ let
     cache_dir=${lib.escapeShellArg cachePath}
     img=${lib.escapeShellArg ramImagePath}
     ${pkgs.coreutils}/bin/mkdir -p "$cache_dir"
-    if [ "$(${pkgs.util-linux}/bin/findmnt -n -o FSTYPE --mountpoint "$cache_dir" 2>/dev/null || true)" = "xfs" ]; then
-      exit 0
+    if [ "$(${pkgs.util-linux}/bin/findmnt -n -o FSTYPE --mountpoint "$cache_dir" 2>/dev/null || true)" != "xfs" ]; then
+      ${pkgs.coreutils}/bin/rm -f "$img"
+      ${pkgs.coreutils}/bin/truncate -s 16G "$img"
+      ${pkgs.xfsprogs}/bin/mkfs.xfs -q -m reflink=1,crc=1 "$img"
+      ${pkgs.util-linux}/bin/mount -o loop,nosuid,nodev "$img" "$cache_dir"
     fi
-    ${pkgs.coreutils}/bin/rm -f "$img"
-    ${pkgs.coreutils}/bin/truncate -s 16G "$img"
-    ${pkgs.xfsprogs}/bin/mkfs.xfs -q -m reflink=1,crc=1 "$img"
-    ${pkgs.util-linux}/bin/mount -o loop,nosuid,nodev "$img" "$cache_dir"
     ${pkgs.coreutils}/bin/chown ${lib.escapeShellArg "${toString b.uid}:${b.group}"} "$cache_dir"
     ${pkgs.coreutils}/bin/chmod 0700 "$cache_dir"
+    ${pkgs.coreutils}/bin/install -m 0644 -o ${lib.escapeShellArg (toString b.uid)} -g ${lib.escapeShellArg b.group} ${gcSettingsFile} "$cache_dir/gc.json"
   '';
 
   unmountRamXfs = pkgs.writeShellScript "infinitary-blaze-unmount-ram-xfs" ''
