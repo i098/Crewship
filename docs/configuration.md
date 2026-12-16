@@ -224,10 +224,6 @@ crewship:
   # runner_up:            # Optional; one fresh container per GitHub Actions job behind caps. See runner-up.md
   #   repos:
   #     - { repo: owner/name, slots: 2, labels: [my-label] }
-  # cloudflare_runner:   # Optional; one Cloudflare Container per GitHub Actions job. See cloudflare-runner.md
-  #   credentials_file: /home/you/.config/cf-runner/cloudflare.env   # only the two Cloudflare values
-  #   repos:
-  #     - { repo: owner/name, label: cf-name }
   # signal:              # Optional; save secrets sent to Signal's Note to Self. See ../apps/signal/README.md
   #   account: "+<country code><number>"   # the account signal-cli is linked to
   #   secrets_file: /home/you/super.env    # the default is ~/super.env
@@ -246,7 +242,6 @@ Keep iMessage off by omitting `imessage`; omit `imessage.cards` to keep only the
   Each entry needs a pool label that GitHub does not reserve.
   Use a separate label for [Docker-in-Docker places](runner-up.md#docker-in-a-job).
   Use unique `runner_up.machines` names other than `local`.
-- `cloudflare_runner` needs `repos`, and `credentials_file` unless every repository has a `kvz` block ([shared cluster](cloudflare-runner.md#fill-a-shared-cluster)); no two entries may name the same repository, and a label may not be one that every runner has or a GitHub-hosted one.
 - `imessage` needs `firstmate`, and `imessage.owner` is a phone number in E.164 form (`+` and digits). `bluebubbles` in `transports` needs the `bluebubbles` block.
 - `github_board` needs `firstmate`, `github_board.repo` is `owner/name`, and `github_board.project` is a Project number.
 - `board` needs `firstmate` and `development`.

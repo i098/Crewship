@@ -150,7 +150,7 @@ Host sizing and every auto pruner are listed in [Capacity and pruners](../capaci
 
 1. Follow [Dependencies](../dependencies.md) for tool release selection, download verification, and exceptions.
 2. Do not copy a live global package directory.
-3. Three locks stay, because they are this repository's own development environment rather than installed tools: change Python dependencies with `uv lock` and commit the lock, change `apps/crewboard/` Rust dependencies with `cargo update` or `cargo add` and commit `apps/crewboard/Cargo.lock` (CI builds with `--locked`), and keep each GitHub Action pinned to the commit SHA of its latest release, which `.github/dependabot.yml` advances weekly. The [Cloudflare runner Worker](../cloudflare-runner.md#deploying-and-changing-it) is locked too, because its deploy uploads what npm installs.
+3. Three locks stay, because they are this repository's own development environment rather than installed tools: change Python dependencies with `uv lock` and commit the lock, change `apps/crewboard/` Rust dependencies with `cargo update` or `cargo add` and commit `apps/crewboard/Cargo.lock` (CI builds with `--locked`), and keep each GitHub Action pinned to the commit SHA of its latest release, which `.github/dependabot.yml` advances weekly.
 4. Keep machine differences in ignored `.local/host.yml`; schema validation precedes provisioning.
 5. Do not force, stash, reset, or overwrite a modified Firstmate checkout or an unmanaged command. Resolve that conflict explicitly.
 6. Keep authentication and mutable application state outside the recipe. Provider model access must be checked on the destination account.

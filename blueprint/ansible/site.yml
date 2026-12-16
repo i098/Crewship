@@ -317,15 +317,10 @@
         - crewship_blaze_xfs_enabled | bool
       tags: [runner_up]
 
-    - name: Cloudflare container runner - one Cloudflare Container per GitHub Actions job
+    - name: Retire the container dispatcher
       ansible.builtin.include_tasks:
-        file: tasks/cloudflare_runner.yml
-        apply:
-          tags: [cloudflare_runner]
-      when:
-        - crewship_account_ready | bool
-        - crewship_cfg.cloudflare_runner is defined
-      tags: [cloudflare_runner]
+        file: tasks/retire_dispatcher.yml
+      when: crewship_account_ready | bool
 
     - name: Fleet guards - Docker guard, reapers and storage guard
       ansible.builtin.include_tasks:

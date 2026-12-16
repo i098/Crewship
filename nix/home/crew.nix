@@ -29,6 +29,9 @@ in
   };
   crewship.rendered = rendered;
   systemd.user.startServices = false;
+  home.activation.retireDispatcher = lib.hm.dag.entryBetween [ "linkGeneration" ] [ "writeBoundary" ] ''
+    run ${pkgs.runtimeShell} ${../../blueprint/maintenance/retire-dispatcher.sh} offline ${config.systemd.user.systemctlPath}
+  '';
   home.activation.startUserTimers = lib.hm.dag.entryAfter [ "linkGeneration" ] ''
     xdg_runtime="''${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
     if [ -z "''${DRY_RUN:-}" ] && [ -S "$xdg_runtime/bus" ]; then
