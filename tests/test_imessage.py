@@ -2239,14 +2239,32 @@ def wait_for(check, what, timeout=30):
 _ports = itertools.count()
 
 
+@functools.cache
+def _port_slice():
+    # Pytest sessions on one host share 127.0.0.1, so a slice chosen by xdist worker number gives two sessions the same
+    # ports and one bridge exits with EADDRINUSE. A process claims a free slice by listening on its first port while it
+    # lives (the cache keeps the socket open); another session finds that port taken and tries the next slice.
+    # Slices start at 24000, above the slices at 20000 + 100 * worker that checkouts without this claim still use.
+    for base in range(24000, 32700, 100):
+        claim = socket.socket()
+        try:
+            claim.bind(("127.0.0.1", base))
+            claim.listen()
+        except OSError:
+            claim.close()
+            continue
+        return claim
+    raise AssertionError("every test port slice from 24000 to 32699 is taken")
+
+
 def free_port():
-    # Each xdist worker walks its own slice below Linux's ephemeral range (32768+). An OS-assigned port can be taken by
-    # another process's outgoing connection, and random picks collide across workers; either made the bridge exit at start.
-    worker = int(os.environ.get("PYTEST_XDIST_WORKER", "gw0")[2:] or 0)
+    # Below Linux's ephemeral range (32768+): an OS-assigned port can be taken by another process's outgoing connection,
+    # which makes the bridge exit at start.
+    base = _port_slice().getsockname()[1]
     while True:
         with socket.socket() as s:
             try:
-                s.bind(("127.0.0.1", 20000 + worker * 100 + next(_ports) % 100))
+                s.bind(("127.0.0.1", base + 1 + next(_ports) % 99))
             except OSError:
                 continue
             return s.getsockname()[1]
@@ -2379,7 +2397,10 @@ def fake_bridge(tmp_path, test_mode=True, probe=False, *, env_overrides=None):
         with out.open("a") as o, err.open("a") as e:
             bridge = subprocess.Popen(["bun", "bridge.ts"], cwd=app, env=env, stdout=o, stderr=e)
         try:
-            wait_for(lambda: text(out).count("listening") == n, f"bridge start {n}", timeout=timeout)
+            def up():
+                assert bridge.poll() is None, f"bridge exited {bridge.returncode}: {text(err)[-1500:]}"
+                return text(out).count("listening") == n
+            wait_for(up, f"bridge start {n}", timeout=timeout)
         except BaseException:
             bridge.kill()
             bridge.wait()
