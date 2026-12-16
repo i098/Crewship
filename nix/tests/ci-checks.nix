@@ -230,17 +230,24 @@ let
     {
       name = "native-runner-up-slice-units-guard-ssh-and-overrides";
       ok = (fullSys.systemd.slices ? runnerup)
+        && (fullSys.systemd.services ? crewship-ci-docker-proxy)
         && fullSys.systemd.slices.runnerup.sliceConfig.CPUWeight == 20
         && fullSys.systemd.slices.runnerup.sliceConfig.MemoryMax == "50%"
         && crewshipRuJson.logKeepDays == 14
+        && builtins.elem "ci-docker" fullSys.users.users.ci-i098-crewship.extraGroups
         && builtins.any (e: lib.hasPrefix "RUNNER_UP_DOCKER=" e) fullSys.systemd.services.runner-up-i098-crewship.serviceConfig.Environment
+        && builtins.any (e: e == "DOCKER_HOST=unix:///run/crewship-ci-docker/docker.sock") fullSys.systemd.services.runner-up-i098-crewship.serviceConfig.Environment
+        && builtins.any (e: e == "UV_CONFIG_FILE=/etc/crewship/ci-uv.toml") fullSys.systemd.services.runner-up-i098-crewship.serviceConfig.Environment
+        && (fullSys.environment.etc ? "crewship/ci-uv.toml")
+        && !(fullSys.environment.etc ? "uv/uv.toml")
         && builtins.any (e: e == "RUNNER_UP_SYSTEMCTL_SCOPE=system") fullSys.systemd.services.runner-up-guard.serviceConfig.Environment
         && builtins.any (e: e == "RUNNER_UP_UNIT_PREFIX=runner-up-") fullSys.systemd.services.runner-up-guard.serviceConfig.Environment
         && builtins.any (c: lib.hasPrefix "ssh-key:" c) fullSys.systemd.services.runner-up-i098-crewship.serviceConfig.LoadCredentialEncrypted;
     }
     {
-      name = "forgejo-one-time-init-units-socket-and-clean-app-ini";
-      ok = (fullSys.systemd.services ? forgejo-init-secrets)
+      name = "forgejo-secrets-check-init-units-socket-and-clean-app-ini";
+      ok = (fullSys.systemd.services ? forgejo-check-secrets)
+        && !(fullSys.systemd.services ? forgejo-init-secrets)
         && (fullSys.systemd.services ? forgejo-init-admin)
         && (fullSys.systemd.services ? forgejo-init-no-mistakes-token)
         && (fullSys.systemd.sockets ? forgejo-no-mistakes-token)

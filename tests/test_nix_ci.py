@@ -183,3 +183,55 @@ def test_runner_up_maintain_guard_uses_system_scope_when_configured(tmp_path: Pa
     assert "stop runner-up-i098-crewship.service" in calls
     assert all("--user" not in line for line in calls)
     assert state_file.read_text().strip() == "i098-crewship"
+
+
+def test_ci_docker_proxy_allows_ci_calls_and_blocks_escalation(tmp_path: Path) -> None:
+    """Intent: captain choice docker-access=filter allows only CI container calls and blocks privileged/host binds."""
+    spec = importlib.util.spec_from_file_location(
+        "ci_docker_proxy_mod", ROOT / "blueprint/maintenance/ci-docker-proxy.py"
+    )
+    assert spec is not None and spec.loader is not None
+    proxy = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(proxy)
+
+    allowed = ("/var/cache/runner-up/ci-shared-cache",)
+
+    # Allowed calls
+    assert proxy.check_request("GET", "/_ping", b"", allowed) is None
+    assert proxy.check_request("GET", "/v1.45/containers/json", b"", allowed) is None
+    ok_create = json.dumps(
+        {
+            "Image": "crewship-ci-runner:latest",
+            "HostConfig": {
+                "Binds": ["/var/cache/runner-up/ci-shared-cache/cargo:/cache/cargo:rw"],
+                "PidsLimit": 8192,
+            },
+        }
+    ).encode()
+    assert proxy.check_request("POST", "/v1.45/containers/create", ok_create, allowed) is None
+
+    # Denied escalations
+    for bad_body in (
+        {"HostConfig": {"Privileged": True}},
+        {"HostConfig": {"NetworkMode": "host"}},
+        {"HostConfig": {"PidMode": "host"}},
+        {"HostConfig": {"CapAdd": ["SYS_ADMIN"]}},
+        {"HostConfig": {"SecurityOpt": ["seccomp=unconfined"]}},
+        {"HostConfig": {"Binds": ["/etc:/host-etc:ro"]}},
+        {"HostConfig": {"Binds": ["/var/run/docker.sock:/var/run/docker.sock"]}},
+        {"HostConfig": {"Binds": ["/var/cache/runner-up/ci-shared-cache/../../etc:/x"]}},
+        {"HostConfig": {"Mounts": [{"Type": "bind", "Source": "/home/crew", "Target": "/x"}]}},
+        {"HostConfig": {"Devices": [{"PathOnHost": "/dev/sda"}]}},
+    ):
+        err = proxy.check_request(
+            "POST", "/v1.45/containers/create", json.dumps(bad_body).encode(), allowed
+        )
+        assert err is not None, f"expected denial for {bad_body}"
+
+    # Denied non-CI endpoints
+    assert proxy.check_request("POST", "/v1.45/build", b"", allowed) is not None
+    assert proxy.check_request("POST", "/v1.45/containers/abc/exec", b"{}", allowed) is not None
+    assert (
+        proxy.check_request("POST", "/v1.45/images/create?fromImage=alpine", b"", allowed)
+        is not None
+    )

@@ -78,6 +78,10 @@ let
   runnerUpDockerBin = "${pkgs.docker}/bin/docker";
   runnerUpPath = "${runnerUpShimDir}:${runnerUpPkg}/bin:${pkgs.docker}/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
   buildGateDir = "/run/crewship-build-gate";
+  ciDockerSockDir = "/run/crewship-ci-docker";
+  ciDockerSock = "${ciDockerSockDir}/docker.sock";
+  useDockerProxy = ru.enabled && lockdown.ciJitRunners;
+  hasUvDelay = ru.enabled && lockdown.ciJitRunners && lockdown.uvExcludeNewer != "";
   hasRemoteMachines = (ru.raw.machines or [ ]) != [ ];
 
   runnerUpWrapper = pkgs.writeShellScript "crewship-runner-up-serve" ''
@@ -102,17 +106,20 @@ let
   ];
 
   # Per-repository ci-* users when lockdown.ciJitRunners is true; otherwise coordinators run as doc.user.
+  # ci-* users join only ci-docker (the filtered Docker socket), never docker, sudo, admin, or lxd.
   ciUsers = lib.optionalAttrs (ru.enabled && lockdown.ciJitRunners) (
     lib.listToAttrs (map (inst: lib.nameValuePair "ci-${inst}" {
       isSystemUser = true;
       group = "ci-${inst}";
+      extraGroups = [ "ci-docker" ];
       home = "/var/lib/ci-${inst}";
       createHome = true;
       shell = "/usr/sbin/nologin";
     }) ru.instances)
   );
   ciGroups = lib.optionalAttrs (ru.enabled && lockdown.ciJitRunners) (
-    lib.listToAttrs (map (inst: lib.nameValuePair "ci-${inst}" { }) ru.instances)
+    { "ci-docker" = { }; }
+    // lib.listToAttrs (map (inst: lib.nameValuePair "ci-${inst}" { }) ru.instances)
   );
   runnerUpConfigs = lib.optionalAttrs ru.enabled (
     lib.listToAttrs (map (pair: lib.nameValuePair "crewship/runner-up/${pair.snd}.json" {
@@ -143,7 +150,8 @@ let
           ++ lib.optionals needsSshCred [ "ssh-key:${credDir}/runner-up-ssh-key.cred" ];
         rwPaths =
           [ ru.sharedCache ru.stateBaseDir ]
-          ++ lib.optionals ru.buildGate [ buildGateDir ];
+          ++ lib.optionals ru.buildGate [ buildGateDir ]
+          ++ lib.optionals useDockerProxy [ ciDockerSockDir ];
         baseSvc = {
           Slice = ru.slice;
           Environment = [
@@ -155,6 +163,13 @@ let
             "RUNNER_UP_JOB_CPUS=${toString ru.jobCpus}"
             "RUNNER_UP_IMAGE=${ru.image}"
             "RUNNER_UP_DOCKERFILE=${runnerUpDockerfile}"
+          ]
+          ++ lib.optionals useDockerProxy [
+            "DOCKER_HOST=unix://${ciDockerSock}"
+            "RUNNER_UP_DOCKER_SOCK=${ciDockerSock}"
+          ]
+          ++ lib.optionals hasUvDelay [
+            "UV_CONFIG_FILE=/etc/crewship/ci-uv.toml"
           ]
           ++ lib.optionals ru.buildGate [
             "RUNNER_UP_BUILD_GATE=${runnerUpBuildGateBin}"
@@ -181,8 +196,10 @@ let
       lib.nameValuePair "runner-up-${inst}" {
         description = "runner-up JIT coordinator for ${inst} (Crewship managed, Nix)";
         wantedBy = [ "system-manager.target" ];
-        after = [ "network-online.target" "docker.service" "runner-up-image-boot.service" ];
+        after = [ "network-online.target" "docker.service" "runner-up-image-boot.service" ]
+          ++ lib.optionals useDockerProxy [ "crewship-ci-docker-proxy.service" ];
         wants = [ "network-online.target" "runner-up-image-boot.service" ];
+        requires = lib.optionals useDockerProxy [ "crewship-ci-docker-proxy.service" ];
         serviceConfig =
           if lockdown.serviceSandbox then
             ciLib.sandboxBlock {
@@ -304,26 +321,18 @@ let
     mv -f "$stamp.new" "$stamp"
   '';
 
-  forgejoInitSecretsScript = pkgs.writeShellScript "crewship-forgejo-init-secrets" ''
+  # Forgejo's three internal secrets live in Secrets and arrive encrypted per host so dumps restore cross-host.
+  forgejoCheckSecretsScript = pkgs.writeShellScript "crewship-forgejo-check-secrets" ''
     set -euo pipefail
-    umask 077
-    install -d -m 0700 ${lib.escapeShellArg credDir}
-    gen_cred() {
-      kind="$1"
-      name="$2"
+    missing=0
+    for name in secret-key internal-token jwt-secret; do
       dest="${credDir}/forgejo-$name.cred"
-      if [ -f "$dest" ]; then
-        return 0
+      if [ ! -s "$dest" ]; then
+        echo "forgejo: missing encrypted credential $dest (provision from Secrets via systemd-creds encrypt --with-key=auto --name=$name - $dest; see docs/forgejo.md)" >&2
+        missing=1
       fi
-      val="$(${forgejoPkg}/bin/forgejo generate secret "$kind")"
-      [ -n "$val" ] || { echo "forgejo: generated empty $kind" >&2; exit 1; }
-      printf '%s' "$val" | systemd-creds encrypt --with-key=auto --name="$name" - "$dest.new"
-      mv -f "$dest.new" "$dest"
-      chmod 0600 "$dest"
-    }
-    gen_cred SECRET_KEY secret-key
-    gen_cred INTERNAL_TOKEN internal-token
-    gen_cred JWT_SECRET jwt-secret
+    done
+    [ "$missing" = 0 ] || exit 1
   '';
 
   # Helper that stages decrypted internal creds into systemd's tmpfs RuntimeDirectory owned by forgejoUser
@@ -537,6 +546,12 @@ in
       };
     }
     // runnerUpConfigs
+    // lib.optionalAttrs hasUvDelay {
+      "crewship/ci-uv.toml" = {
+        text = "exclude-newer = ${builtins.toJSON lockdown.uvExcludeNewer}\n";
+        mode = "0644";
+      };
+    }
     // lib.optionalAttrs forgejoEnabled {
       "crewship/forgejo/app.ini" = {
         text = forgejoAppIni;
@@ -560,6 +575,13 @@ in
       "d ${ru.sharedCache} 1777 root root -"
       "d ${ru.stateBaseDir} 0755 root root -"
     ]
+    ++ lib.optionals hasUvDelay (
+      lib.concatMap (inst: [
+        "d /var/lib/ci-${inst}/.config 0700 ci-${inst} ci-${inst} -"
+        "d /var/lib/ci-${inst}/.config/uv 0700 ci-${inst} ci-${inst} -"
+        "L+ /var/lib/ci-${inst}/.config/uv/uv.toml - - - - /etc/crewship/ci-uv.toml"
+      ]) ru.instances
+    )
     ++ lib.optionals forgejoEnabled [
       "d ${forgejoWork} 0700 ${forgejoUser} ${forgejoUser} -"
       "d ${forgejoWork}/data/forgejo-repositories 0700 ${forgejoUser} ${forgejoUser} -"
@@ -621,6 +643,23 @@ in
           KillMode = "process";
           LimitNOFILE = "infinity";
           Restart = "on-failure";
+        };
+      };
+    }
+    // lib.optionalAttrs useDockerProxy {
+      crewship-ci-docker-proxy = {
+        description = "Filtered Docker Unix socket proxy for CI runners (Crewship managed, Nix)";
+        wantedBy = [ "system-manager.target" ];
+        after = [ "docker.service" ];
+        requires = [ "docker.service" ];
+        serviceConfig = {
+          Type = "simple";
+          RuntimeDirectory = "crewship-ci-docker";
+          RuntimeDirectoryMode = "0755";
+          ExecStart = "${pkgs.python3}/bin/python3 ${repo}/blueprint/maintenance/ci-docker-proxy.py --listen ${ciDockerSock} --upstream /var/run/docker.sock --group ci-docker --allowed-bind-root ${ru.sharedCache}"
+            + lib.optionalString ru.buildGate " --allowed-bind-root ${buildGateDir}";
+          Restart = "always";
+          RestartSec = 2;
         };
       };
     }
@@ -716,22 +755,21 @@ in
       };
     }
     // lib.optionalAttrs forgejoEnabled ({
-      forgejo-init-secrets = {
-        description = "Generate Forgejo internal secrets once as encrypted credentials (Crewship managed, Nix)";
+      forgejo-check-secrets = {
+        description = "Require Secrets-backed Forgejo encrypted credentials before start (Crewship managed, Nix)";
         wantedBy = [ "system-manager.target" ];
         before = [ "forgejo.service" ];
         serviceConfig = {
           Type = "oneshot";
           RemainAfterExit = true;
-          UMask = "0077";
-          ExecStart = "${forgejoInitSecretsScript}";
+          ExecStart = "${forgejoCheckSecretsScript}";
         };
       };
       forgejo = {
         description = "Forgejo git forge on 127.0.0.1:${toString forgejoPort} (Crewship managed, Nix)";
         wantedBy = [ "system-manager.target" ];
-        after = [ "network-online.target" "forgejo-init-secrets.service" ];
-        wants = [ "forgejo-init-secrets.service" ];
+        after = [ "network-online.target" "forgejo-check-secrets.service" ];
+        requires = [ "forgejo-check-secrets.service" ];
         restartTriggers = [ config.environment.etc."crewship/forgejo/app.ini".source ];
         serviceConfig =
           let

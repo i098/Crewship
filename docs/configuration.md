@@ -603,6 +603,7 @@ When managing a host with Nix (`nix/system/host.nix`, `nix/system/ci.nix`), the 
 - `crewship.lockdown.ciJitRunners` (default `true`): run runner-up coordinators under per-repository `ci-*` nologin users with no sudo.
 - `crewship.lockdown.serviceSandbox` (default `true`): run CI services (`svc-forgejo`, `svc-cf-runner`, `runner-up-*`) under dedicated system users with the SCR-581 fix 8 systemd sandbox block.
 - `crewship.lockdown.encryptedCredentialsDir` (default `/etc/credstore.encrypted`): root-only directory for `systemd-creds` encrypted credentials.
+- `crewship.lockdown.uvExcludeNewer` (default `"3 days"`): `uv` `exclude-newer` cooldown applied only to `ci-*` accounts (empty disables).
 - `crewship.ci.dockerGroupUsers` (default `[]`): explicit opt-in accounts added to the `docker` group.
 - `crewship.ci.dockerDaemonSettings` (default `{}`): extra keys merged into `/etc/docker/daemon.json` (for example `sysbox-runc` runtime or cgroup driver settings).
 - `crewship.ci.runnerUpOverrides` (default `{}`): per-repository config transform functions keyed by instance slug.
