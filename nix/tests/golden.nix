@@ -1561,7 +1561,8 @@ EOF
         && assertUnit (lib.hasInfix "User=1000" systemConfigs.agent.config.systemd.units."infinitary-blaze-seed.service".text) "default blaze seed missing User=1000"
         && assertUnit (lib.hasInfix "RequiresMountsFor=/home/crew/.blaze/store" systemConfigs.agent.config.systemd.units."infinitary-blaze-seed.service".text) "default blaze seed missing RequiresMountsFor"
         && assertUnit (lib.hasInfix "Environment=HOME=/home/crew" systemConfigs.agent.config.systemd.units."infinitary-blaze-seed.service".text) "default blaze seed missing HOME"
-        && assertUnit (lib.hasInfix "share/blaze/clang/25d814fda50d5fb0084b42be09605d8b1595d49d5e2e03a3345d7e112ff6f9f3" systemConfigs.agent.config.systemd.units."infinitary-blaze-seed.service".text) "default blaze seed missing clang shelf link"
+        && assertUnit (lib.hasInfix "infinitary-blaze-stage-clang" systemConfigs.agent.config.systemd.units."infinitary-blaze-seed.service".text) "default blaze seed missing clang shelf staging"
+        && assertUnit (!(lib.hasInfix "ln -sfn" systemConfigs.agent.config.systemd.units."infinitary-blaze-seed.service".text)) "default blaze seed must not symlink clang shelf outside HOME"
         && assertUnit (lib.hasInfix "warm-toolchain --offline" systemConfigs.agent.config.systemd.units."infinitary-blaze-seed.service".text) "default blaze seed missing warm-toolchain --offline"
         && assertUnit (customCfg.config.systemd.units ? ${customMount}) "custom blaze mount unit missing"
         && assertUnit (lib.hasInfix "uid=987" customCfg.config.systemd.units.${customMount}.text) "custom blaze mount missing uid=987"
@@ -1592,7 +1593,8 @@ EOF
       grep -q 'NoNewPrivileges=true' "$seed_svc"
       grep -q 'Environment=HOME=/home/crew' "$seed_svc"
       grep -q -- 'cp -r --update=none --no-preserve=mode' "$seed_svc"
-      grep -q -- 'ln -sfn .*/share/blaze/clang/25d814fda50d5fb0084b42be09605d8b1595d49d5e2e03a3345d7e112ff6f9f3 /home/crew/.blaze/toolchain/clang/25d814fda50d5fb0084b42be09605d8b1595d49d5e2e03a3345d7e112ff6f9f3' "$seed_svc"
+      grep -q -- 'infinitary-blaze-stage-clang' "$seed_svc"
+      ! grep -q -- 'ln -sfn' "$seed_svc"
       grep -q -- 'warm-toolchain --offline' "$seed_svc"
       test -L '${defaultUnits}/system-manager.target.wants/infinitary-blaze-seed.service'
 
