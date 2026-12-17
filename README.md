@@ -102,7 +102,7 @@ For how a host gets set up, see the [setup flow](SETUP.md#setup-flow). This is w
 ## Repository layout
 
 - [`blueprint/`](blueprint/): what provisions a host: the Ansible playbook, seeds, skills, and guards.
-- [`apps/`](apps/): services Crewship runs: crew board, iMessage bridge, and secrets Worker.
+- [`apps/`](apps/): services Crewship runs: crew board and iMessage bridge.
 - [`tools/`](tools/): stand-alone helpers: the `crewship` launcher and schedule viewer, `rex-crew`, `dia-debug`, and the `lavish-tui` board view with `lavish-keep`.
 - [`scripts/`](scripts/): the `ship.sh` CLI code, the release artifact build, and secrets helpers.
 - [`site/`](site/): the crewship.si landing page.
