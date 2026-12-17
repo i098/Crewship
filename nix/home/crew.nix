@@ -95,11 +95,15 @@ in
       done
       if [ -x "$HOME/.local/bin/imessage-deploy.ts" ] && [ -d "$HOME/.local/share/crewship/imessage/stage" ]; then
         bun_bin="${(cs.callPkg ../pkgs/bun.nix { })}/bin/bun"
-        rc=0
-        FM_IMESSAGE_DIR="$HOME/.local/share/crewship/imessage" "$bun_bin" "$HOME/.local/bin/imessage-deploy.ts" needed || rc=$?
-        if [ "$rc" -eq 3 ]; then
-          FM_IMESSAGE_DIR="$HOME/.local/share/crewship/imessage" "$bun_bin" "$HOME/.local/bin/imessage-deploy.ts"
-        fi
+        (
+          # The activation PATH holds only home-manager's own tools, and the deploy tool runs flock and systemctl.
+          export FM_DEPLOY_SYSTEMCTL="$sctl" FM_IMESSAGE_DIR="$HOME/.local/share/crewship/imessage" PATH="${pkgs.util-linux}/bin:$PATH"
+          rc=0
+          "$bun_bin" "$HOME/.local/bin/imessage-deploy.ts" needed || rc=$?
+          if [ "$rc" -eq 3 ]; then
+            "$bun_bin" "$HOME/.local/bin/imessage-deploy.ts"
+          fi
+        )
       fi
     fi
   '';
