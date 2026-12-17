@@ -20,7 +20,7 @@ let
   '';
 in
 {
-  imports = [ ../system/host.nix ./base.nix ./agents.nix ];
+  imports = [ ../system/host.nix ./base.nix ./agents.nix ./ci.nix ];
 
   home = {
     username = user;

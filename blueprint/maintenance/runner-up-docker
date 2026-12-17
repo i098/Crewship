@@ -152,8 +152,12 @@ run|check-dind-runtime)
     d=$RUNNER_UP_SHARED_CACHE
     mkdir -p "$d/cargo-registry" "$d/cargo-git" "$d/sccache" "$d/bun" "$d/npm" "$d/pnpm-store"
     touch "$d/cargo-lock" "$d/cargo-lock-mutate"
-    chmod 0777 "$d/cargo-registry" "$d/cargo-git" "$d/sccache" "$d/bun" "$d/npm" "$d/pnpm-store"
-    chmod 0666 "$d/cargo-lock" "$d/cargo-lock-mutate"
+    for p in "$d/cargo-registry" "$d/cargo-git" "$d/sccache" "$d/bun" "$d/npm" "$d/pnpm-store"; do
+      [ ! -O "$p" ] || chmod 0777 "$p"
+    done
+    for p in "$d/cargo-lock" "$d/cargo-lock-mutate"; do
+      [ ! -O "$p" ] || chmod 0666 "$p"
+    done
     cache="-v $d/cargo-registry:/home/runner/.cargo/registry -v $d/cargo-git:/home/runner/.cargo/git
       -v $d/cargo-lock:/home/runner/.cargo/.package-cache -v $d/cargo-lock-mutate:/home/runner/.cargo/.package-cache-mutate
       -v $d/bun:/home/runner/.cache/bun -v $d/npm:/home/runner/.cache/npm -v $d/pnpm-store:/home/runner/.cache/pnpm-store
