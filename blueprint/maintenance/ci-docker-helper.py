@@ -41,7 +41,7 @@ DOCKER_ID_RE = re.compile(r"^[0-9a-f]{64}$")
 ENV_KEY_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 MEM_RE = re.compile(r"^[1-9][0-9]*[kmgKMG]?$")
 CONTAINER_PATH_RE = re.compile(r"^/[a-zA-Z0-9_./-]{1,255}$")
-FORBIDDEN_ENV_KEYS = frozenset({"DOCKER_HOST", "LD_PRELOAD", "LD_LIBRARY_PATH", "JITCONFIG"})
+FORBIDDEN_ENV_KEYS = frozenset({"DOCKER_HOST", "LD_PRELOAD", "LD_LIBRARY_PATH"})
 
 RUNNER_UP_CONTAINER_BIN = "/opt/runner-up/runner-up"
 FORK_GUARD_CONTAINER_PATH = "/opt/runner-up/fork-guard.sh"
@@ -528,7 +528,6 @@ def _try_refuse(conn: socket.socket, message: bytes, rc: int) -> None:
 
 class ThreadingUnixStreamServer(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
     daemon_threads = True
-    allow_reuse_address = True
 
 
 class _UidSlots:

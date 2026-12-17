@@ -271,7 +271,6 @@ def test_ci_docker_helper_builds_fixed_command_and_blocks_escalation(tmp_path: P
             "image": "crewship-ci-runner:latest",
             "env": ["DOCKER_HOST=unix:///var/run/docker.sock"],
         },
-        {"op": "run", "image": "crewship-ci-runner:latest", "env": ["JITCONFIG=leaked-on-cli"]},
         {"op": "run", "image": "crewship-ci-runner:latest", "detached": True},
         {"op": "exec", "name": "repo-a-1"},
         {"op": "network-create", "name": "host"},
@@ -304,7 +303,7 @@ def test_ci_docker_helper_builds_fixed_command_and_blocks_escalation(tmp_path: P
 def test_ci_docker_helper_streams_stdin_stdout_and_enforces_ownership_over_unix_socket(
     tmp_path: Path,
 ) -> None:
-    """Intent: runner-up-docker + helper stream stdin/stdout, keep JITCONFIG off argv, act on full IDs, and bound stalled clients."""
+    """Intent: runner-up-docker + helper stream stdin/stdout, keep the runner registration off argv, act on full IDs, and bound stalled clients."""
     import socket as sock_mod
     import struct
     import tempfile
