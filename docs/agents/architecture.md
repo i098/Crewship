@@ -166,6 +166,9 @@ When classification succeeds and identifies code changes, CI runs these checks:
   The shards load the lab image from the Actions cache, one copy per ISO week, so a registry refusal does not stop a shard before its tests. A shard without the current week's copy pulls it and saves it for later runs. If that pull fails, the shard loads an older cached copy and shows a warning.
 - [Token-suggestion installation and runtime checks](../../tests/test_token_suggestions_install.py) use a fresh non-root CI account, except for `scope=imessage`.
 - `tests/test_herdr_patch.py` again on Python 3.9, the version macOS ships, because [herdr-patch](../../tools/herdr-patch/README.md) also runs on the operator's computer.
+- The iMessage desk tests (`tests/test_imessage_session.py`, `tests/test_imessage_v2.py`, `tests/test_imessage_smoke.py`) again in the separate `desk_tests` job.
+  They need an `omp` with its own packages and skip without one, so they skip in the shards, which have no `omp`.
+  The job builds `omp` and Bun from this repository's Nix packages (`nix build .#omp .#bun`), the same pins and npm lock that hosts install, and sets `FM_DESK_SMOKE_STRICT=1`, so an `omp` without its packages fails the job instead of skipping the tests.
 - `bash blueprint/config/omp-as-pi/test.sh`, the offline tests of the omp-as-pi wrapper ([no-mistakes pipeline agent](../omp.md#no-mistakes-pipeline-agent)).
 - `./ship.sh inspect` for `blueprint/config/default.yml` and `blueprint/containers/crewship.container.yml`.
 - Audits of the Dockerfile, devcontainer, and Compose definitions (the image builds from `mirror.gcr.io/library/ubuntu:latest`, Compose services are digest-pinned, no host namespaces or socket, resource caps).
@@ -189,7 +192,7 @@ It has no path, label, author, or release exemption.
 For a [batch of several changes](../../CONTRIBUTING.md#changes-that-merge-in-a-batch), `scripts/batch_pr_body.py` first fills the template from each change's own answers, and the job writes the result to the pull request and checks it.
 Body edits do not restart the main build workflow.
 The required `configuration and python checks` name stays unchanged.
-It succeeds only when classification, Python checks, and runtime smoke all pass.
+It succeeds only when classification, Python checks, runtime smoke, and the desk tests all pass.
 Python checks run on their own runner and keep their 20-minute limit.
 Failed, cancelled, and skipped validation jobs cannot produce a successful required check.
 CodeQL keeps running through GitHub's default setup.
@@ -197,7 +200,7 @@ Code PRs run all heavy jobs.
 A PR that changes only `apps/imessage/` plus documentation (`scope=imessage`) runs only the iMessage tests and the core tests (changelog, instructions, README, skills) in the Python step; every other change and every push runs the whole suite.
 Pushes to `main` and manual runs execute heavy jobs except the PR-only quality gate.
 
-Every action is pinned to the commit SHA of its latest release (Dependabot moves the pins weekly), and the CI token is read-only, except that the `pull request body` job can write pull requests. uv and Bun are their latest releases, the same as `./onboard.sh` and `./ship.sh launch` install.
+Every action is pinned to the commit SHA of its latest release (Dependabot moves the pins weekly), and the CI token is read-only, except that the `pull request body` job can write pull requests. uv and Bun are their latest releases, the same as `./onboard.sh` and `./ship.sh launch` install; only the desk tests use the pinned Bun of the Nix package.
 
 `.github/workflows/npm-publish.yml` runs when a `v*` GitHub release is published.
 See [Release channels and steps](../../CONTRIBUTING.md#changelog-and-releases) for version checks and publication rules.

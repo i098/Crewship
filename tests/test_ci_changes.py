@@ -119,7 +119,8 @@ def test_missing_base_fails_without_skip_output(tmp_path):
     assert output == ""
 
 
-def workflow_context(event, changes, code, *, python="success", smokes="success", runtime="success"):
+def workflow_context(event, changes, code, *, python="success", smokes="success", runtime="success",
+                     desk="success"):
     return {
         "github": SimpleNamespace(event_name=event),
         "needs": SimpleNamespace(
@@ -127,6 +128,7 @@ def workflow_context(event, changes, code, *, python="success", smokes="success"
             python_checks=SimpleNamespace(result=python),
             config_smokes=SimpleNamespace(result=smokes),
             runtime_smoke=SimpleNamespace(result=runtime),
+            desk_tests=SimpleNamespace(result=desk),
         ),
         "always": lambda: True,
     }
@@ -178,7 +180,7 @@ def test_heavy_job_event_policy(event, code):
     jobs = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())["jobs"]
     context = workflow_context(event, "success", code)
     for name in ["config-and-python", "python_checks", "config_smokes", "runtime_smoke",
-                 "crewboard", "harbor-webkit", "container-smoke"]:
+                 "desk_tests", "crewboard", "harbor-webkit", "container-smoke"]:
         assert job_runs(jobs[name], context) == (code == "true")
     assert job_runs(jobs["quality-gate"], context) == (
         event == "pull_request" and code == "true"
@@ -188,12 +190,14 @@ def test_heavy_job_event_policy(event, code):
 @pytest.mark.parametrize("python", ["success", "failure", "cancelled", "skipped"])
 @pytest.mark.parametrize("smokes", ["success", "failure", "cancelled", "skipped"])
 @pytest.mark.parametrize("runtime", ["success", "failure", "cancelled", "skipped"])
-def test_required_gate_preserves_all_workload_results(python, smokes, runtime):
+@pytest.mark.parametrize("desk", ["success", "failure", "cancelled", "skipped"])
+def test_required_gate_preserves_all_workload_results(python, smokes, runtime, desk):
     jobs = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())["jobs"]
-    context = workflow_context("pull_request", "success", "true", python=python, smokes=smokes, runtime=runtime)
+    context = workflow_context("pull_request", "success", "true", python=python, smokes=smokes,
+                               runtime=runtime, desk=desk)
     gate = jobs["config-and-python"]
     assert job_runs(gate, context)
-    assert (run_gate(gate, context) == 0) == (python == smokes == runtime == "success")
+    assert (run_gate(gate, context) == 0) == (python == smokes == runtime == desk == "success")
 
 def bun_install_steps():
     workflow = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())
