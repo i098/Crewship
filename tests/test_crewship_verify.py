@@ -13,6 +13,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 VERIFY_BIN = ROOT / "blueprint/maintenance/crewship-verify"
 PULL_BIN = ROOT / "blueprint/maintenance/crewship-pull"
+OLD_SPECTRUM = '{"name": "spectrum-ts", "version": "0.4.1"}\n'
 BOOTSTRAP_BIN = ROOT / "blueprint/nix/bootstrap.sh"
 RESTORE_BIN = ROOT / "blueprint/maintenance/crewship-restore-pre-nix-paths"
 
@@ -424,7 +425,7 @@ def _assert_firewall_released(tmp_path: Path, events: list[str], after: str) -> 
 
 
 def _setup_pull_env(
-    tmp_path: Path, verify_rc: int, new_firewall: bool
+    tmp_path: Path, verify_rc: int, new_firewall: bool, home_rc: int = 0
 ) -> tuple[dict[str, str], Path, Path, Path]:
     stub_bin = tmp_path / "bin"
     state = tmp_path / "state"
@@ -442,13 +443,43 @@ def _setup_pull_env(
         sys_old / "bin/activate", f"#!/bin/sh\n{old_fw}\necho 'activate:sys-old' >> {log_file}\n"
     )
     _write_exe(sys_new / "bin/activate", f"#!/bin/sh\necho 'activate:sys-new' >> {log_file}\n")
+    home_profile = home_dir / ".local/state/nix/profiles/home-manager"
+    current_home = home_dir / ".local/state/home-manager/gcroots/current-home"
     for d, label in ((home_old, "home-old"), (home_new, "home-new")):
-        _write_exe(d / "activate", f"#!/bin/sh\necho 'activate:{label}' >> {log_file}\n")
+        # As home-manager's activate: the generation current-home names is the old one, its links that
+        # this one lacks go, the profile moves only when the two differ, and current-home moves last.
+        _write_exe(
+            d / "activate",
+            f"""#!/bin/sh
+old=$(readlink -f {current_home})
+if [ "$old" = {d} ]; then
+  echo 'No change so reusing latest profile generation'
+else
+  (cd "$old/home-files" 2>/dev/null && find . -type l | sed 's|^[.]/||') | while read -r rel; do
+    [ -e "{d}/home-files/$rel" ] || [ "$(readlink "{home_dir}/$rel")" != "$old/home-files/$rel" ] || rm "{home_dir}/$rel"
+  done
+  ln -sfn {d} {home_profile}
+fi
+echo 'activate:{label}' >> {log_file}
+ln -sfn {d} {current_home}
+""",
+        )
+    # The old Ansible-made node_modules folder, and the new home's link for the same place.
+    node_modules = home_dir / ".local/share/crewship/imessage/node_modules"
+    (node_modules / "spectrum-ts").mkdir(parents=True)
+    (node_modules / "spectrum-ts/package.json").write_text(OLD_SPECTRUM, encoding="utf-8")
+    store_modules = tmp_path / "store/node_modules"
+    store_modules.mkdir(parents=True)
+    new_link = home_new / "home-files/.local/share/crewship/imessage/node_modules"
+    new_link.parent.mkdir(parents=True)
+    new_link.symlink_to(store_modules)
+    backup = home_dir / ".local/state/crewship/pre-nix-backup/20261216-010203"
 
     sys_profile = tmp_path / "system-manager"
     sys_profile.symlink_to(sys_old)
-    home_profile = home_dir / ".local/state/nix/profiles/home-manager"
     home_profile.symlink_to(home_old)
+    current_home.parent.mkdir(parents=True)
+    current_home.symlink_to(home_old)
     nix_conf = tmp_path / "nix.conf"
     nix_conf.write_text("experimental-features = nix-command flakes\n", encoding="utf-8")
 
@@ -504,9 +535,13 @@ case "$*" in
     exit 0
     ;;
   *home-manager*switch*)
+    # crewshipBackupOldPaths, then linkGeneration; current-home moves only when the activation ends well.
+    mkdir -p {backup}/.local/share/crewship/imessage && mv {node_modules} {backup}/.local/share/crewship/imessage/
+    ln -s {new_link} {node_modules}
     ln -sfn {home_new} {home_profile}
     echo 'switch:home' >> {log_file}
-    exit 0
+    [ {home_rc} != 0 ] || ln -sfn {home_new} {current_home}
+    exit {home_rc}
     ;;
 esac
 exit 0
@@ -597,6 +632,21 @@ def test_crewship_pull_rolls_back_and_does_not_retry_when_verify_fails(tmp_path:
     )
     assert second.returncode == 0
     assert log_file.read_text(encoding="utf-8") == before
+
+
+def test_crewship_pull_rollback_takes_back_the_links_of_a_failed_home(tmp_path: Path) -> None:
+    """A home switch that fails after its links leaves current-home on the old home, which home-manager moves
+    only after a good activation. The rollback still puts the old node_modules folder and the old home profile
+    back, as docs/agent-host-move.md (Roll back) promises; a live rollback kept the failed home's link."""
+    env, _, home_profile, _ = _setup_pull_env(tmp_path, verify_rc=0, new_firewall=True, home_rc=1)
+    res = subprocess.run(
+        ["bash", str(PULL_BIN)], env=env, capture_output=True, text=True, check=False
+    )
+    assert res.returncode == 1, res.stdout + res.stderr
+    assert home_profile.resolve().name == "home-gen-1"
+    node_modules = tmp_path / "home/.local/share/crewship/imessage/node_modules"
+    assert not node_modules.is_symlink()
+    assert (node_modules / "spectrum-ts/package.json").read_text(encoding="utf-8") == OLD_SPECTRUM
 
 
 def _setup_bootstrap_env(

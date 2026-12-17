@@ -74,7 +74,10 @@ if [ "$(readlink -f "$P")" != "$old" ]; then nix-env -p "$P" --rollback; fi
 daemon
 "$libexec/crewship-firewall-release" --if-unmanaged || log "firewall release failed"
 if [ "$(readlink -f "$home_dir/.local/state/nix/profiles/home-manager")" != "$old_home" ]; then
-  runuser -u "$user" -- sh -c 'if [ -r /nix/var/nix/profiles/default/etc/profile.d/nix-daemon.sh ]; then . /nix/var/nix/profiles/default/etc/profile.d/nix-daemon.sh; fi; exec "$1/activate"' sh "$old_home"
+  # home-manager moves current-home only after an activation ends well, and an activate removes the links of the
+  # generation current-home names. Point it at the generation the profile names, so a home that failed after its
+  # links loses them and the profile moves back; otherwise the old home sees "No change" and keeps both.
+  runuser -u "$user" -- sh -c 'ln -sfn "$(readlink -f "$2/.local/state/nix/profiles/home-manager")" "$2/.local/state/home-manager/gcroots/current-home"; if [ -r /nix/var/nix/profiles/default/etc/profile.d/nix-daemon.sh ]; then . /nix/var/nix/profiles/default/etc/profile.d/nix-daemon.sh; fi; exec "$1/activate"' sh "$old_home" "$home_dir"
 fi
 runuser -u "$user" -- "$libexec/crewship-restore-pre-nix-paths" "$home_dir"
 log "rolled back to $old"
