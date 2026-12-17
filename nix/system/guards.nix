@@ -1,4 +1,8 @@
-# Guards area: the fleet doctor guards (docker, storage, pressure, dev servers, devtools bridges) and their timers.
+# Guards area: ported to native Nix (guards-system.nix and nix/home/guards.nix).
+# The legacy Ansible task files stay on disk for ship.sh launch; nix/render.py skips them.
 {
-  crewship.tasks = [ "fleet_guards.yml" "fleet_units.yml" ];
+  crewship.ported = [
+    "fleet_guards.yml"
+    "fleet_units.yml"
+  ];
 }

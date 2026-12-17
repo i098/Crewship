@@ -1,0 +1,90 @@
+#!/usr/bin/env bash
+# SCR-581 fix 4: check listening TCP/UDP sockets and fail if any unexpected listener appears.
+# Allowed by default: loopback, DHCP/DHCPv6 client (ports 68 and 546), configured SSH ports
+# (unless sshOnTailnetOnly), configured tailnetAddress (or Tailscale 100.64.0.0/10 when unset),
+# and Tailscale WireGuard (41641) + Tailscale ULA (fd7a:115c:a1e0::/48) when Tailscale is on.
+set -euo pipefail
+
+escape_ere() {
+  printf '%s' "$1" | sed 's/[][\.^$*+?(){}|]/\\&/g'
+}
+
+patterns=(
+  '^127\.'
+  '^\[::1\]:'
+  '^.*%lo:'
+  '^0\.0\.0\.0:68$'
+  '^.*%[^:]+:68$'
+  '^.*%[^:]+:546$'
+  '^\[::\]:546$'
+)
+
+if [ "${CREWSHIP_SSH_TAILNET_ONLY:-0}" != "1" ] && [ -n "${CREWSHIP_SSH_PORTS:-}" ]; then
+  for port in ${CREWSHIP_SSH_PORTS}; do
+    case "$port" in
+      ''|*[!0-9]*) ;;
+      *)
+        patterns+=(
+          "^0\\.0\\.0\\.0:${port}$"
+          "^\\[::\\]:${port}$"
+          "^\\*:${port}$"
+        )
+        ;;
+    esac
+  done
+fi
+
+if [ "${CREWSHIP_TAILSCALE_ENABLED:-0}" = "1" ]; then
+  patterns+=(
+    '^\[fd7a:115c:a1e0:'
+    '^0\.0\.0\.0:41641$'
+    '^\[::\]:41641$'
+    '^\*:41641$'
+  )
+  if [ -z "${CREWSHIP_TAILNET_ADDRESS:-}" ]; then
+    # Tailscale CGNAT range (100.64.0.0/10) when no single tailnetAddress is pinned.
+    patterns+=('^100\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\.[0-9]+\.[0-9]+:')
+  fi
+fi
+
+if [ -n "${CREWSHIP_TAILNET_ADDRESS:-}" ]; then
+  escaped=$(escape_ere "${CREWSHIP_TAILNET_ADDRESS}")
+  if [[ "${CREWSHIP_TAILNET_ADDRESS}" == *:* ]]; then
+    patterns+=("^\[${escaped}\]:")
+  else
+    patterns+=("^${escaped}:")
+  fi
+fi
+
+if [ -n "${CREWSHIP_EXTRA_ALLOWED_FILE:-}" ] && [ -f "${CREWSHIP_EXTRA_ALLOWED_FILE}" ]; then
+  while IFS= read -r extra || [ -n "$extra" ]; do
+    [ -n "$extra" ] && patterns+=("$extra")
+  done < "${CREWSHIP_EXTRA_ALLOWED_FILE}"
+fi
+
+joined=$(IFS='|'; printf '%s' "${patterns[*]}")
+# A UDP client socket bound to port 0 gets a port from the kernel's ephemeral range and shows here as unconnected,
+# like a listener: systemd-timesyncd opens one for each NTP poll and cloudflared holds one per QUIC connection.
+# UDP sockets in that range are skipped, except Tailscale's 41641, which tailscaled binds on purpose and which
+# must be flagged when Tailscale is off. TCP listeners in the range still count.
+read -r ephemeral_low ephemeral_high < "${CREWSHIP_LOCAL_PORT_RANGE_FILE:-/proc/sys/net/ipv4/ip_local_port_range}"
+listeners=$(ss -Htlnu | awk -v lo="$ephemeral_low" -v hi="$ephemeral_high" '
+  NF >= 5 {
+    port = $5
+    sub(/.*:/, "", port)
+    if ($1 == "udp" && port != 41641 && port + 0 >= lo && port + 0 <= hi) next
+    print $5
+  }')
+
+unexpected=""
+if [ -n "$listeners" ]; then
+  unexpected=$(printf '%s\n' "$listeners" | grep -vE "$joined" || true)
+fi
+
+if [ -n "$unexpected" ]; then
+  printf 'crewship-listen-watch: unexpected listening socket(s):\n%s\n' "$unexpected" >&2
+  if command -v logger >/dev/null 2>&1; then
+    printf '%s\n' "$unexpected" | logger -t crewship-listen-watch -p daemon.warning || true
+  fi
+  exit 1
+fi

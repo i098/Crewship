@@ -13,7 +13,7 @@ set -euo pipefail
 case "${1-}" in -h | --help) sed -n '2,10p' "${BASH_SOURCE[0]}"; exit 0 ;; esac
 fleet=${CREWSHIP_PULL_FLEET:?} host=${CREWSHIP_PULL_HOST:?} user=${CREWSHIP_PULL_USER:-crew}
 settle=${CREWSHIP_PULL_SETTLE:-20} max_wait=${CREWSHIP_PULL_MAX_WAIT:-21600}
-state=${STATE_DIRECTORY:-/var/lib/crewship-pull}
+state=${STATE_DIRECTORY:-/var/lib/crewship-pull} libexec=$(dirname "${BASH_SOURCE[0]}")
 P=${CREWSHIP_PULL_SYSTEM_PROFILE:-/nix/var/nix/profiles/system-manager-profiles/system-manager}
 nix_conf=${CREWSHIP_PULL_NIX_CONF:-/etc/nix/nix.conf}
 log() { echo "crewship-pull: rev=$rev $*"; }
@@ -51,6 +51,7 @@ ok=1
 src=path:$(nix flake archive --json "git+file://$repo?rev=$rev" | jq -r .path)
 nix run "$src#system-manager" -- --nix-option max-jobs 0 switch --flake "$src#$host" || ok=0
 daemon
+"$libexec/crewship-firewall-release" --if-unmanaged || ok=0
 if [ "$ok" = 1 ]; then
   # Home needs one local job: home-manager builds files that no cache serves (hm-news.json, allowSubstitutes = false).
   # -b backs up pre-existing Ansible-managed ~/.profile and ~/.bashrc so home-manager can take them over cleanly.
@@ -71,8 +72,13 @@ if [ "$(readlink -f "$P")" != "$old" ]; then nix-env -p "$P" --rollback; fi
 [ "$(readlink -f "$P")" = "$old" ] || { log "rollback did not reach $old"; exit 1; }
 "$old/bin/activate"
 daemon
+"$libexec/crewship-firewall-release" --if-unmanaged || log "firewall release failed"
 if [ "$(readlink -f "$home_dir/.local/state/nix/profiles/home-manager")" != "$old_home" ]; then
-  runuser -u "$user" -- sh -c 'if [ -r /nix/var/nix/profiles/default/etc/profile.d/nix-daemon.sh ]; then . /nix/var/nix/profiles/default/etc/profile.d/nix-daemon.sh; fi; exec "$1/activate"' sh "$old_home"
+  # home-manager moves current-home only after an activation ends well, and an activate removes the links of the
+  # generation current-home names. Point it at the generation the profile names, so a home that failed after its
+  # links loses them and the profile moves back; otherwise the old home sees "No change" and keeps both.
+  runuser -u "$user" -- sh -c 'ln -sfn "$(readlink -f "$2/.local/state/nix/profiles/home-manager")" "$2/.local/state/home-manager/gcroots/current-home"; if [ -r /nix/var/nix/profiles/default/etc/profile.d/nix-daemon.sh ]; then . /nix/var/nix/profiles/default/etc/profile.d/nix-daemon.sh; fi; exec "$1/activate"' sh "$old_home" "$home_dir"
 fi
+runuser -u "$user" -- "$libexec/crewship-restore-pre-nix-paths" "$home_dir"
 log "rolled back to $old"
 exit 1

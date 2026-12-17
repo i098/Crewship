@@ -56,6 +56,42 @@ let
       extraMod
     ];
   };
+  # Bounded formal-verification check for the Nix firewall ruleset generator and edge assertions.
+  # Rule: every ruleset the module can produce lets SSH in on the tailnet.
+  mkFirewallRuleset = import ../system/firewall-ruleset.nix { inherit lib; };
+  boundedPortSets = [
+    [ 22 ]
+    [ 2222 ]
+    [ 22 2222 ]
+    [ 22 2222 22220 ]
+    [ 22 22 ]
+    [ 1 ]
+    [ 65535 ]
+    [ 1 65535 ]
+  ];
+  boundedValidCases = lib.concatMap (sshPorts:
+    lib.concatMap (tailscale:
+      lib.concatMap (sshOnTailnetOnly:
+        lib.optional (!sshOnTailnetOnly || tailscale) {
+          inherit sshPorts tailscale sshOnTailnetOnly;
+          file = pkgs.writeText "fw-${lib.concatMapStringsSep "-" toString sshPorts}-ts${if tailscale then "1" else "0"}-to${if sshOnTailnetOnly then "1" else "0"}.nft"
+            (mkFirewallRuleset { inherit sshPorts tailscale sshOnTailnetOnly; });
+        }
+      ) [ false true ]
+    ) [ false true ]
+  ) boundedPortSets;
+  boundedInvalidCases =
+    (map (sshPorts: { inherit sshPorts; tailscale = false; sshOnTailnetOnly = true; }) boundedPortSets)
+    ++ [
+      { sshPorts = [ ]; tailscale = false; sshOnTailnetOnly = false; }
+      { sshPorts = [ 0 ]; tailscale = true; sshOnTailnetOnly = false; }
+      { sshPorts = [ 65536 ]; tailscale = true; sshOnTailnetOnly = false; }
+    ];
+  invalidRejected = lib.all (c: !(builtins.tryEval (builtins.deepSeq (mkFirewallRuleset c) true)).success) boundedInvalidCases;
+  boundedManifest = pkgs.writeText "firewall-bounded-manifest.json" (builtins.toJSON (map (c: {
+    file = "${c.file}";
+    inherit (c) sshPorts tailscale sshOnTailnetOnly;
+  }) boundedValidCases));
   badHosts = {
     bad-arch = { mod = { crewship.host.architecture = "mips"; }; expect = "crewship.host.architecture"; };
     bad-os = { mod = { crewship.host.distributionVersion = "20.04"; }; expect = "Ubuntu 24.04 / 26.04"; };
@@ -159,12 +195,147 @@ let
       test ! -e '${disabledUnits}/infinitary-rust-prune.timer'
       touch $out
     '';
+  badEdgeConfigs = {
+    empty-ssh-ports = { mod = { crewship.host.sshPorts = [ ]; }; expect = "crewship.host.sshPorts"; };
+    tailnet-only-without-ts = {
+      mod = { crewship.lockdown.firewall.sshOnTailnetOnly = true; };
+      expect = "sshOnTailnetOnly requires profiles.tailscale";
+    };
+    sshd-port-not-in-firewall = {
+      mod = { crewship.host.sshPorts = [ 22 ]; crewship.lockdown.sshd.ports = [ 2222 ]; };
+      expect = "crewship.lockdown.sshd.ports";
+    };
+  };
+  firewallBoundedCheck =
+    if !invalidRejected then
+      throw "expected all invalid firewall-ruleset.nix inputs to be rejected"
+    else
+      pkgs.runCommand "crewship-firewall-bounded-check" { } (''
+        ${pkgs.python3}/bin/python3 ${./verify_firewall.py} ${boundedManifest}
+        # Rule: crewship-firewall-release allows in UFW each SSH port of every ruleset the generator writes,
+        # from where that ruleset allows SSH. UFW's saved rules here name no port.
+        printf '#!/bin/sh\ncase "$1" in status) echo "Status: active" ;; allow) shift; echo "$*" | sed "s/ comment .*//" >> allowed ;; esac\n' > ufw
+        printf '#!/bin/sh\n' > ok
+        chmod +x ufw ok
+        ${lib.concatMapStringsSep "\n" (c: ''
+          cp ${c.file} accepted.nft
+          : > allowed
+          CREWSHIP_FIREWALL_ACCEPTED=$PWD/accepted.nft CREWSHIP_UFW_BIN=$PWD/ufw CREWSHIP_UFW_INIT=$PWD/ok \
+            CREWSHIP_NFT_BIN=$PWD/ok CREWSHIP_SSHD_BIN= CREWSHIP_LOCKDOWN_SYSCTL=/nonexistent \
+            sh ${../../blueprint/maintenance/crewship-firewall-release}
+          [ "$(cat allowed)" = "${lib.concatMapStringsSep "\n" (p: if c.sshOnTailnetOnly then "in on tailscale0 to any port ${toString p} proto tcp" else "${toString p}/tcp") (lib.sort (a: b: a < b) (lib.unique c.sshPorts))}" ] \
+            || { echo "release allowed '$(cat allowed)' for ${c.file}" >&2; exit 1; }
+        '') boundedValidCases}
+        echo "ok: release allowed the SSH ports of ${toString (lib.length boundedValidCases)} generated rulesets"
+      '' + lib.concatStringsSep "\n" (lib.mapAttrsToList (name: spec:
+        let
+          eval = evalHost spec.mod;
+          failed = lib.filter (a: !a.assertion) eval.config.assertions;
+          matched = lib.any (a: lib.hasInfix spec.expect a.message) failed;
+        in
+        if !matched then
+          throw "expected ${name} to fail edge assertion matching '${spec.expect}'"
+        else
+          "echo 'ok: ${name} rejected'"
+      ) badEdgeConfigs) + "\ntouch $out\n");
+  # Verify native Nix /etc files, user units, sibling-grouped scripts, and host config wiring.
+  igHome = home-manager.lib.homeManagerConfiguration {
+    inherit pkgs;
+    modules = [
+      ../home/crew.nix
+      (host { workspace = "/srv/work"; mac_ssh = { host = "100.64.0.2"; user = "op"; }; })
+      { crewship.vars.crewship_instagram_dm_operator = "123456"; }
+    ];
+  };
+  fleetEtc = systemConfigs.fleet.config.environment.etc;
+  agentEtc = systemConfigs.agent.config.environment.etc;
+  fleetHomeFiles = homeConfigurations.fleet.config.home-files;
+  agentHomeFiles = homeConfigurations.agent.config.home-files;
+  igHomeFiles = igHome.config.home-files;
+  expectedFleetUnits = [
+    "crewship-dev-server-reaper.service" "crewship-dev-server-reaper.timer"
+    "crewship-devtools-bridge-reaper.service" "crewship-devtools-bridge-reaper.timer"
+    "crewship-docker-guard.service" "crewship-docker-guard.timer"
+    "crewship-gateway.service" "crewship-novnc.service"
+    "crewship-pressure-guard.service" "crewship-pressure-guard.timer"
+    "crewship-storage-guard.service" "crewship-storage-guard.timer"
+    "crewship-tunnel.service" "crewship-vnc.service"
+    "fleet-browser-chrome.service" "fleet-browser-gc.service" "fleet-browser-gc.timer"
+    "fleet-browser-obscura.service" "fleet-browser-sync.service" "fleet-browser-sync.timer"
+    "fleet-browser-voxl.service" "fm-imessage-heal@.service" "fm-imessage.service"
+    "fm-imessage@.service" "fm-signal.service"
+    "default.target.wants/crewship-gateway.service" "default.target.wants/crewship-novnc.service"
+    "default.target.wants/crewship-tunnel.service" "default.target.wants/crewship-vnc.service"
+    "default.target.wants/fleet-browser-obscura.service" "default.target.wants/fleet-browser-voxl.service"
+    "default.target.wants/fm-imessage.service" "default.target.wants/fm-signal.service"
+    "timers.target.wants/crewship-dev-server-reaper.timer" "timers.target.wants/crewship-devtools-bridge-reaper.timer"
+    "timers.target.wants/crewship-docker-guard.timer" "timers.target.wants/crewship-pressure-guard.timer"
+    "timers.target.wants/crewship-storage-guard.timer" "timers.target.wants/fleet-browser-gc.timer"
+    "timers.target.wants/fleet-browser-sync.timer"
+  ];
+  nativeUnitsCheck = pkgs.runCommand "crewship-native-units-check" { } ''
+    set -eu
+    # 1. Native /etc files exist with expected content.
+    test -f ${agentEtc."nftables.d/crewship-firewall.nft".source}
+    test -f ${agentEtc."ssh/sshd_config.d/00-crewship-hardening.conf".source}
+    grep -q '^PasswordAuthentication no$' ${agentEtc."ssh/sshd_config.d/00-crewship-hardening.conf".source}
+    grep -q '^PermitRootLogin no$' ${agentEtc."ssh/sshd_config.d/00-crewship-hardening.conf".source}
+    test -f ${fleetEtc."default/google-chrome".source}
+    test -f ${fleetEtc."systemd/journald.conf.d/50-fleet-ratelimit.conf".source}
+
+    # 2. All 40 ported fleet user units and .wants links exist on fleet and are absent on agent.
+    for u in ${lib.concatMapStringsSep " " lib.escapeShellArg expectedFleetUnits}; do
+      test -L "${fleetHomeFiles}/.config/systemd/user/$u" -o -e "${fleetHomeFiles}/.config/systemd/user/$u"
+      test ! -L "${agentHomeFiles}/.config/systemd/user/$u" -a ! -e "${agentHomeFiles}/.config/systemd/user/$u"
+    done
+
+    # 3. Content invariants on native units: real CI image names, workspace FM_HOME, Chrome/Xvfb, AppArmor.
+    grep -q 'RUNNER_UP_IMAGE=crewship-ci-runner:latest' "${fleetHomeFiles}/.config/systemd/user/crewship-storage-guard.service"
+    grep -q 'RUNNER_UP_DIND_IMAGE=crewship-ci-runner-dind:latest' "${fleetHomeFiles}/.config/systemd/user/crewship-storage-guard.service"
+    grep -q 'RUNNER_UP_IMAGE=crewship-ci-runner:latest' "${fleetHomeFiles}/.config/systemd/user/crewship-pressure-guard.service"
+    grep -q 'FM_HOME=/home/crew/Dev/firstmate' "${fleetHomeFiles}/.config/systemd/user/crewship-storage-guard.service"
+    grep -q 'FLEET_CHROME_BIN=' "${fleetHomeFiles}/.config/systemd/user/fleet-browser-voxl.service"
+    grep -q 'ConditionPathExists=.*/Xvfb' "${fleetHomeFiles}/.config/systemd/user/fleet-browser-voxl.service"
+    test -f ${fleetEtc."apparmor.d/crewship-nix-chromium".source}
+    apparmor_bin=$(${pkgs.gawk}/bin/awk '$1 == "profile" && $2 == "crewship-nix-chromium" { print $3; exit }' ${fleetEtc."apparmor.d/crewship-nix-chromium".source})
+    test -n "$apparmor_bin"
+    test -x "$apparmor_bin"
+
+    # 4. Sibling-grouped realpaths and real import resolution for Bun and Python entries.
+    bun_bin="${(let ca = pkgs.callPackage ../pkgs/ca-bundle.nix { }; callPkg = lib.callPackageWith (pkgs // { ca-bundle = ca; callPackage = callPkg; }); in callPkg ../pkgs/bun.nix { })}/bin/bun"
+    [ "$(dirname "$(readlink -f "${fleetHomeFiles}/.local/bin/imessage-deploy.ts")")" = "$(dirname "$(readlink -f "${fleetHomeFiles}/.local/bin/ownership.ts")")" ]
+    [ "$(dirname "$(readlink -f "${fleetHomeFiles}/.local/bin/fm-claim")")" = "$(dirname "$(readlink -f "${fleetHomeFiles}/.local/bin/desk-claim.ts")")" ]
+    test -e "${fleetHomeFiles}/.local/share/crewship/imessage/stage/bridge.ts"
+    test ! -e "${fleetHomeFiles}/.local/share/crewship/imessage/stage/node_modules"
+    test -e "${fleetHomeFiles}/.local/share/crewship/imessage/node_modules"
+    "$bun_bin" build --target=bun --outdir="$TMPDIR/bun-deploy" "$(readlink -f "${fleetHomeFiles}/.local/bin/imessage-deploy.ts")" >/dev/null
+    "$bun_bin" build --target=bun --outdir="$TMPDIR/bun-claim" "$(readlink -f "${fleetHomeFiles}/.local/bin/desk-claim.ts")" >/dev/null
+    "$bun_bin" build --target=bun --external=spectrum-ts --external=tz-lookup --outdir="$TMPDIR/bun-bridge" "$(readlink -f "${fleetHomeFiles}/.local/share/crewship/imessage/stage/bridge.ts")" >/dev/null
+
+    # 5. Legacy crewship_instagram_dm_operator var enables Instagram units, custom workspace, and sibling imports.
+    test -f "${igHomeFiles}/.config/systemd/user/instagram-desk.service"
+    grep -q 'FM_HOME=/srv/work/firstmate' "${igHomeFiles}/.config/systemd/user/instagram-desk.service"
+    test -f "${igHomeFiles}/.local/share/crewship/instagram-desk/desk-deadline.ts"
+    "$bun_bin" build --target=bun --outdir="$TMPDIR/bun-ig" "$(readlink -f "${igHomeFiles}/.local/share/crewship/instagram-desk/instagram-desk.ts")" >/dev/null
+    [ "$(dirname "$(readlink -f "${igHomeFiles}/.local/bin/reel_curator.py")")" = "$(dirname "$(readlink -f "${igHomeFiles}/.local/bin/instagram_dm.py")")" ]
+    PYTHONPYCACHEPREFIX="$TMPDIR/pycache" ${pkgs.python3}/bin/python3 - "$(readlink -f "${igHomeFiles}/.local/bin/reel_curator.py")" <<'PY'
+import ast, pathlib, sys
+curator = pathlib.Path(sys.argv[1])
+sibling_dir = curator.parent
+tree = ast.parse(curator.read_text(encoding="utf-8"), filename=str(curator))
+assert (sibling_dir / "instagram_dm.py").is_file(), "missing sibling instagram_dm.py beside reel_curator.py"
+PY
+    PYTHONPYCACHEPREFIX="$TMPDIR/pycache" ${pkgs.python3}/bin/python3 -m py_compile "$(readlink -f "${igHomeFiles}/.local/bin/instagram_dm.py")" "$(readlink -f "${igHomeFiles}/.local/bin/reel_curator.py")"
+    touch $out
+  '';
 in
 {
   inherit systemConfigs homeConfigurations;
   checks = {
     bad-host-assertions = badHostCheck;
     rust-ram-disk = rustRamDiskCheck;
+    firewall-bounded-check = firewallBoundedCheck;
+    native-units-check = nativeUnitsCheck;
   } // lib.mapAttrs' (role: _: lib.nameValuePair "golden-${role}" (pkgs.runCommand "golden-${role}" { } ''
     ${pkgs.python3}/bin/python3 ${./golden.py} ${systemConfigs.${role}.config.crewship.rendered} \
       ${homeConfigurations.${role}.config.crewship.rendered} > listing

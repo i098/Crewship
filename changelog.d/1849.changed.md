@@ -1,0 +1,1 @@
+Ported the edge, messaging, desktop, and guards areas (15 Ansible task files) to native Nix modules with a boot-persisted nftables firewall, 5-minute listener-watch timer, hardened OpenSSH options, typed host config values, and a bounded tailnet SSH reachability check.

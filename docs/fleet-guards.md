@@ -16,16 +16,16 @@ Each profile manages only its own units.
 The Docker defaults and Firstmate spawn floor belong to their respective profiles.
 See [Project databases](project-databases.md#worktree-environment) for the separate database seeder.
 
-| Path (under the account home) | Purpose |
-| --- | --- |
-| `oss-fleet/doctor/docker-guard.sh` | Every hour: removes stopped containers that agents left behind and reports long-running ones that nothing claims. See [Docker guard](#docker-guard). |
-| `oss-fleet/doctor/dev-server-reaper.sh` | Every 2 minutes: kills `next dev`/`next-server`/`tsc --noEmit` trees in treehouse worktrees whose lane last reported `done:`/`paused:`/`blocked:`/`failed:`, has no agent process, or whose agent transcript is idle >= 30 min (`REAPER_IDLE_MIN`). A dev server is 3-4 GB and restarts in 10 s; idle ones from finished lanes are what filled swap. One `next dev` per branch is inherent - Next compiles the whole app per process - so the fix is lifetime, not sharing. |
-| `oss-fleet/doctor/storage-guard.sh` | Measures disk pressure, attempts alerts, and reclaims eligible data. See [Storage guard](#storage-guard) for delivery, retry, and reclaim rules. |
-| `oss-fleet/doctor/pressure-guard.sh` | Every 5 minutes: above 70% disk or RAM use, prunes safe targets and alerts. See [Pressure guard](#pressure-guard). |
-| `oss-fleet/doctor/devtools-bridge-reaper.sh` | Every 10 minutes: stops attached chrome-devtools-axi bridges (`CHROME_DEVTOOLS_AXI_BROWSER_URL` set) whose process tree used no CPU and whose session state files did not change for 60 min (`REAPER_IDLE_MIN`). See [Devtools-bridge reaper](#devtools-bridge-reaper). |
-| `.config/systemd/user/crewship-*.{service,timer,path}` | `fleet_guards` enables the guard and reaper timers. Apply retires only selected `flotilla-*` guard units. |
-| `/etc/docker/daemon.json` | `init: true` and `live-restore: true` merged in (tasks/docker.yml, any profile with docker). |
-| Firstmate `config/spawn-memory-floor-mb` | `8000`: `bin/fm-spawn.sh` refuses a fresh spawn while host `MemAvailable` is below it. Free swap is not counted - "there is swap left" is the thrash state. |
+| Path (under the account home)                          | Purpose                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| ------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `oss-fleet/doctor/docker-guard.sh`                     | Every hour: removes stopped containers that agents left behind and reports long-running ones that nothing claims. See [Docker guard](#docker-guard).                                                                                                                                                                                                                                                                                                                        |
+| `oss-fleet/doctor/dev-server-reaper.sh`                | Every 2 minutes: kills `next dev`/`next-server`/`tsc --noEmit` trees in treehouse worktrees whose lane last reported `done:`/`paused:`/`blocked:`/`failed:`, has no agent process, or whose agent transcript is idle >= 30 min (`REAPER_IDLE_MIN`). A dev server is 3-4 GB and restarts in 10 s; idle ones from finished lanes are what filled swap. One `next dev` per branch is inherent - Next compiles the whole app per process - so the fix is lifetime, not sharing. |
+| `oss-fleet/doctor/storage-guard.sh`                    | Measures disk pressure, attempts alerts, and reclaims eligible data. See [Storage guard](#storage-guard) for delivery, retry, and reclaim rules.                                                                                                                                                                                                                                                                                                                            |
+| `oss-fleet/doctor/pressure-guard.sh`                   | Every 5 minutes: above 70% disk or RAM use, prunes safe targets and alerts. See [Pressure guard](#pressure-guard).                                                                                                                                                                                                                                                                                                                                                          |
+| `oss-fleet/doctor/devtools-bridge-reaper.sh`           | Every 10 minutes: stops attached chrome-devtools-axi bridges (`CHROME_DEVTOOLS_AXI_BROWSER_URL` set) whose process tree used no CPU and whose session state files did not change for 60 min (`REAPER_IDLE_MIN`). See [Devtools-bridge reaper](#devtools-bridge-reaper).                                                                                                                                                                                                     |
+| `.config/systemd/user/crewship-*.{service,timer,path}` | `fleet_guards` enables the guard and reaper timers. Apply retires only selected `flotilla-*` guard units.                                                                                                                                                                                                                                                                                                                                                                   |
+| `/etc/docker/daemon.json`                              | `init: true` and `live-restore: true` merged in (tasks/docker.yml, any profile with docker).                                                                                                                                                                                                                                                                                                                                                                                |
+| Firstmate `config/spawn-memory-floor-mb`               | `8000`: `bin/fm-spawn.sh` refuses a fresh spawn while host `MemAvailable` is below it. Free swap is not counted - "there is swap left" is the thrash state.                                                                                                                                                                                                                                                                                                                 |
 
 ## Cleanup pool roots
 
@@ -51,13 +51,13 @@ looping process writing to `/var/log` can take `/` to 100%.
 `crewship-storage-guard.timer` runs `storage-guard.sh` every five minutes.
 It measures mounted block filesystems once per device, excluding pseudo filesystems and loop devices.
 It also measures the filesystems that hold `/`, `/var/log`, the home, and Docker's data root.
-Thresholds use `crewship_storage_guard_*` in `blueprint/ansible/group_vars/all/fleet.yml`.
+Thresholds use `crewship_storage_guard_*` in `blueprint/ansible/group_vars/all/fleet.yml` for Ansible applies and `nix/home/guards.nix` for Nix-managed hosts.
 
-| Tier | Trigger (default) | Action |
-| --- | --- | --- |
-| FILL | Growth projects a full filesystem within six hours, at or above 70% used | Alert before reclaim, including below WARN; repeat at most every 30 minutes. Silent at or above CRIT while that CRIT episode is already alerted: only the CRIT reminder repeats. |
-| WARN | 85% used | Alert once per filesystem and episode; re-arm below 82%. |
-| CRIT | 92% used | Alert first, then reclaim only eligible worktree output and Docker data; one alert per episode, repeated after 24 hours (`crewship_storage_guard_crit_remind_min`) while it stays open. The episode ends when usage falls below CRIT minus the hysteresis. |
+| Tier | Trigger (default)                                                        | Action                                                                                                                                                                                                                                                     |
+| ---- | ------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| FILL | Growth projects a full filesystem within six hours, at or above 70% used | Alert before reclaim, including below WARN; repeat at most every 30 minutes. Silent at or above CRIT while that CRIT episode is already alerted: only the CRIT reminder repeats.                                                                           |
+| WARN | 85% used                                                                 | Alert once per filesystem and episode; re-arm below 82%.                                                                                                                                                                                                   |
+| CRIT | 92% used                                                                 | Alert first, then reclaim only eligible worktree output and Docker data; one alert per episode, repeated after 24 hours (`crewship_storage_guard_crit_remind_min`) while it stays open. The episode ends when usage falls below CRIT minus the hysteresis. |
 
 The guard attempts alerts for all measured pressured filesystems before it starts consumer scans or reclaim.
 It retries pending alerts before filesystem discovery, even when pressure has fallen.
@@ -167,11 +167,11 @@ Force a low threshold to see it: `PRESSURE_PCT=1 pressure-guard.sh --dry-run`.
 Agents start containers for tests, databases and previews and seldom remove
 them. `crewship-docker-guard.timer` runs `docker-guard.sh` every hour:
 
-| Container | Action |
-| --- | --- |
-| Stopped (exited, created or dead) for `crewship.fleet.docker_guard.stopped_hours` (24) or more, counted from its exit, or from its creation when it never ran | Removed with a plain `docker rm`: its volumes stay, and a container that started again since the check is refused. |
-| Running for 48 h or more (fixed) | Reported, never stopped or removed: one log line, one `COMMS.md` line and one `notify-master.sh` alert per container. It is reported again only after it stops qualifying and then qualifies again. |
-| Claimed: label `crewship.keep` (any value), or a restart policy other than `no` | Never removed or reported. |
+| Container                                                                                                                                                     | Action                                                                                                                                                                                              |
+| ------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Stopped (exited, created or dead) for `crewship.fleet.docker_guard.stopped_hours` (24) or more, counted from its exit, or from its creation when it never ran | Removed with a plain `docker rm`: its volumes stay, and a container that started again since the check is refused.                                                                                  |
+| Running for 48 h or more (fixed)                                                                                                                              | Reported, never stopped or removed: one log line, one `COMMS.md` line and one `notify-master.sh` alert per container. It is reported again only after it stops qualifying and then qualifies again. |
+| Claimed: label `crewship.keep` (any value), or a restart policy other than `no`                                                                               | Never removed or reported.                                                                                                                                                                          |
 
 The guard never touches volumes, images or networks.
 To keep a container, start it with `--label crewship.keep` or `--restart unless-stopped`.
@@ -193,11 +193,11 @@ Those runs leave the Herdr unit alone. The unit gets the ladder environment
 only on a run that includes the `herdr` tag, for example
 `--tags herdr,fleet_browsers`, and that run restarts Herdr.
 
-| Tier | CDP port | Always on? | Use it when |
-| --- | --- | --- | --- |
-| 1 `obscura` | `127.0.0.1:9222` | Yes (`fleet-browser-obscura.service`) | Default for everything: clicks, screenshots, screencast. ~25 MB idle; ~5x less RAM per page than Chrome. |
-| 2 `chrome` | `127.0.0.1:9522` | On demand (`fleet-browser up chrome`) | Obscura misrenders the page, a site blocks it, or the maintainer needs pixel-exact before/after evidence. Headless Chromium, persistent profile. |
-| 3 `voxl` | `127.0.0.1:9523`, [voxl](https://github.com/tembo/voxl) viewer `http://127.0.0.1:6913/` | Always on: a user service enabled at boot (`fleet-browser up voxl` restarts it) | A challenge the lower tiers fail. Headed Chromium. The agent itself clicks Cloudflare Turnstile, consent screens and captchas in the voxl viewer; a human is needed only for second factors and sites such as Google that refuse any automated browser. Xvfb display `:9` + headed Chromium. |
+| Tier        | CDP port                                                                                | Always on?                                                                      | Use it when                                                                                                                                                                                                                                                                                  |
+| ----------- | --------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 1 `obscura` | `127.0.0.1:9222`                                                                        | Yes (`fleet-browser-obscura.service`)                                           | Default for everything: clicks, screenshots, screencast. ~25 MB idle; ~5x less RAM per page than Chrome.                                                                                                                                                                                     |
+| 2 `chrome`  | `127.0.0.1:9522`                                                                        | On demand (`fleet-browser up chrome`)                                           | Obscura misrenders the page, a site blocks it, or the maintainer needs pixel-exact before/after evidence. Headless Chromium, persistent profile.                                                                                                                                             |
+| 3 `voxl`    | `127.0.0.1:9523`, [voxl](https://github.com/tembo/voxl) viewer `http://127.0.0.1:6913/` | Always on: a user service enabled at boot (`fleet-browser up voxl` restarts it) | A challenge the lower tiers fail. Headed Chromium. The agent itself clicks Cloudflare Turnstile, consent screens and captchas in the voxl viewer; a human is needed only for second factors and sites such as Google that refuse any automated browser. Xvfb display `:9` + headed Chromium. |
 
 The Geonode proxy is an option on any tier, not a tier. At each tier try first without it. If that fails, run
 `fleet-browser up <tier> --proxy`: the tier restarts through one [Geonode](https://geonode.com) residential sticky
@@ -229,7 +229,8 @@ symlink, and the tier picks up the new binary at its next idle refresh or
 restart, because Obscura restarts only when no lane is connected to it.
 
 Log flood cap: apply writes `/etc/systemd/journald.conf.d/50-fleet-ratelimit.conf`
-(`RateLimitIntervalSec=30s`, `RateLimitBurst=1000`) and restarts journald. The cap
+(`RateLimitIntervalSec=30s`, `RateLimitBurst=1000`) and restarts journald when the
+drop-in is new or changed, never at a boot where journald already read it. The cap
 is host-wide, counts lines not bytes, and is the only limit on journald intake:
 a user unit's own `LogRateLimit*` is ignored, and the `page task error` warning
 Obscura logs for a page whose top-level await never resolves is not suppressed
@@ -383,10 +384,10 @@ It texts the owner when the main Firstmate session stalls. The in-session rescue
 It reads three records of the main home and writes none: `state/.wake-queue`, `state/.lock` and `state/.last-watcher-beat`.
 It runs no script of that home. Its own files are in `crewship_dead_man_state_dir`.
 
-| Cause | Trigger |
-| --- | --- |
-| `wake-wait` | The oldest wake in the queue has not moved for `alert_min` minutes. A line is logged at `warn_min`. |
-| `watcher-silent` | The session lock process is alive and the beat file is older than `beat_min` minutes. |
+| Cause            | Trigger                                                                                             |
+| ---------------- | --------------------------------------------------------------------------------------------------- |
+| `wake-wait`      | The oldest wake in the queue has not moved for `alert_min` minutes. A line is logged at `warn_min`. |
+| `watcher-silent` | The session lock process is alive and the beat file is older than `beat_min` minutes.               |
 
 Each incident sends one text, for example `Firstmate alert: the main session is stuck. Cause: a wake waited 34 minutes. 7 wakes wait.`
 A wake incident ends when the oldest wake changes or the queue is empty. A watcher incident ends when the beat is fresh again.
@@ -396,13 +397,13 @@ The text goes to the bridge direct send path (`POST /send` with `X-Firstmate: 1`
 No front desk model reads it, so a model outage cannot hold it back.
 The bridge must expose that path for the sender `main-dead-man`; a bridge that sends every text to the desk for review does not.
 
-| Setting | Default | Meaning |
-| --- | --- | --- |
-| `crewship_dead_man_mode` | `dry` | `dry` logs each decision and sends nothing. `live` sends. |
-| `crewship_dead_man_dry_hours` | `24` | `live` is honored only this long after the first run. Before that the log says `live-held-until`. |
-| `crewship_dead_man_warn_min` | `15` | Wake wait that logs a warning. |
-| `crewship_dead_man_alert_min` | `30` | Wake wait that raises the alarm. |
-| `crewship_dead_man_beat_min` | `10` | Age of the watcher beat that counts as silent. |
+| Setting                       | Default | Meaning                                                                                           |
+| ----------------------------- | ------- | ------------------------------------------------------------------------------------------------- |
+| `crewship_dead_man_mode`      | `dry`   | `dry` logs each decision and sends nothing. `live` sends.                                         |
+| `crewship_dead_man_dry_hours` | `24`    | `live` is honored only this long after the first run. Before that the log says `live-held-until`. |
+| `crewship_dead_man_warn_min`  | `15`    | Wake wait that logs a warning.                                                                    |
+| `crewship_dead_man_alert_min` | `30`    | Wake wait that raises the alarm.                                                                  |
+| `crewship_dead_man_beat_min`  | `10`    | Age of the watcher beat that counts as silent.                                                    |
 
 Read `dead-man.log` in the state directory after the dry run: each `would-alert` line must match a real stall.
 Then set `crewship_dead_man_mode: live`.
