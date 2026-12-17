@@ -59,7 +59,7 @@ Set the allow window in hours in `.local/host.yml`, then run `./ship.sh launch`:
 ```yaml
 crewship:
   gateway:
-    allow_hours: 24 # the default; 1 to 8760
+    allow_hours: 24    # the default; 1 to 8760
 ```
 
 ## Sign out
