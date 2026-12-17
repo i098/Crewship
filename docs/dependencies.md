@@ -59,11 +59,6 @@ Run `ondine file.md --svg` to write local SVG files instead of sending private d
 `tests/test_bump_nix_pins.py` verifies `nix/pkgs/opentui-deps.nix` stays in sync with every `tools/*/bun.lock`.
 See [Schedule viewer](configuration.md#schedule-viewer) for its controls and inventory limits.
 
-## Cloudflare runner Worker
-
-[`blueprint/containers/cf-runner/package.json`](../blueprint/containers/cf-runner/package.json) pins `@cloudflare/containers` and Wrangler, and [`package-lock.json`](../blueprint/containers/cf-runner/package-lock.json) pins the rest of their dependency tree.
-The deploy uploads what these packages build, so it [installs the lockfile](cloudflare-runner.md#deploying-and-changing-it) and not the newest releases.
-
 ## Repository tooling
 
 `onboard.sh`, `pyproject.toml`, `uv.lock`, `flake.lock`:

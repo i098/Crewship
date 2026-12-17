@@ -8,7 +8,6 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).parents[1]
-MAINTENANCE = ROOT / "blueprint/maintenance"
 
 
 def load(name, path):
@@ -21,7 +20,6 @@ def load(name, path):
 
 tok = load("gh_read_token", "blueprint/maintenance/gh-read-token")
 guard = load("gh_guard", "blueprint/maintenance/gh")
-cf = load("cf_runner_app", "blueprint/maintenance/cf-runner.py")
 
 
 @pytest.fixture
@@ -164,19 +162,3 @@ def test_run_marks_the_command_environment_so_a_nested_wrapper_skips_the_helper(
 def test_wrapper_sends_only_repository_reads_through_the_app(argv, expected):
     assert guard.app_read(argv, "gh") is expected
     assert guard.app_read(argv, "gh-axi") is False
-
-
-def test_runner_dispatch_reads_with_the_app_and_writes_as_the_user(monkeypatch):
-    seen = []
-
-    def fake_run(argv, **kwargs):
-        seen.append(argv)
-        return type("Done", (), {"returncode": 0, "stdout": "{}", "stderr": ""})()
-
-    monkeypatch.setattr(cf.subprocess, "run", fake_run)
-    cf.gh("repos/o/a/actions/runs")
-    cf.gh("--method", "DELETE", "repos/o/a/actions/runners/3")
-    cf.gh("--method", "POST", "repos/o/a/actions/runners/generate-jitconfig", payload={"name": "x"})
-    helper = str(MAINTENANCE / "gh-read-token")
-    assert seen[0][:4] == [helper, "run", "gh", "api"]
-    assert seen[1][:2] == ["gh", "api"] and seen[2][:2] == ["gh", "api"]
