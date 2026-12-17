@@ -47,6 +47,9 @@ let
     "${pkgs.xfce.xfce4-settings}/share"
     "${pkgs.xfce.xfwm4}/share"
     "${pkgs.xfce.xfce4-panel}/share"
+    # On a host that ran the Ubuntu desktop, ~/.config keeps Ubuntu's panel layout, which names the
+    # pulseaudio plugin. The panel loads a plugin only from the lib dir beside one of these share dirs.
+    "${pkgs.xfce4-pulseaudio-plugin}/share"
     "${pkgs.xfce.xfdesktop}/share"
     "/run/system-manager/sw/share"
     "/usr/local/share:/usr/share"
