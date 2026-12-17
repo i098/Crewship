@@ -447,6 +447,7 @@ exit 1
             assert res.returncode == 0, f"stderr: {res.stderr.decode()}"
             assert res.stdout == b"JOB-OUT:jit-config-token\n"
             assert "runner-up.place=repo-a-1" in Path(f"{env_log}.argv").read_text()
+            assert "jit-config-token" not in Path(f"{env_log}.argv").read_text()
 
             # 2. Owned container rm passes the immutable 64-char ID from inspect, not the name.
             r_rm = subprocess.run(
