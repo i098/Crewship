@@ -54,11 +54,19 @@ if [ -n "$home_dir" ] && [ -e "$home_dir/.local/state/nix/profiles/home-manager"
 fi
 
 switch() { nix --option max-jobs "$maxjobs" run "$ref#system-manager" -- --nix-option max-jobs "$maxjobs" switch --flake "$ref#$host"; }
+release() { sh "$(dirname "$0")/../maintenance/crewship-firewall-release" --if-unmanaged; }
+# An activation can take nftables off the system profile, so the release after it uses the nft from before.
+keep_nft() {
+  if [ -e /run/system-manager/sw/bin/nft ]; then
+    CREWSHIP_NFT_BIN=$(readlink -f /run/system-manager/sw/bin/nft)
+    export CREWSHIP_NFT_BIN
+  fi
+}
+keep_nft
 # system-manager waits 30 s for systemd jobs; a slow restart (journald on a loaded host) outlasts that.
 # Wait up to 10 min for the job queue to empty, then switch once more: the second switch reuses the generation.
 switch || { timeout 600 sh -c 'while [ -n "$(systemctl list-jobs --no-legend)" ]; do sleep 5; done'; switch; }
 systemctl restart nix-daemon
-release() { sh "$(dirname "$0")/../maintenance/crewship-firewall-release" --if-unmanaged; }
 release
 # Fetch the home under the same max-jobs first. The switch then builds one thing: nix-env's user-environment,
 # which never comes from a cache (allowSubstitutes = false), so it gets one local job.
@@ -72,6 +80,7 @@ sudo -u "$user" -H sh -c '. "$5" && NIX_CONFIG="max-jobs = $4" exec nix run "$1#
 if ! systemctl start crewship-verify.service; then
   echo "bootstrap: crewship-verify failed; rolling back" >&2
   if [ -n "$old" ] && [ "$(readlink -f "$P" 2>/dev/null || true)" != "$old" ]; then
+    keep_nft
     nix-env -p "$P" --rollback
     "$old/bin/activate"
     systemctl restart nix-daemon

@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import itertools
 import os
+import re
 import stat
 import subprocess
 import sys
@@ -266,7 +267,6 @@ def _run_firewall_load(
     if accepted_text is not None:
         accepted.parent.mkdir(parents=True, exist_ok=True)
         accepted.write_text(accepted_text)
-    ufw_marker = case_dir / "state" / "firewall-disabled-ufw"
 
     nft_bin = _write_exec(
         bin_dir / "nft",
@@ -340,43 +340,44 @@ exit 0
 """,
         )
     )
+    ufw_init = _write_exec(bin_dir / "ufw-init", f'#!/bin/sh\necho "ufw-init $*" >> {log_file}\n')
 
     env = {
         **os.environ,
         "CREWSHIP_SSH_PORTS": ssh_ports,
         "CREWSHIP_FIREWALL_RULESET": str(ruleset),
         "CREWSHIP_FIREWALL_ACCEPTED": str(accepted),
-        "CREWSHIP_UFW_MARKER": str(ufw_marker),
         "CREWSHIP_NFT_BIN": str(nft_bin),
         "CREWSHIP_SS_BIN": str(ss_bin),
         "CREWSHIP_SYSTEMCTL_BIN": str(systemctl_bin),
         "CREWSHIP_SSHD_BIN": sshd_bin,
         "CREWSHIP_UFW_BIN": ufw_bin,
+        "CREWSHIP_UFW_INIT": str(ufw_init),
     }
     proc = subprocess.run([str(FIREWALL_LOAD)], env=env, capture_output=True, text=True)
     calls = log_file.read_text().splitlines() if log_file.exists() else []
-    return proc, calls, accepted, ufw_marker
+    return proc, calls, accepted
 
 
 def test_firewall_load_script_matrix(tmp_path: Path):
     """Rule (crewship-firewall-load header): no boot and no switch loads a ruleset that misses a port SSH listens on."""
     # 1. Switch, accepted port, UFW off.
-    p, calls, accepted, marker = _run_firewall_load(tmp_path / "sw_ok_ufw_off", ufw_active=False)
+    p, calls, accepted = _run_firewall_load(tmp_path / "sw_ok_ufw_off", ufw_active=False)
     assert p.returncode == 0, p.stderr
     assert any(c.startswith("nft -f ") and c.endswith("crewship-firewall.nft") for c in calls)
-    assert accepted.exists() and not marker.exists()
-    assert not any(c == "ufw disable" for c in calls)
+    assert accepted.exists()
+    assert "ufw-init force-stop" not in calls
 
-    # 2. Switch, accepted port, UFW on -> UFW disabled only AFTER nft -f.
-    p, calls, accepted, marker = _run_firewall_load(tmp_path / "sw_ok_ufw_on", ufw_active=True)
+    # 2. Switch, accepted port, UFW on -> UFW's rules stopped only AFTER nft -f, and UFW stays enabled.
+    p, calls, accepted = _run_firewall_load(tmp_path / "sw_ok_ufw_on", ufw_active=True)
     assert p.returncode == 0, p.stderr
     nft_idx = next(i for i, c in enumerate(calls) if c.startswith("nft -f "))
-    ufw_idx = next(i for i, c in enumerate(calls) if c == "ufw disable")
-    assert nft_idx < ufw_idx
-    assert accepted.exists() and marker.exists()
+    assert nft_idx < calls.index("ufw-init force-stop")
+    assert "ufw disable" not in calls
+    assert accepted.exists()
 
     # 3. Switch, refused port from sshd -T -> no nft load, old accepted copy kept, UFW untouched.
-    p, calls, accepted, marker = _run_firewall_load(
+    p, calls, accepted = _run_firewall_load(
         tmp_path / "sw_refuse_cfg",
         ssh_ports="22",
         sshd_t_out="port 2222\n",
@@ -386,19 +387,18 @@ def test_firewall_load_script_matrix(tmp_path: Path):
     assert p.returncode == 1
     assert "2222" in p.stderr
     assert not any(c.startswith("nft ") for c in calls)
-    assert not any(c == "ufw disable" for c in calls)
+    assert "ufw-init force-stop" not in calls
     assert accepted.read_text() == "# old accepted\n"
-    assert not marker.exists()
 
     # 4. Switch, sshd -T fails -> fails closed.
-    p, calls, _, _ = _run_firewall_load(
+    p, calls, _ = _run_firewall_load(
         tmp_path / "sw_sshd_err", sshd_t_rc=1, sshd_t_out="bad config\n"
     )
     assert p.returncode == 1
     assert not any(c.startswith("nft ") for c in calls)
 
     # 5. Switch, live sshd listener on non-allowed port -> refused.
-    p, calls, _, _ = _run_firewall_load(
+    p, calls, _ = _run_firewall_load(
         tmp_path / "sw_live_refuse",
         ssh_ports="22",
         ss_out='LISTEN 0 128 0.0.0.0:2222 0.0.0.0:* users:(("sshd",pid=100,fd=3))\n',
@@ -408,7 +408,7 @@ def test_firewall_load_script_matrix(tmp_path: Path):
     assert not any(c.startswith("nft ") for c in calls)
 
     # 6. Switch, loopback ssh -R / X11 forwarded ports on sshd do NOT cause refusal.
-    p, calls, _, _ = _run_firewall_load(
+    p, calls, _ = _run_firewall_load(
         tmp_path / "sw_loopback_tunnel",
         ssh_ports="22",
         ss_out=(
@@ -421,7 +421,7 @@ def test_firewall_load_script_matrix(tmp_path: Path):
     assert any(c.startswith("nft -f ") for c in calls)
 
     # 7. Switch, port held only by ssh.socket (systemd owner, no sshd process yet): refused when missing, accepted when present.
-    p, calls, _, _ = _run_firewall_load(
+    p, calls, _ = _run_firewall_load(
         tmp_path / "sw_socket_refuse",
         ssh_ports="22",
         ssh_socket_active=True,
@@ -431,7 +431,7 @@ def test_firewall_load_script_matrix(tmp_path: Path):
     assert "2222" in p.stderr
     assert not any(c.startswith("nft ") for c in calls)
 
-    p, calls, _, _ = _run_firewall_load(
+    p, calls, _ = _run_firewall_load(
         tmp_path / "sw_socket_ok",
         ssh_ports="22 2222",
         ssh_socket_active=True,
@@ -441,7 +441,7 @@ def test_firewall_load_script_matrix(tmp_path: Path):
     assert any(c.startswith("nft -f ") for c in calls)
 
     # 8. Early boot (network.target not active) after a refused switch loads last accepted copy and skips sshd -T.
-    p, calls, accepted, _ = _run_firewall_load(
+    p, calls, accepted = _run_firewall_load(
         tmp_path / "boot_accepted",
         network_active=False,
         sys_state="starting",
@@ -454,7 +454,7 @@ def test_firewall_load_script_matrix(tmp_path: Path):
     assert not any(c.startswith("sshd ") for c in calls)
 
     # 8b. Boot with no accepted copy: ssh.socket is enabled but has not started yet, and a drop-in moved it to 2222.
-    p, calls, accepted, marker = _run_firewall_load(
+    p, calls, accepted = _run_firewall_load(
         tmp_path / "boot_socket_not_started",
         network_active=False,
         sys_state="starting",
@@ -468,11 +468,10 @@ def test_firewall_load_script_matrix(tmp_path: Path):
     assert "2222" in p.stderr
     assert not any(c.startswith("nft ") for c in calls)
     assert not accepted.exists()
-    assert not any(c == "ufw disable" for c in calls)
-    assert not marker.exists()
+    assert "ufw-init force-stop" not in calls
 
     # 9. Switch while system is still 'starting' (late boot / cloud-init, network.target active) MUST still check SSH ports.
-    p, calls, accepted, marker = _run_firewall_load(
+    p, calls, accepted = _run_firewall_load(
         tmp_path / "switch_during_boot_refused",
         network_active=True,
         sys_state="starting",
@@ -484,9 +483,97 @@ def test_firewall_load_script_matrix(tmp_path: Path):
     assert p.returncode == 1
     assert "2222" in p.stderr
     assert not any(c.startswith("nft ") for c in calls)
-    assert not any(c == "ufw disable" for c in calls)
+    assert "ufw-init force-stop" not in calls
     assert accepted.read_text() == "# prior accepted\n"
-    assert not marker.exists()
+
+
+def _ssh_ports(ruleset: str) -> set[int]:
+    match = re.search(r"tcp dport \{ ([0-9, ]+) \} accept", ruleset)
+    return {int(p) for p in match.group(1).split(", ")} if match else set()
+
+
+def _ufw_stubs(bin_dir: Path) -> tuple[Path, Path]:
+    """ufw and ufw-init stand-ins that keep UFW's state in $STATE_DIR, following Ubuntu's ufw 0.36.2.
+
+    ufw.enabled is ENABLED=yes in /etc/ufw/ufw.conf, ufw.running is UFW's rules in the kernel,
+    ufw.rules is the saved user rules. 'ufw-init start' does nothing when UFW is disabled or already
+    running, and otherwise applies /etc/ufw/sysctl.conf, which sets log_martians to 0.
+    'ufw-init force-stop' removes the running rules and keeps ENABLED. 'ufw allow' saves the rule and
+    fails with 'Could not update running firewall' when UFW is enabled but not running.
+    """
+    ufw_init = _write_exec(
+        bin_dir / "ufw-init",
+        """#!/bin/sh
+case "$1" in
+  start)
+    [ -f "$STATE_DIR/ufw.enabled" ] || exit 0
+    [ ! -f "$STATE_DIR/ufw.running" ] || exit 0
+    [ ! -f "$STATE_DIR/ufw.start-fails" ] || exit 1
+    touch "$STATE_DIR/ufw.running"
+    echo 0 > "$STATE_DIR/log_martians"
+    ;;
+  force-stop) rm -f "$STATE_DIR/ufw.running" ;;
+  *) exit 2 ;;
+esac
+""",
+    )
+    ufw = _write_exec(
+        bin_dir / "ufw",
+        """#!/bin/sh
+case "$1" in
+  status)
+    if [ -f "$STATE_DIR/ufw.running" ]; then echo "Status: active"; else echo "Status: inactive"; fi
+    ;;
+  allow)
+    echo "$2" >> "$STATE_DIR/ufw.rules"
+    if [ -f "$STATE_DIR/ufw.enabled" ] && [ ! -f "$STATE_DIR/ufw.running" ]; then
+      echo "ERROR: Could not update running firewall" >&2
+      exit 1
+    fi
+    ;;
+  disable) rm -f "$STATE_DIR/ufw.enabled" "$STATE_DIR/ufw.running" ;;
+  *) exit 2 ;;
+esac
+""",
+    )
+    return ufw, ufw_init
+
+
+def _nft_stub(bin_dir: Path) -> Path:
+    """nft stand-in: $STATE_DIR/loaded.nft is table inet crewship_firewall in the kernel."""
+    return _write_exec(
+        bin_dir / "nft",
+        """#!/bin/sh
+case "$1 $2" in
+  "-f "*) cp "$2" "$STATE_DIR/loaded.nft" ;;
+  "add table") [ -f "$STATE_DIR/loaded.nft" ] || : > "$STATE_DIR/loaded.nft" ;;
+  "delete table") [ -f "$STATE_DIR/loaded.nft" ] || exit 1; rm "$STATE_DIR/loaded.nft" ;;
+  *) exit 2 ;;
+esac
+""",
+    )
+
+
+def _sysctl_stub(bin_dir: Path) -> Path:
+    return _write_exec(
+        bin_dir / "sysctl",
+        """#!/bin/sh
+[ "$1 $2" = "-q -p" ] || exit 2
+sed -n 's/^net.ipv4.conf.all.log_martians = //p' "$3" > "$STATE_DIR/log_martians"
+""",
+    )
+
+
+def _sshd_stub(bin_dir: Path, port: int) -> Path:
+    return _write_exec(bin_dir / "sshd", f'#!/bin/sh\n[ "$1" = "-T" ] && echo "port {port}"\n')
+
+
+# The lockdown file base.nix writes when crewship.lockdown.sysctl is on.
+LOCKDOWN_SYSCTL = (
+    "fs.suid_dumpable = 0\n"
+    "net.ipv4.conf.all.log_martians = 1\n"
+    "net.ipv4.conf.default.log_martians = 1\n"
+)
 
 
 def test_firewall_load_bounded_event_sequences(tmp_path: Path):
@@ -494,20 +581,26 @@ def test_firewall_load_bounded_event_sequences(tmp_path: Path):
 
     'No boot and no switch loads a ruleset that misses a port SSH listens on, and from
     the first accepted ruleset until a switch drops crewship-firewall.service, every
-    boot and every switch has one loaded.'
-    'Once the active system generation has no crewship-firewall.service, no Crewship
-    firewall state remains, and UFW is on again if the firewall turned it off.'
+    boot and every switch has one loaded. UFW stays enabled, so a host with UFW
+    enabled always runs UFW or the Crewship table.'
+    'After it runs in a system generation without crewship-firewall.service, no Crewship
+    firewall state remains, UFW runs when it is enabled and allows each SSH port, and
+    Crewship's lockdown sysctl values are in force.'
 
-    Exercises the real crewship-firewall-load and crewship-firewall-release scripts
-    across every sequence of 1..3 events from {boot, switch_during_boot (network.target
-    active, system starting), switch_later (network.target active, system running),
-    drop (switch to a generation without crewship-firewall.service)}, each switch with
-    the live SSH port either allowed or missing, for both UFW initially on and off.
-    sshd always listens on 2222, and a boot runs with the port list of the last
-    switch, because that is the unit file it starts from. A boot without the unit
-    loads nothing. A drop leaves the table loaded, as a live switch did: system-manager
-    never runs the stop command of a unit it removed. Every switch then runs the
-    release with --if-unmanaged, as bootstrap.sh and crewship-pull do.
+    Exercises the real scripts across every sequence of 1..3 events from {boot,
+    switch_during_boot (network.target active, system starting), switch_later
+    (network.target active, system running), drop (a switch by this version's
+    bootstrap.sh or crewship-pull to a generation without crewship-firewall.service),
+    drop_old (the same switch by an older crewship-pull, which has no release)}, each
+    switch with the live SSH port either allowed or missing, with UFW enabled and running
+    at the start or never enabled. sshd listens on 2222, and UFW's saved rules allow only
+    22, as on a host whose Ansible run allowed 22 before Nix moved sshd. A boot runs with
+    the port list of the last switch, because that is the unit file it starts from. A boot
+    clears the kernel's rules, starts UFW when it is enabled, as ufw.service does, sets
+    log_martians to 1, as crewship-sysctl.service does after ufw.service, and then runs
+    the load when the unit exists. A drop leaves the table loaded, as a live switch did:
+    system-manager never runs the stop command of a unit it removed. Every switch by this
+    version then runs the release with --if-unmanaged.
     """
     events = [
         ("boot", False, "starting", True),
@@ -516,47 +609,17 @@ def test_firewall_load_bounded_event_sequences(tmp_path: Path):
         ("switch_later_ok", True, "running", True),
         ("switch_later_bad", True, "running", False),
         ("drop", True, "running", True),
+        ("drop_old", True, "running", True),
     ]
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
-    nft_bin = _write_exec(
-        bin_dir / "nft",
-        """#!/bin/sh
-case "$1" in
-  -f) cp "$2" "$STATE_DIR/loaded.nft" ;;
-  delete) [ -f "$STATE_DIR/loaded.nft" ] || exit 1; rm "$STATE_DIR/loaded.nft" ;;
-esac
-""",
-    )
+    nft_bin = _nft_stub(bin_dir)
+    ufw_bin, ufw_init_bin = _ufw_stubs(bin_dir)
     ss_bin = _write_exec(bin_dir / "ss", "#!/bin/sh\nexit 0\n")
-    ufw_bin = _write_exec(
-        bin_dir / "ufw",
-        """#!/bin/sh
-if [ "$1" = "status" ]; then
-  if [ -f "$STATE_DIR/ufw.active" ]; then echo "Status: active"; else echo "Status: inactive"; fi
-  exit 0
-fi
-if [ "$1" = "disable" ]; then
-  rm -f "$STATE_DIR/ufw.active"
-  exit 0
-fi
-if [ "$1 $2" = "--force enable" ]; then
-  echo 1 > "$STATE_DIR/ufw.active"
-  exit 0
-fi
-exit 0
-""",
-    )
-    sshd_bin = _write_exec(
-        bin_dir / "sshd",
-        """#!/bin/sh
-if [ "$1" = "-T" ]; then
-  echo "port 2222"
-  exit 0
-fi
-exit 0
-""",
-    )
+    sshd_bin = _sshd_stub(bin_dir, 2222)
+    sysctl_bin = _sysctl_stub(bin_dir)
+    lockdown_sysctl = tmp_path / "98-crew-harden-2.conf"
+    lockdown_sysctl.write_text(LOCKDOWN_SYSCTL)
     systemctl_bin = _write_exec(
         bin_dir / "systemctl",
         """#!/bin/sh
@@ -576,35 +639,41 @@ exit 0
     )
 
     checked = 0
-    for ufw_init in (False, True):
+    for ufw_on in (False, True):
         for length in (1, 2, 3):
             for seq in itertools.product(events, repeat=length):
-                case_dir = tmp_path / f"seq_{int(ufw_init)}_{checked}"
+                case_dir = tmp_path / f"seq_{int(ufw_on)}_{checked}"
                 state_dir = case_dir / "state"
                 state_dir.mkdir(parents=True)
-                if ufw_init:
-                    (state_dir / "ufw.active").write_text("1")
+                enabled = state_dir / "ufw.enabled"
+                running = state_dir / "ufw.running"
+                rules = state_dir / "ufw.rules"
+                if ufw_on:
+                    enabled.touch()
+                    running.touch()
+                    rules.write_text("22/tcp\n")
+                martians = state_dir / "log_martians"
+                martians.write_text("1\n")
                 ruleset = case_dir / "crewship-firewall.nft"
                 accepted = state_dir / "firewall-accepted.nft"
                 loaded = state_dir / "loaded.nft"
-                ufw_marker = state_dir / "firewall-disabled-ufw"
                 unit = case_dir / "crewship-firewall.service"
-                # Host starts on a generation with the unit and a valid ruleset in /etc (e.g. from image/prior install)
+                # The host starts on a generation with the unit and a valid ruleset in /etc.
                 unit.write_text("[Service]\n")
-                ruleset.write_text("VALID:port-2222\n")
+                ruleset.write_text(
+                    _sample_ruleset([22, 2222], tailscale=False, ssh_on_tailnet_only=False)
+                )
                 ports_ok = True
                 ever_accepted = False
 
                 def host_state() -> tuple:
-                    return (
-                        loaded.read_text() if loaded.exists() else None,
-                        accepted.read_text() if accepted.exists() else None,
-                        (state_dir / "ufw.active").exists(),
-                        ufw_marker.exists(),
+                    return tuple(
+                        f.read_text() if f.exists() else None
+                        for f in (loaded, accepted, enabled, running, rules, martians)
                     )
 
                 for step_idx, (kind, net_active, sys_state, port_ok) in enumerate(seq):
-                    where = f"{seq} step {step_idx}"
+                    where = f"ufw_on={ufw_on} {[e[0] for e in seq]} step {step_idx}"
                     env = {
                         **os.environ,
                         "STATE_DIR": str(state_dir),
@@ -614,85 +683,198 @@ exit 0
                         "CREWSHIP_FIREWALL_RULESET": str(ruleset),
                         "CREWSHIP_FIREWALL_ACCEPTED": str(accepted),
                         "CREWSHIP_FIREWALL_UNIT": str(unit),
-                        "CREWSHIP_UFW_MARKER": str(ufw_marker),
                         "CREWSHIP_NFT_BIN": str(nft_bin),
                         "CREWSHIP_SS_BIN": str(ss_bin),
                         "CREWSHIP_SYSTEMCTL_BIN": str(systemctl_bin),
                         "CREWSHIP_SSHD_BIN": str(sshd_bin),
                         "CREWSHIP_UFW_BIN": str(ufw_bin),
+                        "CREWSHIP_UFW_INIT": str(ufw_init_bin),
+                        "CREWSHIP_SYSCTL_BIN": str(sysctl_bin),
+                        "CREWSHIP_LOCKDOWN_SYSCTL": str(lockdown_sysctl),
                     }
+                    had_accepted = accepted.exists()
                     if kind == "boot":
-                        # Reboot clears in-kernel nftables table; /etc holds whatever last switch wrote.
                         loaded.unlink(missing_ok=True)
-                        if not unit.exists():
-                            assert host_state() == (None, None, ufw_init, False), where
-                            continue
-                    elif kind == "drop":
+                        running.unlink(missing_ok=True)
+                        subprocess.run([str(ufw_init_bin), "start"], env=env, check=True)
+                        martians.write_text("1\n")
+                    elif kind in ("drop", "drop_old"):
                         unit.unlink(missing_ok=True)
-                        proc = subprocess.run(
-                            [str(FIREWALL_RELEASE), "--if-unmanaged"],
-                            env=env,
-                            capture_output=True,
-                            text=True,
-                        )
-                        assert proc.returncode == 0, f"{where}: {proc.stderr}"
-                        assert host_state() == (None, None, ufw_init, False), (
-                            f"{where}: firewall state left after its unit was dropped"
-                        )
                         ever_accepted = False
-                        continue
+                        if kind == "drop":
+                            proc = subprocess.run(
+                                [str(FIREWALL_RELEASE), "--if-unmanaged"],
+                                env=env,
+                                capture_output=True,
+                                text=True,
+                            )
+                            assert proc.returncode == 0, f"{where}: {proc.stderr}"
+                            assert not loaded.exists() and not accepted.exists(), (
+                                f"{where}: firewall state left after its unit was dropped"
+                            )
+                            assert running.exists() == ufw_on, f"{where}: UFW is not running"
+                            if ufw_on and had_accepted:
+                                assert "2222/tcp" in rules.read_text().split(), (
+                                    f"{where}: UFW came back without the SSH port"
+                                )
                     else:
                         unit.write_text("[Service]\n")
                         ports_ok = port_ok
                         env["CREWSHIP_SSH_PORTS"] = "22 2222" if ports_ok else "22"
                         ruleset.write_text(
-                            f"VALID:step-{step_idx}:port-2222\n"
-                            if port_ok
-                            else f"BAD:step-{step_idx}:missing-2222\n"
+                            f"# step {step_idx}\n"
+                            + _sample_ruleset(
+                                [22, 2222] if port_ok else [22],
+                                tailscale=False,
+                                ssh_on_tailnet_only=False,
+                            )
                         )
-                    expect_load = ports_ok or (kind == "boot" and ever_accepted)
-                    loaded_before = loaded.read_text() if loaded.exists() else None
-                    ufw_before = (state_dir / "ufw.active").exists()
+                    if unit.exists():
+                        expect_load = ports_ok or (kind == "boot" and had_accepted)
+                        loaded_before = loaded.read_text() if loaded.exists() else None
+                        running_before = running.exists()
+                        proc = subprocess.run(
+                            [str(FIREWALL_LOAD)], env=env, capture_output=True, text=True
+                        )
+                        if kind != "boot":
+                            state_before_release = host_state()
+                            release = subprocess.run(
+                                [str(FIREWALL_RELEASE), "--if-unmanaged"],
+                                env=env,
+                                capture_output=True,
+                                text=True,
+                            )
+                            assert release.returncode == 0, f"{where}: {release.stderr}"
+                            assert host_state() == state_before_release, (
+                                f"{where}: release changed a generation that has the unit"
+                            )
+                        loaded_after = loaded.read_text() if loaded.exists() else None
+                        if expect_load:
+                            assert proc.returncode == 0, f"{where}: {proc.stderr}"
+                            assert loaded_after == accepted.read_text()
+                            assert not running.exists(), f"{where}: UFW still runs beside the table"
+                            ever_accepted = True
+                        else:
+                            assert proc.returncode == 1, f"{where}: refused load exited 0"
+                            assert loaded_after == loaded_before, (
+                                f"{where}: refused load changed the loaded ruleset"
+                            )
+                            assert running.exists() == running_before, (
+                                f"{where}: UFW state changed on refused load"
+                            )
 
-                    proc = subprocess.run(
-                        [str(FIREWALL_LOAD)], env=env, capture_output=True, text=True
-                    )
-                    if kind != "boot":
-                        state_before_release = host_state()
-                        release = subprocess.run(
-                            [str(FIREWALL_RELEASE), "--if-unmanaged"],
-                            env=env,
-                            capture_output=True,
-                            text=True,
-                        )
-                        assert release.returncode == 0, f"{where}: {release.stderr}"
-                        assert host_state() == state_before_release, (
-                            f"{where}: release changed a generation that has the unit"
-                        )
-
-                    loaded_after = loaded.read_text() if loaded.exists() else None
-                    assert loaded_after is None or loaded_after.startswith("VALID:"), (
-                        f"{where}: loaded {loaded_after!r}, which misses SSH port 2222"
-                    )
-                    if expect_load:
-                        assert proc.returncode == 0, f"{where}: {proc.stderr}"
-                        assert loaded_after == accepted.read_text()
-                        assert not (state_dir / "ufw.active").exists()
-                        ever_accepted = True
-                    else:
-                        assert proc.returncode == 1, f"{where}: refused load exited 0"
-                        assert loaded_after == loaded_before, (
-                            f"{where}: refused load changed the loaded ruleset"
-                        )
-                        assert (state_dir / "ufw.active").exists() == ufw_before, (
-                            f"{where}: UFW state changed on refused load"
+                    if loaded.exists():
+                        assert 2222 in _ssh_ports(loaded.read_text()), (
+                            f"{where}: loaded a ruleset that misses SSH port 2222"
                         )
                     if ever_accepted:
-                        assert loaded_after is not None, (
-                            f"{where}: no ruleset loaded after one was accepted"
+                        assert loaded.exists(), f"{where}: no ruleset loaded after one was accepted"
+                    assert enabled.exists() == ufw_on, f"{where}: UFW's ENABLED setting changed"
+                    if ufw_on:
+                        assert loaded.exists() or running.exists(), (
+                            f"{where}: UFW is enabled, but neither UFW nor the Crewship table runs"
                         )
+                    assert martians.read_text() == "1\n", f"{where}: log_martians is not 1"
                 checked += 1
-    assert checked == 516
+    assert checked == 798
+
+
+def _run_firewall_release(
+    case_dir: Path,
+    *,
+    accepted_text: str | None,
+    sshd_port: int = 2222,
+    start_fails: bool = False,
+    nft_bin: str | None = None,
+) -> tuple[subprocess.CompletedProcess, Path]:
+    """Run crewship-firewall-release --if-unmanaged on a host whose generation has just lost the unit.
+
+    UFW is enabled but stopped, and the Crewship table is loaded when an accepted copy exists.
+    """
+    bin_dir = case_dir / "bin"
+    state_dir = case_dir / "state"
+    bin_dir.mkdir(parents=True)
+    state_dir.mkdir()
+    ufw_bin, ufw_init_bin = _ufw_stubs(bin_dir)
+    (state_dir / "ufw.enabled").touch()
+    (state_dir / "ufw.rules").write_text("22/tcp\n")
+    (state_dir / "log_martians").write_text("1\n")
+    if start_fails:
+        (state_dir / "ufw.start-fails").touch()
+    accepted = state_dir / "firewall-accepted.nft"
+    if accepted_text is not None:
+        accepted.write_text(accepted_text)
+        (state_dir / "loaded.nft").write_text(accepted_text)
+    lockdown_sysctl = case_dir / "98-crew-harden-2.conf"
+    lockdown_sysctl.write_text(LOCKDOWN_SYSCTL)
+    env = {
+        **os.environ,
+        "STATE_DIR": str(state_dir),
+        "CREWSHIP_FIREWALL_ACCEPTED": str(accepted),
+        "CREWSHIP_FIREWALL_UNIT": str(case_dir / "crewship-firewall.service"),
+        "CREWSHIP_NFT_BIN": nft_bin or str(_nft_stub(bin_dir)),
+        "CREWSHIP_SSHD_BIN": str(_sshd_stub(bin_dir, sshd_port)),
+        "CREWSHIP_UFW_BIN": str(ufw_bin),
+        "CREWSHIP_UFW_INIT": str(ufw_init_bin),
+        "CREWSHIP_SYSCTL_BIN": str(_sysctl_stub(bin_dir)),
+        "CREWSHIP_LOCKDOWN_SYSCTL": str(lockdown_sysctl),
+    }
+    proc = subprocess.run(
+        [str(FIREWALL_RELEASE), "--if-unmanaged"], env=env, capture_output=True, text=True
+    )
+    return proc, state_dir
+
+
+def test_firewall_release_keeps_the_table_when_it_cannot_finish(tmp_path: Path):
+    """Rule (crewship-firewall-release): UFW starts before the table goes, and a failure keeps the table and its copy."""
+    ruleset = _sample_ruleset([22, 2222], tailscale=True, ssh_on_tailnet_only=False)
+
+    # UFW fails to start: the table and the accepted copy stay, so the host keeps a firewall.
+    proc, state = _run_firewall_release(
+        tmp_path / "start_fails", accepted_text=ruleset, start_fails=True
+    )
+    assert proc.returncode != 0
+    assert (state / "loaded.nft").read_text() == ruleset
+    assert (state / "firewall-accepted.nft").exists()
+    assert (state / "ufw.rules").read_text() == "22/tcp\n"
+
+    # The table delete fails: the accepted copy stays, so the failure shows and a later run can finish.
+    failing_nft = _write_exec(tmp_path / "nft-fails", '#!/bin/sh\n[ "$1" = add ] || exit 1\n')
+    proc, state = _run_firewall_release(
+        tmp_path / "delete_fails", accepted_text=ruleset, nft_bin=str(failing_nft)
+    )
+    assert proc.returncode != 0
+    assert (state / "firewall-accepted.nft").exists()
+
+    # No nft on PATH: the same.
+    proc, state = _run_firewall_release(
+        tmp_path / "no_nft", accepted_text=ruleset, nft_bin=str(tmp_path / "missing" / "nft")
+    )
+    assert proc.returncode != 0
+    assert (state / "firewall-accepted.nft").exists()
+
+    # A host that never accepted a ruleset has nothing to take down, even without nft.
+    proc, state = _run_firewall_release(
+        tmp_path / "never_loaded", accepted_text=None, nft_bin=str(tmp_path / "missing" / "nft")
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert not (state / "ufw.running").exists()
+
+
+def test_firewall_release_allows_the_ports_sshd_listens_on(tmp_path: Path):
+    """Rule (crewship-firewall-release): UFW comes back allowing each SSH port of the accepted ruleset and of sshd -T."""
+    # The rollback left sshd configured for 2200, while the accepted ruleset holds the ports it listened on.
+    proc, state = _run_firewall_release(
+        tmp_path / "moved",
+        accepted_text=_sample_ruleset([2222, 22], tailscale=True, ssh_on_tailnet_only=True),
+        sshd_port=2200,
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert (state / "ufw.running").exists()
+    assert set((state / "ufw.rules").read_text().split()) == {"22/tcp", "2200/tcp", "2222/tcp"}
+    assert (state / "log_martians").read_text() == "1\n"
+    assert not (state / "loaded.nft").exists()
+    assert not (state / "firewall-accepted.nft").exists()
 
 
 def _run_sshd_reload(

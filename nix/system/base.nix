@@ -348,6 +348,8 @@ in
   systemd.services.crewship-sysctl = lib.mkIf startServices {
     description = "Load Crewship sysctl settings (Crewship managed)";
     wantedBy = [ "system-manager.target" ];
+    # Starting UFW applies /etc/ufw/sysctl.conf, which sets log_martians to 0, so these values go after it.
+    after = [ "ufw.service" ];
     restartTriggers = [ agentSysctlFile ] ++ lib.optionals cs.lockdown.sysctl [ lockdownSysctlFile ];
     serviceConfig = {
       Type = "oneshot";

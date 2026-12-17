@@ -2,21 +2,26 @@
 # Load Crewship's nftables host firewall ruleset with SSH lockout protection.
 # Rule: no boot and no switch loads a ruleset that misses a port SSH listens on, and from the
 # first accepted ruleset until a switch drops crewship-firewall.service, every boot and every switch has one loaded.
+# UFW stays enabled, so a host with UFW enabled always runs UFW or the Crewship table.
 # Bounded check: tests/test_nix_firewall.py::test_firewall_load_bounded_event_sequences
 # runs this script over every sequence of up to three boot and switch events.
 # A boot (network.target not active yet) loads the accepted copy unchecked: it passed
 # the checks when it was saved. Without that copy a boot is checked like a switch,
 # and sshd -T then needs /run/sshd, which the unit creates first.
+# After each load it stops UFW's running rules with ufw-init force-stop, which leaves UFW
+# enabled in /etc/ufw/ufw.conf. ufw.service then starts UFW at every boot before this unit,
+# so a generation that lost this unit without crewship-firewall-release (a rollback by an
+# older crewship-pull) still boots with a firewall.
 set -euo pipefail
 
 allowed_ports=" ${CREWSHIP_SSH_PORTS:?CREWSHIP_SSH_PORTS is required} "
 ruleset_file="${CREWSHIP_FIREWALL_RULESET:-/etc/nftables.d/crewship-firewall.nft}"
 accepted_file="${CREWSHIP_FIREWALL_ACCEPTED:-/var/lib/crewship/firewall-accepted.nft}"
-ufw_marker="${CREWSHIP_UFW_MARKER:-/var/lib/crewship/firewall-disabled-ufw}"
 nft_bin="${CREWSHIP_NFT_BIN:-nft}"
 ss_bin="${CREWSHIP_SS_BIN:-ss}"
 systemctl_bin="${CREWSHIP_SYSTEMCTL_BIN:-systemctl}"
 ufw_bin="${CREWSHIP_UFW_BIN-/usr/sbin/ufw}"
+ufw_init="${CREWSHIP_UFW_INIT-/usr/lib/ufw/ufw-init}"
 
 persist_accepted() {
   src="$1"
@@ -26,12 +31,10 @@ persist_accepted() {
   mv -f "$tmp_file" "$accepted_file"
 }
 
-disable_ufw_if_active() {
-  if [ -n "$ufw_bin" ] && [ -x "$ufw_bin" ]; then
-    if "$ufw_bin" status 2>/dev/null | grep -q '^Status: active'; then
-      "$ufw_bin" disable
-      mkdir -p "$(dirname "$ufw_marker")"
-      touch "$ufw_marker"
+stop_ufw_if_active() {
+  if [ -n "$ufw_bin" ] && [ -x "$ufw_bin" ] && [ -n "$ufw_init" ] && [ -x "$ufw_init" ]; then
+    if "$ufw_bin" status 2>/dev/null | grep '^Status: active' >/dev/null; then
+      "$ufw_init" force-stop
     fi
   fi
 }
@@ -50,7 +53,7 @@ check_port_allowed() {
 
 if [ -f "$accepted_file" ] && ! "$systemctl_bin" is-active --quiet network.target; then
   "$nft_bin" -f "$accepted_file"
-  disable_ufw_if_active
+  stop_ufw_if_active
   exit 0
 fi
 
@@ -130,4 +133,4 @@ done
 
 "$nft_bin" -f "$ruleset_file"
 persist_accepted "$ruleset_file"
-disable_ufw_if_active
+stop_ufw_if_active

@@ -29,6 +29,11 @@ home=$(getent passwd "$user" | cut -d: -f6)
 backup=/var/lib/crewship/ansible-backup
 if [ -n "$undo" ]; then
   . /nix/var/nix/profiles/default/etc/profile.d/nix-daemon.sh
+  # deactivate takes nftables off the system profile, so the release after it uses the nft from before.
+  if [ -e /run/system-manager/sw/bin/nft ]; then
+    CREWSHIP_NFT_BIN=$(readlink -f /run/system-manager/sw/bin/nft)
+    export CREWSHIP_NFT_BIN
+  fi
   nix run "$ref#system-manager" -- deactivate
   sh "$here/../maintenance/crewship-firewall-release" --if-unmanaged
   # First, so the loop below fills the old folders, not the Nix home's links into the store.

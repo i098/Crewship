@@ -375,45 +375,52 @@ def _firewall_generations(
 ) -> tuple[dict[str, str], str, str]:
     """Give the old and the new system generation Crewship's nftables firewall or none.
 
-    A generation with the firewall has its unit in /etc, and its load turned UFW off (marker) and saved
-    the accepted copy. Activating a generation without it removes only the unit, as on a live host:
-    system-manager never runs the stop command of a unit that a switch removes.
+    A generation with the firewall has its unit in /etc, and its load saved the accepted copy and
+    stopped UFW's running rules. Activating a generation without it removes only the unit, as on a
+    live host: system-manager never runs the stop command of a unit that a switch removes.
     Returns the release script's env and the shell commands that activate the old and the new generation.
     """
     unit = tmp_path / "etc/systemd/system/crewship-firewall.service"
-    marker, accepted = _firewall_state(tmp_path)
-    marker.parent.mkdir(parents=True, exist_ok=True)
+    accepted = _accepted_copy(tmp_path)
+    accepted.parent.mkdir(parents=True, exist_ok=True)
     unit.parent.mkdir(parents=True, exist_ok=True)
     stub_bin = tmp_path / "fw-bin"
-    _write_exe(stub_bin / "ufw", f'#!/bin/sh\necho "ufw:$*" >> {log_file}\n')
+    _write_exe(
+        stub_bin / "ufw",
+        f'#!/bin/sh\necho "ufw:$*" >> {log_file}\n[ "$1" != status ] || echo "Status: active"\n',
+    )
+    _write_exe(stub_bin / "ufw-init", f'#!/bin/sh\necho "ufw-init:$*" >> {log_file}\n')
     _write_exe(stub_bin / "nft", f'#!/bin/sh\necho "nft:$*" >> {log_file}\n')
-    with_fw = f"touch {unit} {marker} {accepted}"
+    with_fw = f"touch {unit}; echo '    tcp dport {{ 22 }} accept' > {accepted}"
     without_fw = f"rm -f {unit}"
     if not new_firewall:
         subprocess.run(["sh", "-c", with_fw], check=True)
     env = {
         "CREWSHIP_FIREWALL_UNIT": str(unit),
-        "CREWSHIP_UFW_MARKER": str(marker),
         "CREWSHIP_FIREWALL_ACCEPTED": str(accepted),
         "CREWSHIP_UFW_BIN": str(stub_bin / "ufw"),
+        "CREWSHIP_UFW_INIT": str(stub_bin / "ufw-init"),
         "CREWSHIP_NFT_BIN": str(stub_bin / "nft"),
+        # Keep the test host's own sshd and sysctl files out of the release.
+        "CREWSHIP_SSHD_BIN": "",
+        "CREWSHIP_LOCKDOWN_SYSCTL": str(tmp_path / "no-lockdown.conf"),
     }
     if new_firewall:
         return env, without_fw, with_fw
     return env, with_fw, without_fw
 
 
-def _firewall_state(tmp_path: Path) -> tuple[Path, Path]:
-    state = tmp_path / "var/lib/crewship"
-    return state / "firewall-disabled-ufw", state / "firewall-accepted.nft"
+def _accepted_copy(tmp_path: Path) -> Path:
+    return tmp_path / "var/lib/crewship/firewall-accepted.nft"
 
 
 def _assert_firewall_released(tmp_path: Path, events: list[str], after: str) -> None:
-    """The Nix firewall's state is gone and UFW is back on, after the given activation."""
-    marker, accepted = _firewall_state(tmp_path)
-    assert not marker.exists() and not accepted.exists()
-    assert events.index("ufw:--force enable") > events.index(after)
-    assert "nft:delete table inet crewship_firewall" in events
+    """After the given activation, UFW runs again with the SSH port and the Nix firewall's state is gone."""
+    assert not _accepted_copy(tmp_path).exists()
+    start = events.index("ufw-init:start")
+    assert start > events.index(after)
+    assert events.index("ufw:allow 22/tcp comment Crewship SSH") > start
+    assert events.index("nft:delete table inet crewship_firewall") > start
 
 
 def _setup_pull_env(

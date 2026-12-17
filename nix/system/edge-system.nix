@@ -27,7 +27,6 @@ let
     text = builtins.readFile ../../blueprint/maintenance/crewship-listen-watch;
   };
 
-  ufwMarker = "/var/lib/crewship/firewall-disabled-ufw";
   acceptedRulesetPath = "/var/lib/crewship/firewall-accepted.nft";
 
   firewallLoadPkg = pkgs.writeShellApplication {
@@ -38,7 +37,7 @@ let
 
   firewallReleasePkg = pkgs.writeShellApplication {
     name = "crewship-firewall-release";
-    runtimeInputs = [ pkgs.coreutils pkgs.nftables ];
+    runtimeInputs = [ pkgs.coreutils pkgs.gnugrep pkgs.gnused pkgs.nftables pkgs.procps ];
     text = builtins.readFile ../../blueprint/maintenance/crewship-firewall-release;
   };
 
@@ -142,7 +141,6 @@ in
           CREWSHIP_SSH_PORTS = lib.concatMapStringsSep " " toString sortedSshPorts;
           CREWSHIP_FIREWALL_RULESET = "/etc/nftables.d/crewship-firewall.nft";
           CREWSHIP_FIREWALL_ACCEPTED = acceptedRulesetPath;
-          CREWSHIP_UFW_MARKER = ufwMarker;
           CREWSHIP_NFT_BIN = "${pkgs.nftables}/bin/nft";
           CREWSHIP_SS_BIN = "${pkgs.iproute2}/bin/ss";
         };

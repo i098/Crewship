@@ -1,8 +1,9 @@
 #!/bin/sh
-# Take Crewship's nftables host firewall down: turn UFW back on when crewship-firewall-load turned it off,
-# then delete the table and the accepted copy, so no later boot loads a ruleset that nothing manages.
-# Rule: once the active system generation has no crewship-firewall.service, no Crewship firewall state
-# remains, and UFW is on again if the firewall turned it off.
+# Take Crewship's nftables host firewall down: start UFW again and allow the SSH ports in it, then delete
+# the table and the accepted copy, so no later boot loads a ruleset that nothing manages.
+# Rule: after it runs in a system generation without crewship-firewall.service, no Crewship firewall state
+# remains, UFW runs when it is enabled and allows each SSH port, and Crewship's lockdown sysctl values are
+# in force.
 # Bounded check: tests/test_nix_firewall.py::test_firewall_load_bounded_event_sequences.
 # crewship-firewall.service runs it as ExecStop. A switch to a generation without that unit never runs
 # ExecStop: system-manager reloads systemd before it stops removed units, so systemd has forgotten the
@@ -11,13 +12,32 @@
 set -eu
 unit=${CREWSHIP_FIREWALL_UNIT:-/etc/systemd/system/crewship-firewall.service}
 if [ "${1-}" = --if-unmanaged ] && [ -e "$unit" ]; then exit 0; fi
-marker=${CREWSHIP_UFW_MARKER:-/var/lib/crewship/firewall-disabled-ufw}
 accepted=${CREWSHIP_FIREWALL_ACCEPTED:-/var/lib/crewship/firewall-accepted.nft}
+# crewship-firewall-load saves this copy right after it loads the table, so without it the table never loaded.
+[ -f "$accepted" ] || exit 0
 ufw=${CREWSHIP_UFW_BIN-/usr/sbin/ufw}
-# UFW first: when it fails to start, the table stays loaded and the host keeps a firewall.
-if [ -f "$marker" ] && [ -n "$ufw" ] && [ -x "$ufw" ]; then
-  "$ufw" --force enable
-  rm -f "$marker"
+ufw_init=${CREWSHIP_UFW_INIT-/usr/lib/ufw/ufw-init}
+lockdown=${CREWSHIP_LOCKDOWN_SYSCTL:-/etc/sysctl.d/98-crew-harden-2.conf}
+nft=${CREWSHIP_NFT_BIN:-nft}
+# UFW first, and any failure exits before the table goes: the host keeps a firewall.
+if [ -n "$ufw_init" ] && [ -x "$ufw_init" ]; then
+  # Starts nothing when /etc/ufw/ufw.conf has ENABLED=no.
+  "$ufw_init" start
+  # Starting UFW applies /etc/ufw/sysctl.conf, which sets log_martians to 0. Nothing else applies the
+  # lockdown file again before the next boot, so crewship-verify would fail every later switch.
+  [ ! -f "$lockdown" ] || "${CREWSHIP_SYSCTL_BIN:-sysctl}" -q -p "$lockdown"
+  if "$ufw" status | grep '^Status: active' >/dev/null; then
+    # The accepted ruleset has each port sshd listened on when it loaded; sshd -T adds the ports of the
+    # configuration this activation left. Each is allowed from anywhere, as Ansible's firewall task did.
+    for port in $({
+      sed -n 's/.*tcp dport { \([0-9, ]*\) } accept$/\1/p' "$accepted" | tr -cs '0-9' '\n'
+      "${CREWSHIP_SSHD_BIN-/usr/sbin/sshd}" -T 2>/dev/null | sed -n 's/^port //p' || true
+    } | sort -nu); do
+      "$ufw" allow "$port/tcp" comment 'Crewship SSH'
+    done
+  fi
 fi
-"${CREWSHIP_NFT_BIN:-nft}" delete table inet crewship_firewall 2>/dev/null || true
+# delete alone fails when a reboot already dropped the table; add makes it exist, so only a real failure stops here.
+"$nft" add table inet crewship_firewall
+"$nft" delete table inet crewship_firewall
 rm -f "$accepted"

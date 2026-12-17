@@ -1,4 +1,4 @@
-{ lib, stdenvNoCC, makeWrapper, git, openssh, jq, coreutils, gnused, gnugrep, findutils, nftables }:
+{ lib, stdenvNoCC, makeWrapper, git, openssh, jq, coreutils, gnused, gnugrep, findutils, nftables, procps }:
 stdenvNoCC.mkDerivation {
   pname = "crewship-pull";
   version = "1";
@@ -12,7 +12,7 @@ stdenvNoCC.mkDerivation {
     install -D ${../../blueprint/maintenance/crewship-firewall-release} $out/libexec/crewship-firewall-release
     patchShebangs $out/libexec
     makeWrapper $out/libexec/crewship-pull $out/bin/crewship-pull \
-      --prefix PATH : ${lib.makeBinPath [ git openssh jq coreutils gnused gnugrep findutils nftables ]}
+      --prefix PATH : ${lib.makeBinPath [ git openssh jq coreutils gnused gnugrep findutils nftables procps ]}
   '';
   meta.mainProgram = "crewship-pull";
 }
