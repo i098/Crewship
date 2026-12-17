@@ -42,6 +42,51 @@ VIEWS = """### Front page
 ![docs](https://github.com/user-attachments/assets/347457ab-5159-470e-913b-b2023f215543)
 
 """
+# The text infinitary-apps#1463 adds to a batch, as its own code writes it: each change's
+# template in turn, without the lines an earlier change already gave.
+OWN_TEMPLATES = """Closes #1817
+
+## Summary
+
+First summary.
+
+## What changed and why
+
+- First change.
+
+## Test evidence
+
+```bash
+# the tests this change touches
+uv run pytest
+```
+
+## Checklist
+
+- [x] One concern in this PR.
+- [x] The title uses the commit format, for example `fix(provisions): check the digest before install`.
+- [x] Tests pass (`uv run pytest`).
+- [x] Lint clean (`uv run ruff check`).
+- [x] Ansible syntax clean (`--syntax-check`).
+- [x] Idempotent: `launch` → `launch` = `changed=0` on the second run.
+- [x] A changelog fragment, `changelog.d/<issue>.<type>.md` (not a `CHANGELOG.md` edit), or the `no changelog` label.
+- [x] `/no-mistakes` run on the branch, or left for a maintainer to run.
+
+Refs #1525: installed Firstmate homes still need this patch layer deployed and tested live after the merge.
+
+Second summary.
+
+- Second change.
+
+`uv run pytest`: Second passed.
+
+- [ ] Ansible syntax clean (`--syntax-check`). Not applicable: no Ansible files changed.
+
+"""
+
+
+def with_own_templates(description):
+    return description.replace("\n# ", f"\n{OWN_TEMPLATES}# ", 1)
 
 
 def run_fill_step(description, tmp_path):
@@ -71,10 +116,13 @@ def run_fill_step(description, tmp_path):
     )
 
 
-def test_a_batch_of_several_changes_gets_a_filled_template(tmp_path):
+@pytest.mark.parametrize(
+    "description", [BATCH, with_own_templates(BATCH)], ids=["stories", "own templates and stories"]
+)
+def test_a_batch_of_several_changes_gets_a_filled_template(description, tmp_path):
     # Issue #1827: batch #1825 failed the body check on its description alone.
-    assert checker.check_body(BATCH, TEMPLATE)
-    result = run_fill_step(BATCH, tmp_path)
+    assert checker.check_body(description, TEMPLATE)
+    result = run_fill_step(description, tmp_path)
     assert result.returncode == 0, result.stderr
     call = (tmp_path / "call").read_text().splitlines()
     assert call[:5] == ["api", "--silent", "--method", "PATCH", "repos/i098/Crewship/pulls/1825"]
@@ -180,6 +228,7 @@ def test_every_combination_of_answers_keeps_the_rule():
 
     A batch ticks an item only when at least one change ticked it and every other change said why
     it does not apply. It shows every reason. One missing answer gives no description at all.
+    The changes' own templates before the stories alter none of this.
     """
 
     def stated(line):
@@ -214,6 +263,7 @@ def test_every_combination_of_answers_keeps_the_rule():
                         part if referenced else part.replace(reference, "")
                     )
                 body, errors = batch_pr_body.fill(text, TEMPLATE)
+                assert batch_pr_body.fill(with_own_templates(text), TEMPLATE) == (body, errors)
                 incomplete = {
                     f"fix: {name}"
                     for name, (answer, referenced) in zip(names, batch, strict=True)
