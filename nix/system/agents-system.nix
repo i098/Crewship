@@ -19,9 +19,33 @@ let
   blazeXfsMount = runnerUp.blaze_xfs_mount or "";
   blazeXfsEnabled = (runnerUp.build_gate or false) && blazeXfsMount != "";
   blazeXfsCargoHome = "${home}/.local/share/crewship/tools/blaze/cargo-home";
-  # system-manager starts every unit wanted by multi-user.target or timers.target and restarts every changed one at
-  # each switch, so with start_services false the Blaze units are left out, as base.nix does with its own units.
-  blazeUnitsOn = blazeXfsEnabled && cs.doc.start_services;
+  # With start_services false the Blaze units are written with their boot links and nothing starts them (CONTRIBUTING.md).
+  # system-manager starts every unit wanted by multi-user.target or timers.target and reload-or-restarts every changed
+  # unit it manages at each switch, and a timer cannot opt out of that restart (it reads X-RestartIfChanged only from
+  # [Service]). So on such a host the units are disabled for system-manager and their text goes in through
+  # systemd.packages, which system-manager links but never starts, stops or restarts, with links in the real targets'
+  # .wants folders, which only a boot follows.
+  blazeStaged = blazeXfsEnabled && !cs.doc.start_services;
+  blazeUnits = [ "blaze-pinned.service" "crewship-blaze-xfs-clean.service" "crewship-blaze-xfs-clean.timer" ];
+  blazeStagedUnits = pkgs.runCommand "crewship-blaze-staged-units" { } (
+    ''
+      d=$out/lib/systemd/system
+      mkdir -p $d
+    ''
+    + lib.concatMapStrings (
+      name:
+      let
+        unit = config.systemd.units.${name};
+      in
+      ''
+        cp ${pkgs.writeText name unit.text} $d/${name}
+      ''
+      + lib.concatMapStrings (target: ''
+        mkdir -p $d/${target}.wants
+        ln -s ../${name} $d/${target}.wants/${name}
+      '') unit.wantedBy
+    ) blazeUnits
+  );
 
   # Pinned harnesses and core tools live in /nix/store, which remains readable under ProtectSystem=strict
   # and ProtectHome=tmpfs, so the sandboxed agent session can launch them directly in its work folder.
@@ -178,9 +202,12 @@ in
     '';
   };
 
-  systemd.services = lib.mkIf blazeUnitsOn {
+  systemd.packages = lib.optional blazeStaged blazeStagedUnits;
+
+  systemd.services = lib.mkIf blazeXfsEnabled {
     # Never restarted on switch: a restart terminates in-flight builds (docs/runner-up.md).
     blaze-pinned = {
+      enable = !blazeStaged;
       description = "Pinned Blaze daemon (Crewship managed)";
       wantedBy = [ "multi-user.target" ];
       restartIfChanged = false;
@@ -207,6 +234,7 @@ in
     };
 
     crewship-blaze-xfs-clean = {
+      enable = !blazeStaged;
       description = "Blaze XFS image clean-up (Crewship managed)";
       unitConfig = {
         RequiresMountsFor = blazeXfsMount;
@@ -221,8 +249,9 @@ in
     };
   };
 
-  systemd.timers = lib.mkIf blazeUnitsOn {
+  systemd.timers = lib.mkIf blazeXfsEnabled {
     crewship-blaze-xfs-clean = {
+      enable = !blazeStaged;
       description = "Blaze XFS image clean-up every day (Crewship managed)";
       wantedBy = [ "timers.target" ];
       timerConfig = {

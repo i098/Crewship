@@ -527,7 +527,8 @@ PY
     };
   };
   blazeXfsSystem = mkSystem blazeDoc { };
-  # With start_services false a switch starts nothing, and system-manager starts every unit it lists.
+  blazeUnitNames = [ "blaze-pinned.service" "crewship-blaze-xfs-clean.service" "crewship-blaze-xfs-clean.timer" ];
+  # With start_services false a switch starts nothing (CONTRIBUTING.md), and system-manager starts every unit it lists.
   offlineBlazeSystem = mkSystem (blazeDoc // { start_services = false; }) { };
   offlineAgentHome = home-manager.lib.homeManagerConfiguration {
     inherit pkgs;
@@ -658,8 +659,8 @@ PY
     (assertTrue (allHome.systemd.user.services.crewship-blaze-xfs-cargo-config.Unit.ConditionPathExists == [ "/home/crew/.cargo/config.toml" "!/home/crew/.local/share/crewship/tools/blaze/cargo-home/config.toml" ]) "blaze user cargo ConditionPathExists must require source and absent dest")
     (assertTrue (lib.elem "seedCargoConfig" allHome.home.activation.manageUserUnits.after) "manageUserUnits must run after seedCargoConfig, or a fresh Blaze host gets no cargo config")
     (assertTrue (blazeSys.systemd.timers ? crewship-blaze-xfs-clean) "crewship-blaze-xfs-clean.timer missing")
-    (assertTrue (!(offlineBlazeSys.systemd.services ? blaze-pinned) && !(offlineBlazeSys.systemd.timers ? crewship-blaze-xfs-clean))
-      "with start_services false the Blaze units must be left out, or system-manager starts them")
+    (assertTrue (lib.all (n: blazeSys.build.services ? ${n} && !(offlineBlazeSys.build.services ? ${n})) blazeUnitNames)
+      "with start_services false system-manager must list no Blaze unit, or a switch starts or restarts it")
     (assertTrue (offlineBlazeSys.system-manager.preActivationAssertions.crewshipBlazeXfsMount.enable)
       "the Blaze XFS mount check must still refuse a switch with start_services false")
     (let
@@ -791,6 +792,19 @@ PY
       exit 1
     fi
     [ "$mount_out" = "runner_up.blaze_xfs_mount must be an XFS mount (reflink); see docs/runner-up.md#blaze-on-an-xfs-image." ]
+
+    # With start_services false /etc still gets the Blaze units as a managed host has them, with links that only a boot
+    # follows: system-manager starts system-manager.target at every switch, so no Blaze link may sit there.
+    staged=${offlineBlazeSys.build.etc.staticEnv}/systemd/system
+    for unit in ${toString blazeUnitNames}; do
+      cmp "$staged/$unit" "${blazeSys.build.etc.staticEnv}/systemd/system/$unit"
+    done
+    test -e "$staged/multi-user.target.wants/blaze-pinned.service"
+    test -e "$staged/timers.target.wants/crewship-blaze-xfs-clean.timer"
+    if ls "$staged"/system-manager.target.wants/ 2>/dev/null | grep -q blaze; then
+      echo "with start_services false a Blaze unit is wanted by system-manager.target, which every switch starts" >&2
+      exit 1
+    fi
 
     # 3. Verify moved units exist in golden home-files with expected content.
     grep -q -- 'chrome-autoprune-python' "${agentHome.home-files}/.config/systemd/user/chrome-autoprune.service"

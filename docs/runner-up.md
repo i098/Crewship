@@ -117,6 +117,9 @@ Apply asserts that the mount is XFS (a Nix system switch refuses a mount that is
 - installs `/etc/systemd/system/blaze-pinned.service`, the one daemon (`blaze-bin serve --memory-gb 24`, `MemoryMax=32G`, `LimitMEMLOCK=64M`). It starts again every 15 s, up to 30 times in 15 minutes, because `serve` can fail with `io_uring_setup failed with ENOMEM` while the host is short of memory. Apply starts it when it is not running and never restarts it: a restart ends the builds that run;
 - installs `crewship-blaze-xfs-clean.timer` (daily, root): it removes `<mount>/targets/<hash>` when the directory in its `source` file is gone and untouched for a day, then runs `fstrim` on the mount.
 
+With `start_services: false`, a Nix system switch writes these units and their boot links and starts, restarts and stops none of them; the next boot starts them.
+A Nix switch from `start_services: true` to `false` stops them, because system-manager stops each unit that it no longer manages.
+
 With the settings file, the shim gives each `build`, `test`, `check`, `run` and `bench` its own `CARGO_TARGET_DIR=<mount>/targets/<hash of the real working directory>` and writes the directory into `source`.
 It overrides a `CARGO_TARGET_DIR` that the caller exported, and it fails when the mount is missing.
 A build that already runs keeps its old target.
@@ -309,8 +312,8 @@ Limits: sccache caches only builds that run `rustc` through the wrapper, with th
 | `~/.local/bin/cargo` | The cargo shim, with `build_gate`. |
 | `~/.local/share/build-gate/slots` | The host-wide build slot count, with `build_gate`. |
 | `~/.config/blaze/xfs.env` | The settings of the shim and the Blaze daemon unit, with `blaze_xfs_mount`. |
-| `/etc/systemd/system/blaze-pinned.service` | The one Blaze daemon, with `blaze_xfs_mount` (on a Nix host, also `start_services: true`). |
-| `/etc/systemd/system/crewship-blaze-xfs-clean.{service,timer}` | The daily target clean-up and `fstrim`, with `blaze_xfs_mount` (on a Nix host, also `start_services: true`). |
+| `/etc/systemd/system/blaze-pinned.service` | The one Blaze daemon, with `blaze_xfs_mount`. |
+| `/etc/systemd/system/crewship-blaze-xfs-clean.{service,timer}` | The daily target clean-up and `fstrim`, with `blaze_xfs_mount`. |
 | `~/.local/share/runner-up/` | The docker shim and the image recipe. |
 | `~/.local/bin/runner-up-maintain` | The image build and the cleanup. |
 
