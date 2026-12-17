@@ -672,7 +672,9 @@ def test_manage_user_units_fails_a_service_start_that_fails_after_queueing(tmp_p
 
 
 def test_manage_user_units_disable_stops_timer_then_running_job(tmp_path: Path) -> None:
-    """docs/usage.md: disabling usage export or token suggestions stops the timer, then any run in progress."""
+    """docs/usage.md: disabling usage export or token suggestions stops the timer, then any run in progress. The stops
+    come before the user manager reload: in the live proof, a reload first made systemd fail the removed usage timer
+    ("Unit to trigger vanished") instead of stopping it."""
     sw = _UserUnitSwitch(tmp_path)
     export = "[Service]\nType=oneshot\nExecStart=/bin/true\n"
     enabled = {
@@ -697,6 +699,7 @@ def test_manage_user_units_disable_stops_timer_then_running_job(tmp_path: Path) 
         "--user stop crewship-token-suggestions.service",
         "--user stop crewship-usage.service",
     ]
+    assert calls.index("--user stop crewship-usage.service") < calls.index("--user daemon-reload")
 
 
 def test_manage_user_units_reruns_a_timer_check_and_leaves_same_name_replacements(tmp_path: Path) -> None:

@@ -113,8 +113,6 @@ let
     def active(name):
         return subprocess.run([systemctl, "--user", "is-active", "--quiet", name], check=False).returncode == 0
 
-    run_ctl("daemon-reload")
-
     # Stop managed units that left the generation or are no longer enabled. A timer stops first, then its service, which
     # ends a run in progress (usage export, manual or timed token report) without the timer starting another.
     was_on = {n for n, meta in prev.items() if not isinstance(meta, dict) or meta.get("wanted", True)}
@@ -125,6 +123,10 @@ let
         if ours(name):
             # 5: the unit is no longer loaded because it was already stopped, as after a rollback.
             run_ctl("stop", name, allow=(0, 5))
+
+    # Reload only after the stops: a reload drops a removed timer's link to its service, and systemd then fails the
+    # running timer ("Unit to trigger vanished") instead of stopping it.
+    run_ctl("daemon-reload")
 
     # A timer that requires a check unit (the token suggestions receipt check) rearms only on a fresh pass of that
     # check, never on a RemainAfterExit pass from before: when the timer is stopped or the check changed, the check runs
