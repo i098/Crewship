@@ -67,10 +67,14 @@ async function loads(base: string, env: Env): Promise<boolean> {
   return true;
 }
 
-// The omp binary embeds its natives and unpacks them into $HOME/.omp/natives/<version> when a command like --help needs them, so a
+// A compiled omp embeds its natives and unpacks them into $HOME/.omp/natives/<version> when a command like --help needs them, so a
 // scratch HOME gives a fresh copy that is never half-written. Returns "ok", "repaired", or throws.
 async function ompNatives(env: Env): Promise<"ok" | "repaired"> {
   const omp = env.FM_IMESSAGE_OMP || "omp";
+  // omp built from npm packages (the bun install, the Nix package) is a script: it loads pi-natives from its own packages, which
+  // bridgeNatives checks, and never writes ~/.omp/natives.
+  const program = Bun.which(omp, { PATH: env.PATH });
+  if (program && (await Bun.file(realpathSync(program)).slice(0, 2).text()) === "#!") return "ok";
   const version = (await run([omp, "--version"], env, 30_000)).out.trim().split("/").pop();
   if (!version) throw new Error("omp --version printed nothing");
   const dir = `${home(env)}/.omp/natives/${version}`;
