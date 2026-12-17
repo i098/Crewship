@@ -4,11 +4,14 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import stat
 import subprocess
 import sys
 from pathlib import Path
+
+import pytest
 
 ROOT = Path(__file__).resolve().parent.parent
 VERIFY_BIN = ROOT / "blueprint/maintenance/crewship-verify"
@@ -16,6 +19,11 @@ PULL_BIN = ROOT / "blueprint/maintenance/crewship-pull"
 OLD_SPECTRUM = '{"name": "spectrum-ts", "version": "0.4.1"}\n'
 BOOTSTRAP_BIN = ROOT / "blueprint/nix/bootstrap.sh"
 RESTORE_BIN = ROOT / "blueprint/maintenance/crewship-restore-pre-nix-paths"
+FLEET_NIX_CONF = (
+    "experimental-features = nix-command flakes\nmax-jobs = "
+    + re.search(r"max-jobs = (\d+);", (ROOT / "nix/cache.nix").read_text(encoding="utf-8"))[1]
+    + "\n"
+)
 
 
 def _write_exe(path: Path, content: str) -> None:
@@ -424,9 +432,42 @@ def _assert_firewall_released(tmp_path: Path, events: list[str], after: str) -> 
     assert events.index("nft:delete table inet crewship_firewall") > start
 
 
+def _nix_env(store: Path, nix_conf: Path, log_file: Path, sys_old: Path, sys_profile: Path) -> str:
+    """nix-env as the pull and bootstrap run it: `-p <profile> --rollback` for the system, and `-i <home>` from
+    home-manager's installPackages. `-i` builds a user-environment (allowSubstitutes = false) unless the store
+    still has it, and Nix refuses a local build at max-jobs 0; NIX_CONFIG outranks nix.conf. A live pull's
+    home switch failed this way under the fleet nix.conf."""
+    return f"""#!/bin/sh
+if [ "$1" = -i ]; then
+  out={store}/user-environment-$(basename "$2")
+  jobs=$({{ cat {nix_conf}; printf '%s\\n' "${{NIX_CONFIG-}}"; }} | sed -n 's/^max-jobs = //p' | tail -n 1)
+  if [ ! -e "$out" ] && [ "$jobs" = 0 ]; then
+    echo "error: Cannot build '$out.drv'." >&2
+    echo "       Reason: local builds are disabled (max-jobs = 0)" >&2
+    exit 1
+  fi
+  touch "$out"
+  echo "install:$(basename "$2")" >> {log_file}
+  exit 0
+fi
+ln -sfn {sys_old} {sys_profile}
+echo 'rollback:system' >> {log_file}
+"""
+
+
 def _setup_pull_env(
-    tmp_path: Path, verify_rc: int, new_firewall: bool, home_rc: int = 0
+    tmp_path: Path,
+    verify_rc: int,
+    new_firewall: bool,
+    fail_at: str = "",
+    old_env_in_store: bool = True,
 ) -> tuple[dict[str, str], Path, Path, Path]:
+    """A host with the fleet nix.conf, one pull from the old generations to the new ones.
+
+    fail_at names the step that fails: system (after its new generation), home-before-links,
+    home-after-links, home-after-install or health; verify_rc fails crewship-verify. old_env_in_store
+    False is a store that no longer has the old home's user-environment, so the rollback builds it again.
+    """
     stub_bin = tmp_path / "bin"
     state = tmp_path / "state"
     state.mkdir()
@@ -446,8 +487,9 @@ def _setup_pull_env(
     home_profile = home_dir / ".local/state/nix/profiles/home-manager"
     current_home = home_dir / ".local/state/home-manager/gcroots/current-home"
     for d, label in ((home_old, "home-old"), (home_new, "home-new")):
-        # As home-manager's activate: the generation current-home names is the old one, its links that
-        # this one lacks go, the profile moves only when the two differ, and current-home moves last.
+        # As home-manager's activate run directly: the generation current-home names is the old one.
+        # writeBoundary moves the profile only when the two differ, linkGeneration removes the old one's
+        # links that this one lacks, installPackages runs nix-env -i, and current-home moves last.
         _write_exe(
             d / "activate",
             f"""#!/bin/sh
@@ -455,11 +497,12 @@ old=$(readlink -f {current_home})
 if [ "$old" = {d} ]; then
   echo 'No change so reusing latest profile generation'
 else
+  ln -sfn {d} {home_profile}
   (cd "$old/home-files" 2>/dev/null && find . -type l | sed 's|^[.]/||') | while read -r rel; do
     [ -e "{d}/home-files/$rel" ] || [ "$(readlink "{home_dir}/$rel")" != "$old/home-files/$rel" ] || rm "{home_dir}/$rel"
   done
-  ln -sfn {d} {home_profile}
 fi
+nix-env -i {d} || exit 1
 echo 'activate:{label}' >> {log_file}
 ln -sfn {d} {current_home}
 """,
@@ -468,8 +511,11 @@ ln -sfn {d} {current_home}
     node_modules = home_dir / ".local/share/crewship/imessage/node_modules"
     (node_modules / "spectrum-ts").mkdir(parents=True)
     (node_modules / "spectrum-ts/package.json").write_text(OLD_SPECTRUM, encoding="utf-8")
-    store_modules = tmp_path / "store/node_modules"
+    store = tmp_path / "store"
+    store_modules = store / "node_modules"
     store_modules.mkdir(parents=True)
+    if old_env_in_store:
+        (store / f"user-environment-{home_old.name}").touch()
     new_link = home_new / "home-files/.local/share/crewship/imessage/node_modules"
     new_link.parent.mkdir(parents=True)
     new_link.symlink_to(store_modules)
@@ -481,7 +527,7 @@ ln -sfn {d} {current_home}
     current_home.parent.mkdir(parents=True)
     current_home.symlink_to(home_old)
     nix_conf = tmp_path / "nix.conf"
-    nix_conf.write_text("experimental-features = nix-command flakes\n", encoding="utf-8")
+    nix_conf.write_text(FLEET_NIX_CONF, encoding="utf-8")
 
     # Minimal git repo with origin/release pointing at a real commit
     repo = state / "fleet"
@@ -532,29 +578,28 @@ case "$*" in
     ln -sfn {sys_new} {sys_profile}
     {new_fw}
     echo 'switch:system' >> {log_file}
+    [ "{fail_at}" != system ] || exit 1
     exit 0
     ;;
   *home-manager*switch*)
-    # crewshipBackupOldPaths, then linkGeneration; current-home moves only when the activation ends well.
-    mkdir -p {backup}/.local/share/crewship/imessage && mv {node_modules} {backup}/.local/share/crewship/imessage/
-    ln -s {new_link} {node_modules}
+    # The CLI sets the profile, then the activate runs crewshipBackupOldPaths, linkGeneration and
+    # installPackages in that order; current-home moves only when the activation ends well.
     ln -sfn {home_new} {home_profile}
     echo 'switch:home' >> {log_file}
-    [ {home_rc} != 0 ] || ln -sfn {home_new} {current_home}
-    exit {home_rc}
+    mkdir -p {backup}/.local/share/crewship/imessage && mv {node_modules} {backup}/.local/share/crewship/imessage/
+    [ "{fail_at}" != home-before-links ] || exit 1
+    ln -s {new_link} {node_modules}
+    [ "{fail_at}" != home-after-links ] || exit 1
+    nix-env -i {home_new} || exit 1
+    [ "{fail_at}" != home-after-install ] || exit 1
+    ln -sfn {home_new} {current_home}
+    exit 0
     ;;
 esac
 exit 0
 """,
     )
-    _write_exe(
-        stub_bin / "nix-env",
-        f"""#!/bin/sh
-ln -sfn {sys_old} {sys_profile}
-echo 'rollback:system' >> {log_file}
-exit 0
-""",
-    )
+    _write_exe(stub_bin / "nix-env", _nix_env(store, nix_conf, log_file, sys_old, sys_profile))
     _write_exe(
         stub_bin / "systemctl",
         f"""#!/bin/sh
@@ -563,7 +608,7 @@ if [ "$1" = "start" ] && [ "$2" = "crewship-verify.service" ]; then
   exit {verify_rc}
 fi
 if [ "$1" = "list-dependencies" ]; then exit 0; fi
-if [ "$1" = "is-active" ]; then exit 0; fi
+if [ "$1" = "is-active" ]; then [ "{fail_at}" != health ]; exit; fi
 exit 0
 """,
     )
@@ -638,7 +683,9 @@ def test_crewship_pull_rollback_takes_back_the_links_of_a_failed_home(tmp_path: 
     """A home switch that fails after its links leaves current-home on the old home, which home-manager moves
     only after a good activation. The rollback still puts the old node_modules folder and the old home profile
     back, as docs/agent-host-move.md (Roll back) promises; a live rollback kept the failed home's link."""
-    env, _, home_profile, _ = _setup_pull_env(tmp_path, verify_rc=0, new_firewall=True, home_rc=1)
+    env, _, home_profile, _ = _setup_pull_env(
+        tmp_path, verify_rc=0, new_firewall=True, fail_at="home-after-links"
+    )
     res = subprocess.run(
         ["bash", str(PULL_BIN)], env=env, capture_output=True, text=True, check=False
     )
@@ -649,8 +696,57 @@ def test_crewship_pull_rollback_takes_back_the_links_of_a_failed_home(tmp_path: 
     assert (node_modules / "spectrum-ts/package.json").read_text(encoding="utf-8") == OLD_SPECTRUM
 
 
+@pytest.mark.parametrize("old_env_in_store", [True, False])
+@pytest.mark.parametrize(
+    "fail_at",
+    [
+        "",
+        "system",
+        "home-before-links",
+        "home-after-links",
+        "home-after-install",
+        "health",
+        "verify",
+    ],
+)
+def test_crewship_pull_ends_on_the_new_home_or_the_old_one(
+    tmp_path: Path, fail_at: str, old_env_in_store: bool
+) -> None:
+    """Bounded check, under the fleet nix.conf: a pull with no failure installs the new home's user-environment,
+    and a pull that fails leaves the home-manager profile, current-home and node_modules as before the run.
+    Cases: every failure point of one pull, each with the old home's user-environment in the store and gone.
+    A live pull failed its home switch at max-jobs 0, and its rollback kept the failed home's profile."""
+    env, sys_profile, home_profile, log_file = _setup_pull_env(
+        tmp_path,
+        verify_rc=int(fail_at == "verify"),
+        new_firewall=True,
+        fail_at=fail_at,
+        old_env_in_store=old_env_in_store,
+    )
+    res = subprocess.run(
+        ["bash", str(PULL_BIN)], env=env, capture_output=True, text=True, check=False
+    )
+    out = res.stdout + res.stderr
+    current_home = tmp_path / "home/.local/state/home-manager/gcroots/current-home"
+    node_modules = tmp_path / "home/.local/share/crewship/imessage/node_modules"
+    if not fail_at:
+        assert res.returncode == 0, out
+        assert "install:home-gen-2" in log_file.read_text(encoding="utf-8").split()
+        assert home_profile.resolve().name == "home-gen-2"
+        assert current_home.resolve().name == "home-gen-2"
+        assert node_modules.is_symlink()
+        return
+    assert res.returncode == 1, out
+    assert "rolled back to" in res.stdout, out
+    assert sys_profile.resolve().name == "sys-gen-1"
+    assert home_profile.resolve().name == "home-gen-1"
+    assert current_home.resolve().name == "home-gen-1"
+    assert not node_modules.is_symlink()
+    assert (node_modules / "spectrum-ts/package.json").read_text(encoding="utf-8") == OLD_SPECTRUM
+
+
 def _setup_bootstrap_env(
-    tmp_path: Path, verify_rc: int, new_firewall: bool
+    tmp_path: Path, verify_rc: int, new_firewall: bool, old_env_in_store: bool = True
 ) -> tuple[dict[str, str], Path, Path, Path]:
     stub_bin = tmp_path / "bin"
     log_file = tmp_path / "bootstrap.log"
@@ -673,7 +769,16 @@ def _setup_bootstrap_env(
     )
     _write_exe(sys_new / "bin/activate", f"#!/bin/sh\necho 'activate:sys-new' >> {log_file}\n")
     for d, label in ((home_old, "home-old"), (home_new, "home-new")):
-        _write_exe(d / "activate", f"#!/bin/sh\necho 'activate:{label}' >> {log_file}\n")
+        _write_exe(
+            d / "activate",
+            f"#!/bin/sh\nnix-env -i {d} || exit 1\necho 'activate:{label}' >> {log_file}\n",
+        )
+    store = tmp_path / "store"
+    store.mkdir()
+    if old_env_in_store:
+        (store / f"user-environment-{home_old.name}").touch()
+    nix_conf = tmp_path / "nix.conf"
+    nix_conf.write_text(FLEET_NIX_CONF, encoding="utf-8")
 
     sys_profile = tmp_path / "system-manager"
     sys_profile.symlink_to(sys_old)
@@ -712,6 +817,7 @@ case "$*" in
     ;;
   *home-manager*switch*)
     ln -sfn {home_new} {home_profile}
+    nix-env -i {home_new} || exit 1
     echo 'switch:home' >> {log_file}
     exit 0
     ;;
@@ -719,14 +825,7 @@ esac
 exit 0
 """,
     )
-    _write_exe(
-        stub_bin / "nix-env",
-        f"""#!/bin/sh
-ln -sfn {sys_old} {sys_profile}
-echo 'rollback:system' >> {log_file}
-exit 0
-""",
-    )
+    _write_exe(stub_bin / "nix-env", _nix_env(store, nix_conf, log_file, sys_old, sys_profile))
     _write_exe(
         stub_bin / "systemctl",
         f"""#!/bin/sh
@@ -771,10 +870,12 @@ def test_bootstrap_runs_verify_and_keeps_generation_on_pass(tmp_path: Path) -> N
     )
 
 
-def test_bootstrap_rolls_back_when_verify_fails(tmp_path: Path) -> None:
-    """The old generation has no Nix firewall, so the rollback also turns UFW back on."""
+@pytest.mark.parametrize("old_env_in_store", [True, False])
+def test_bootstrap_rolls_back_when_verify_fails(tmp_path: Path, old_env_in_store: bool) -> None:
+    """The old generation has no Nix firewall, so the rollback also turns UFW back on. The old home's
+    activate also builds its user-environment again under the fleet nix.conf when the store lacks it."""
     env, sys_profile, home_profile, log_file = _setup_bootstrap_env(
-        tmp_path, verify_rc=1, new_firewall=True
+        tmp_path, verify_rc=1, new_firewall=True, old_env_in_store=old_env_in_store
     )
     home_dir = tmp_path / "home"
     backup_voxl = (

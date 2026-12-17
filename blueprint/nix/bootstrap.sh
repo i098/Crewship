@@ -88,7 +88,8 @@ if ! systemctl start crewship-verify.service; then
   fi
   home_dir=$(getent passwd "$user" 2>/dev/null | cut -d: -f6 || true)
   if [ -n "$old_home" ] && [ -n "$home_dir" ] && [ "$(readlink -f "$home_dir/.local/state/nix/profiles/home-manager" 2>/dev/null || true)" != "$old_home" ]; then
-    sudo -u "$user" -H sh -c '. "$2" && exec "$1/activate"' sh "$old_home" "$nix_daemon_sh"
+    # The switch's job count: the old activate's nix-env builds its user-environment again when the store lacks it.
+    sudo -u "$user" -H sh -c '. "$2" && NIX_CONFIG="max-jobs = $3" exec "$1/activate"' sh "$old_home" "$nix_daemon_sh" "$hjobs"
   fi
   # Root reads the script and the account runs it from stdin: the account cannot open root's clone.
   [ -z "$home_dir" ] || sudo -u "$user" -H sh -s "$home_dir" < "$(dirname "$0")/../maintenance/crewship-restore-pre-nix-paths"

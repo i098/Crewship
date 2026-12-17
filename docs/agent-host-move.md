@@ -123,7 +123,9 @@ The account has lingering on, so its user units run without a login.
 
 1. Fetch `release` with the host's read-only deploy key. Stop when the host already handled that commit, healthy or not: a bad commit costs one rollback, never a loop.
 2. Wait until the host is idle: no container, no crew agent in a turn, and io pressure (`full avg60`) at most 40. After `CREWSHIP_PULL_MAX_WAIT` seconds (default 21600) it switches anyway.
-3. Switch system with `max-jobs 0` (a cache miss fails the switch) and the home with `max-jobs 1` and `-b crewship-bak` (backing up pre-existing Ansible shell profiles), because home-manager builds some files that no cache serves.
+3. Switch system with `max-jobs 0` (a cache miss fails the switch) and the home with `NIX_CONFIG='max-jobs = 1'` and `-b crewship-bak` (backing up pre-existing Ansible shell profiles).
+   The home needs one local job because home-manager builds some files that no cache serves, and its activation's `nix-env` builds the user environment.
+   `NIX_CONFIG` reaches that `nix-env`, which reads `max-jobs = 0` from `nix.conf` otherwise.
    A changed `/etc/nix/nix.conf` restarts `nix-daemon`.
 4. After `CREWSHIP_PULL_SETTLE` seconds (default 20), check `system-manager.target`, its units, and `systemctl start crewship-verify.service` (which fails if any expected unit, disk, or firewall check fails, including a refused firewall ruleset). Any failed unit or verification check rolls back both generations.
 
@@ -135,7 +137,7 @@ Read the result with `journalctl -u crewship-pull`: `healthy`, `wait: <reason>`,
 ### Roll back
 
 A failed pull or `blueprint/nix/bootstrap.sh` switch (including a failed `crewship-verify.service`) rolls back by itself. It returns the system profile and the home to the generations from before the run, activates them, starts UFW again with the SSH ports allowed when the older system has no Nix firewall, restores any backed-up old paths from `~/.local/state/crewship/pre-nix-backup` as the account, and exits 1, so the unit shows failed.
-To go back by hand after a good switch, as root first keep the path of the Nix `nft` with `nft_bin=$(readlink -f /run/system-manager/sw/bin/nft)`, because the older generation may not have it. Then run `nix-env -p /nix/var/nix/profiles/system-manager-profiles/system-manager --rollback`, `/nix/var/nix/profiles/system-manager-profiles/system-manager/bin/activate` and `CREWSHIP_NFT_BIN="$nft_bin" blueprint/maintenance/crewship-firewall-release --if-unmanaged`, which starts UFW again when that generation has no Nix firewall. Run the home generation's `activate` as the account.
+To go back by hand after a good switch, as root first keep the path of the Nix `nft` with `nft_bin=$(readlink -f /run/system-manager/sw/bin/nft)`, because the older generation may not have it. Then run `nix-env -p /nix/var/nix/profiles/system-manager-profiles/system-manager --rollback`, `/nix/var/nix/profiles/system-manager-profiles/system-manager/bin/activate` and `CREWSHIP_NFT_BIN="$nft_bin" blueprint/maintenance/crewship-firewall-release --if-unmanaged`, which starts UFW again when that generation has no Nix firewall. Run the home generation's `activate` as the account with `NIX_CONFIG='max-jobs = 1'`, because its `nix-env` builds the user environment again when the store no longer has it.
 The pull does not retry a commit it handled, so push a fixed commit to `release` to move on.
 To leave Nix and go back to Ansible, use the undo step above.
 
