@@ -575,7 +575,15 @@ def test_herdr_missing_pane_respects_server_state(crewboard_firstmate, tmp_path,
 def test_crewboard_brief_output(crewboard_firstmate, tmp_path, arguments, monkeypatch):
     checkout = crewboard_firstmate
     home = tmp_path / "home"
-    home.mkdir()
+    (home / "config").mkdir(parents=True)
+    # Patch 0024 adds the scratch-folder rule unless the home's include has it,
+    # so an include that holds it keeps the baseline equal to the patched brief
+    # apart from the crew board section.
+    scratch_rule = next(
+        line for line in (ROOT / "blueprint/config/brief-include.md").read_text().splitlines()
+        if line.startswith("A worker keeps its drafts and scratch files")
+    )
+    (home / "config/brief-include.md").write_text(scratch_rule + "\n")
     env = {**os.environ, "FM_HOME": str(home)}
     env.pop("CREWBOARD_SOCKET", None)
     # An absent runtime dir keeps the default socket path from naming the real board.

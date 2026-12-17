@@ -1,0 +1,86 @@
+From de567fc76220c250af3af57f7121bcb0d59dc7e5 Mon Sep 17 00:00:00 2001
+From: Crewship <crewship@example.invalid>
+Date: Thu, 17 Dec 2026 01:59:36 +0000
+Subject: [PATCH] fix(bin): give every worker brief the scratch-folder rule
+
+The rule lived only in the main home's config/brief-include.md, which is
+not inheritable config, so second mate homes never passed it on. The
+brief now adds it unless the home's include already has it.
+---
+ bin/fm-brief.sh        | 12 ++++++++++--
+ tests/fm-brief.test.sh | 13 ++++++++-----
+ 2 files changed, 18 insertions(+), 7 deletions(-)
+
+diff --git a/bin/fm-brief.sh b/bin/fm-brief.sh
+index 596256ef..de47934d 100755
+--- a/bin/fm-brief.sh
++++ b/bin/fm-brief.sh
+@@ -161,8 +161,9 @@
+ # additions", which defers to every other section of the brief. It goes last
+ # because the machine-read `# Task` heading resolves to its first match, so
+ # appended text can never shadow it; a later scout promotion appends its ship
+-# contract below it, which that position-free deference already covers. An
+-# absent or blank file changes nothing; a present path that is not a readable
++# contract below it, which that position-free deference already covers. That
++# section always carries the scratch-folder rule (FM_BRIEF_SCRATCH_LINE), once,
++# also when the file is absent or blank; a present path that is not a readable
+ # regular file, or text carrying its own "Delivery contract: mode=" line (which
+ # a later scout promotion could not outrank), stops the scaffold before
+ # anything is written. Secondmate charters never take it.
+@@ -462,6 +463,13 @@ if [ "$KIND" != secondmate ] && { [ -e "$BRIEF_INCLUDE_FILE" ] || [ -L "$BRIEF_I
+   fi
+   [ -n "$(printf '%s' "$BRIEF_INCLUDE_BODY" | tr -d '[:space:]')" ] || BRIEF_INCLUDE_BODY=
+ fi
++# config/brief-include.md is not inheritable config (FM_INHERITABLE_CONFIG), so a
++# second mate's home lacks the copy that carries this rule; add it unless the
++# include already has the same line.
++FM_BRIEF_SCRATCH_LINE='A worker keeps its drafts and scratch files in a scratch directory of its own task (`/tmp/<task id>`, or a short name that no other task uses), and each gate command of its brief names a file in that directory.'
++if [ "$KIND" != secondmate ] && ! printf '%s\n' "$BRIEF_INCLUDE_BODY" | grep -Fxq -- "$FM_BRIEF_SCRATCH_LINE"; then
++  BRIEF_INCLUDE_BODY="${BRIEF_INCLUDE_BODY:+$BRIEF_INCLUDE_BODY$'\n'}$FM_BRIEF_SCRATCH_LINE"
++fi
+ 
+ # Append the include as the last section of a ship or scout scaffold.
+ append_brief_include() {
+diff --git a/tests/fm-brief.test.sh b/tests/fm-brief.test.sh
+index 9aab69b9..d888c467 100755
+--- a/tests/fm-brief.test.sh
++++ b/tests/fm-brief.test.sh
+@@ -1475,8 +1475,9 @@ test_worker_role_scope() {
+ 
+ # A home can carry standing worker instructions in its gitignored
+ # config/brief-include.md. The include must land last on ship and scout
+-# scaffolds, stay out of charters, change nothing when absent or blank, and stop
+-# the scaffold before anything is written when the path is unusable.
++# scaffolds, stay out of charters, add only the scratch-folder rule when absent
++# or blank, and stop the scaffold before anything is written when the path is
++# unusable.
+ test_home_brief_include_is_appended_last() {
+   local home config brief kind out rc last_heading task_count
+   home="$TMP_ROOT/include-home"
+@@ -1484,10 +1485,12 @@ test_home_brief_include_is_appended_last() {
+   mkdir -p "$config"
+ 
+   FM_HOME="$home" "$ROOT/bin/fm-brief.sh" include-absent some-proj --scout >/dev/null || fail "scout scaffold failed without an include"
+-  assert_no_grep '# Home brief additions' "$home/data/include-absent/brief.md" "an absent include still added a section"
++  [ "$(sed -n '/^# Home brief additions$/,$p' "$home/data/include-absent/brief.md" | grep -c 'scratch directory of its own task')" = 1 ] \
++    || fail "an absent include did not add the scratch-folder rule once"
+   printf ' \n\n' > "$config/brief-include.md"
+   FM_HOME="$home" "$ROOT/bin/fm-brief.sh" include-blank some-proj --scout >/dev/null || fail "scout scaffold failed with a blank include"
+-  assert_no_grep '# Home brief additions' "$home/data/include-blank/brief.md" "a blank include still added a section"
++  [ "$(sed -n '/^# Home brief additions$/,$p' "$home/data/include-blank/brief.md" | grep -c 'scratch directory of its own task')" = 1 ] \
++    || fail "a blank include did not add the scratch-folder rule once"
+ 
+   # shellcheck disable=SC2016 # The include is literal text and must never expand at scaffold time.
+   printf '%s\n' '# Task' 'Run `house-tool $(id)` first.' > "$config/brief-include.md"
+@@ -1521,7 +1524,7 @@ test_home_brief_include_is_appended_last() {
+ 
+   FM_HOME="$home" FM_CONFIG_OVERRIDE="$TMP_ROOT/include-empty-config" \
+     "$ROOT/bin/fm-brief.sh" include-override some-proj --scout >/dev/null || fail "scout scaffold failed under FM_CONFIG_OVERRIDE"
+-  assert_no_grep '# Home brief additions' "$home/data/include-override/brief.md" "FM_CONFIG_OVERRIDE did not select the config directory"
++  assert_no_grep 'Prefer small commits.' "$home/data/include-override/brief.md" "FM_CONFIG_OVERRIDE did not select the config directory"
+ 
+   rm -f "$config/brief-include.md"
+   mkdir "$config/brief-include.md"
+-- 
+2.56.1
+

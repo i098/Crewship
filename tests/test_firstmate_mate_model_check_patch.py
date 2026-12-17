@@ -134,3 +134,53 @@ def test_no_live_session_prints_nothing(tmp_path):
     result = run_check(tmp_path, checkout)
     assert result.returncode == 0, result.stdout + result.stderr
     assert result.stdout == ""
+
+
+def run_watch_cycle(tmp_path, checkout, *, timeout=None):
+    env = {
+        "PATH": os.environ["PATH"],
+        "HOME": str(tmp_path),
+        "FM_HOME": str(tmp_path / "home"),
+        "FM_STATE_OVERRIDE": str(tmp_path / "home" / "state"),
+        "FM_OMP_AGENT_DIR": str(tmp_path / "agent"),
+        "FM_POLL": "1",
+        "FM_HEARTBEAT": "999999",
+        "FM_SECONDMATE_LIVENESS_SECS": "99999999",
+    }
+    try:
+        return subprocess.run(
+            ["bash", "bin/fm-watch.sh"], cwd=checkout, env=env,
+            capture_output=True, text=True, timeout=timeout,
+        ), env
+    except subprocess.TimeoutExpired as stopped:
+        return stopped, env
+
+
+def test_watcher_wakes_once_for_an_off_allowlist_mate(tmp_path):
+    # Issue #1609: the watcher's check sweep runs the mate-model check and wakes
+    # the first mate once per change in its output, not on every sweep.
+    source = os.environ.get("FIRSTMATE_TEST_SOURCE")
+    if not source:
+        pytest.skip("Set FIRSTMATE_TEST_SOURCE to an upstream Firstmate source tree")
+    checkout = apply_layer(tmp_path, source)
+    make_home(tmp_path, pin=None)
+    write_session(tmp_path / "agent" / "sessions", model=OFF_LIST, live=True)
+
+    first, env = run_watch_cycle(tmp_path, checkout, timeout=30)
+    assert first.stdout == (
+        f"check: mate-model: mate model not allowed: alpha runs {OFF_LIST}; rule allowlist; "
+        "restart: bin/fm-secondmate-restart.sh alpha\n"
+    ), first.stderr
+
+    drain = subprocess.run(
+        ["bash", "bin/fm-wake-drain.sh"], cwd=checkout, env=env, capture_output=True, text=True,
+    )
+    ack = drain.stderr.split("run bin/fm-wake-drain.sh ", 1)[1].split()
+    subprocess.run(["bash", "bin/fm-wake-drain.sh", *ack], cwd=checkout, env=env, check=True)
+
+    last_check = tmp_path / "home" / "state" / ".last-check"
+    due = time.time() - 7200
+    os.utime(last_check, (due, due))
+    second, _ = run_watch_cycle(tmp_path, checkout, timeout=6)
+    assert last_check.stat().st_mtime > due + 3600, "the second sweep did not run"
+    assert not second.stdout
