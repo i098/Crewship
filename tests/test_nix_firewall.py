@@ -496,10 +496,12 @@ def _ufw_stubs(bin_dir: Path) -> tuple[Path, Path]:
     """ufw and ufw-init stand-ins that keep UFW's state in $STATE_DIR, following Ubuntu's ufw 0.36.2.
 
     ufw.enabled is ENABLED=yes in /etc/ufw/ufw.conf, ufw.running is UFW's rules in the kernel,
-    ufw.rules is the saved user rules. 'ufw-init start' does nothing when UFW is disabled or already
-    running, and otherwise applies /etc/ufw/sysctl.conf, which sets log_martians to 0.
-    'ufw-init force-stop' removes the running rules and keeps ENABLED. 'ufw allow' saves the rule and
-    fails with 'Could not update running firewall' when UFW is enabled but not running.
+    ufw.rules is the saved user rules as 'ufw show added' prints them, without 'ufw ' and comments.
+    'ufw-init start' does nothing when UFW is disabled or already running, and otherwise applies
+    /etc/ufw/sysctl.conf, which sets log_martians to 0. 'ufw-init force-stop' removes the running
+    rules and keeps ENABLED. 'ufw allow' saves the rule and fails with 'Could not update running
+    firewall' when UFW is enabled but not running. 'ufw show added' prints the saved rules.
+    ufw.start-fails, ufw.status-fails and ufw.allow-fails make that command fail.
     """
     ufw_init = _write_exec(
         bin_dir / "ufw-init",
@@ -522,10 +524,20 @@ esac
         """#!/bin/sh
 case "$1" in
   status)
+    [ ! -f "$STATE_DIR/ufw.status-fails" ] || exit 1
     if [ -f "$STATE_DIR/ufw.running" ]; then echo "Status: active"; else echo "Status: inactive"; fi
     ;;
+  show)
+    [ "$2" = added ] || exit 2
+    echo "Added user rules (see 'ufw status' for running firewall):"
+    if [ -s "$STATE_DIR/ufw.rules" ]; then sed 's/^/ufw /' "$STATE_DIR/ufw.rules"; else echo "(None)"; fi
+    ;;
   allow)
-    echo "$2" >> "$STATE_DIR/ufw.rules"
+    [ ! -f "$STATE_DIR/ufw.allow-fails" ] || exit 1
+    shift
+    rule=allow
+    while [ $# -gt 0 ] && [ "$1" != comment ]; do rule="${rule:+$rule }$1"; shift; done
+    echo "$rule" >> "$STATE_DIR/ufw.rules"
     if [ -f "$STATE_DIR/ufw.enabled" ] && [ ! -f "$STATE_DIR/ufw.running" ]; then
       echo "ERROR: Could not update running firewall" >&2
       exit 1
@@ -547,6 +559,7 @@ def _nft_stub(bin_dir: Path) -> Path:
 case "$1 $2" in
   "-f "*) cp "$2" "$STATE_DIR/loaded.nft" ;;
   "add table") [ -f "$STATE_DIR/loaded.nft" ] || : > "$STATE_DIR/loaded.nft" ;;
+  "list table") [ -f "$STATE_DIR/loaded.nft" ] ;;
   "delete table") [ -f "$STATE_DIR/loaded.nft" ] || exit 1; rm "$STATE_DIR/loaded.nft" ;;
   *) exit 2 ;;
 esac
@@ -651,7 +664,7 @@ exit 0
                 if ufw_on:
                     enabled.touch()
                     running.touch()
-                    rules.write_text("22/tcp\n")
+                    rules.write_text("allow 22/tcp\n")
                 martians = state_dir / "log_martians"
                 martians.write_text("1\n")
                 ruleset = case_dir / "crewship-firewall.nft"
@@ -714,7 +727,7 @@ exit 0
                             )
                             assert running.exists() == ufw_on, f"{where}: UFW is not running"
                             if ufw_on and had_accepted:
-                                assert "2222/tcp" in rules.read_text().split(), (
+                                assert "allow 2222/tcp" in rules.read_text().splitlines(), (
                                     f"{where}: UFW came back without the SSH port"
                                 )
                     else:
@@ -784,12 +797,15 @@ def _run_firewall_release(
     *,
     accepted_text: str | None,
     sshd_port: int = 2222,
-    start_fails: bool = False,
+    ufw_rules: str = "allow 22/tcp\n",
+    table_loaded: bool = True,
+    fails: tuple[str, ...] = (),
     nft_bin: str | None = None,
 ) -> tuple[subprocess.CompletedProcess, Path]:
     """Run crewship-firewall-release --if-unmanaged on a host whose generation has just lost the unit.
 
-    UFW is enabled but stopped, and the Crewship table is loaded when an accepted copy exists.
+    UFW is enabled but stopped, and the Crewship table is loaded when an accepted copy exists and
+    table_loaded is set. fails names the UFW commands that fail: start, status or allow.
     """
     bin_dir = case_dir / "bin"
     state_dir = case_dir / "state"
@@ -797,14 +813,15 @@ def _run_firewall_release(
     state_dir.mkdir()
     ufw_bin, ufw_init_bin = _ufw_stubs(bin_dir)
     (state_dir / "ufw.enabled").touch()
-    (state_dir / "ufw.rules").write_text("22/tcp\n")
+    (state_dir / "ufw.rules").write_text(ufw_rules)
     (state_dir / "log_martians").write_text("1\n")
-    if start_fails:
-        (state_dir / "ufw.start-fails").touch()
+    for command in fails:
+        (state_dir / f"ufw.{command}-fails").touch()
     accepted = state_dir / "firewall-accepted.nft"
     if accepted_text is not None:
         accepted.write_text(accepted_text)
-        (state_dir / "loaded.nft").write_text(accepted_text)
+        if table_loaded:
+            (state_dir / "loaded.nft").write_text(accepted_text)
     lockdown_sysctl = case_dir / "98-crew-harden-2.conf"
     lockdown_sysctl.write_text(LOCKDOWN_SYSCTL)
     env = {
@@ -826,17 +843,43 @@ def _run_firewall_release(
 
 
 def test_firewall_release_keeps_the_table_when_it_cannot_finish(tmp_path: Path):
-    """Rule (crewship-firewall-release): UFW starts before the table goes, and a failure keeps the table and its copy."""
+    """Rule (crewship-firewall-release): UFW starts before the table goes, and a failure keeps the table
+    and its copy, with UFW stopped while the table runs and running when the table is gone."""
     ruleset = _sample_ruleset([22, 2222], tailscale=True, ssh_on_tailnet_only=False)
 
     # UFW fails to start: the table and the accepted copy stay, so the host keeps a firewall.
     proc, state = _run_firewall_release(
-        tmp_path / "start_fails", accepted_text=ruleset, start_fails=True
+        tmp_path / "start_fails", accepted_text=ruleset, fails=("start",)
     )
     assert proc.returncode != 0
     assert (state / "loaded.nft").read_text() == ruleset
     assert (state / "firewall-accepted.nft").exists()
-    assert (state / "ufw.rules").read_text() == "22/tcp\n"
+    assert (state / "ufw.rules").read_text() == "allow 22/tcp\n"
+
+    # sshd moved to 2222, which UFW's saved rules do not allow. UFW starts, then its status or the allow
+    # fails: UFW stops again, so SSH on 2222 still passes the table, which stays with its copy.
+    for failing in ("status", "allow"):
+        proc, state = _run_firewall_release(
+            tmp_path / f"{failing}_fails", accepted_text=ruleset, fails=(failing,)
+        )
+        assert proc.returncode != 0, failing
+        assert not (state / "ufw.running").exists(), (
+            f"UFW runs without SSH port 2222 after a failed {failing}"
+        )
+        assert (state / "ufw.enabled").exists()
+        assert (state / "loaded.nft").read_text() == ruleset
+        assert (state / "firewall-accepted.nft").exists()
+
+    # The same failure without the table loaded, as after a reboot: UFW is the only firewall and keeps running.
+    proc, state = _run_firewall_release(
+        tmp_path / "allow_fails_no_table",
+        accepted_text=ruleset,
+        table_loaded=False,
+        fails=("allow",),
+    )
+    assert proc.returncode != 0
+    assert (state / "ufw.running").exists()
+    assert (state / "firewall-accepted.nft").exists()
 
     # The table delete fails: the accepted copy stays, so the failure shows and a later run can finish.
     failing_nft = _write_exec(tmp_path / "nft-fails", '#!/bin/sh\n[ "$1" = add ] || exit 1\n')
@@ -862,16 +905,41 @@ def test_firewall_release_keeps_the_table_when_it_cannot_finish(tmp_path: Path):
 
 
 def test_firewall_release_allows_the_ports_sshd_listens_on(tmp_path: Path):
-    """Rule (crewship-firewall-release): UFW comes back allowing each SSH port of the accepted ruleset and of sshd -T."""
+    """Rule (crewship-firewall-release): UFW comes back allowing each SSH port of the accepted ruleset and
+    of sshd -T from where the table allowed SSH, and keeps the host's own rule for a port it already names."""
     # The rollback left sshd configured for 2200, while the accepted ruleset holds the ports it listened on.
+    # The host limits 2222 itself, and its UDP rule for 2200 does not let SSH in.
     proc, state = _run_firewall_release(
-        tmp_path / "moved",
+        tmp_path / "public",
+        accepted_text=_sample_ruleset([2222, 22], tailscale=True, ssh_on_tailnet_only=False),
+        sshd_port=2200,
+        ufw_rules="allow 22/tcp\nlimit 2222/tcp\nallow 2200/udp\n",
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert (state / "ufw.running").exists()
+    assert (state / "ufw.rules").read_text().splitlines() == [
+        "allow 22/tcp",
+        "limit 2222/tcp",
+        "allow 2200/udp",
+        "allow 2200/tcp",
+    ]
+    assert (state / "log_martians").read_text() == "1\n"
+    assert not (state / "loaded.nft").exists()
+    assert not (state / "firewall-accepted.nft").exists()
+
+    # The table took SSH only on tailscale0, so UFW gets no public rule for a port it did not name.
+    proc, state = _run_firewall_release(
+        tmp_path / "tailnet_only",
         accepted_text=_sample_ruleset([2222, 22], tailscale=True, ssh_on_tailnet_only=True),
         sshd_port=2200,
     )
     assert proc.returncode == 0, proc.stderr
     assert (state / "ufw.running").exists()
-    assert set((state / "ufw.rules").read_text().split()) == {"22/tcp", "2200/tcp", "2222/tcp"}
+    assert (state / "ufw.rules").read_text().splitlines() == [
+        "allow 22/tcp",
+        "allow in on tailscale0 to any port 2200 proto tcp",
+        "allow in on tailscale0 to any port 2222 proto tcp",
+    ]
     assert (state / "log_martians").read_text() == "1\n"
     assert not (state / "loaded.nft").exists()
     assert not (state / "firewall-accepted.nft").exists()

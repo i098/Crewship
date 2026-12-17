@@ -212,8 +212,9 @@ let
     else
       pkgs.runCommand "crewship-firewall-bounded-check" { } (''
         ${pkgs.python3}/bin/python3 ${./verify_firewall.py} ${boundedManifest}
-        # Rule: crewship-firewall-release allows in UFW each SSH port of every ruleset the generator writes.
-        printf '#!/bin/sh\ncase "$1" in status) echo "Status: active" ;; allow) echo "$2" >> allowed ;; esac\n' > ufw
+        # Rule: crewship-firewall-release allows in UFW each SSH port of every ruleset the generator writes,
+        # from where that ruleset allows SSH. UFW's saved rules here name no port.
+        printf '#!/bin/sh\ncase "$1" in status) echo "Status: active" ;; allow) shift; echo "$*" | sed "s/ comment .*//" >> allowed ;; esac\n' > ufw
         printf '#!/bin/sh\n' > ok
         chmod +x ufw ok
         ${lib.concatMapStringsSep "\n" (c: ''
@@ -222,7 +223,7 @@ let
           CREWSHIP_FIREWALL_ACCEPTED=$PWD/accepted.nft CREWSHIP_UFW_BIN=$PWD/ufw CREWSHIP_UFW_INIT=$PWD/ok \
             CREWSHIP_NFT_BIN=$PWD/ok CREWSHIP_SSHD_BIN= CREWSHIP_LOCKDOWN_SYSCTL=/nonexistent \
             sh ${../../blueprint/maintenance/crewship-firewall-release}
-          [ "$(cat allowed)" = "${lib.concatMapStringsSep "\n" (p: "${toString p}/tcp") (lib.sort (a: b: a < b) (lib.unique c.sshPorts))}" ] \
+          [ "$(cat allowed)" = "${lib.concatMapStringsSep "\n" (p: if c.sshOnTailnetOnly then "in on tailscale0 to any port ${toString p} proto tcp" else "${toString p}/tcp") (lib.sort (a: b: a < b) (lib.unique c.sshPorts))}" ] \
             || { echo "release allowed '$(cat allowed)' for ${c.file}" >&2; exit 1; }
         '') boundedValidCases}
         echo "ok: release allowed the SSH ports of ${toString (lib.length boundedValidCases)} generated rulesets"
