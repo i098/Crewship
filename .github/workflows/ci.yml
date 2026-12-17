@@ -80,7 +80,7 @@ jobs:
 
   config-and-python:
     name: configuration and python checks
-    needs: [changes, python_checks, config_smokes, runtime_smoke]
+    needs: [changes, python_checks, config_smokes, runtime_smoke, desk_tests]
     if: >-
       always() &&
       (needs.changes.result != 'success' ||
@@ -95,12 +95,14 @@ jobs:
           PYTHON_RESULT: ${{ needs.python_checks.result }}
           SMOKES_RESULT: ${{ needs.config_smokes.result }}
           RUNTIME_RESULT: ${{ needs.runtime_smoke.result }}
+          DESK_RESULT: ${{ needs.desk_tests.result }}
         run: |
           [[ "$CHANGES_RESULT" == success ]] &&
           [[ "$CODE" == true ]] &&
           [[ "$PYTHON_RESULT" == success ]] &&
           [[ "$SMOKES_RESULT" == success ]] &&
-          [[ "$RUNTIME_RESULT" == success ]]
+          [[ "$RUNTIME_RESULT" == success ]] &&
+          [[ "$DESK_RESULT" == success ]]
 
   # The suite is sharded over four runners, one 4-vCPU machine each, because the audit of 100 runs
   # showed 1031 s of pytest on one runner was the critical path (waiting and setup were under 15 s).
@@ -288,6 +290,56 @@ jobs:
 
       - name: Validate container configuration
         run: ./ship.sh inspect --config blueprint/containers/crewship.container.yml
+
+  # The desk session, V2 and smoke tests skip without an omp that has its own @oh-my-pi packages, and the
+  # shards above have no omp, so 56 of their 57 tests skip there. Skipped, 36 of them broke unseen.
+  # This job runs them with the omp and Bun that hosts get from nix/pkgs, built from the same pins and
+  # npm lock. FM_DESK_SMOKE_STRICT=1 makes an omp without its packages fail the job instead of a skip.
+  desk_tests:
+    name: imessage desk tests with the packaged omp
+    needs: changes
+    if: >-
+      always() &&
+      (needs.changes.result != 'success' ||
+       needs.changes.outputs.code != 'false')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - name: Check prerequisite results
+        env:
+          CHANGES_RESULT: ${{ needs.changes.result }}
+          CODE: ${{ needs.changes.outputs.code }}
+        run: |
+          [[ "$CHANGES_RESULT" == success ]] &&
+          [[ "$CODE" == true || "$CODE" == false ]]
+
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: DeterminateSystems/nix-installer-action@3138316df39ed29be04236d7ffc686fa525866aa # v23
+
+      - name: Install latest uv
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          version: latest
+          enable-cache: true
+
+      - name: Sync locked dependencies
+        run: uv sync --locked --group dev
+
+      - name: Build the packaged omp and Bun
+        run: nix build .#omp .#bun --no-link --print-out-paths --print-build-logs | sed 's|$|/bin|' >> "$GITHUB_PATH"
+
+      - name: Desk session, V2 and smoke tests
+        env:
+          FM_DESK_SMOKE_STRICT: "1"
+        run: >-
+          uv run pytest -n auto --dist worksteal
+          tests/test_imessage_session.py tests/test_imessage_v2.py tests/test_imessage_smoke.py
 
   # The lab tests use fixed container names and ports, so they cannot share one Docker daemon.
   # Each shard runs its own docker-in-docker lab on its own runner; the gate needs every shard.

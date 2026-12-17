@@ -10,8 +10,10 @@ from contextlib import contextmanager
 import pytest
 from test_imessage import FallbackRig, publish_json, read_text, wait_for
 
-# The bridge masks the front context through the installed omp packages; the CI omp stub has none,
-# so these tests skip where the redactor cannot load.
+# The bridge masks the front context through the installed omp packages. Where the redactor cannot load,
+# as in the CI shards, which have no omp, these tests skip. FM_DESK_SMOKE_STRICT=1, set by CI's desk job
+# and before each desk release, makes that a failure instead, so a broken omp cannot pass as skipped tests.
+STRICT = os.environ.get("FM_DESK_SMOKE_STRICT") == "1"
 REDactor_PROBE = """
 try {
   const omp = Bun.which("omp");
@@ -49,6 +51,9 @@ def omp_masks():
         == "true"
     )
 
+
+if STRICT and not omp_masks():
+    pytest.fail("FM_DESK_SMOKE_STRICT=1, but the omp on PATH has no secret packages for the desk", pytrace=False)
 
 pytestmark = pytest.mark.skipif(
     not (shutil.which("bun") and shutil.which("curl")) or not omp_masks(),

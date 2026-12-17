@@ -1,8 +1,9 @@
 """Desk release smoke: real texts get real handling through the bridge, front and desk.
 
-Run with FM_DESK_SMOKE_STRICT=1 before every fm-imessage desk release (docs/imessage.md): a front
-secret masker that cannot load then FAILS the run. Without it the masker check, the status check and the
-desk session check skip, as in CI, whose omp stub has none. The relay routing check needs no masker and always runs.
+Run with FM_DESK_SMOKE_STRICT=1 before every fm-imessage desk release (docs/imessage.md), as CI's desk job
+does: a front secret masker that cannot load then FAILS the run. Without it the masker check, the status check
+and the desk session check skip, as in the CI shards, which have no omp. The relay routing check needs no
+masker and always runs.
 Only the model's network edge is stubbed; the desk session check runs a fake omp child (tests/fake_desk_omp.ts).
 """
 
@@ -17,9 +18,8 @@ from pathlib import Path
 import pytest
 from test_imessage import wait_for
 from test_imessage_session import session_rig
-from test_imessage_v2 import deliver, events, texts, v2_rig
+from test_imessage_v2 import STRICT, deliver, events, texts, v2_rig
 
-STRICT = os.environ.get("FM_DESK_SMOKE_STRICT") == "1"
 ROUTING_RECEIPT = re.compile(r"\bI am routing\b|routing (this|the|your) request", re.I)
 FRONT_TS = Path(__file__).resolve().parent.parent / "apps/imessage/front.ts"
 
