@@ -11,10 +11,12 @@ from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
-from test_imessage import SEND, publish_json, read_text, wait_for
+from test_imessage import SEND, omp_modules, publish_json, read_text, wait_for
 from test_imessage_v2 import deliver, events, omp_masks, texts, v2_rig
 
 FAKE = Path(__file__).resolve().parent / "fake_desk_omp.ts"
+# Issue #1533: an owner text that the desk cannot answer gets this one line, never silence.
+PASSED_ON = "The desk could not answer this one, so I passed your text to Firstmate."
 
 
 pytestmark = pytest.mark.skipif(
@@ -32,15 +34,24 @@ def session_rig(tmp_path, **extra):
     # The bridge passes the child a fixed env allowlist, so the log path rides in the wrapper.
     wrapper.write_text(f'#!/bin/bash\nFAKE_DESK_LOG={shlex.quote(str(log))} exec bun {shlex.quote(str(FAKE))} "$@"\n')
     wrapper.chmod(0o755)
+    # The bridge looks for omp's packages from the folder of the omp on PATH, which is now the wrapper's.
+    if modules := omp_modules():
+        (shadow / "node_modules").symlink_to(modules)
     path = f"{shadow}:{tmp_path / 'bin'}:{os.environ['PATH']}"
+    desk = {"FM_IMESSAGE_DESK_PROVIDER": "omp", "FM_IMESSAGE_DESK_MODEL": "claude-haiku-5-5", **extra}
     with v2_rig(tmp_path, None, inception="http://127.0.0.1:9/v1/chat/completions",
-                FM_IMESSAGE_DESK_SESSION="true", PATH=path, **extra) as rig:
+                FM_IMESSAGE_DESK_SESSION="true", PATH=path, **desk) as rig:
         rig.desk_log = log
         yield rig
 
 
 def desk_lines(rig, key):
     return [row[key] for row in map(json.loads, read_text(rig.desk_log).splitlines()) if key in row]
+
+
+def bubbles(rig):
+    """The texts the owner got, without the chat id that starts each relay log line."""
+    return [line.split(" ", 1)[1] for line in texts(rig)]
 
 
 def test_plain_text_gets_the_session_reply(tmp_path):
@@ -65,13 +76,14 @@ def test_social_text_gets_the_session_tapback(tmp_path):
         assert texts(rig) == ["react m1 love"]
 
 
-def test_protected_text_never_reaches_the_session(tmp_path):
+def test_an_approval_is_read_by_the_session_and_stays_with_firstmate(tmp_path):
+    """docs/imessage.md, Desk session: an approval stays with Firstmate because the session reads the whole text and hands it on."""
     with session_rig(tmp_path) as rig:
-        deliver(rig, "m1", "approve the deploy")
-        wait_for(lambda: any(e.get("route") == "handoff" and "bluebubbles-m1" in e.get("ids", []) for e in events(rig)),
-                 "the firstmate handoff", timeout=120)
+        deliver(rig, "m1", "READING approval approve the deploy")
+        wait_for(lambda: "note --request-id bluebubbles-m1 -- " in read_text(rig.notes), "the approval in Firstmate's inbox", timeout=120)
         time.sleep(1)
-        assert desk_lines(rig, "prompt") == []
+        [prompt] = desk_lines(rig, "prompt")
+        assert "approve the deploy" in prompt
         assert texts(rig) == []
 
 
@@ -101,8 +113,9 @@ def mate_rig(tmp_path, **extra):
 
 
 def install_sender(tmp_path):
+    """A sender that files the text in the mate's inbox: the bridge counts a text as sent only when it finds it there."""
     sender = tmp_path / "bin" / "fm-send.sh"
-    sender.write_text(f'#!/bin/bash\nprintf "%s\\n" "$*" >> {shlex.quote(str(tmp_path / "mate-sent"))}\n')
+    sender.write_text('#!/bin/bash\nmkdir -p "$FM_HOME/state/$1.inbox"\nprintf "%s\\n" "${@: -1}" > "$FM_HOME/state/$1.inbox/1.msg"\n')
     sender.chmod(0o755)
 
 
@@ -111,7 +124,7 @@ def test_message_mate_sends_the_owner_one_unrewritten_notice(tmp_path):
         install_sender(tmp_path)
         deliver(rig, "m1", "MESSAGE mate1")
         wait_for(lambda: len(texts(rig)) == 2, "the notice and the answer", timeout=120)
-        assert [t.split(" ", 1)[1] for t in texts(rig)][0] == "Sent to mate1 mate: Please check the footer."
+        assert bubbles(rig)[0] == "Sent to mate1 mate: Please check the footer."
         seen = read_text(tmp_path / "vale-seen")
         assert "Asked." in seen  # the desk answer goes through the STE pass, so the fake linter is wired
         assert "Sent to" not in seen  # the fixed notice skips it
@@ -168,7 +181,7 @@ def test_plain_words_the_reply_checks_refuse_go_to_firstmate(tmp_path):
         deliver(rig, "m1", "STUBBORN STATUSLINE")
         wait_for(lambda: any(e.get("route") == "handoff" for e in events(rig)), "the firstmate handoff", timeout=120)
         time.sleep(1)
-        assert texts(rig) == []
+        assert bubbles(rig) == [PASSED_ON]
 
 
 def test_narration_before_a_tool_call_is_not_sent_as_the_reply(tmp_path):
@@ -176,7 +189,7 @@ def test_narration_before_a_tool_call_is_not_sent_as_the_reply(tmp_path):
         deliver(rig, "m1", "NARRATE")
         wait_for(lambda: any(e.get("route") == "handoff" for e in events(rig)), "the firstmate handoff", timeout=120)
         time.sleep(1)
-        assert texts(rig) == []
+        assert bubbles(rig) == [PASSED_ON]
 
 
 def test_plain_words_of_a_prompt_that_ended_in_error_go_to_firstmate(tmp_path):
@@ -184,7 +197,7 @@ def test_plain_words_of_a_prompt_that_ended_in_error_go_to_firstmate(tmp_path):
         deliver(rig, "m1", "ERRORWORDS")
         wait_for(lambda: any(e.get("route") == "handoff" for e in events(rig)), "the firstmate handoff", timeout=120)
         time.sleep(1)
-        assert texts(rig) == []
+        assert bubbles(rig) == [PASSED_ON]
         assert len(desk_lines(rig, "prompt")) == 1
 
 
@@ -193,7 +206,7 @@ def test_words_of_the_first_prompt_are_not_sent_when_the_reminder_turn_fails(tmp
         deliver(rig, "m1", "ERRORRETRY")
         wait_for(lambda: any(e.get("route") == "handoff" for e in events(rig)), "the firstmate handoff", timeout=120)
         time.sleep(1)
-        assert texts(rig) == []
+        assert bubbles(rig) == [PASSED_ON]
         assert len(desk_lines(rig, "prompt")) == 2
 
 
@@ -230,7 +243,7 @@ def test_delegated_task_replies_first_then_reports_the_answer(tmp_path, target):
     with session_rig(tmp_path) as rig:
         if target == "mate1":
             script = tmp_path / "bin" / "fm-send.sh"
-            script.write_text(f'#!/bin/bash\nprintf "%s" "$2" > {shlex.quote(str(message))}\n{body}')
+            script.write_text(f'#!/bin/bash\nprintf "%s" "${{@: -1}}" > {shlex.quote(str(message))}\n{body}')
         else:
             script = tmp_path / "bin" / "fm-inbox"
             script.write_text(f'#!/bin/bash\n[ "$1" = note ] || exit 0\nprintf "%s" "$5" > {shlex.quote(str(message))}\n{body}')
@@ -265,7 +278,7 @@ def test_task_report_survives_a_new_owner_text_during_delivery(tmp_path):
         wait_for(lambda: len(texts(rig)) == 2, "the first bubble of the report", timeout=120)
         deliver(rig, "m2", "how are you HANDOFF")  # a new owner text moves the desk generation before the second bubble
         wait_for(lambda: len(texts(rig)) == 3, "the second bubble of the report", timeout=120)
-        assert [line.split(" ", 1)[1] for line in texts(rig)] == ["i'll ask firstmate and update you here", "First bubble.", second]
+        assert bubbles(rig) == ["i'll ask firstmate and update you here", "First bubble.", second]
 
 
 def test_answer_written_while_the_bridge_is_down_is_sent_once_after_the_restart(tmp_path):
@@ -282,7 +295,7 @@ def test_answer_written_while_the_bridge_is_down_is_sent_once_after_the_restart(
         rig.start()
         wait_for(lambda: len(texts(rig)) == 2, "the answer after the restart", timeout=120)
         time.sleep(1.5)
-        assert [line.split(" ", 1)[1] for line in texts(rig)] == ["i'll ask firstmate and update you here", "The repo checks are green."]
+        assert bubbles(rig) == ["i'll ask firstmate and update you here", "The repo checks are green."]
         assert not answer.exists()
 
 
@@ -350,7 +363,8 @@ def mate_script(tmp_path, message):
 
 
 def send_bubble(rig, text, home, count, *, accepted=True):
-    sent = subprocess.run([str(SEND), text], capture_output=True, text=True, env={**rig.env, "FM_HOME": home}, timeout=30)
+    # The bridge drops a repeated text inside 30 minutes unless it has its own topic key.
+    sent = subprocess.run([str(SEND), "--key", f"bubble-{count}", text], capture_output=True, text=True, env={**rig.env, "FM_HOME": home}, timeout=30)
     assert sent.returncode == 0, sent.stderr
     wait_for(lambda: len(texts(rig)) == count, "the bubble", timeout=120)
     if accepted:
@@ -446,22 +460,22 @@ def test_thread_reply_to_a_desk_bubble_with_the_same_text_as_a_completed_mate_se
 
 
 def test_thread_reply_in_a_password_burst_goes_to_firstmate(tmp_path):
+    """b0db8707: a known secret value in any text of a burst keeps the whole burst with Firstmate, the thread reply to a mate too."""
     message = mate_data(tmp_path)
-    with session_rig(tmp_path, FM_IMESSAGE_TEST_QUIET_MS="2500") as rig:
+    with session_rig(tmp_path, FM_IMESSAGE_TEST_QUIET_MS="2500", OWNER_LOGIN_PASSWORD="k9rx7mq831") as rig:
         mate_script(tmp_path, message)
         deliver(rig, "m1", "how are you")
         wait_for(lambda: len(texts(rig)) == 1, "the session reply", timeout=120)
         send_bubble(rig, "On it.", f"{tmp_path}/engram", 2)
         [guid] = sent_guids(rig, "On it.")
-        reply_in_thread(rig, "m2", guid, "On it.", "Use k9rx7mq831")
+        reply_in_thread(rig, "m2", guid, "On it.", "Use this for the login")
         wait_for(lambda: any(e.get("received", {}).get("requestId") == "bluebubbles-m2" for e in events(rig)),
                  "durable ownership of the thread reply", timeout=120)
-        deliver(rig, "m3", "That is a password.")
+        deliver(rig, "m3", "k9rx7mq831")
         wait_for(lambda: "note --request-id bluebubbles-m3 -- " in read_text(rig.notes),
-                 "the password warning in Firstmate's inbox", timeout=120)
+                 "the password in Firstmate's inbox", timeout=120)
         notes = read_text(rig.notes)
-        assert "note --request-id bluebubbles-m2 -- " in notes and "Use k9rx7mq831" in notes
-        assert "That is a password." in notes
+        assert "note --request-id bluebubbles-m2 -- " in notes and "Use this for the login" in notes
         assert not message.exists()
 
 
