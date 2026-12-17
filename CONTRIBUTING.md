@@ -277,6 +277,27 @@ The allowed types are `build`, `chore`, `ci`, `docs`, `feat`, `fix`, `perf`, `re
 It also fails when the first body line is not `Closes #N` (or `Fixes #N`, `Resolves #N`) or `Refs #N: <reason>` with a reason of at least three words on the same line, when it has no `Review plan: <text>` line, when it fails the same screenshot check as CI, or when the PR title given with `--title`, or a commit message holds a closing keyword.
 Use `--ui` or `--no-ui` to override UI detection for the local pre-push check only.
 
+### Changes that merge in a batch
+
+Infinitary can merge several approved changes as one batch pull request, and it writes that description itself.
+It leaves out the template text (`projectText`) that each change's story holds, so each story also states its template as a section of its own:
+
+1. Fill the template in a body file, as for any PR.
+2. Print the section's lines:
+
+   ```bash
+   python3 scripts/batch_pr_body.py --section /tmp/pr-body.md
+   ```
+
+   The command first runs the body checker on the file, and prints nothing when the file fails.
+3. Add a section to the story with the title `Pull request checklist`, the place `how-it-was-checked`, and the printed lines as its `text`.
+   Keep the whole body file as the story's `projectText`: a batch of one change uses that.
+
+The `pull request body` check then fills the template for the batch from these sections, writes it to the pull request, and checks it like every other body.
+The batch ticks a checklist item when at least one change ticked it and every other change explained why it does not apply.
+The two items about one concern and the title are not applicable to a batch; each change answers them for itself.
+When a story has no such section, or leaves an answer out, the check fails and names the change.
+
 ## Branch rules
 
 GitHub rulesets enforce these rules, with no bypass:
