@@ -177,9 +177,9 @@ let
     {
       enabled = doc ? runner_up;
       raw = ru;
-      inherit repos repoNames instances repoPairs entrySlugs dindRepos hasDind
-        totalSlots jobCpus jobMemoryGb dataDir stateBaseDir sharedCache guardPath
-        machinesRepo buildGate buildGateSlots buildGateWorkerSlots image dindImage
+      inherit repos instances repoPairs entrySlugs hasDind
+        totalSlots jobCpus dataDir stateBaseDir sharedCache guardPath
+        buildGate buildGateSlots buildGateWorkerSlots image dindImage
         cpuQuota mkRepoConfig;
       cpuWeight = ru.cpu_weight or 20;
       ioWeight = ru.io_weight or 20;
@@ -200,7 +200,7 @@ let
 
   # Nix assertions matching validate_runner_up, validate_runner_up_pools,
   # validate_runner_up_apply (scripts/ship.py), and tasks/runner_up.yml asserts.
-  runnerUpAssertions = { doc, on, ru, facts, overrides ? { }, knownHosts ? "" }:
+  runnerUpAssertions = { on, ru, facts, overrides ? { }, knownHosts ? "" }:
     let
       repos = ru.repos;
       unknownOverrides = builtins.filter (k: !(builtins.elem k ru.instances)) (builtins.attrNames overrides);
@@ -304,6 +304,5 @@ let
     ) mixedPools);
 in
 {
-  inherit reservedLabels hostedPrefixes slugify hasTraversal isHostedLabel isReservedLabel
-    sandboxBlock mkRunnerUp runnerUpAssertions;
+  inherit sandboxBlock mkRunnerUp runnerUpAssertions;
 }

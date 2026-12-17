@@ -74,7 +74,6 @@ exec ${pkgs.python3}/bin/python3 ${ciDockerHelperScript} --client --socket ${ciD
 EOF
     chmod 0755 $out/docker
   '';
-  useDockerHelper = ru.enabled;
 
   runnerUpWrapper = pkgs.writeShellScript "crewship-runner-up-serve" ''
     set -euo pipefail
@@ -111,7 +110,7 @@ EOF
     }) ru.instances)
   );
   ciGroups =
-    lib.optionalAttrs useDockerHelper { "ci-docker" = { }; }
+    lib.optionalAttrs ru.enabled { "ci-docker" = { }; }
     // lib.optionalAttrs (ru.enabled && lockdown.ciJitRunners) (
       lib.listToAttrs (map (inst: lib.nameValuePair "ci-${inst}" { }) ru.instances)
     );
@@ -145,20 +144,18 @@ EOF
         rwPaths =
           [ ru.sharedCache "${ru.stateBaseDir}/${inst}" ]
           ++ lib.optionals ru.buildGate [ buildGateDir ]
-          ++ lib.optionals useDockerHelper [ ciDockerSockDir ];
+          ++ [ ciDockerSockDir ];
         baseSvc = {
           Slice = ru.slice;
           Environment = [
             "PATH=${runnerUpPath}"
-            "RUNNER_UP_DOCKER=${if useDockerHelper then "${ciDockerClientDir}/docker" else runnerUpDockerBin}"
+            "RUNNER_UP_DOCKER=${ciDockerClientDir}/docker"
             "RUNNER_UP_SLICE=${ru.slice}"
             "RUNNER_UP_SHARED_CACHE=${ru.sharedCache}"
             "RUNNER_UP_CACHE_MAX_GB=${toString ru.cacheMaxGb}"
             "RUNNER_UP_JOB_CPUS=${toString ru.jobCpus}"
             "RUNNER_UP_IMAGE=${ru.image}"
             "RUNNER_UP_DOCKERFILE=${runnerUpDockerfile}"
-          ]
-          ++ lib.optionals useDockerHelper [
             "RUNNER_UP_DOCKER_SOCK=${ciDockerHelperSock}"
           ]
           ++ lib.optionals ru.buildGate [
@@ -186,13 +183,10 @@ EOF
       lib.nameValuePair "runner-up-${inst}" {
         description = "runner-up JIT coordinator for ${inst} (Crewship managed, Nix)";
         wantedBy = [ "system-manager.target" ];
-        after = [ "network-online.target" "docker.service" "runner-up-image-boot.service" ]
-          ++ lib.optionals useDockerHelper [ "crewship-ci-docker-helper.service" ];
+        after = [ "network-online.target" "docker.service" "runner-up-image-boot.service" "crewship-ci-docker-helper.service" ];
         wants = [ "network-online.target" ]
           ++ lib.optionals (!ru.hasDind) [ "runner-up-image-boot.service" ];
-        requires =
-          lib.optionals ru.hasDind [ "runner-up-image-boot.service" ]
-          ++ lib.optionals useDockerHelper [ "crewship-ci-docker-helper.service" ];
+        requires = lib.optionals ru.hasDind [ "runner-up-image-boot.service" ] ++ [ "crewship-ci-docker-helper.service" ];
         serviceConfig =
           if lockdown.serviceSandbox then
             ciLib.sandboxBlock {
@@ -677,7 +671,7 @@ in
         };
       };
     }
-    // lib.optionalAttrs useDockerHelper {
+    // lib.optionalAttrs ru.enabled {
       crewship-ci-docker-helper = {
         description = "Root-owned fixed-command Docker helper for CI runners (Crewship managed, Nix)";
         wantedBy = [ "system-manager.target" ];
@@ -689,18 +683,14 @@ in
           RuntimeDirectoryMode = "0755";
           ExecStart =
             let
-              localPlaceImages = lib.optionals ru.enabled (
-                lib.concatMap (cfg:
-                  lib.concatMap (m:
-                    lib.optionals (!(m ? ssh)) (
-                      lib.concatMap (p: lib.optional (p ? image) p.image) (m.places or [ ])
-                    )
-                  ) (cfg.machines or [ ])
-                ) (lib.attrValues repoConfigs)
-              );
-              allowedImages = lib.unique (
-                lib.optionals ru.enabled [ ru.image ru.dindImage ] ++ localPlaceImages
-              );
+              localPlaceImages = lib.concatMap (cfg:
+                lib.concatMap (m:
+                  lib.optionals (!(m ? ssh)) (
+                    lib.concatMap (p: lib.optional (p ? image) p.image) (m.places or [ ])
+                  )
+                ) (cfg.machines or [ ])
+              ) (lib.attrValues repoConfigs);
+              allowedImages = lib.unique ([ ru.image ru.dindImage ] ++ localPlaceImages);
             in
             lib.concatStringsSep " " (
               [
@@ -710,8 +700,6 @@ in
                 "--group" "ci-docker"
                 "--docker-bin" runnerUpDockerBin
                 "--required-slice" ru.slice
-              ]
-              ++ lib.optionals ru.enabled [
                 "--dind-image" ru.dindImage
                 "--shared-cache" ru.sharedCache
                 "--cache-max-gb" (toString ru.cacheMaxGb)

@@ -72,7 +72,7 @@ in
 
   config.assertions =
     ciLib.runnerUpAssertions {
-      inherit (cs) doc on;
+      inherit (cs) on;
       inherit ru;
       facts = config.crewship.facts;
       overrides = config.crewship.ci.runnerUpOverrides;
