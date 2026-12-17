@@ -9,6 +9,7 @@ in nix/tests/golden.nix (firewall-bounded-check).
 
 from __future__ import annotations
 
+import importlib.util
 import itertools
 import os
 import re
@@ -20,9 +21,13 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "nix/tests"))
-
-import verify_firewall  # noqa: E402
+_spec = importlib.util.spec_from_file_location(
+    "verify_firewall", ROOT / "nix/tests/verify_firewall.py"
+)
+verify_firewall = importlib.util.module_from_spec(_spec)
+# dataclasses resolves its string annotations through sys.modules[cls.__module__].
+sys.modules[_spec.name] = verify_firewall
+_spec.loader.exec_module(verify_firewall)
 
 LISTEN_WATCH = ROOT / "blueprint/maintenance/crewship-listen-watch"
 
