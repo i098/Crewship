@@ -48,6 +48,11 @@ SCREENSHOT = re.compile(
     r"([0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12})\)[ \t]*"
 )
 NEW_VIEW = re.compile(r" {0,3}Before: none, new view[ \t]*")
+# An Infinitary story shows each view under a ### heading, its Before pictures first.
+VIEW_AFTER = re.compile(r'</td><td width="50%">|\*\*After\*\*')
+PICTURE = re.compile(
+    r'(?:src="|\]\()(https://github\.com/user-attachments/assets/[0-9a-fA-F-]{36})[")]'
+)
 
 
 def strip_comments(line, comment, *, token_pattern=COMMENT_TOKEN):
@@ -137,21 +142,48 @@ def has_content(lines):
     return bool(re.search(r"\w", unescape(MARKUP.sub("", text))))
 
 
-def check_screenshots(actual):
-    matches = [lines for name, lines in actual if name == "Review evidence"]
-    if len(matches) != 1:
-        return ["Include exactly one ## Review evidence section."]
+def view_evidence(stories):
+    """The Review evidence lines for the pictures in the views of Infinitary stories."""
+    before, after = [], []
+    for story in stories:
+        for view in story.split("\n### "):
+            halves = VIEW_AFTER.split(view, maxsplit=1)
+            if len(halves) == 2:
+                before += PICTURE.findall(halves[0])
+                after += PICTURE.findall(halves[1])
+    if not after:
+        return []
+    shown = [f"![Before]({url})" for url in before] or ["Before: none, new view"]
+    return shown + [f"![After]({url})" for url in after]
+
+
+def shows_screenshots(lines):
     images = {"Before": set(), "After": set()}
     new_view = False
-    for line, code in matches[0]:
-        if code:
-            continue
+    for line in lines:
         if image := SCREENSHOT.fullmatch(line):
             images[image[1]].add(image[2].lower())
         elif NEW_VIEW.fullmatch(line):
             new_view = True
     before, after = images["Before"], images["After"]
-    if after and (new_view != bool(before)) and before.isdisjoint(after):
+    return bool(after) and (new_view != bool(before)) and before.isdisjoint(after)
+
+
+def check_screenshots(actual):
+    matches = [lines for name, lines in actual if name == "Review evidence"]
+    if len(matches) != 1:
+        return ["Include exactly one ## Review evidence section."]
+    evidence = [line for line, kind in matches[0] if not kind]
+    # A batch of one change carries that change's template, then its story. Infinitary uploads the
+    # pictures only when it opens the batch, so only the story's views hold them, often in HTML.
+    story = "\n".join(
+        line
+        for name, lines in actual
+        if name == "Before and after"
+        for line, kind in lines
+        if kind != "code"
+    )
+    if shows_screenshots(evidence) or shows_screenshots(view_evidence([story])):
         return []
     return [
         "Embed distinct GitHub Before and After screenshots in ## Review evidence. "
