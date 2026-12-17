@@ -186,6 +186,7 @@ The required `pull request body` job lives in `pr-body.yml` and runs on opened, 
 It uses Python's standard library, runs its focused checker tests, and validates the body against the repository template.
 It rejects a closing keyword in the body, the PR title, and the commits.
 It has no path, label, author, or release exemption.
+For a [batch of several changes](../../CONTRIBUTING.md#changes-that-merge-in-a-batch), `scripts/batch_pr_body.py` first fills the template from each change's own answers, and the job writes the result to the pull request and checks it.
 Body edits do not restart the main build workflow.
 The required `configuration and python checks` name stays unchanged.
 It succeeds only when classification, Python checks, and runtime smoke all pass.
@@ -196,7 +197,7 @@ Code PRs run all heavy jobs.
 A PR that changes only `apps/imessage/` plus documentation (`scope=imessage`) runs only the iMessage tests and the core tests (changelog, instructions, README, skills) in the Python step; every other change and every push runs the whole suite.
 Pushes to `main` and manual runs execute heavy jobs except the PR-only quality gate.
 
-Every action is pinned to the commit SHA of its latest release (Dependabot moves the pins weekly), and the CI token is read-only. uv and Bun are their latest releases, the same as `./onboard.sh` and `./ship.sh launch` install.
+Every action is pinned to the commit SHA of its latest release (Dependabot moves the pins weekly), and the CI token is read-only, except that the `pull request body` job can write pull requests. uv and Bun are their latest releases, the same as `./onboard.sh` and `./ship.sh launch` install.
 
 `.github/workflows/npm-publish.yml` runs when a `v*` GitHub release is published.
 See [Release channels and steps](../../CONTRIBUTING.md#changelog-and-releases) for version checks and publication rules.
