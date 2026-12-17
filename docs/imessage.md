@@ -292,8 +292,8 @@ Delayed handoffs follow the [deadline rules](#what-it-does).
 
 When the desk relays text to a second mate, the bridge sends the owner one short iMessage that names the mate and gives a one-line summary of what was sent. The code is `relayNotice` in `apps/imessage/relay.ts`.
 
-- A notice follows each of these: a text routed to a mate, a `message_mate` text, and a task delegated to a mate. The delegation ack is its notice: "Your text is queued for <mate>: <summary>".
-- Notices go only for second-mate relays. A text routed to Firstmate (a handoff, a skip, plain inbox routing, or a task delegated to Firstmate) and a desk-only answer or tapback send no notice. A delegation to Firstmate acks "Your text is queued for Firstmate".
+- A notice follows a text routed to a mate or sent with `message_mate`. For a delegated task, the owner gets an acknowledgement instead: `i'll ask <mate> and update you here`.
+- Notices go only for second-mate relays. A text routed to Firstmate (a handoff, a skip, plain inbox routing, or a task delegated to Firstmate) and a desk-only answer or tapback send no notice. A delegation to Firstmate acks `i'll ask firstmate and update you here`.
 - A notice follows only a send that succeeded in this call, so a delivery found already in the mate's inbox, a failed send, and a restart replay add none.
 - The line reads `Sent to <mate>: <summary>`. The mate name is its id with hyphens as spaces, plus "mate" when the id lacks it (`web-mate` reads "web mate"), because the outbound text filter strips ids of the form `x-mate-1`.
 - The summary is the owner's own text on one line, cut to 80 characters with "…". It passes the outbound text filter, so paths and similar detail are removed.
@@ -342,9 +342,9 @@ The code is `apps/imessage/desk-session.ts`, `desk-session-turn.ts`, `desk-actio
   - `tapback` reacts only when `deskMayAct` permits it.
   - `relay_mate` relays only while `relayTargetCurrent` confirms that the mate still owns the work.
   - `handoff_main` gives the text to Firstmate. With `text`, it first sends the owner that short ack, checked like `reply`. Firstmate then takes the text, and no background task, wait or follow-up text follows. The desk uses this for an owner instruction or standing rule: it acks it and never argues with it.
-  - `delegate_task` starts background work, sends the owner the bridge's own queued text, and ends the turn. See [Background tasks](#background-tasks).
+  - `delegate_task` starts background work, sends the owner the bridge's own acknowledgement, and ends the turn. See [Background tasks](#background-tasks).
 - A text that is not the owner's own direct text goes to Firstmate before any model call. A muted chat gets no action.
-- The desk sends no fixed routing receipt bubble, except the one-line ack after a front model timeout and the "queued" line of `delegate_task`.
+- The desk sends no fixed routing receipt bubble, except the one-line ack after a front model timeout and the acknowledgement of `delegate_task`.
 - `message_mate` sends a listed mate a text of its own through `fm-send.sh` and does not end the turn; `mate_replies` reads that mate's newest status lines, where its marked replies arrive. `reply` and `handoff_main` take an optional `key`: a key already sent with the same content today is refused, so the desk does not repeat news the owner has.
 - `fleet_status` lists the second mates in `data/secondmates.md` with their scopes, so the session picks a real mate id for `relay_mate` and `delegate_task`.
 - A technical or status question (a cause, a state, a size, progress) is answered only from a source read in the same turn. `reply` is refused until `fleet_status` or `mate_replies` succeeded; to ask instead, the desk calls `delegate_task`, and the answer follows when the mate reports. The desk finds such a question by its meaning: a `reading` of kind `question` with topic `technical` or `status` (`desk-fresh.ts`), and the gate holds every reading of the turn, so a later `talk` reading does not lift it. The memory view of each turn is marked as old notes with the dates it covers, and a note is never a source for the claim.
@@ -365,7 +365,7 @@ The code is `apps/imessage/desk-session.ts`, `desk-session-turn.ts`, `desk-actio
   The store retains up to 5,000 entries for 30 days and prunes them on write.
   When session mode opens the store, it removes `senders.json` without importing entries because they have no individual timestamps.
   The reply must name that exact message ID, and the sender must match an ID or home in `data/secondmates.md`.
-  The usual protected-topic, mute, and `relayTargetCurrent` checks still apply.
+  The usual mute and `relayTargetCurrent` checks still apply.
   Replies to known desk, Firstmate, or owner messages keep the normal desk turn.
   If the bridge cannot verify the sender or cannot relay the reply, it sends the reply to Firstmate.
   This includes older Photon messages without a stored ID and BlueBubbles messages whose match the bridge missed during restart.
@@ -377,7 +377,7 @@ If the missed chat since the last session turn is longer than 8,000 characters, 
 
 The desk can answer the owner at once while the work goes on in the background.
 The session calls `delegate_task` with the target `helper:install`, `helper:lookup`, `helper:read-link`, `firstmate` or the id of one mate in `data/secondmates.md`, and with no text: the model writes none.
-The bridge records the owner's texts as answered at once, sends the owner "Your text is queued for Firstmate" or "Your text is queued for <mate>: <summary>" (the [relay notice](#relay-notices) form), and then starts one background job. The ack never says that a send happened, and a new owner text during the send cannot start the same task again.
+The bridge records the owner's texts as answered at once, sends the owner `i'm checking` for a helper or `i'll ask <mate> and update you here` for `firstmate` or a mate ID, and then starts one background job. The ack never says that a send happened, and a new owner text during the send cannot start the same task again.
 
 - The bridge sends the owner's verbatim text to the target. The model never writes the task.
 - `deskMayAct` applies to every target except `handoff_main`, which is never refused. A request that is not the owner's own direct text goes to Firstmate with `handoff_main`, once.
@@ -399,7 +399,7 @@ The bridge records the owner's texts as answered at once, sends the owner "Your 
 #### Helper
 
 The desk handles a simple, self-contained ask itself: install a skill or tool, look something up, read a link.
-The desk model classifies each work ask as install, lookup, read-link or other. Only those three kinds go to a helper; the session calls `delegate_task` with the target `helper:install`, `helper:lookup` or `helper:read-link` and no text. Any other ask, including one that sends, posts, emails, replies, pays or deploys, goes to Firstmate. The bridge texts the owner at once that the text is queued.
+The desk model classifies each work ask as install, lookup, read-link or other. Only those three kinds go to a helper; the session calls `delegate_task` with the target `helper:install`, `helper:lookup` or `helper:read-link` and no text. Any other ask, including one that sends, posts, emails, replies, pays or deploys, goes to Firstmate. The bridge texts the owner `i'm checking` at once for a helper.
 
 - The bridge starts one `omp -p` run with the desk model and no approval prompts. An install helper has `read`, `grep`, `glob` and `bash`. A lookup helper has `read`, `grep`, `glob` and `web_search`. A read-link helper has `read`, `grep` and `glob`. No helper has `write`. Lookup and read-link helpers read untrusted web content, so they have no `bash`. The run starts in a fresh scratch directory under `desk-helper/` in the state directory, with the same secret redaction as the desk session.
 - The helper environment is `PATH`, `HOME` and the desk model's own key only. It has no `FM_HOME`, no `super.env` and no other provider key.
