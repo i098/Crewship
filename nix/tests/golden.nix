@@ -664,7 +664,7 @@ PY
       "with start_services false the Blaze units must be left out, or system-manager starts them")
     (assertTrue (offlineBlazeSys.system-manager.preActivationAssertions.crewshipBlazeXfsMount.enable)
       "the Blaze XFS mount check must still refuse a switch with start_services false")
-    (assertTrue (!(offlineAgentHome.config.home.activation ? manageUserUnits))
+    (assertTrue (!(offlineAgentHome.config.home.activation ? manageUserUnits) && offlineAgentHome.config.home.activation.reloadSystemd.data == "")
       "with start_services false the home switch must make no systemd call")
     # Ordering & semantics on setup units
     (assertTrue (lib.elem "crewship-seed-no-mistakes-config.service" allHome.systemd.user.services.crewship-no-mistakes-agent-setup.Unit.Wants) "no-mistakes-agent-setup must Want seed unit")

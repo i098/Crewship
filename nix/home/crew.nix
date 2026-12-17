@@ -152,6 +152,9 @@ in
   };
   crewship.rendered = rendered;
   systemd.user.startServices = false;
+  # Home Manager's own reload step runs `systemctl --user daemon-reload` even with startServices false. It stays empty:
+  # manageUserUnits reloads when service management is on, and start_services false allows no reload (CONTRIBUTING.md).
+  home.activation.reloadSystemd = lib.mkForce (lib.hm.dag.entryAfter [ "linkGeneration" ] "");
   home.activation.retireDispatcher = lib.hm.dag.entryBetween [ "linkGeneration" ] [ "writeBoundary" ] ''
     run ${pkgs.runtimeShell} ${../../blueprint/maintenance/retire-dispatcher.sh} offline ${config.systemd.user.systemctlPath}
   '';
