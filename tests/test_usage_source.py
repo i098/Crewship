@@ -625,10 +625,15 @@ await waitForUsage(rows => rows.some(row => row.kind === "complete"));
 
 @pytest.fixture
 def usage_installation():
+    # usage.py refuses a root-backed data mount, so a checkout on the root disk, as in CI,
+    # installs in /dev/shm instead of skipping.
     mount = next((path for path in ROOT.parents if path.is_mount() and path != Path("/")), None)
+    base = ROOT
+    if mount is None and os.path.ismount("/dev/shm") and os.access("/dev/shm", os.W_OK):
+        mount = base = Path("/dev/shm")
     if mount is None or not shutil.which("ansible-playbook"):
-        pytest.skip("needs Ansible and a separate mounted worktree")
-    with tempfile.TemporaryDirectory(prefix=".usage-install-", dir=ROOT) as temporary:
+        pytest.skip("needs Ansible and a separate mounted directory")
+    with tempfile.TemporaryDirectory(prefix=".usage-install-", dir=base) as temporary:
         scratch = Path(temporary)
         (scratch / "templates").symlink_to(ROOT / "blueprint/ansible/templates")
         config = scratch / "ansible.cfg"

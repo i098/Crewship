@@ -61,6 +61,7 @@ FILTERS = {
     "items2dict": lambda items: {i["key"]: i["value"] for i in items},
 }
 TESTS = {
+    "directory": os.path.isdir,
     "match": lambda s, p: re.match(p, str(s)) is not None,
     "search": lambda s, p: re.search(p, str(s)) is not None,
     "string": lambda v: isinstance(v, str),
