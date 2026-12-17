@@ -182,10 +182,19 @@ def test_limits_fail_closed_or_report_a_gap(tmp_path):
     assert result.returncode == 1 and result.stdout == "" and "1024" in result.stderr
 
 
+# A shell without job control starts a background job with SIGINT ignored, and a Python started that way installs no
+# KeyboardInterrupt handler, so stop() would wait out its limit and leave the follower running. Exec fm-desk with
+# SIGINT back at its default, as an interactive shell gives it.
+DEFAULT_SIGINT = (
+    "import os, signal, sys; signal.signal(signal.SIGINT, signal.SIG_DFL); "
+    "os.execv(sys.executable, [sys.executable, *sys.argv[1:]])"
+)
+
+
 class Viewer:
     def __init__(self, env, *args):
         self.proc = subprocess.Popen(
-            [sys.executable, str(FM_DESK), *args],
+            [sys.executable, "-c", DEFAULT_SIGINT, str(FM_DESK), *args],
             env=env,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
@@ -210,42 +219,49 @@ class Viewer:
         assert self.proc.wait(timeout=10) == 130
         return self.proc.stderr.read()
 
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        self.proc.kill()  # a no-op after stop(); a failed assert or a missed stop must not leave the follower running
+        self.proc.wait()
+
 
 def test_follow_partial_lines_rotation_truncation_and_overflow(tmp_path):
     sessions, env = rig(tmp_path)
     f = sessions / "s.jsonl"
     first = text("user", "before")
     f.write_bytes(first.encode() + b'{"type": "message", "time')  # unfinished at startup
-    view = Viewer(env, "-n", "5", "--follow")
-    assert view.take(1) == ["before"]
-    with f.open("ab") as handle:
-        rest = text("assistant", "ok café")[len('{"type": "message", "time') :].encode()
-        cut = rest.index("é".encode()) + 1
-        handle.write(rest[:cut])
-        handle.flush()
-        assert view.quiet()
-        handle.write(rest[cut:])
-        handle.flush()
-        assert view.take(1) == ["ok café"]
-        handle.write(text("assistant", "old descriptor tail").encode())
-        handle.flush()
-        tmp = sessions / "new.tmp"
-        tmp.write_text(text("user", "replacement"))
-        os.replace(tmp, f)
-    assert view.take(2) == ["old descriptor tail", "replacement"]
-    f.write_text("")
-    time.sleep(1)
-    f.write_text(text("user", "after truncate"))
-    gap, row = view.take(2)
-    assert gap.startswith(GAP) and row == "after truncate"
-    with f.open("a") as handle:
-        handle.write("y" * (80 << 10))
-        handle.flush()
+    with Viewer(env, "-n", "5", "--follow") as view:
+        assert view.take(1) == ["before"]
+        with f.open("ab") as handle:
+            rest = text("assistant", "ok café")[len('{"type": "message", "time') :].encode()
+            cut = rest.index("é".encode()) + 1
+            handle.write(rest[:cut])
+            handle.flush()
+            assert view.quiet()
+            handle.write(rest[cut:])
+            handle.flush()
+            assert view.take(1) == ["ok café"]
+            handle.write(text("assistant", "old descriptor tail").encode())
+            handle.flush()
+            tmp = sessions / "new.tmp"
+            tmp.write_text(text("user", "replacement"))
+            os.replace(tmp, f)
+        assert view.take(2) == ["old descriptor tail", "replacement"]
+        f.write_text("")
         time.sleep(1)
-        handle.write("CANARY-OVERFLOW\n" + text("user", "after overflow"))
-    assert view.take(1) == ["after overflow"]
-    (sessions / "other.jsonl").write_text(text("assistant", "a new file"))
-    assert view.take(1) == ["a new file"]
-    assert view.quiet()
-    assert "CANARY" not in view.stop()
+        f.write_text(text("user", "after truncate"))
+        gap, row = view.take(2)
+        assert gap.startswith(GAP) and row == "after truncate"
+        with f.open("a") as handle:
+            handle.write("y" * (80 << 10))
+            handle.flush()
+            time.sleep(1)
+            handle.write("CANARY-OVERFLOW\n" + text("user", "after overflow"))
+        assert view.take(1) == ["after overflow"]
+        (sessions / "other.jsonl").write_text(text("assistant", "a new file"))
+        assert view.take(1) == ["a new file"]
+        assert view.quiet()
+        assert "CANARY" not in view.stop()
     assert not (tmp_path / "omp-ran").exists()
