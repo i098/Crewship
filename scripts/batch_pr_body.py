@@ -13,16 +13,19 @@ from html import unescape
 from itertools import dropwhile, takewhile
 from pathlib import Path
 
-from check_pr_body import CHECKBOX, TEMPLATE, check_body, check_issue_reference, sections
+from check_pr_body import (
+    CHECKBOX,
+    TEMPLATE,
+    check_body,
+    check_issue_reference,
+    sections,
+    view_evidence,
+)
 
 SECTION = "Pull request checklist"
 # Each is true of one change at a time, never of a batch.
 PER_CHANGE = ("One concern in this PR.", "The title uses the commit format")
 ESCAPED = re.compile(r"\\([\\`*_{}\[\]()#+.!|~/-])")
-VIEW_AFTER = re.compile(r'</td><td width="50%">|\*\*After\*\*')
-PICTURE = re.compile(
-    r'(?:src="|\]\()(https://github\.com/user-attachments/assets/[0-9a-fA-F-]{36})[")]'
-)
 
 
 def plain(text):
@@ -58,17 +61,8 @@ def merged_item(label, stated):
 
 
 def review_evidence(stories):
-    before, after = [], []
-    for story in stories:
-        for view in story.split("\n### "):
-            halves = VIEW_AFTER.split(view, maxsplit=1)
-            if len(halves) == 2:
-                before += PICTURE.findall(halves[0])
-                after += PICTURE.findall(halves[1])
-    if not after:
-        return []
-    shown = [f"![Before]({url})" for url in before] or ["Before: none, new view"]
-    return ["## Review evidence", "\n".join(shown + [f"![After]({url})" for url in after])]
+    lines = view_evidence(stories)
+    return ["## Review evidence", "\n".join(lines)] if lines else []
 
 
 def template_body(references, summary, changes, items, pictures=()):

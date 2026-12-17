@@ -190,6 +190,7 @@ It uses Python's standard library, runs its focused checker tests, and validates
 It rejects a closing keyword in the body, the PR title, and the commits.
 It has no path, label, author, or release exemption.
 For a [batch of several changes](../../CONTRIBUTING.md#changes-that-merge-in-a-batch), `scripts/batch_pr_body.py` first fills the template from each change's own answers, and the job writes the result to the pull request and checks it.
+For a batch of one change, the job checks the change's template and story as the app wrote them, and reads the screenshots from the story's views.
 Body edits do not restart the main build workflow.
 The required `configuration and python checks` name stays unchanged.
 It succeeds only when classification, Python checks, runtime smoke, and the desk tests all pass.

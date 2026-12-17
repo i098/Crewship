@@ -291,7 +291,11 @@ It leaves out the template text (`projectText`) that each change's story holds, 
 
    The command first runs the body checker on the file, and prints nothing when the file fails.
 3. Add a section to the story with the title `Pull request checklist`, the place `how-it-was-checked`, and the printed lines as its `text`.
-   Keep the whole body file as the story's `projectText`: a batch of one change uses that.
+   Keep the whole body file as the story's `projectText`: a batch of one change uses that, followed by the story.
+
+A batch of one cannot carry its screenshots in `projectText`, because Infinitary uploads the story's pictures only when it opens the batch.
+Keep the `## Review evidence` section with its review plan in `projectText`.
+When that section holds no screenshot, the screenshot check reads the Before and After pictures from the views in the story's `## Before and after` section.
 
 The `pull request body` check then fills the template for the batch from these sections, writes it to the pull request, and checks it like every other body.
 The batch ticks a checklist item when at least one change ticked it and every other change explained why it does not apply.

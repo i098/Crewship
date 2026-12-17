@@ -39,5 +39,6 @@ They use the same case-insensitive Git globs from the repository root:
 The checks exclude `tools/**/*.test.ts` and `site/public/google2a77445d3f9ccb0e.html`, a site verification file.
 Other paths do not require screenshots.
 Omit the `Review evidence` section only when no row calls for it.
+When `## Review evidence` holds no screenshot, the checks read the Before and After pictures from the views in a `## Before and after` section, where an Infinitary story puts them for a [batch of one change](../CONTRIBUTING.md#changes-that-merge-in-a-batch).
 The checker reads link format and upload IDs, but does not fetch attachments.
 Reviewers open the links and verify that the evidence covers the change.

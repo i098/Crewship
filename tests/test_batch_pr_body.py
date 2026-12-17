@@ -18,6 +18,8 @@ batch_pr_body = importlib.import_module("batch_pr_body")
 # Pull request #1825 as the app described it, with the section each change now
 # carries placed where the app's own renderer puts it.
 BATCH = (ROOT / "tests/batch_description.md").read_text()
+# Pull request #1838 as the app described it: one change, so its template, then its story.
+ALONE = (ROOT / "tests/batch_of_one_description.md").read_text()
 FIRST = "test(install): stub the package tools in every installer case"
 SECOND = "fix(firstmate): refit the patch layer to upstream main 901ede9d"
 NO_SECTION = re.compile(r"\*\*Pull request checklist\*\*\n\n.*?(?=</details>)", re.S)
@@ -194,6 +196,86 @@ def test_pictures_in_a_batch_meet_the_screenshot_check():
         body, errors = batch_pr_body.fill(text, TEMPLATE)
         assert errors == []
         assert checker.check_body(body, TEMPLATE, ui=True) == expected
+
+
+def picture(number):
+    return f"https://github.com/user-attachments/assets/347457ab-5159-470e-913b-{number:012x}"
+
+
+def paired(url):
+    return f'<a href="{url}"><img src="{url}" alt="a page" width="320"></a>'
+
+
+def cells(*urls):
+    row = "".join(f'<td width="50%">\n\n{paired(url)}\n\n</td>' for url in urls)
+    return f"<table><tr>{row}</tr></table>"
+
+
+def side_by_side(before, after):
+    return cells(before, after).replace("<tr>", "<tr><th>Before</th><th>After</th></tr><tr>", 1)
+
+
+# Each kind of view the app's renderer writes, as (text, Before pictures, After pictures) for the
+# pictures numbered from n. A recording and a map view show no Before or After screenshot.
+VIEW_KINDS = {
+    "changed": lambda n: (
+        f"### Page {n}\n\n{side_by_side(picture(n), picture(n + 1))}", {n}, {n + 1}
+    ),
+    "unchanged picture": lambda n: (
+        f"### Page {n}\n\n{side_by_side(picture(n), picture(n))}", {n}, {n}
+    ),
+    "changed beside a recording": lambda n: (
+        f"### Page {n}\n\n**Before**\n\n![old page]({picture(n)})\n\n"
+        f"**After**\n\n{picture(n + 1)}\n\nthe page in use",
+        {n}, set(),
+    ),
+    "new, side by side": lambda n: (
+        f"### New: Page {n}\n\n**After**\n\n{cells(picture(n), picture(n + 1))}", set(), {n, n + 1}
+    ),
+    "new": lambda n: (f"### New: Page {n}\n\n**After**\n\n![page]({picture(n)})", set(), {n}),
+    "new recording": lambda n: (
+        f"### New: Page {n}\n\n**After**\n\n{picture(n)}\n\nthe page in use", set(), set()
+    ),
+    "map": lambda n: (f"### Parts of the site\n\n![map]({picture(n)})", set(), set()),
+}
+
+
+def test_a_batch_passes_on_the_pictures_its_story_shows():
+    """Issue #1842: a batch of one shows its pictures only in its story's views, as the app
+    uploads them only when it opens the batch.
+
+    Every sequence of up to three views of each kind the app writes, in a batch of one and in the
+    first story of a batch of several. Each passes the screenshot check exactly when its views
+    show an After picture and no picture is both a Before and an After picture
+    (docs/review-evidence.md).
+    """
+    assert checker.check_body(ALONE, TEMPLATE, ui=True) == []
+    head, _, rest = ALONE.partition("\n### ")
+    checked = rest[rest.index("\n## Checked\n") :]
+    no_screenshots = [
+        "Embed distinct GitHub Before and After screenshots in ## Review evidence. "
+        "For a new view, replace the Before screenshot with: Before: none, new view"
+    ]
+    for count in range(4):
+        for kinds in itertools.product(VIEW_KINDS, repeat=count):
+            texts, before, after = [], set(), set()
+            for place, kind in enumerate(kinds):
+                text, shown_before, shown_after = VIEW_KINDS[kind](10 * place)
+                texts.append(text + "\n")
+                before |= shown_before
+                after |= shown_after
+            views = "\n".join(texts)
+            expected = [] if after and before.isdisjoint(after) else no_screenshots
+            alone = head + "\n" + views + checked
+            assert checker.check_body(alone, TEMPLATE, ui=True) == expected, kinds
+            several, errors = batch_pr_body.fill(
+                BATCH.replace("## Checked\n", views + "\n## Checked\n", 1), TEMPLATE
+            )
+            assert errors == []
+            missing = ["Include exactly one ## Review evidence section."]
+            assert checker.check_body(several, TEMPLATE, ui=True) == (
+                expected if after else missing
+            ), kinds
 
 
 def test_section_prints_the_lines_a_story_carries(tmp_path):
