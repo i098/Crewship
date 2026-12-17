@@ -19,6 +19,9 @@ let
   blazeXfsMount = runnerUp.blaze_xfs_mount or "";
   blazeXfsEnabled = (runnerUp.build_gate or false) && blazeXfsMount != "";
   blazeXfsCargoHome = "${home}/.local/share/crewship/tools/blaze/cargo-home";
+  # system-manager starts every unit wanted by multi-user.target or timers.target and restarts every changed one at
+  # each switch, so with start_services false the Blaze units are left out, as base.nix does with its own units.
+  blazeUnitsOn = blazeXfsEnabled && cs.doc.start_services;
 
   # Pinned harnesses and core tools live in /nix/store, which remains readable under ProtectSystem=strict
   # and ProtectHome=tmpfs, so the sandboxed agent session can launch them directly in its work folder.
@@ -163,7 +166,19 @@ in
       "L+ ${blazeXfsCargoHome}/git - ${user} ${group} - ${home}/.cargo/git"
     ];
 
-  systemd.services = lib.mkIf blazeXfsEnabled {
+  # Like the Ansible apply's assert (docs/runner-up.md), refuse the switch before tmpfiles creates folders on the mount:
+  # RequiresMountsFor alone passes when nothing is mounted there.
+  system-manager.preActivationAssertions.crewshipBlazeXfsMount = lib.mkIf blazeXfsEnabled {
+    enable = true;
+    script = ''
+      if [ "$(${pkgs.util-linux}/bin/findmnt -n -o FSTYPE --mountpoint ${lib.escapeShellArg blazeXfsMount})" != xfs ]; then
+        echo "runner_up.blaze_xfs_mount must be an XFS mount (reflink); see docs/runner-up.md#blaze-on-an-xfs-image."
+        exit 1
+      fi
+    '';
+  };
+
+  systemd.services = lib.mkIf blazeUnitsOn {
     # Never restarted on switch: a restart terminates in-flight builds (docs/runner-up.md).
     blaze-pinned = {
       description = "Pinned Blaze daemon (Crewship managed)";
@@ -206,7 +221,7 @@ in
     };
   };
 
-  systemd.timers = lib.mkIf blazeXfsEnabled {
+  systemd.timers = lib.mkIf blazeUnitsOn {
     crewship-blaze-xfs-clean = {
       description = "Blaze XFS image clean-up every day (Crewship managed)";
       wantedBy = [ "timers.target" ];

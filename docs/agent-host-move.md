@@ -112,9 +112,13 @@ Undo: as root, run `blueprint/nix/takeover.sh --flake <fleet>#<name> --user <acc
 ### What a Nix switch keeps running
 
 The home switch has no `sd-switch`: its first run stopped every active user unit while the account's login sessions closed.
-Instead, each home activation reloads the user manager (`systemctl --user daemon-reload`) and manages only Crewship-owned units whose symlinks resolve into `/nix/store` (`nix/home/crew.nix`).
+Instead, each home activation reloads the user manager (`systemctl --user daemon-reload`) and manages only the units that the home generation enables in its own `default.target.wants` and `timers.target.wants` folders (`nix/home/crew.nix`).
 It starts enabled timers and new oneshot setup units together (so `After=`/`Wants=` ordering holds), restarts managed oneshot and long-running services whose unit text or `X-Restart-Triggers` changed, and stops managed units removed from the generation.
-Unchanged running services, login sessions, and the account's other units outside `/nix/store` (such as `no-mistakes-daemon-*`) stay up untouched.
+A removed timer stops before its service, so a running usage export or token report ends and does not start again.
+Unchanged running services, login sessions, and the account's other units (such as `no-mistakes-daemon-*`, or units another home-manager profile links from `/nix/store`) stay up untouched, also when another tool puts a unit file under the name of a removed unit.
+A failed start, restart or stop fails the switch.
+The step then keeps its record of the last switch that succeeded (`~/.local/state/crewship/managed-user-units.json`), so the next switch compares against it and tries again.
+With `start_services: false` the switch writes the units and their links and makes no systemd call; the next switch with service management on catches up on what changed.
 The step is skipped when the account has no user bus, and in a dry run.
 `nix/home/ci.nix` stops and disables the legacy user-level CI units (`forgejo.service`, `forgejo-dump.timer`, and `runner-up*`) after Home Manager's link-collision check and before `linkGeneration` when the native Nix system CI units take over; this step is skipped when the account has no user bus, and in a dry run.
 The `retireDispatcher` step in `nix/home/crew.nix` stops the retired Cloudflare dispatcher (`cf-runner-dispatch.service`) when the account has a user bus, and deletes its unit and files.

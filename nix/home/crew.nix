@@ -1,9 +1,9 @@
 # The crew account: home-manager links the home half of the rendered tasks (user units, scripts, configs).
 # No sd-switch: its first run stopped every active user unit while the account's login sessions closed.
-# Instead, manageUserUnits reloads the user manager and manages ONLY Crewship-owned units whose symlinks
-# resolve into /nix/store (leaving foreign units such as no-mistakes-daemon-* alone): it starts enabled
-# timers and new oneshot setup units in batch so After=/Wants= ordering holds, restarts changed oneshots
-# and long-running services (including X-Restart-Triggers changes), and stops removed managed units.
+# Instead, manageUserUnits reloads the user manager and manages ONLY the units the home generation lists in its
+# wants folders (leaving foreign units such as no-mistakes-daemon-* alone): it starts enabled timers and new
+# oneshot setup units in batch so After=/Wants= ordering holds, restarts changed oneshots and long-running
+# services (including X-Restart-Triggers changes), and stops removed managed units.
 { lib, cs, config, pkgs, ... }:
 let
   inherit (cs.doc) user home;
@@ -29,17 +29,25 @@ let
     import os
     import pathlib
     import subprocess
+    import sys
 
     home_dir = pathlib.Path(os.environ["HOME"])
     systemctl = os.environ.get("CREWSHIP_SYSTEMCTL", ${builtins.toJSON config.systemd.user.systemctlPath})
-    managed_prefix = os.environ.get("CREWSHIP_MANAGED_PREFIX", "/nix/store/")
     unit_dir = home_dir / ".config/systemd/user"
     state_file = home_dir / ".local/state/crewship/managed-user-units.json"
+    failed = []
 
-    def run_ctl(*args):
-        subprocess.run([systemctl, "--user", *args], check=False)
+    def run_ctl(*args, allow=(0,)):
+        if subprocess.run([systemctl, "--user", *args], check=False).returncode not in allow:
+            failed.append(" ".join(args))
 
-    def collect_from_dir(base_dir, require_prefix, read_beside=False):
+    def units_dir(gen_path):
+        return pathlib.Path(gen_path) / "home-files/.config/systemd/user"
+
+    def collect(gen_path):
+        # A generation's own wants folders list the units it owns; a unit another tool linked into /nix/store is not
+        # Crewship's. Rendered wants links point into the live home, so read the unit file kept beside the wants folder.
+        base_dir = units_dir(gen_path)
         units = {}
         for wants in ("default.target.wants", "timers.target.wants"):
             wdir = base_dir / wants
@@ -49,26 +57,16 @@ let
                 name = entry.name
                 if "@" in name or not (name.endswith(".service") or name.endswith(".timer")):
                     continue
-                if read_beside:
-                    # Rendered wants links point into the live home, which already holds the new
-                    # generation after linkGeneration; read the unit file beside the wants folder.
-                    candidate = base_dir / name
-                    if not (candidate.is_symlink() or candidate.exists()):
-                        continue
-                    target = candidate.resolve()
-                else:
-                    target = entry.resolve()
+                target = (base_dir / name).resolve()
                 if not target.is_file():
                     continue
-                if require_prefix and not str(target).startswith(managed_prefix):
-                    continue
                 raw = target.read_bytes()
-                digest = hashlib.sha256(raw).hexdigest()
-                is_oneshot = any(
-                    line.strip() == "Type=oneshot"
-                    for line in raw.decode("utf-8", errors="replace").splitlines()
-                )
-                units[name] = {"sha256": digest, "oneshot": is_oneshot}
+                lines = [line.strip() for line in raw.decode("utf-8", errors="replace").splitlines()]
+                units[name] = {
+                    "sha256": hashlib.sha256(raw).hexdigest(),
+                    "oneshot": "Type=oneshot" in lines,
+                    "requires": [u for line in lines if line.startswith("Requires=") for u in line[9:].split()],
+                }
         return units
 
     prev = {}
@@ -77,38 +75,54 @@ let
             prev = json.loads(state_file.read_text(encoding="utf-8"))
         except Exception:
             prev = {}
-    else:
+    elif os.environ.get("CREWSHIP_OLD_GEN_PATH", "").strip():
         # First switch with this script on an existing Nix host: compare against oldGenPath
         # so changed services and oneshots restart while unchanged services stay running.
-        old_gen = os.environ.get("CREWSHIP_OLD_GEN_PATH", "").strip()
-        if old_gen:
-            old_units = pathlib.Path(old_gen) / "home-files/.config/systemd/user"
-            if old_units.is_dir():
-                prev = collect_from_dir(old_units, require_prefix=False, read_beside=True)
+        prev = collect(os.environ["CREWSHIP_OLD_GEN_PATH"].strip())
 
-    current = collect_from_dir(unit_dir, require_prefix=True)
+    new_dir = units_dir(os.environ["CREWSHIP_NEW_GEN_PATH"])
+    current = collect(os.environ["CREWSHIP_NEW_GEN_PATH"])
+    new_files = {p.name for p in new_dir.iterdir()} if new_dir.is_dir() else set()
+
+    def changed(name):
+        old_meta = prev.get(name)
+        old_hash = old_meta["sha256"] if isinstance(old_meta, dict) else old_meta
+        return old_hash is not None and old_hash != current[name]["sha256"]
+
+    def ours(name):
+        # linkGeneration has removed the files of units that left the generation; a file still at such a path is a
+        # unit someone else installed under the same name.
+        path = unit_dir / name
+        return name in new_files or not (path.exists() or path.is_symlink())
+
     run_ctl("daemon-reload")
 
-    # Stop managed units that left the generation.
-    for old_name in sorted(set(prev) - set(current)):
-        run_ctl("stop", old_name)
+    # Stop managed units that left the generation. A removed timer stops first, then its service, which ends a run
+    # in progress (usage export, token report) without the timer starting another.
+    removed = sorted(set(prev) - set(current))
+    timers_gone = [n for n in removed if n.endswith(".timer")]
+    for name in dict.fromkeys(timers_gone + [n[: -len(".timer")] + ".service" for n in timers_gone] + removed):
+        if ours(name):
+            # 5: the unit is no longer loaded because it was already stopped, as after a rollback.
+            run_ctl("stop", name, allow=(0, 5))
 
-    # Start enabled timers.
     timers = sorted(n for n in current if n.endswith(".timer"))
     if timers:
         run_ctl("start", "--no-block", *timers)
+
+    # A check unit a timer requires may refuse until its condition holds (the token suggestions receipt check does
+    # until a manual cycle succeeds). Its refusal keeps that timer stopped by design, so it is queued, never awaited.
+    gates = {u for n, meta in current.items() if n.endswith(".timer") for u in meta.get("requires", ())}
 
     # Batch oneshot units so systemd honors After=/Wants= ordering across them;
     # restart oneshots whose recorded unit text or X-Restart-Triggers changed so RemainAfterExit units re-run.
     oneshot_start = []
     oneshot_restart = []
     for name in sorted(n for n, meta in current.items() if n.endswith(".service") and meta["oneshot"]):
-        old_meta = prev.get(name)
-        old_hash = old_meta["sha256"] if isinstance(old_meta, dict) else old_meta
-        if old_hash is not None and old_hash != current[name]["sha256"]:
-            oneshot_restart.append(name)
+        if name in gates:
+            run_ctl("restart" if changed(name) else "start", "--no-block", name)
         else:
-            oneshot_start.append(name)
+            (oneshot_restart if changed(name) else oneshot_start).append(name)
     if oneshot_start:
         run_ctl("start", *oneshot_start)
     if oneshot_restart:
@@ -116,13 +130,12 @@ let
 
     # Start new long-running managed services and restart ones whose unit text or X-Restart-Triggers changed.
     for name in sorted(n for n, meta in current.items() if n.endswith(".service") and not meta["oneshot"]):
-        old_meta = prev.get(name)
-        old_hash = old_meta["sha256"] if isinstance(old_meta, dict) else old_meta
-        if old_hash is not None and old_hash != current[name]["sha256"]:
-            run_ctl("restart", "--no-block", name)
-        else:
-            run_ctl("start", "--no-block", name)
+        run_ctl("restart" if changed(name) else "start", "--no-block", name)
 
+    # A failed setup (such as a refused Firstmate pin) fails the switch and leaves the last good record, so the
+    # next switch compares against it and tries again.
+    if failed:
+        sys.exit("crewship: these user unit actions failed, so this switch is not recorded: " + "; ".join(failed))
     state_file.parent.mkdir(parents=True, exist_ok=True)
     tmp = state_file.with_suffix(".tmp")
     tmp.write_text(json.dumps(current, indent=2, sort_keys=True) + "\n", encoding="utf-8")
@@ -143,14 +156,17 @@ in
     run ${pkgs.runtimeShell} ${../../blueprint/maintenance/retire-dispatcher.sh} offline ${config.systemd.user.systemctlPath}
   '';
   # After seedCargoConfig: the Blaze cargo unit copies ~/.cargo/config.toml and is skipped while it is absent.
-  home.activation.manageUserUnits = lib.hm.dag.entryAfter [ "linkGeneration" "seedCargoConfig" ] ''
+  # With start_services false the switch writes units and their wants links but makes no systemd call (CONTRIBUTING.md),
+  # and the record of the last managed generation stays, so the next managed switch catches up on what changed meanwhile.
+  home.activation.manageUserUnits = lib.mkIf cs.doc.start_services (lib.hm.dag.entryAfter [ "linkGeneration" "seedCargoConfig" ] ''
     xdg_runtime="''${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
     if [ -z "''${DRY_RUN:-}" ] && [ -S "$xdg_runtime/bus" ]; then
       export XDG_RUNTIME_DIR="$xdg_runtime"
       export CREWSHIP_OLD_GEN_PATH="''${oldGenPath:-}"
+      export CREWSHIP_NEW_GEN_PATH="$newGenPath"
       ${manageUserUnitsScript}
     fi
-  '';
+  '');
   home.activation.installChecks = lib.hm.dag.entryAfter [ "writeBoundary" ] ''
     cd ${checks}
     find . ${stateFiles} | while read -r f; do

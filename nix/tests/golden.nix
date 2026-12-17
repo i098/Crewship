@@ -521,6 +521,18 @@ PY
       blaze_xfs_mount = "/mnt/blaze-xfs";
     };
   } { };
+  # With start_services false a switch starts nothing, and system-manager starts every unit it lists.
+  offlineBlazeSystem = mkSystem {
+    start_services = false;
+    runner_up = {
+      build_gate = true;
+      blaze_xfs_mount = "/mnt/blaze-xfs";
+    };
+  } { };
+  offlineAgentHome = home-manager.lib.homeManagerConfiguration {
+    inherit pkgs;
+    modules = [ ../home/crew.nix (host { start_services = false; }) ];
+  };
 
   # Sampled check grid for Rule 2 (4 evaluated Nix host configs: agent account never in privileged groups).
   agentPrivilegeGrid = [
@@ -595,6 +607,7 @@ PY
   agentSys = systemConfigs.agent.config;
   offSys = lockdownOffSystem.config;
   blazeSys = blazeXfsSystem.config;
+  offlineBlazeSys = offlineBlazeSystem.config;
   agentHome = homeConfigurations.agent.config;
   fleetHome = homeConfigurations.fleet.config;
   allHome = allAgentHome.config;
@@ -647,6 +660,12 @@ PY
     (assertTrue (allHome.systemd.user.services.crewship-blaze-xfs-cargo-config.Unit.ConditionPathExists == [ "/home/crew/.cargo/config.toml" "!/home/crew/.local/share/crewship/tools/blaze/cargo-home/config.toml" ]) "blaze user cargo ConditionPathExists must require source and absent dest")
     (assertTrue (lib.elem "seedCargoConfig" allHome.home.activation.manageUserUnits.after) "manageUserUnits must run after seedCargoConfig, or a fresh Blaze host gets no cargo config")
     (assertTrue (blazeSys.systemd.timers ? crewship-blaze-xfs-clean) "crewship-blaze-xfs-clean.timer missing")
+    (assertTrue (!(offlineBlazeSys.systemd.services ? blaze-pinned) && !(offlineBlazeSys.systemd.timers ? crewship-blaze-xfs-clean))
+      "with start_services false the Blaze units must be left out, or system-manager starts them")
+    (assertTrue (offlineBlazeSys.system-manager.preActivationAssertions.crewshipBlazeXfsMount.enable)
+      "the Blaze XFS mount check must still refuse a switch with start_services false")
+    (assertTrue (!(offlineAgentHome.config.home.activation ? manageUserUnits))
+      "with start_services false the home switch must make no systemd call")
     # Ordering & semantics on setup units
     (assertTrue (lib.elem "crewship-seed-no-mistakes-config.service" allHome.systemd.user.services.crewship-no-mistakes-agent-setup.Unit.Wants) "no-mistakes-agent-setup must Want seed unit")
     (assertTrue (lib.elem "crewship-firstmate-checkout.service" allHome.systemd.user.services.crewship-gh-replies-register.Unit.Wants) "gh-replies-register must Want firstmate-checkout")
@@ -763,6 +782,13 @@ PY
       exit 1
     fi
 
+    # The Blaze mount check as built refuses a folder that is not an XFS mount (the build sandbox has none there).
+    if mount_out="$(${pkgs.bash}/bin/bash ${pkgs.writeText "blaze-xfs-mount-check" blazeSys.system-manager.preActivationAssertions.crewshipBlazeXfsMount.script} 2>&1)"; then
+      echo "the Blaze XFS mount check accepted a folder that is not an XFS mount" >&2
+      exit 1
+    fi
+    [ "$mount_out" = "runner_up.blaze_xfs_mount must be an XFS mount (reflink); see docs/runner-up.md#blaze-on-an-xfs-image." ]
+
     # 3. Verify moved units exist in golden home-files with expected content.
     grep -q -- 'chrome-autoprune-python' "${agentHome.home-files}/.config/systemd/user/chrome-autoprune.service"
     grep -q -- 'OnUnitActiveSec=300s' "${agentHome.home-files}/.config/systemd/user/chrome-autoprune.timer"
@@ -821,7 +847,10 @@ PY
     ln -s priv-grp/alpha "$fake_home/.claude/skills/alpha"
     ln -s priv-grp/beta "$fake_home/.claude/skills/beta"
     printf '# Hand-placed private rule\n' > "$fake_home/.omp/agent/rules/mine.md"
-    printf '{"skills/private":[],"rules/private":[],".omp/agent/skills":["alpha","beta","mine","priv-grp"],".claude/skills":["alpha","beta","mine","priv-grp"],".omp/agent/rules":["mine.md"]}\n' \
+    # An Ansible manifest can list a pinned skill, which home.file links (here a folder stands in for the link).
+    mkdir -p "$fake_home/.claude/skills/vision"
+    printf '# Pinned vision skill\n' > "$fake_home/.claude/skills/vision/SKILL.md"
+    printf '{"skills/private":[],"rules/private":[],".omp/agent/skills":["alpha","beta","mine","priv-grp"],".claude/skills":["alpha","beta","mine","priv-grp","vision"],".omp/agent/rules":["mine.md"]}\n' \
       > "$fake_home/.local/share/crewship/skills.json"
     printf '# Demo private skill\n' > "$fixture/demo-priv/SKILL.md"
     printf '# Private override of break-it\n' > "$fixture/break-it/SKILL.md"
@@ -831,6 +860,8 @@ PY
     sed "s|/tmp/crewship-private-skills-fixture|$fixture|g" "$priv_script" > "$TMPDIR/run-priv.sh"
     chmod +x "$TMPDIR/run-priv.sh"
     HOME="$fake_home" "$TMPDIR/run-priv.sh"
+    test -f "$fake_home/.claude/skills/vision/SKILL.md"
+    test "$(${pkgs.jq}/bin/jq -c '.[".claude/skills"] | index("vision")' "$fake_home/.local/share/crewship/skills.json")" = null
     test -f "$fake_home/.omp/agent/skills/mine/SKILL.md"
     test -f "$fake_home/.claude/skills/mine/SKILL.md"
     test -f "$fake_home/.omp/agent/skills/alpha/SKILL.md"

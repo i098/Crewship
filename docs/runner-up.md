@@ -110,7 +110,7 @@ ext4 cannot (`ext2/3/4 cannot share blocks: Operation not supported`).
 On a host whose disks are ext4, keep them on an XFS image file.
 
 Set `blaze_xfs_mount` under `runner_up` (with `build_gate: true`) to the mount of the image.
-Apply asserts that the mount is XFS, then:
+Apply asserts that the mount is XFS (a Nix system switch refuses a mount that is not XFS before it changes anything), then:
 
 - writes `~/.config/blaze/xfs.env` (`BLAZE_XFS_MOUNT`, `BLAZE_HOME`, `XDG_CACHE_HOME`, `CARGO_HOME`), which the blaze shim and the daemon unit both read;
 - gives Blaze its own `CARGO_HOME` (`~/.local/share/crewship/tools/blaze/cargo-home`): the account's `~/.cargo/config.toml` without `rustc-workspace-wrapper` and `rustc-wrapper` (the pinned Blaze fails on a rustc wrapper) and, on a Nix host, without the [Rust RAM disk](agent-host-move.md#rust-ram-disk) `target-dir` line, because this copy is written once and would keep that line after the RAM disk is gone; with `registry` and `git` linked to the account's caches;
@@ -309,8 +309,8 @@ Limits: sccache caches only builds that run `rustc` through the wrapper, with th
 | `~/.local/bin/cargo` | The cargo shim, with `build_gate`. |
 | `~/.local/share/build-gate/slots` | The host-wide build slot count, with `build_gate`. |
 | `~/.config/blaze/xfs.env` | The settings of the shim and the Blaze daemon unit, with `blaze_xfs_mount`. |
-| `/etc/systemd/system/blaze-pinned.service` | The one Blaze daemon, with `blaze_xfs_mount`. |
-| `/etc/systemd/system/crewship-blaze-xfs-clean.{service,timer}` | The daily target clean-up and `fstrim`, with `blaze_xfs_mount`. |
+| `/etc/systemd/system/blaze-pinned.service` | The one Blaze daemon, with `blaze_xfs_mount` (on a Nix host, also `start_services: true`). |
+| `/etc/systemd/system/crewship-blaze-xfs-clean.{service,timer}` | The daily target clean-up and `fstrim`, with `blaze_xfs_mount` (on a Nix host, also `start_services: true`). |
 | `~/.local/share/runner-up/` | The docker shim and the image recipe. |
 | `~/.local/bin/runner-up-maintain` | The image build and the cleanup. |
 

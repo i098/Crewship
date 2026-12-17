@@ -7,7 +7,7 @@
 # nix/home/crew.nix manages user unit starts, X-Restart-Triggers restarts, and
 # removal stops on every switch without sd-switch. First-write-only configs use
 # ConditionPathExists-guarded oneshot units; pinned packages come from nix/pkgs/.
-{ lib, pkgs, cs, ... }:
+{ lib, config, pkgs, cs, ... }:
 let
   inherit (cs.doc) home workspace;
   doc = cs.doc;
@@ -62,6 +62,7 @@ let
     { inherit (tsCfg) fm_home snapshots; }
     // lib.optionalAttrs (tsCfg.ledger != "") { inherit (tsCfg) ledger; }
     // lib.optionalAttrs (tsCfg.omp_sessions != "") { inherit (tsCfg) omp_sessions; };
+  tsConfigFile = pkgs.writeText "crewship-token-suggestions-config.json" (builtins.toJSON tsInputs + "\n");
   tsRun = "${pkgs.python3}/bin/python3 -B -E \"${tsAssets}/token_suggestions.py\" --config \"${tsAssets}/config.json\"";
   tsCheck = "crewship-token-suggestions-check.service";
 
@@ -440,6 +441,12 @@ let
     exec ${lib.escapeShellArg "${firstmateDir}/bin/fm-check-register.sh"} gh-replies
   '';
 
+  # The skill folders home.file links from /nix/store, by skills.py manifest root.
+  pinnedSkillLinks = {
+    ".claude/skills" = [ "kun" "vision" "security-audit" "api-anything" ];
+    ".omp/agent/skills" = [ "vision" "security-audit" "api-anything" ];
+  };
+
   # Stage a writable repo layout under ~/.local/share/crewship/skills-repo so scripts/skills.py
   # owns both public and private skills/rules uniformly (preserving executable bits via cp -r + chmod u+w,
   # seeding hand-placed private skills/rules on first switch when private folders do not exist yet,
@@ -447,6 +454,14 @@ let
   skillsSetupScript = pkgs.writeShellScript "crewship-skills-setup" ''
     set -euo pipefail
     stage="$HOME/.local/share/crewship/skills-repo"
+    # An Ansible manifest can list the upstream skills as its own; dropping the pinned names that home.file links
+    # keeps scripts/skills.py from replacing or removing those links.
+    manifest="$HOME/.local/share/crewship/skills.json"
+    if [ -f "$manifest" ]; then
+      ${pkgs.jq}/bin/jq --argjson pins ${lib.escapeShellArg (builtins.toJSON pinnedSkillLinks)} \
+        'with_entries(.value -= ($pins[.key] // []))' "$manifest" > "$manifest.tmp"
+      mv -f "$manifest.tmp" "$manifest"
+    fi
     rm -rf "$stage/blueprint/skills/public" "$stage/blueprint/rules/public"
     mkdir -p "$stage/scripts" "$stage/blueprint/skills" "$stage/blueprint/rules"
     cp -r ${lib.escapeShellArg "${localPkgs.crewship-skills}/share/crewship/skills/public"} "$stage/blueprint/skills/public"
@@ -459,7 +474,7 @@ let
       --home "$HOME" \
       ${lib.optionalString privateSkillsOn "--private-source ${lib.escapeShellArg (privateSkillsCfg.private_source or "")} --private-ref ${lib.escapeShellArg (privateSkillsCfg.private_ref or "HEAD")}"} \
       --public ${if (doc.profiles or { }) ? public_skills then (if on "public_skills" then "yes" else "no") else "auto"} \
-      ${lib.optionalString (!on "fleet_browsers") "--skip-rule drive-the-browser-yourself.md --skip-rule fleet-browser-default-tier.md"} \
+      ${lib.optionalString (!(on "fleet_browsers" || on "fleet_guards")) "--skip-rule drive-the-browser-yourself.md --skip-rule fleet-browser-default-tier.md"} \
       --no-upstream
   '';
 
@@ -511,6 +526,30 @@ in
         message = "Set token_suggestions.fm_home to an absolute path for the report owner home.";
       }
     ];
+
+  # Like the Ansible apply, refuse a missing or root-backed usage mount before the switch links export (docs/usage.md).
+  home.activation.checkUsageStorage = lib.mkIf usageEnabled (lib.hm.dag.entryBefore [ "writeBoundary" ] ''
+    ${pkgs.python3}/bin/python3 -I ${../../scripts/usage.py} --data-dir ${lib.escapeShellArg usageState} --mount ${lib.escapeShellArg usageCfg.mount} check > /dev/null
+  '');
+
+  # The old schedule and any report in progress stop before linkGeneration replaces changed report inputs; with
+  # start_services false the switch refuses changed inputs while the timer is linked (docs/usage.md).
+  home.activation.stopTokenScheduleForNewInputs = lib.mkIf tsConfigured (lib.hm.dag.entryBetween [ "linkGeneration" ] [ "writeBoundary" ] ''
+    if [ -e ${lib.escapeShellArg "${tsAssets}/config.json"} ] && ! ${pkgs.diffutils}/bin/cmp -s ${lib.escapeShellArg "${tsAssets}/config.json"} ${tsConfigFile}; then
+      ${if doc.start_services then ''
+        export XDG_RUNTIME_DIR="''${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+        if [ -S "$XDG_RUNTIME_DIR/bus" ]; then
+          run ${config.systemd.user.systemctlPath} --user stop crewship-token-suggestions.timer
+          run ${config.systemd.user.systemctlPath} --user stop crewship-token-suggestions.service
+        fi
+      '' else ''
+        if [ -L "$HOME/.config/systemd/user/timers.target.wants/crewship-token-suggestions.timer" ]; then
+          echo "Enable service management before changing inputs of an enabled timer." >&2
+          exit 1
+        fi
+      ''}
+    fi
+  '');
 
   home.packages =
     [ localPkgs.rex ]
@@ -616,7 +655,7 @@ in
       ".local/share/crewship/token-suggestions/token_suggestions.py".source = "${tsScripts}/token_suggestions.py";
       ".local/share/crewship/token-suggestions/token_suggestions_sources.py".source = "${tsScripts}/token_suggestions_sources.py";
       ".local/share/crewship/token-suggestions/usage.py".source = "${tsScripts}/usage.py";
-      ".local/share/crewship/token-suggestions/config.json".text = builtins.toJSON tsInputs + "\n";
+      ".local/share/crewship/token-suggestions/config.json".source = tsConfigFile;
     }
     # browser_prune.yml
     // lib.optionalAttrs browserPruneOn {

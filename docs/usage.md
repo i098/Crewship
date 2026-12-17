@@ -82,6 +82,7 @@ Remote endpoints require HTTPS; loopback HTTP supports isolated fixtures.
 The configured mount must exist and differ from the root filesystem.
 An empty `state_dir` uses `crewship.data_dir/usage`.
 The installer checks the mount and target-account write and search access without creating state, including in check mode.
+A Nix home switch runs the same check before it changes any file, and stops when the check refuses.
 Prepare `state_dir` with mode `0700` and target-account ownership when the parent does not permit directory creation.
 Apply the same preparation to `crewship.data_dir/usage` when `state_dir` is empty.
 If the directory does not exist, its nearest existing parent must permit the target account to create it.
@@ -578,6 +579,7 @@ systemctl --user start crewship-token-suggestions.timer
 
 Apply stops the timer and any active report, and removes the timer activation link, before replacing changed report inputs.
 With service management off, it rejects changed inputs while a timer activation link exists.
+A Nix home switch stops the timer and any active report before it links changed inputs, and with service management off it rejects them while the timer is enabled.
 
 Setting `enabled: false` stops the timer before checking and stopping an active report when service management is on.
 It also removes any timer activation link.

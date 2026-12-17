@@ -437,151 +437,236 @@ def test_firstmate_checkout_preserves_untracked_and_ignored_files_on_pin_bump(
     assert (fm_dir / "bin/run").read_text(encoding="utf-8") == "dirty-edit\n"
 
 
+class _UserUnitSwitch:
+    """Runs crew.nix's manageUserUnits the way a home-manager switch does.
+
+    Each switch builds a generation whose home-files hold the unit files and wants links, then links that tree into
+    the live home (removing what left it, as linkGeneration does) and runs the script with a logging systemctl.
+    """
+
+    def __init__(self, tmp_path: Path) -> None:
+        body = _extract_block(
+            CREW_HOME,
+            r'manageUserUnitsScript\s*=\s*pkgs\.writeScript "crewship-manage-user-units" \'\'(.*?)\'\';',
+        )
+        body = body.replace("#!${pkgs.python3}/bin/python3\n", "").replace(
+            "${builtins.toJSON config.systemd.user.systemctlPath}", '"/usr/bin/systemctl"'
+        )
+        self.tmp = tmp_path
+        self.script = tmp_path / "manage-user-units.py"
+        self.script.write_text(body, encoding="utf-8")
+        self.log = tmp_path / "systemctl.log"
+        # The stand-in systemctl exits with the code a test sets for a call containing a given word.
+        self.codes = tmp_path / "codes"
+        self.codes.write_text("", encoding="utf-8")
+        self.ctl = tmp_path / "systemctl"
+        self.ctl.write_text(
+            "#!/usr/bin/env bash\n"
+            f'echo "$*" >> "{self.log}"\n'
+            f'while read -r word code; do case " $* " in *" $word "*) exit "$code";; esac; done < "{self.codes}"\n',
+            encoding="utf-8",
+        )
+        self.ctl.chmod(0o755)
+        self.home = tmp_path / "home"
+        self.unit_dir = self.home / ".config/systemd/user"
+        self.unit_dir.mkdir(parents=True)
+        self.state = self.home / ".local/state/crewship/managed-user-units.json"
+        self.store = tmp_path / "nix-store"
+        self.store.mkdir()
+        self.generation = 0
+        self.linked: set[str] = set()
+
+    def switch(self, units: dict[str, tuple[str, str | None]], fail: dict[str, int] | None = None,
+               old_gen: Path | None = None) -> tuple[int, list[str]]:
+        """units maps a unit name to (unit text, wants folder or None); returns the exit code and systemctl calls."""
+        self.generation += 1
+        gen = self.tmp / f"gen-{self.generation}"
+        files = gen / "home-files/.config/systemd/user"
+        files.mkdir(parents=True)
+        for name, (text, wants) in units.items():
+            source = self.store / f"{self.generation}-{name}"
+            source.write_text(text, encoding="utf-8")
+            (files / name).symlink_to(source)
+            if wants:
+                (files / wants).mkdir(exist_ok=True)
+                # Rendered wants links point at the unit in the live home.
+                (files / wants / name).symlink_to(self.unit_dir / name)
+        wanted = {f"{wants}/{name}" for name, (_, wants) in units.items() if wants} | set(units)
+        for rel in self.linked - wanted:
+            (self.unit_dir / rel).unlink()
+        for rel in sorted(wanted):
+            live = self.unit_dir / rel
+            live.parent.mkdir(parents=True, exist_ok=True)
+            if live.is_symlink():
+                live.unlink()
+            live.symlink_to(files / rel)
+        self.linked = wanted
+        self.codes.write_text("".join(f"{word} {code}\n" for word, code in (fail or {}).items()), encoding="utf-8")
+        self.log.write_text("", encoding="utf-8")
+        env = {
+            "HOME": str(self.home),
+            "CREWSHIP_SYSTEMCTL": str(self.ctl),
+            "CREWSHIP_NEW_GEN_PATH": str(gen),
+            "CREWSHIP_OLD_GEN_PATH": str(old_gen or ""),
+            "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+        }
+        run = subprocess.run([sys.executable, str(self.script)], env=env, capture_output=True, text=True)
+        return run.returncode, self.log.read_text(encoding="utf-8").splitlines()
+
+
+ONESHOT_A = "[Service]\nType=oneshot\nRemainAfterExit=true\nExecStart=/bin/true\n"
+ONESHOT_B = "[Unit]\nWants=crewship-a.service\nAfter=crewship-a.service\n[Service]\nType=oneshot\nExecStart=/bin/true\n"
+BOARD = "[Unit]\nX-Restart-Triggers=/nix/store/aaa\n[Service]\nType=simple\n"
+PRUNE_TIMER = "[Timer]\nOnBootSec=5min\n"
+
+
 def test_manage_user_units_starts_restarts_and_stops_without_sd_switch(tmp_path: Path) -> None:
     """Exercise crew.nix's manageUserUnits across add, oneshot & service trigger change, removal, and foreign unit isolation."""
-    script_body = _extract_block(
-        CREW_HOME,
-        r'manageUserUnitsScript\s*=\s*pkgs\.writeScript "crewship-manage-user-units" \'\'(.*?)\'\';',
-    )
-    script_body = script_body.replace("#!${pkgs.python3}/bin/python3\n", "").replace(
-        "${builtins.toJSON config.systemd.user.systemctlPath}", '"/usr/bin/systemctl"'
-    )
-    script_path = tmp_path / "manage-user-units.py"
-    script_path.write_text(script_body, encoding="utf-8")
-
-    log_file = tmp_path / "systemctl.log"
-    fake_ctl = tmp_path / "systemctl"
-    fake_ctl.write_text(f'#!/usr/bin/env bash\necho "$*" >> "{log_file}"\n', encoding="utf-8")
-    fake_ctl.chmod(0o755)
-
-    home = tmp_path / "home"
-    fake_store = tmp_path / "fake-nix-store"
-    fake_store.mkdir(parents=True)
-    unit_dir = home / ".config/systemd/user"
-    (unit_dir / "default.target.wants").mkdir(parents=True)
-    (unit_dir / "timers.target.wants").mkdir(parents=True)
-
-    def write_managed(name: str, content: str, wants: str) -> None:
-        target = fake_store / name
-        target.write_text(content, encoding="utf-8")
-        link = unit_dir / wants / name
-        if link.is_symlink() or link.exists():
-            link.unlink()
-        link.symlink_to(target)
-
-    # Foreign unit outside /nix/store (simulating no-mistakes-daemon-abc.service)
-    foreign = unit_dir / "no-mistakes-daemon-abc.service"
+    sw = _UserUnitSwitch(tmp_path)
+    # Units another tool installed: one outside /nix/store (no-mistakes-daemon-*) and one linked into the store, which
+    # is still not Crewship's because no Crewship generation lists it.
+    foreign = sw.unit_dir / "no-mistakes-daemon-abc.service"
     foreign.write_text("[Service]\nType=simple\nExecStart=/bin/true\n", encoding="utf-8")
-    (unit_dir / "default.target.wants/no-mistakes-daemon-abc.service").symlink_to(foreign)
+    (sw.unit_dir / "default.target.wants").mkdir(parents=True)
+    (sw.unit_dir / "default.target.wants/no-mistakes-daemon-abc.service").symlink_to(foreign)
+    store_foreign = sw.store / "other-profile.service"
+    store_foreign.write_text("[Service]\nType=simple\nExecStart=/bin/true\n", encoding="utf-8")
+    (sw.unit_dir / "default.target.wants/other-profile.service").symlink_to(store_foreign)
+    untouched = ("no-mistakes-daemon-abc.service", "other-profile.service")
 
     # Switch 1: add two oneshots, one long-running service, and one timer.
-    write_managed(
-        "crewship-a.service",
-        "[Service]\nType=oneshot\nRemainAfterExit=true\nExecStart=/bin/true\n",
-        "default.target.wants",
-    )
-    write_managed(
-        "crewship-b.service",
-        "[Unit]\nWants=crewship-a.service\nAfter=crewship-a.service\n[Service]\nType=oneshot\nExecStart=/bin/true\n",
-        "default.target.wants",
-    )
-    write_managed(
-        "crewboard.service",
-        "[Unit]\nX-Restart-Triggers=/nix/store/aaa\n[Service]\nType=simple\n",
-        "default.target.wants",
-    )
-    write_managed("chrome-autoprune.timer", "[Timer]\nOnBootSec=5min\n", "timers.target.wants")
-
-    env = {
-        "HOME": str(home),
-        "CREWSHIP_SYSTEMCTL": str(fake_ctl),
-        "CREWSHIP_MANAGED_PREFIX": str(fake_store) + "/",
-        "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+    first = {
+        "crewship-a.service": (ONESHOT_A, "default.target.wants"),
+        "crewship-b.service": (ONESHOT_B, "default.target.wants"),
+        "crewboard.service": (BOARD, "default.target.wants"),
+        "chrome-autoprune.timer": (PRUNE_TIMER, "timers.target.wants"),
     }
-    subprocess.run([sys.executable, str(script_path)], env=env, check=True)
-    calls1 = log_file.read_text(encoding="utf-8").splitlines()
+    code, calls1 = sw.switch(first)
+    assert code == 0
     assert "--user daemon-reload" in calls1
     assert "--user start --no-block chrome-autoprune.timer" in calls1
     # Oneshots start in ONE batch call so systemd honors After=/Wants=.
     assert "--user start crewship-a.service crewship-b.service" in calls1
     assert "--user start --no-block crewboard.service" in calls1
-    assert not any("no-mistakes-daemon-abc.service" in c for c in calls1)
+    assert not any(name in c for c in calls1 for name in untouched)
 
     # Switch 2: change X-Restart-Triggers on BOTH a RemainAfterExit oneshot and a long-running service.
-    log_file.write_text("", encoding="utf-8")
-    write_managed(
-        "crewship-a.service",
-        "[Unit]\nX-Restart-Triggers=/nix/store/new-pin\n[Service]\nType=oneshot\nRemainAfterExit=true\nExecStart=/bin/true\n",
-        "default.target.wants",
-    )
-    write_managed(
-        "crewboard.service",
-        "[Unit]\nX-Restart-Triggers=/nix/store/bbb\n[Service]\nType=simple\n",
-        "default.target.wants",
-    )
-    subprocess.run([sys.executable, str(script_path)], env=env, check=True)
-    calls2 = log_file.read_text(encoding="utf-8").splitlines()
+    second = dict(first)
+    second["crewship-a.service"] = ("[Unit]\nX-Restart-Triggers=/nix/store/new-pin\n" + ONESHOT_A, "default.target.wants")
+    second["crewboard.service"] = ("[Unit]\nX-Restart-Triggers=/nix/store/bbb\n[Service]\nType=simple\n", "default.target.wants")
+    code, calls2 = sw.switch(second)
+    assert code == 0
     assert "--user restart crewship-a.service" in calls2
     assert "--user restart --no-block crewboard.service" in calls2
-    assert not any("no-mistakes-daemon-abc.service" in c for c in calls2)
+    assert not any(name in c for c in calls2 for name in untouched)
 
-    # Switch 3: remove crewboard.service and remove foreign unit symlink -> only crewboard stops.
-    log_file.write_text("", encoding="utf-8")
-    (unit_dir / "default.target.wants/crewboard.service").unlink()
-    (unit_dir / "default.target.wants/no-mistakes-daemon-abc.service").unlink()
-    subprocess.run([sys.executable, str(script_path)], env=env, check=True)
-    calls3 = log_file.read_text(encoding="utf-8").splitlines()
+    # Switch 3: remove crewboard.service and the foreign links -> only crewboard stops.
+    third = {k: v for k, v in second.items() if k != "crewboard.service"}
+    (sw.unit_dir / "default.target.wants/no-mistakes-daemon-abc.service").unlink()
+    (sw.unit_dir / "default.target.wants/other-profile.service").unlink()
+    code, calls3 = sw.switch(third)
+    assert code == 0
     assert "--user stop crewboard.service" in calls3
-    assert not any("no-mistakes-daemon-abc.service" in c for c in calls3)
+    assert not any(name in c for c in calls3 for name in untouched)
 
     # First switch on an existing Nix host (no managed-user-units.json yet, oldGenPath present):
-    # oldGenPath wants links point into the LIVE home (as Ansible's render writes them), while the
-    # old unit files sit beside default.target.wants in oldGenPath. Changed units must restart,
-    # unchanged units must only start, and removed units must stop.
-    (home / ".local/state/crewship/managed-user-units.json").unlink()
-    old_gen = tmp_path / "old-gen"
-    old_units = old_gen / "home-files/.config/systemd/user"
-    (old_units / "default.target.wants").mkdir(parents=True)
-
-    # New generation units already linked into live home (after linkGeneration)
-    write_managed(
-        "crewboard.service",
-        "[Unit]\nX-Restart-Triggers=/nix/store/new\n[Service]\nType=simple\n",
-        "default.target.wants",
+    # oldGenPath wants links point into the LIVE home, while the old unit files sit beside default.target.wants
+    # in oldGenPath. Changed units must restart, unchanged units must only start, and removed units must stop.
+    old = {
+        "crewboard.service": ("[Unit]\nX-Restart-Triggers=/nix/store/old\n[Service]\nType=simple\n", "default.target.wants"),
+        "vnc.service": ("[Service]\nType=simple\nExecStart=/nix/store/vnc\n", "default.target.wants"),
+        "removed.service": ("[Service]\nType=simple\nExecStart=/nix/store/old\n", "default.target.wants"),
+    }
+    sw.switch(old)
+    old_gen = tmp_path / f"gen-{sw.generation}"
+    sw.state.unlink()
+    code, calls_first = sw.switch(
+        {
+            "crewboard.service": ("[Unit]\nX-Restart-Triggers=/nix/store/new\n[Service]\nType=simple\n", "default.target.wants"),
+            "vnc.service": old["vnc.service"],
+        },
+        old_gen=old_gen,
     )
-    (unit_dir / "crewboard.service").symlink_to(fake_store / "crewboard.service")
-    write_managed(
-        "vnc.service",
-        "[Service]\nType=simple\nExecStart=/nix/store/vnc\n",
-        "default.target.wants",
-    )
-    (unit_dir / "vnc.service").symlink_to(fake_store / "vnc.service")
-
-    # Old generation: unit files beside wants dir, wants symlinks pointing into the live home
-    old_changed = fake_store / "old-crewboard.service"
-    old_changed.write_text(
-        "[Unit]\nX-Restart-Triggers=/nix/store/old\n[Service]\nType=simple\n", encoding="utf-8"
-    )
-    (old_units / "crewboard.service").symlink_to(old_changed)
-    (old_units / "default.target.wants/crewboard.service").symlink_to(
-        unit_dir / "crewboard.service"
-    )
-
-    old_unchanged = fake_store / "old-vnc.service"
-    old_unchanged.write_text("[Service]\nType=simple\nExecStart=/nix/store/vnc\n", encoding="utf-8")
-    (old_units / "vnc.service").symlink_to(old_unchanged)
-    (old_units / "default.target.wants/vnc.service").symlink_to(unit_dir / "vnc.service")
-
-    old_removed = fake_store / "old-removed.service"
-    old_removed.write_text("[Service]\nType=simple\nExecStart=/nix/store/old\n", encoding="utf-8")
-    (old_units / "removed.service").symlink_to(old_removed)
-    (old_units / "default.target.wants/removed.service").symlink_to(unit_dir / "removed.service")
-
-    log_file.write_text("", encoding="utf-8")
-    env_first = dict(env, CREWSHIP_OLD_GEN_PATH=str(old_gen))
-    subprocess.run([sys.executable, str(script_path)], env=env_first, check=True)
-    calls_first = log_file.read_text(encoding="utf-8").splitlines()
+    assert code == 0
     assert "--user restart --no-block crewboard.service" in calls_first
     assert "--user start --no-block vnc.service" in calls_first
     assert "--user restart --no-block vnc.service" not in calls_first
     assert "--user stop removed.service" in calls_first
+
+
+def test_manage_user_units_fails_a_refused_setup_and_keeps_the_last_record(tmp_path: Path) -> None:
+    """CREW-104 review: a refused Firstmate pin or failed skills sync fails the switch instead of recording success."""
+    sw = _UserUnitSwitch(tmp_path)
+    units = {"crewship-a.service": (ONESHOT_A, "default.target.wants")}
+    assert sw.switch(units)[0] == 0
+    recorded = sw.state.read_text(encoding="utf-8")
+
+    refused = {"crewship-a.service": ("[Unit]\nX-Restart-Triggers=/nix/store/new-pin\n" + ONESHOT_A, "default.target.wants")}
+    code, calls = sw.switch(refused, fail={"crewship-a.service": 1})
+    assert code != 0
+    assert "--user restart crewship-a.service" in calls
+    assert sw.state.read_text(encoding="utf-8") == recorded
+
+    # The next switch compares against the last good record, so the setup runs again.
+    code, calls = sw.switch(refused)
+    assert code == 0
+    assert "--user restart crewship-a.service" in calls
+
+
+def test_manage_user_units_disable_stops_timer_then_running_job(tmp_path: Path) -> None:
+    """docs/usage.md: disabling usage export or token suggestions stops the timer, then any run in progress."""
+    sw = _UserUnitSwitch(tmp_path)
+    export = "[Service]\nType=oneshot\nExecStart=/bin/true\n"
+    enabled = {
+        "crewship-usage.timer": ("[Timer]\nOnBootSec=5min\nUnit=crewship-usage.service\n", "timers.target.wants"),
+        "crewship-usage.service": (export, None),
+        "crewship-token-suggestions.timer": ("[Timer]\nOnCalendar=daily\n", "timers.target.wants"),
+        "crewship-token-suggestions.service": (export, None),
+    }
+    assert sw.switch(enabled)[0] == 0
+
+    # usage.enabled false removes both units; token_suggestions.enabled false keeps them but drops the timer link.
+    disabled = {
+        "crewship-token-suggestions.timer": ("[Timer]\nOnCalendar=daily\n", None),
+        "crewship-token-suggestions.service": (export, None),
+    }
+    code, calls = sw.switch(disabled, fail={"crewship-usage.service": 5})
+    assert code == 0
+    stops = [c for c in calls if c.startswith("--user stop ")]
+    assert stops == [
+        "--user stop crewship-token-suggestions.timer",
+        "--user stop crewship-usage.timer",
+        "--user stop crewship-token-suggestions.service",
+        "--user stop crewship-usage.service",
+    ]
+
+
+def test_manage_user_units_queues_a_timer_check_and_leaves_same_name_replacements(tmp_path: Path) -> None:
+    """A refused token receipt check keeps its timer stopped without failing the switch; a unit someone else put at a
+    removed unit's path is left running (docs/agent-host-move.md)."""
+    sw = _UserUnitSwitch(tmp_path)
+    check = "[Unit]\nDefaultDependencies=false\n[Service]\nType=oneshot\nRemainAfterExit=true\nExecStart=/bin/false\n"
+    units = {
+        "crewship-token-suggestions-check.service": (check, "default.target.wants"),
+        "crewship-token-suggestions.timer": (
+            "[Unit]\nRequires=crewship-token-suggestions-check.service\nAfter=crewship-token-suggestions-check.service\n"
+            "[Timer]\nOnCalendar=daily\n",
+            "timers.target.wants",
+        ),
+        "crewboard.service": (BOARD, "default.target.wants"),
+    }
+    # systemctl --no-block only queues the job, so the check's refusal cannot reach the switch.
+    code, calls = sw.switch(units)
+    assert code == 0
+    assert "--user start --no-block crewship-token-suggestions-check.service" in calls
+    assert not any(c.startswith("--user start crewship-token-suggestions-check.service") for c in calls)
+
+    # crewboard.service leaves the generation, and the person installs their own unit under that name.
+    del units["crewboard.service"]
+    sw.linked.discard("crewboard.service")
+    sw.linked.discard("default.target.wants/crewboard.service")
+    (sw.unit_dir / "crewboard.service").unlink()
+    (sw.unit_dir / "crewboard.service").write_text("[Service]\nType=simple\nExecStart=/bin/true\n", encoding="utf-8")
+    code, calls = sw.switch(units)
+    assert code == 0
+    assert not any("crewboard.service" in c for c in calls)
