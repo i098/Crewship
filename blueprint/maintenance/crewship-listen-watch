@@ -63,7 +63,18 @@ if [ -n "${CREWSHIP_EXTRA_ALLOWED_FILE:-}" ] && [ -f "${CREWSHIP_EXTRA_ALLOWED_F
 fi
 
 joined=$(IFS='|'; printf '%s' "${patterns[*]}")
-listeners=$(ss -Htlnu | awk 'NF >= 5 { print $5 }')
+# A UDP client socket bound to port 0 gets a port from the kernel's ephemeral range and shows here as unconnected,
+# like a listener: systemd-timesyncd opens one for each NTP poll and cloudflared holds one per QUIC connection.
+# UDP sockets in that range are skipped, except Tailscale's 41641, which tailscaled binds on purpose and which
+# must be flagged when Tailscale is off. TCP listeners in the range still count.
+read -r ephemeral_low ephemeral_high < "${CREWSHIP_LOCAL_PORT_RANGE_FILE:-/proc/sys/net/ipv4/ip_local_port_range}"
+listeners=$(ss -Htlnu | awk -v lo="$ephemeral_low" -v hi="$ephemeral_high" '
+  NF >= 5 {
+    port = $5
+    sub(/.*:/, "", port)
+    if ($1 == "udp" && port != 41641 && port + 0 >= lo && port + 0 <= hi) next
+    print $5
+  }')
 
 unexpected=""
 if [ -n "$listeners" ]; then

@@ -138,7 +138,15 @@ def _run_listen_watch(
     logger_stub.write_text("#!/bin/sh\nexit 0\n")
     logger_stub.chmod(logger_stub.stat().st_mode | stat.S_IXUSR)
 
-    env = {**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}", **env_extra}
+    port_range = tmp_path / "ip_local_port_range"
+    port_range.write_text("32768\t60999\n")
+
+    env = {
+        **os.environ,
+        "PATH": f"{bin_dir}:{os.environ['PATH']}",
+        "CREWSHIP_LOCAL_PORT_RANGE_FILE": str(port_range),
+        **env_extra,
+    }
     return subprocess.run([str(LISTEN_WATCH)], env=env, capture_output=True, text=True)
 
 
@@ -214,6 +222,24 @@ def test_listen_watch_allows_ssh_and_tailnet_and_flags_public_listener(tmp_path:
     )
     assert ts_off.returncode == 1
     assert "0.0.0.0:41641" in ts_off.stderr
+
+    # The Nix proof VM's systemd-timesyncd held an unconnected NTP client socket on a kernel ephemeral port at each
+    # poll and failed the watch. UDP in the ephemeral range is skipped; a TCP listener on the same port still counts,
+    # and so does UDP outside the range.
+    ntp_client = _run_listen_watch(
+        tmp_path / "ntpclient",
+        "udp UNCONN 0 0 *:48913 *:*\nudp UNCONN 0 0 0.0.0.0:34760 0.0.0.0:*\n",
+        {"CREWSHIP_TAILSCALE_ENABLED": "0", "CREWSHIP_SSH_PORTS": "22"},
+    )
+    assert ntp_client.returncode == 0, ntp_client.stdout + ntp_client.stderr
+    tcp_ephemeral = _run_listen_watch(
+        tmp_path / "tcpephemeral",
+        "tcp LISTEN 0 128 0.0.0.0:48913 0.0.0.0:*\nudp UNCONN 0 0 0.0.0.0:5353 0.0.0.0:*\n",
+        {"CREWSHIP_TAILSCALE_ENABLED": "0", "CREWSHIP_SSH_PORTS": "22"},
+    )
+    assert tcp_ephemeral.returncode == 1
+    assert "0.0.0.0:48913" in tcp_ephemeral.stderr
+    assert "0.0.0.0:5353" in tcp_ephemeral.stderr
 
     # Extra allowed patterns via file preserve backslashes and multiple lines.
     extra_file = tmp_path / "extra.txt"
