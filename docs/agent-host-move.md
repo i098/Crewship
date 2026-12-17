@@ -9,8 +9,6 @@ Apply opens this runbook as the default checklist for the [new-host questions](c
 Services that hold state other hosts share, such as a model relay, a monitoring stack, or a project database, stay where they are unless you move them on purpose. A second copy splits their state. A project moves its own data only as a deliberate project decision, with a database-aware backup and restore ([App and fleet state](recovery.md#app-and-fleet-state)).
 Follow [Project databases](project-databases.md) for optional per-project database setup, backups and upgrades.
 
-`~/super.env` is still edited on one host only ([Shared credentials](secrets.md)).
-
 ## Warnings
 
 - **Never push a branch that carries credentials or local-only commits.** Before you push any branch from a home, check it does not carry a commit you know holds credentials: `git merge-base --is-ancestor <commit> <branch>` must exit non-zero. To carry local-only commits to the new host, copy them host to host (`git bundle create` and `scp`), never through a forge.
@@ -22,7 +20,7 @@ Follow [Project databases](project-databases.md) for optional per-project databa
 1. Follow the [Working on Crewship itself](../CONTRIBUTING.md#working-on-crewship-itself): `onboard.sh`, then `ship.sh` `dock`, `inspect`, `chart`, `launch`, `survey`. In `.local/host.yml`, enable the same profiles as the old host, plus `fleet_browsers` and `desktop`: the fleet-browser sign-in in [What git does not carry](#2-what-git-does-not-carry) needs the browser ladder, and with `desktop` on the default installs `/usr/bin/google-chrome`, which the fleet-browser finds first.
 2. Sign in to omp ([Sign in](omp.md#sign-in)), then rerun `./ship.sh launch` in an interactive terminal.
    Follow [New-host questions](configuration.md#new-host-questions) for the setup requirements and instructions to repeat the questions.
-3. Fetch `~/super.env` as described in [Fetch on a new host](secrets.md#fetch-on-a-new-host). Compare its `sha256sum` with the old host's copy.
+3. Configure credentials on the new host without copying the old host’s key file. See [Security](security.md).
 4. Join the tailnet as a new device ([Remote access](security.md#remote-access)).
 
 ## 2. What git does not carry

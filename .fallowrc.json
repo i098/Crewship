@@ -3,7 +3,6 @@
     "blueprint/**/*.{ts,mjs,js}",
     "apps/imessage/*.test.ts",
     "apps/imessage/{bridge,deploy,image,zoom,cards,dispatch-policy,inception-desk,instagram-desk,instagram-graph,instagram-webhook}.ts",
-    "apps/fleet-secrets/*.js",
     "site/*.mjs",
     "tests/*.{ts,mjs}",
     "tools/*/*.ts"

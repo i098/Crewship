@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1070 806" width="1070" height="806" role="img" aria-labelledby="t d" font-family="-apple-system, 'Segoe UI', Helvetica, Arial, sans-serif">
   <title id="t">How Crewship works</title>
-  <desc id="d">You reach Firstmate from a phone or laptop: a terminal over SSH, or iMessage. Everything else runs on your server. The optional iMessage bridge on the server connects to Firstmate; it uses Photon or an optional BlueBubbles relay on your Mac. Discord and Slack run as terminal chat clients in Herdr tabs on the server, used by Firstmate and agents. Firstmate hands work to second mates, who lead workers. Each worker runs in its own isolated copy. Workers use model providers and GitHub issues, pull requests and projects. The guards (some optional), the optional crew board and the secrets file are shared on the server. Optionally, the agents have full control of your Mac over SSH. The secrets file can optionally come from an external Cloudflare Worker and Secrets Store, which a new host fetches it from. The server installs and calls third-party services: Anthropic and OAI bun, no-mistakes, Lavish, Sentrux and fallow, and Google Workspace; and, optionally, Tailscale. Model providers, the chat clients, Photon and BlueBubbles appear only in their own boxes.</desc>
+  <desc id="d">You reach Firstmate from a phone or laptop: a terminal over SSH, or iMessage. Everything else runs on your server. The optional iMessage bridge on the server connects to Firstmate; it uses Photon or an optional BlueBubbles relay on your Mac. Discord and Slack run as terminal chat clients in Herdr tabs on the server, used by Firstmate and agents. Firstmate hands work to second mates, who lead workers. Each worker runs in its own isolated copy. Workers use model providers and GitHub issues, pull requests and projects. The guards (some optional), the optional crew board and the secrets file are shared on the server. Optionally, the agents have full control of your Mac over SSH. The server installs and calls third-party services: Anthropic and OAI bun, no-mistakes, Lavish, Sentrux and fallow, and Google Workspace; and, optionally, Tailscale. Model providers, the chat clients, Photon and BlueBubbles appear only in their own boxes.</desc>
   <defs>
     <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#8b949e"/></marker>
   </defs>
@@ -19,10 +19,8 @@
     <path d="M216 388L350 480" marker-end="url(#a)"/>
     <path d="M278 405H710V480" stroke-dasharray="6 5" marker-end="url(#a)"/>
     <path d="M630 350H280" marker-end="url(#a)"/>
-    <!-- cloud and third-party -->
+    <!-- third-party services -->
     <path d="M540 440V600" marker-end="url(#a)"/>
-    <path d="M890 320H824" stroke-dasharray="6 5" marker-start="url(#a)" marker-end="url(#a)"/>
-    <rect x="890" y="281" width="160" height="78" rx="8" stroke="#1b7c83" stroke-dasharray="6 5"/>
     <rect x="20" y="600" width="1030" height="166" rx="14"/>
     <rect x="32" y="636" width="326" height="52" rx="8" stroke="#1b7c83"/>
     <rect x="372" y="636" width="326" height="52" rx="8" stroke="#1b7c83"/>
@@ -58,7 +56,6 @@
     <text x="735" y="254">Crew board</text>
     <text x="735" y="316">Secrets file</text>
     <text x="710" y="502">Your Mac</text>
-    <text x="970" y="304">Cloudflare Worker</text>
     <text x="195" y="658">bun</text>
     <text x="535" y="658">no-mistakes</text>
     <text x="875" y="658">Lavish</text>
@@ -86,9 +83,6 @@
     <text x="710" y="521">optional: full control of your Mac from</text>
     <text x="710" y="537">the agents: pull things up in front of you,</text>
     <text x="710" y="553">fetch any file, run apps and commands</text>
-    <text x="970" y="321">optional external store:</text>
-    <text x="970" y="335">a new host fetches the</text>
-    <text x="970" y="349">secrets file from it</text>
     <text x="195" y="675">omp and the agent CLIs</text>
     <text x="535" y="675">pull-request pipeline</text>
     <text x="875" y="675">boards and plans</text>
