@@ -326,6 +326,12 @@ tree = ast.parse(curator.read_text(encoding="utf-8"), filename=str(curator))
 assert (sibling_dir / "instagram_dm.py").is_file(), "missing sibling instagram_dm.py beside reel_curator.py"
 PY
     PYTHONPYCACHEPREFIX="$TMPDIR/pycache" ${pkgs.python3}/bin/python3 -m py_compile "$(readlink -f "${igHomeFiles}/.local/bin/instagram_dm.py")" "$(readlink -f "${igHomeFiles}/.local/bin/reel_curator.py")"
+
+    # 6. Bug: apport's start sets fs.suid_dumpable to 2, so after a reboot of an Ubuntu host with apport, crewship-verify
+    #    failed and every pull rolled back. crewship-sysctl must start after apport and restart when apport restarts.
+    sysctl_unit=${agentEtc."systemd/system".source}/crewship-sysctl.service
+    grep -Eq '^After=(.* )?apport\.service( |$)' "$sysctl_unit"
+    grep -Eq '^PartOf=(.* )?apport\.service( |$)' "$sysctl_unit"
     touch $out
   '';
 in

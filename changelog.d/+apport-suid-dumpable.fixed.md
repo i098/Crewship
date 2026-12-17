@@ -1,0 +1,1 @@
+On an Ubuntu host with apport, the Nix base loads the lockdown sysctl values after `apport.service` starts and again when an apport upgrade restarts it, so `fs.suid_dumpable` stays 0 after a reboot and `crewship-pull` no longer rolls back.

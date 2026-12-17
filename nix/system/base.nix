@@ -344,12 +344,15 @@ in
     };
   systemd.packages = [ units ];
 
-  # Load agent host and lockdown sysctl settings whenever either file changes.
+  # Load agent host and lockdown sysctl settings at boot, whenever either file changes, and after apport restarts.
   systemd.services.crewship-sysctl = lib.mkIf startServices {
     description = "Load Crewship sysctl settings (Crewship managed)";
     wantedBy = [ "system-manager.target" ];
-    # Starting UFW applies /etc/ufw/sysctl.conf, which sets log_martians to 0, so these values go after it.
-    after = [ "ufw.service" ];
+    # Starting UFW applies /etc/ufw/sysctl.conf, which sets log_martians to 0, and starting Ubuntu's apport sets
+    # fs.suid_dumpable to 2, so these values go after both. Each apport package upgrade restarts apport.service,
+    # and PartOf restarts this unit with it.
+    after = [ "ufw.service" "apport.service" ];
+    partOf = [ "apport.service" ];
     restartTriggers = [ agentSysctlFile ] ++ lib.optionals cs.lockdown.sysctl [ lockdownSysctlFile ];
     serviceConfig = {
       Type = "oneshot";
