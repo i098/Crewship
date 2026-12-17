@@ -34,7 +34,7 @@ function say(text: string) {
   send({ type: "message_end", message: { role: "assistant", content: [{ type: "text", text }] } });
 }
 
-const reminded = (message: string) => message.includes("without an action tool");
+const reminded = (message: string) => message.includes("without an action tool") || message.includes("Your reply was refused");
 const compacted = { type: "auto_compaction_end", result: {}, aborted: false };
 
 // First match wins; a script may return the prompt's end status.

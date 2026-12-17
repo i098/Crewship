@@ -90,13 +90,18 @@ def v2_rig(tmp_path, front, inception=None, **extra):
             raise
     rig = FallbackRig(
         tmp_path,
-        FM_IMESSAGE_TEST="1",
-        FM_IMESSAGE_TEST_QUIET_MS=extra.pop("FM_IMESSAGE_TEST_QUIET_MS", "30"),
-        FM_IMESSAGE_DESK_V2="true",
-        INCEPTION_API_KEY="test-key",
-        FM_DESK_INCEPTION_URL=url,
-        PI_CODING_AGENT_DIR=str(tmp_path / "agent"),
-        **extra,
+        **{
+            "FM_IMESSAGE_TEST": "1",
+            "FM_IMESSAGE_TEST_QUIET_MS": "30",
+            "FM_IMESSAGE_DESK_V2": "true",
+            # The front and the status answer call a model only for a provider with a JSON endpoint.
+            "FM_IMESSAGE_DESK_PROVIDER": "inception",
+            "FM_IMESSAGE_DESK_MODEL": "mercury-3",
+            "INCEPTION_API_KEY": "test-key",
+            "FM_DESK_INCEPTION_URL": url,
+            "PI_CODING_AGENT_DIR": str(tmp_path / "agent"),
+            **extra,
+        },
     )
     (
         tmp_path / "bin" / "omp"
