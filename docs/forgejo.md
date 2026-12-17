@@ -143,7 +143,7 @@ Then delete the directories in [What apply installs](#what-apply-installs) after
 On Nix-managed hosts (`nix/system/ci.nix`, `nix/system/ci-system.nix`, `nix/home/ci.nix`), Forgejo runs as a system service under `svc-forgejo` with the systemd sandbox block (`crewship.lockdown.serviceSandbox = true`, default) and data in `/var/lib/forgejo`.
 
 - **Encrypted credentials**: Forgejo's three internal secrets (`SECRET_KEY`, `INTERNAL_TOKEN`, `JWT_SECRET`) are generated once (`forgejo generate secret SECRET_KEY`, `INTERNAL_TOKEN`, `JWT_SECRET`), stored in Secrets, and provisioned encrypted per host into `/etc/credstore.encrypted/forgejo-{secret-key,internal-token,jwt-secret}.cred` via `systemd-creds encrypt --with-key=auto --name=<name> - /etc/credstore.encrypted/forgejo-<name>.cred`.
-  `forgejo-check-secrets.service` verifies all three encrypted files exist before Forgejo starts.
+  `forgejo-check-secrets.service` verifies that all three encrypted files exist before Forgejo starts, and also the GitHub push token file when the host sets `crewship.ci.forgejoGithubPushCred`.
   Forgejo reads these secrets only through `file:` URIs in `app.ini`, so `forgejo.service` copies them at start into `/run/forgejo/secrets` (mode 0700, owned by `svc-forgejo`, removed when it stops).
   `forgejo-dump.service` and the units that run the Forgejo command line therefore work only while `forgejo.service` runs.
   `forgejo-init-admin` and `forgejo-init-no-mistakes-token` create `forgejo-admin-password.cred` and `forgejo-no-mistakes-token.cred` once on first boot.
