@@ -243,6 +243,12 @@ DESK = json.dumps(str(ROOT / "apps/imessage/desk.ts"))
 REAL_OMP = shutil.which("omp")
 
 
+def omp_modules():
+    """The node_modules folder with the real omp's own packages; None with no omp, as in CI, or an omp without them."""
+    parents = Path(REAL_OMP).resolve().parents if REAL_OMP else ()
+    return next((p / "node_modules" for p in parents if (p / "node_modules/@oh-my-pi").is_dir()), None)
+
+
 @functools.cache
 def natives_modules():
     """Folder pinning pi-natives so the leaf platform package is linked.
@@ -251,8 +257,14 @@ def natives_modules():
     snippet that loads the real omp catalog would fail to load the addon.
     The pin follows the pi-natives that omp resolves, so an omp upgrade cannot
     leave the addon and its loader on different versions.
+    An omp with its own platform package needs no pin, so the folder stays empty
+    and nothing comes from npm.
     """
     folder = Path(tempfile.mkdtemp(prefix="pi-natives-", dir=os.environ["CREWSHIP_TEST_NATIVES_ROOT"]))
+    own = omp_modules()
+    if own and any(own.glob("@oh-my-pi/pi-natives-*")):
+        (folder / "node_modules").mkdir()
+        return str(folder / "node_modules")
     try:
         version = REAL_OMP and subprocess.run(["bun", "-e", """
 const { dirname } = await import("node:path");
