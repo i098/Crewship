@@ -1,0 +1,57 @@
+From 72d82e67d8e7ed3027bfd9cad5d570bdbbe9671c Mon Sep 17 00:00:00 2001
+From: Crewship <crewship@example.invalid>
+Date: Thu, 17 Dec 2026 01:58:29 +0000
+Subject: [PATCH] fix(bin): wake firstmate when a second mate runs an off-rule
+ model
+
+bin/fm-check-mate-model.sh finds a second mate whose live model is off
+the allowlist or its harness pin, but nothing ran it. The watcher's
+check sweep now runs it and wakes once per change in its output.
+---
+ bin/fm-watch.sh | 23 +++++++++++++++++++++++
+ 1 file changed, 23 insertions(+)
+
+diff --git a/bin/fm-watch.sh b/bin/fm-watch.sh
+index 617f1a31..470b17f7 100755
+--- a/bin/fm-watch.sh
++++ b/bin/fm-watch.sh
+@@ -130,6 +130,9 @@
+ #                          steering-inbox recovery; bin/fm-task-inbox-lib.sh owns
+ #                          delivery-attempt, busy-deferral, and unavailable-endpoint policy
+ #   check: <script>: <out> authenticated check output, always actionable
++#   check: mate-model: <lines>
++#                          bin/fm-check-mate-model.sh found a second mate off
++#                          its model rules; wakes again only when the output changes
+ #   check: open decision overdue: <task> key=<key> age=<seconds>s
+ #                          opt-in config/open-decision-reminders record-age
+ #                          backstop, independent of pane and branch state;
+@@ -5310,6 +5313,26 @@ EOF
+       touch "$STATE/.last-check"
+       wake "$reason"
+     fi
++    # A second mate whose live model is off the allowlist or its harness pin
++    # (bin/fm-check-mate-model.sh). The marker holds the output that last woke,
++    # so an unchanged finding stays silent instead of waking every sweep; an
++    # empty output clears it, so the same finding wakes again if it comes back.
++    # The wake row lands before the marker: a failure between them repeats
++    # this wake, never records a finding nobody was woken for.
++    if [ -x "$SCRIPT_DIR/fm-check-mate-model.sh" ]; then
++      FM_HOME="$FM_HOME" run_check_capture "$SCRIPT_DIR/fm-check-mate-model.sh" || exit 1
++      mate_model_out=$FM_CHECK_RESULT
++      mate_model_seen=$(cat "$STATE/.mate-model-seen" 2>/dev/null || true)
++      if [ -z "$mate_model_out" ]; then
++        rm -f "$STATE/.mate-model-seen"
++      elif [ "$mate_model_out" != "$mate_model_seen" ]; then
++        reason="check: mate-model: $(printf '%s' "$mate_model_out" | sed 's/^check: //' | fm_wake_clean_field)"
++        fm_wake_append check mate-model "$reason" || exit 1
++        printf '%s' "$mate_model_out" > "$STATE/.mate-model-seen" || exit 1
++        touch "$STATE/.last-check"
++        wake "$reason"
++      fi
++    fi
+     touch "$STATE/.last-check"
+     [ -z "$pr_register_reason" ] || wake "$pr_register_reason"
+     if [ -n "$contribution_check_output" ]; then
+-- 
+2.56.1
+
