@@ -2,7 +2,7 @@
 # crewship-pull: switch this host to the fleet repo's `release` commit (plan step 6). One run per timer tick:
 #   1. Fetch `release` by git with the host's read-only deploy key. Stop when this host handled that commit already.
 #   2. Wait until idle: no container, no agent in a turn, io pressure at most 40. After MAX_WAIT seconds, go anyway.
-#   3. Switch system with max-jobs 0 and home with max-jobs 1 (local-only files such as hm-news.json build here); after SETTLE seconds, check health.
+#   3. Switch system with max-jobs 0 and home with max-jobs 1 (hm-news.json and nix-env's user-environment build here); after SETTLE seconds, check health.
 #   4. On failure, roll back to the old generations and exit 1, so the unit shows failed in the journal.
 # Hosts only read; the fleet workflows are the only writers. A host never retries a commit it handled.
 # nix/tests/model/Pull.tla models steps 1, 3 and 4; nix/tests/model/guard.smt2 models step 2.
@@ -53,9 +53,11 @@ nix run "$src#system-manager" -- --nix-option max-jobs 0 switch --flake "$src#$h
 daemon
 "$libexec/crewship-firewall-release" --if-unmanaged || ok=0
 if [ "$ok" = 1 ]; then
-  # Home needs one local job: home-manager builds files that no cache serves (hm-news.json, allowSubstitutes = false).
+  # Home needs one local job: home-manager builds files that no cache serves (hm-news.json, allowSubstitutes = false),
+  # and its activation's nix-env builds the user-environment. home-manager's --max-jobs reaches only its own nix build,
+  # and nix-env reads nix.conf (max-jobs = 0 on fleet hosts); NIX_CONFIG outranks nix.conf for both.
   # -b backs up pre-existing Ansible-managed ~/.profile and ~/.bashrc so home-manager can take them over cleanly.
-  runuser -u "$user" -- nix run "$src#home-manager" -- switch -b crewship-bak --flake "$src#$user@$host" --max-jobs 1 || ok=0
+  runuser -u "$user" -- env NIX_CONFIG='max-jobs = 1' nix run "$src#home-manager" -- switch -b crewship-bak --flake "$src#$user@$host" || ok=0
 fi
 if [ "$ok" = 1 ]; then
   sleep "$settle"
@@ -77,7 +79,8 @@ if [ "$(readlink -f "$home_dir/.local/state/nix/profiles/home-manager")" != "$ol
   # home-manager moves current-home only after an activation ends well, and an activate removes the links of the
   # generation current-home names. Point it at the generation the profile names, so a home that failed after its
   # links loses them and the profile moves back; otherwise the old home sees "No change" and keeps both.
-  runuser -u "$user" -- sh -c 'ln -sfn "$(readlink -f "$2/.local/state/nix/profiles/home-manager")" "$2/.local/state/home-manager/gcroots/current-home"; if [ -r /nix/var/nix/profiles/default/etc/profile.d/nix-daemon.sh ]; then . /nix/var/nix/profiles/default/etc/profile.d/nix-daemon.sh; fi; exec "$1/activate"' sh "$old_home" "$home_dir"
+  # The old activate's nix-env builds its user-environment again when the store no longer has it: one job, as above.
+  runuser -u "$user" -- env NIX_CONFIG='max-jobs = 1' sh -c 'ln -sfn "$(readlink -f "$2/.local/state/nix/profiles/home-manager")" "$2/.local/state/home-manager/gcroots/current-home"; if [ -r /nix/var/nix/profiles/default/etc/profile.d/nix-daemon.sh ]; then . /nix/var/nix/profiles/default/etc/profile.d/nix-daemon.sh; fi; exec "$1/activate"' sh "$old_home" "$home_dir"
 fi
 runuser -u "$user" -- "$libexec/crewship-restore-pre-nix-paths" "$home_dir"
 log "rolled back to $old"
