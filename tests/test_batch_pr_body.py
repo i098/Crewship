@@ -1,3 +1,4 @@
+import importlib
 import itertools
 import json
 import os
@@ -12,7 +13,7 @@ from test_pr_body import TEMPLATE, VALID_BODY, checker
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
-import batch_pr_body  # noqa: E402
+batch_pr_body = importlib.import_module("batch_pr_body")
 
 # Pull request #1825 as the app described it, with the section each change now
 # carries placed where the app's own renderer puts it.
