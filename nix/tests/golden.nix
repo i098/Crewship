@@ -5,6 +5,7 @@
 #   its own home's closure), moved unit text, private-skills setup, lockdown toggles, and Blaze XFS settings build and pass
 #   verification in `agent-area`
 # - a home switch that removes token suggestions stops their schedule first, or refuses with service management off
+# - a home rollback to a generation without the unit step stops what the failed switch started
 # The container proof runs the same listing with --live on a switched host. These roles are test fixtures with fake
 # release pins and facts: never a host's config, and never pushed to the cache.
 { pkgs, system-manager, home-manager }:
@@ -668,7 +669,6 @@ PY
       && lib.hasInfix " --record-only" offlineAgentHome.config.home.activation.manageUserUnits.data)
       "with start_services true the home switch must manage user units, and with false only keep its record of them")
     (assertTrue (offlineAgentHome.config.home.activation.reloadSystemd.data == "") "with start_services false the home switch must make no systemd reload")
-    (assertTrue (lib.elem "writeBoundary" allHome.home.activation.undoFailedSwitch.before) "undoFailedSwitch must run before writeBoundary sets the home profile")
     # Ordering & semantics on setup units
     (assertTrue (lib.elem "crewship-seed-no-mistakes-config.service" allHome.systemd.user.services.crewship-no-mistakes-agent-setup.Unit.Wants) "no-mistakes-agent-setup must Want seed unit")
     (assertTrue (lib.elem "crewship-firstmate-checkout.service" allHome.systemd.user.services.crewship-gh-replies-register.Unit.Wants) "gh-replies-register must Want firstmate-checkout")
@@ -936,6 +936,50 @@ PY
     test ! -e "$SCTL_LOG"
     touch $out
   '';
+  # CREW-117 review: a rollback to main's home generation left a crew board the failed switch had started running, since
+  # that generation's activation only starts timers. Run the rollback script of the failed generation the way
+  # crewship-pull and bootstrap.sh do, against a stand-in for main's generation whose activate records current-home.
+  rollbackCheck = let
+    managed = "${homeConfigurations.agent.activationPackage}/crewship-home-rollback";
+    offline = "${offlineAgentHome.activationPackage}/crewship-home-rollback";
+  in pkgs.runCommand "crewship-home-rollback-stops-what-the-failed-switch-started" { } ''
+    set -euo pipefail
+    export HOME=$TMPDIR/home SCTL_LOG=$TMPDIR/sctl.log XDG_RUNTIME_DIR=$TMPDIR/xdg CREWSHIP_SYSTEMCTL=${loggingSystemctl}
+    record=$HOME/.local/state/crewship/managed-user-units.json
+    mkdir -p "$XDG_RUNTIME_DIR"
+    ${pkgs.python3}/bin/python3 -c 'import socket, sys; socket.socket(socket.AF_UNIX).bind(sys.argv[1])' "$XDG_RUNTIME_DIR/bus"
+    unit() { mkdir -p "$1/home-files/.config/systemd/user/default.target.wants"; printf "$3" > "$1/home-files/.config/systemd/user/$2"
+      ln -s "../$2" "$1/home-files/.config/systemd/user/default.target.wants/$2"; }
+    unit main vnc.service '[Service]\nType=simple\nExecStart=/nix/store/00000000000000000000000000000000-vnc-1/bin/vnc\n'
+    unit failed vnc.service '[Service]\nType=simple\nExecStart=/nix/store/11111111111111111111111111111111-vnc-2/bin/vnc\n'
+    unit failed crewboard.service '[Service]\nType=simple\nExecStart=/nix/store/22222222222222222222222222222222-crewboard/bin/crewboard\n'
+    printf '#!/bin/sh\nreadlink "$HOME/.local/state/home-manager/gcroots/current-home" > "$TMPDIR/current-home"\n' > main/activate
+    chmod +x main/activate
+    # The switch from main's generation passes and starts the crew board; then crewship-verify fails.
+    CREWSHIP_OLD_GEN_PATH=$PWD/main CREWSHIP_NEW_GEN_PATH=$PWD/failed $(grep -o '/nix/store/[^ ]*-crewship-manage-user-units' ${managed} | head -n 1)
+    grep -qx -- '--user start crewboard.service' "$SCTL_LOG"
+    cp "$record" record-after-switch
+    rm "$SCTL_LOG"
+
+    ${managed} "$PWD/failed" "$PWD/main"
+    test "$(cat "$TMPDIR/current-home")" = "$PWD/failed"
+    grep -qx -- '--user stop crewboard.service' "$SCTL_LOG"
+    grep -qx -- '--user restart vnc.service' "$SCTL_LOG"
+    if grep -q crewboard "$record"; then echo "the record still names the stopped crew board" >&2; exit 1; fi
+
+    # With start_services false the rollback makes no systemd call, and the record keeps the board for a managed switch.
+    rm "$SCTL_LOG"
+    cp record-after-switch "$record"
+    ${offline} "$PWD/failed" "$PWD/main"
+    test ! -e "$SCTL_LOG"
+    grep -q crewboard "$record"
+
+    # A generation from this module on manages its units when activated, so the script adds no second pass.
+    touch main/crewship-home-rollback
+    ${managed} "$PWD/failed" "$PWD/main"
+    test ! -e "$SCTL_LOG"
+    touch $out
+  '';
 in
 {
   inherit systemConfigs homeConfigurations;
@@ -950,6 +994,7 @@ in
     rex-activation-check = rexActivationCheck;
     agent-area = agentAreaCheck;
     token-suggestions-removal = tsRemovalCheck;
+    home-rollback = rollbackCheck;
   } // lib.mapAttrs' (role: _: lib.nameValuePair "golden-${role}" (pkgs.runCommand "golden-${role}" { } ''
     ${pkgs.python3}/bin/python3 ${./golden.py} ${systemConfigs.${role}.config.crewship.rendered} \
       ${homeConfigurations.${role}.config.crewship.rendered} > listing

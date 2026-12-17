@@ -171,6 +171,38 @@ let
         sys.exit("crewship: these user unit actions failed, so the switch fails: " + "; ".join(failed))
     write_record(current)
   '';
+  # The units step of a switch, also run by the rollback below. With start_services false, or with no user manager to
+  # reach, it makes no systemd call (CONTRIBUTING.md) and adds the staged units to the record, so the next managed
+  # switch catches up on what changed meanwhile.
+  runManageUserUnits = if cs.doc.start_services then ''
+    xdg_runtime="''${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+    if [ -S "$xdg_runtime/bus" ]; then
+      XDG_RUNTIME_DIR="$xdg_runtime" ${manageUserUnitsScript}
+    else
+      ${manageUserUnitsScript} --record-only
+    fi
+  '' else ''
+    ${manageUserUnitsScript} --record-only
+  '';
+  # crewship-pull and bootstrap.sh run this from the failed generation, because the generation they go back to can be
+  # main's crew.nix: its activation only starts timers, so it would leave a unit the failed switch added running.
+  homeRollback = pkgs.writeShellScript "crewship-home-rollback" ''
+    set -eu
+    failed=$1 restore=$2
+    # Home Manager compares a generation with current-home, which a switch that failed during activation never moved.
+    # Naming the failed generation makes the restored one's writeBoundary set the profile back and its linkGeneration
+    # remove the failed generation's links, such as the unit file of a service it added.
+    gcroots="''${XDG_STATE_HOME:-$HOME/.local/state}/home-manager/gcroots"
+    mkdir -p "$gcroots"
+    ln -sfn "$failed" "$gcroots/current-home"
+    "$restore/activate"
+    if [ ! -e "$restore/crewship-home-rollback" ]; then
+      # The record says what runs, including what the failed switch started; with no record the failed switch never
+      # reached its units step, so what runs is the restored generation's.
+      export CREWSHIP_OLD_GEN_PATH="$restore" CREWSHIP_NEW_GEN_PATH="$restore"
+      ${runManageUserUnits}
+    fi
+  '';
 in
 {
   imports = [ ../system/host.nix ./base.nix ./agents.nix ./ci.nix ./edge.nix ./messaging.nix ./desktop.nix ./guards.nix ];
@@ -188,36 +220,15 @@ in
   home.activation.retireDispatcher = lib.hm.dag.entryBetween [ "linkGeneration" ] [ "writeBoundary" ] ''
     run ${pkgs.runtimeShell} ${../../blueprint/maintenance/retire-dispatcher.sh} offline ${config.systemd.user.systemctlPath}
   '';
-  # A switch that fails during activation leaves the home profile, and often its links, on the failed generation, while
-  # current-home still names the generation before it. When a rollback (crewship-pull, bootstrap.sh) activates that older
-  # generation again, compare against the failed one, so writeBoundary sets the profile back and linkGeneration removes
-  # the failed generation's links, such as the unit file of a service it added.
-  home.activation.undoFailedSwitch = lib.hm.dag.entryBefore [ "writeBoundary" ] ''
-    failedGenPath="$(readlink -e "$genProfilePath" || true)"
-    if [ "''${oldGenPath:-}" = "$newGenPath" ] && [ -n "$failedGenPath" ] && [ "$failedGenPath" != "$newGenPath" ]; then
-      oldGenPath="$failedGenPath"
-    fi
-  '';
   # After seedCargoConfig: the Blaze cargo unit copies ~/.cargo/config.toml and is skipped while it is absent.
-  # With start_services false, or with no user manager to reach, the switch writes units and their wants links but makes
-  # no systemd call (CONTRIBUTING.md); it adds the staged units to the record, so the next managed switch catches up on
-  # what changed meanwhile.
-  home.activation.manageUserUnits = lib.hm.dag.entryAfter [ "linkGeneration" "seedCargoConfig" ] (''
+  home.activation.manageUserUnits = lib.hm.dag.entryAfter [ "linkGeneration" "seedCargoConfig" ] ''
     if [ -z "''${DRY_RUN:-}" ]; then
       export CREWSHIP_OLD_GEN_PATH="''${oldGenPath:-}"
       export CREWSHIP_NEW_GEN_PATH="$newGenPath"
-  '' + (if cs.doc.start_services then ''
-      xdg_runtime="''${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
-      if [ -S "$xdg_runtime/bus" ]; then
-        XDG_RUNTIME_DIR="$xdg_runtime" ${manageUserUnitsScript}
-      else
-        ${manageUserUnitsScript} --record-only
-      fi
-  '' else ''
-      ${manageUserUnitsScript} --record-only
-  '') + ''
+      ${runManageUserUnits}
     fi
-  '');
+  '';
+  home.extraBuilderCommands = "ln -s ${homeRollback} $out/crewship-home-rollback";
   home.activation.installChecks = lib.hm.dag.entryAfter [ "writeBoundary" ] ''
     cd ${checks}
     find . ${stateFiles} | while read -r f; do

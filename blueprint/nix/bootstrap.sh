@@ -54,8 +54,9 @@ if [ -n "$home_dir" ] && [ -e "$home_dir/.local/state/nix/profiles/home-manager"
 fi
 
 switch() { nix --option max-jobs "$maxjobs" run "$ref#system-manager" -- --nix-option max-jobs "$maxjobs" switch --flake "$ref#$host"; }
-# Back to the generations from before this run. A home switch that failed during activation left its profile on the
-# failed generation, so the old home's activation removes that generation's links and units (nix/home/crew.nix).
+# Back to the generations from before this run. The home goes back through the failed generation's crewship-home-rollback
+# (nix/home/crew.nix), which also removes its links and units when the old generation is main's; a generation without
+# that script goes back through the old home's activate.
 rollback() {
   echo "bootstrap: $1; rolling back" >&2
   if [ -n "$old" ] && [ "$(readlink -f "$P" 2>/dev/null || true)" != "$old" ]; then
@@ -64,8 +65,10 @@ rollback() {
     systemctl restart nix-daemon
   fi
   home_dir=$(getent passwd "$user" 2>/dev/null | cut -d: -f6 || true)
-  if [ -n "$old_home" ] && [ -n "$home_dir" ] && [ "$(readlink -f "$home_dir/.local/state/nix/profiles/home-manager" 2>/dev/null || true)" != "$old_home" ]; then
-    sudo -u "$user" -H sh -c '. "$2" && exec "$1/activate"' sh "$old_home" "$nix_daemon_sh"
+  failed_home=$(readlink -f "$home_dir/.local/state/nix/profiles/home-manager" 2>/dev/null || true)
+  if [ -n "$old_home" ] && [ -n "$home_dir" ] && [ "$failed_home" != "$old_home" ]; then
+    sudo -u "$user" -H sh -c '. "$3" && if [ -x "$1/crewship-home-rollback" ]; then exec "$1/crewship-home-rollback" "$1" "$2"; fi; exec "$2/activate"' \
+      sh "$failed_home" "$old_home" "$nix_daemon_sh"
   fi
   exit 1
 }

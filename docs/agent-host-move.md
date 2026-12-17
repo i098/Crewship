@@ -151,8 +151,11 @@ Read the result with `journalctl -u crewship-pull`: `healthy`, `wait: <reason>`,
 ### Roll back
 
 A failed pull or `blueprint/nix/bootstrap.sh` switch (including a failed `crewship-verify.service`) rolls back by itself. It returns the system profile and the home to the generations from before the run, activates them, and exits 1, so the unit shows failed.
-When the home switch itself failed, the old home's activation also removes the links of the failed generation and stops the units that it added.
-To go back by hand after a good switch, as root run `nix-env -p /nix/var/nix/profiles/system-manager-profiles/system-manager --rollback` and then `/nix/var/nix/profiles/system-manager-profiles/system-manager/bin/activate`. Run the home generation's `activate` as the account.
+The home goes back through `crewship-home-rollback` in the failed generation, with the failed and the old generation as arguments.
+The script names the failed generation as current, so the activation of the old generation sets the home profile back and removes the links of the failed generation.
+When the old generation has no `crewship-home-rollback` of its own, its activation only starts timers. The script then stops the units that the failed switch started and restarts the units that it changed. With service management off, it only keeps them in the record.
+A pull runs the `crewship-pull` of the system generation from before it. A copy older than `crewship-home-rollback` runs the old home's `activate` and leaves those units as they are, so make the first switch to these generations with `blueprint/nix/bootstrap.sh`.
+To go back by hand after a good switch, as root run `nix-env -p /nix/var/nix/profiles/system-manager-profiles/system-manager --rollback` and then `/nix/var/nix/profiles/system-manager-profiles/system-manager/bin/activate`. As the account, run `G=$(readlink -f ~/.local/state/nix/profiles/home-manager); "$G/crewship-home-rollback" "$G" <old generation>`.
 The pull does not retry a commit it handled, so push a fixed commit to `release` to move on.
 To leave Nix and go back to Ansible, use the undo step above.
 

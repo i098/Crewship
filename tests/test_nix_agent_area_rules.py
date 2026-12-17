@@ -657,8 +657,8 @@ def test_manage_user_units_fails_a_refused_setup_and_rolls_back_what_it_started(
     assert "--user start crewboard.service" in calls
     assert "--user restart vnc.service" in calls
 
-    # A rollback: the old home's activation removes the failed generation's links (undoFailedSwitch in crew.nix), so
-    # the harness links the old units again in place of the failed ones.
+    # A rollback: crewship-home-rollback makes the old home's activation remove the failed generation's links (crew.nix),
+    # so the harness links the old units again in place of the failed ones.
     code, calls = sw.switch(old)
     assert code == 0
     assert "--user stop crewboard.service" in calls
@@ -842,49 +842,3 @@ def test_manage_user_units_removal_stops_a_report_started_by_hand(tmp_path: Path
         "--user stop crewship-token-suggestions.timer",
         "--user stop crewship-token-suggestions.service",
     ]
-
-
-def test_undo_failed_switch_compares_a_rollback_with_the_failed_generation(tmp_path: Path) -> None:
-    """CREW-104 review: after a home switch failed during activation, the old home's activation must compare against
-    the failed generation, so writeBoundary sets the profile back and linkGeneration removes the failed links. Home
-    Manager 5c6bfac9 sets oldGenPath from current-home, which a failed switch never moved."""
-    body = _extract_block(
-        CREW_HOME, r"home\.activation\.undoFailedSwitch = lib\.hm\.dag\.entryBefore \[ \"writeBoundary\" \] ''(.*?)'';"
-    ).replace("''${", "${")
-    snippet = tmp_path / "undo-failed-switch.sh"
-    snippet.write_text(body, encoding="utf-8")
-    gens = {}
-    for name in ("old", "failed", "new"):
-        gens[name] = tmp_path / f"home-manager-files-{name}"
-        gens[name].mkdir()
-    profile = tmp_path / "profiles/home-manager"
-    profile.parent.mkdir()
-
-    def old_gen_path(profile_gen: str | None, current_home: str | None, activating: str) -> str:
-        if profile.is_symlink():
-            profile.unlink()
-        if profile_gen:
-            profile.symlink_to(gens[profile_gen])
-        set_old = f'oldGenPath="{gens[current_home]}"; ' if current_home else ""
-        script = (
-            f'set -euo pipefail; genProfilePath="{profile}"; newGenPath="{gens[activating]}"; {set_old}'
-            f'. "{snippet}"; echo "${{oldGenPath-unset}}"'
-        )
-        run = subprocess.run(["bash", "-c", script], capture_output=True, text=True, check=True)
-        return run.stdout.strip()
-
-    # Rollback after a failed switch: the profile names the failed generation, current-home the old one.
-    assert old_gen_path("failed", "old", "old") == str(gens["failed"])
-    # A normal switch: home-manager set the profile to the new generation before activation.
-    assert old_gen_path("new", "old", "new") == str(gens["old"])
-    # Rollback after a switch that passed and a check that failed: current-home already names the new generation.
-    assert old_gen_path("new", "new", "old") == str(gens["new"])
-    # Direct activation of another generation, and activation of the same generation again.
-    assert old_gen_path("old", "old", "new") == str(gens["old"])
-    assert old_gen_path("old", "old", "old") == str(gens["old"])
-    # Another generation while the profile names a third one, as after `nix-env --switch-generation` with no
-    # activation: the links on disk can be current-home's, so Home Manager's choice stays.
-    assert old_gen_path("failed", "old", "new") == str(gens["old"])
-    # First activation: no profile and no current-home. Then a profile someone removed.
-    assert old_gen_path(None, None, "new") == "unset"
-    assert old_gen_path(None, "old", "old") == str(gens["old"])
