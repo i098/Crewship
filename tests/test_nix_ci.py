@@ -1,0 +1,585 @@
+"""Tests for native Nix CI area port (runner-up, Docker, Forgejo, retired CI pool)."""
+
+import importlib.util
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+
+PORTED_CI_TASKS = (
+    "ci_pool_retired.yml",
+    "runner_up.yml",
+    "docker.yml",
+    "forgejo.yml",
+)
+
+
+def test_ci_task_files_stay_on_disk_and_are_skipped_by_renderer(tmp_path: Path) -> None:
+    """Intent: goal keeps the 4 legacy CI Ansible files for ship.sh launch while render.py skips them."""
+    for name in PORTED_CI_TASKS:
+        assert (ROOT / "blueprint/ansible/tasks" / name).is_file(), f"missing legacy file {name}"
+
+    spec_path = tmp_path / "spec.json"
+    out_dir = tmp_path / "out"
+    spec = {
+        "root": "/",
+        "exclude": "/home/crew",
+        "profileDefaults": {
+            "agents": True,
+            "development": False,
+            "sgrep": False,
+            "firstmate": True,
+            "docker": False,
+            "tailscale": False,
+            "desktop": False,
+            "fleet_guards": False,
+            "project_databases": False,
+            "jj": False,
+            "fdu": False,
+            "vphone": False,
+            "fleet_browsers": False,
+            "chat": False,
+            "gateway": False,
+            "forgejo": False,
+        },
+        "tasks": [],
+        "ported": list(PORTED_CI_TASKS),
+        "vars": {
+            "crewship": {
+                "user": "crew",
+                "home": "/home/crew",
+                "workspace": "/home/crew/Dev",
+                "data_dir": "",
+                "profiles": {"docker": True, "forgejo": True, "agents": True},
+                "runner_up": {
+                    "repos": [{"repo": "i098/crewship", "slots": 2, "labels": ["crewship"]}]
+                },
+            },
+            "crewship_repo": str(ROOT),
+            "ansible_facts": {
+                "architecture": "x86_64",
+                "user_id": "crew",
+                "processor_vcpus": 8,
+                "memtotal_mb": 16384,
+            },
+            "ansible_managed": "Crewship managed (Nix)",
+            "crewship_group": "crew",
+            "crewship_account_ready": True,
+            "crewship_retired_found": {"existing": []},
+        },
+    }
+    spec_path.write_text(json.dumps(spec))
+    subprocess.run(
+        [sys.executable, str(ROOT / "nix/render.py"), str(ROOT), str(spec_path), str(out_dir)],
+        check=True,
+    )
+    unported = (out_dir / "unported").read_text().splitlines()
+    for name in PORTED_CI_TASKS:
+        matches = [line for line in unported if line.startswith(f"{name}:")]
+        assert matches == [], f"ported CI file {name} leaked into unported: {matches}"
+    assert not (out_dir / "files/etc/docker/daemon.json").exists()
+    assert not (out_dir / "files/etc/systemd/system/runnerup.slice").exists()
+
+
+def test_runner_up_maintain_guard_uses_system_scope_when_configured(tmp_path: Path) -> None:
+    """Intent: runner-up-maintain guard controls system runner-up-<inst>.service units in Nix mode."""
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    log_file = tmp_path / "systemctl.log"
+
+    (bin_dir / "systemctl").write_text(
+        f"#!/bin/sh\nprintf '%s\\n' \"$*\" >> {log_file}\n"
+        'case "$1" in is-active) echo active; exit 0 ;; is-failed) exit 1 ;; stop) exit 0 ;; esac\n'
+    )
+    (bin_dir / "systemctl").chmod(0o755)
+    (bin_dir / "docker").write_text("#!/bin/sh\nexit 0\n")
+    (bin_dir / "docker").chmod(0o755)
+    (bin_dir / "df").write_text("#!/bin/sh\necho 'Use% Avail'\necho '95% 5G'\n")
+    (bin_dir / "df").chmod(0o755)
+    (bin_dir / "flock").write_text("#!/bin/sh\nexit 0\n")
+    (bin_dir / "flock").chmod(0o755)
+    (bin_dir / "timeout").write_text(
+        '#!/bin/sh\nwhile [ "$#" -gt 0 ]; do case "$1" in -*) shift ;; *) shift; break ;; esac; done\nexec "$@"\n'
+    )
+    (bin_dir / "timeout").chmod(0o755)
+
+    state_file = tmp_path / "guard.paused"
+    env = {
+        "PATH": f"{bin_dir}:/usr/bin:/bin",
+        "RUNNER_UP_SYSTEMCTL_SCOPE": "system",
+        "RUNNER_UP_UNIT_PREFIX": "runner-up-",
+        "RUNNER_UP_INSTANCES": "i098-crewship",
+        "RUNNER_UP_GUARD_PATH": str(tmp_path),
+        "RUNNER_UP_GUARD_STATE": str(state_file),
+        "RUNNER_UP_IO_STATE": str(tmp_path / "io.paused"),
+        "RUNNER_UP_PRESSURE_FILE": str(tmp_path / "missing-pressure"),
+        "RUNNER_UP_PAUSE_PCT": "80",
+        "RUNNER_UP_RESUME_PCT": "75",
+    }
+    subprocess.run(
+        ["/bin/sh", str(ROOT / "blueprint/maintenance/runner-up-maintain"), "guard"],
+        env=env,
+        check=True,
+    )
+    calls = log_file.read_text().splitlines()
+    assert "is-active runner-up-i098-crewship.service" in calls
+    assert "stop runner-up-i098-crewship.service" in calls
+    assert all("--user" not in line for line in calls)
+    assert state_file.read_text().strip() == "i098-crewship"
+
+
+def _load_docker_helper():
+    spec = importlib.util.spec_from_file_location(
+        "ci_docker_helper_mod", ROOT / "blueprint/maintenance/ci-docker-helper.py"
+    )
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def test_ci_docker_helper_builds_fixed_command_and_blocks_escalation(tmp_path: Path) -> None:
+    """Example test: ci-docker-route=helper builds fixed docker commands for real runner-up calls and refuses chosen escalation inputs."""
+    helper = _load_docker_helper()
+
+    cache_dir = tmp_path / "cache"
+    cache_dir.mkdir()
+    runner_bin = tmp_path / ".runner-up-wrapped"
+    runner_bin.write_text("#!/bin/sh\n")
+    fork_guard_path = helper.write_static_fork_guard(str(tmp_path / "run/fork-guard.sh"))
+    assert Path(fork_guard_path).read_text() == helper.FORK_GUARD_SCRIPT
+
+    policy = helper.HelperPolicy(
+        docker_bin="/nix/store/docker/bin/docker",
+        required_slice="runnerup.slice",
+        allowed_images=("crewship-ci-runner:latest", "crewship-dind:latest"),
+        dind_image="crewship-dind:latest",
+        shared_cache=str(cache_dir),
+        runner_up_bin=str(runner_bin),
+        fork_guard_path=fork_guard_path,
+    )
+
+    # Unknown peer UID must be refused.
+    _, err = helper.build_docker_command({"op": "info", "field": "cgroup-driver"}, None, policy)
+    assert err is not None
+
+    # Translate the exact runner-up 0.1.13 dockerArgs (with --name runner-up-<place>,
+    # --label runner-up.place=<place>, the three -e settings, both /opt/runner-up/ mounts,
+    # --entrypoint /bin/sh, and the -c registration script).
+    place_fg = tmp_path / "state/repo-a/places/repo-a-1/fork-guard.sh"
+    req = helper.translate_docker_cli(
+        [
+            "run",
+            "--cgroup-parent",
+            "runnerup.slice",
+            "--pids-limit",
+            "8192",
+            "--rm",
+            "-i",
+            "--name",
+            "runner-up-repo-a-1",
+            "--label",
+            "runner-up.place=repo-a-1",
+            "--cpus",
+            "4",
+            "--memory",
+            "8192m",
+            "-e",
+            "ACTIONS_RUNNER_HOOK_JOB_STARTED=/opt/runner-up/fork-guard.sh",
+            "-e",
+            "RUNNER_UP_CORES=4",
+            "-e",
+            "RUNNER_UP_MEMORY_MB=8192",
+            "-v",
+            f"{cache_dir}/cargo-registry:/home/runner/.cargo/registry",
+            "-v",
+            f"{runner_bin}:/opt/runner-up/runner-up:ro",
+            "-v",
+            f"{place_fg}:/opt/runner-up/fork-guard.sh:ro",
+            "-e",
+            "MOLD_JOBS=1",
+            "--entrypoint",
+            "/bin/sh",
+            "crewship-ci-runner:latest",
+            "-c",
+            'read -r ACTIONS_RUNNER_INPUT_JITCONFIG && export ACTIONS_RUNNER_INPUT_JITCONFIG && exec "$@"',
+            "runner-up",
+            "/home/runner/run.sh",
+        ]
+    )
+    argv, err = helper.build_docker_command(req, 1001, policy)
+    assert err is None, f"unexpected error: {err}"
+    assert argv is not None
+    assert argv[:8] == [
+        "/nix/store/docker/bin/docker",
+        "run",
+        "--rm",
+        "-i",
+        "--cgroup-parent",
+        "runnerup.slice",
+        "--pids-limit",
+        "8192",
+    ]
+    assert "crewship.ci.uid=1001" in argv
+    assert "runner-up.place=repo-a-1" in argv
+    assert f"{runner_bin.resolve()}:/opt/runner-up/runner-up:ro" in argv
+    # Helper always mounts its own root-owned static fork-guard.sh, never the caller's file.
+    assert f"{fork_guard_path}:/opt/runner-up/fork-guard.sh:ro" in argv
+
+    # DinD network-rm and dind run accept 64-char hex Docker network IDs.
+    net_id = "a" * 64
+    dind_req = helper.translate_docker_cli(
+        [
+            "run",
+            "--cgroup-parent",
+            "runnerup.slice",
+            "--pids-limit",
+            "8192",
+            "--runtime=sysbox-runc",
+            "--network",
+            net_id,
+            "--rm",
+            "-i",
+            "--name",
+            "dind-1",
+            "--label",
+            "runner-up.place=dind-1",
+            "crewship-dind:latest",
+            "/opt/runner-up/runner-up",
+            "agent",
+        ]
+    )
+    dind_argv, err = helper.build_docker_command(dind_req, 1001, policy)
+    assert err is None and dind_argv is not None
+    assert "--runtime=sysbox-runc" in dind_argv and net_id in dind_argv
+    rm_net_argv, err = helper.build_docker_command(
+        {"op": "network-rm", "name": net_id}, 1001, policy
+    )
+    assert err is None and rm_net_argv == ["network-rm", net_id]
+
+    # Chosen malicious JSON requests attempting escalation must all be refused.
+    for bad_req in (
+        {"op": "run", "image": "crewship-ci-runner:latest", "privileged": True},
+        {"op": "run", "image": "crewship-ci-runner:latest", "binds": ["/:/host"]},
+        {"op": "run", "image": "alpine:latest"},
+        {"op": "run", "image": "crewship-ci-runner:latest", "network": "host"},
+        {
+            "op": "run",
+            "image": "crewship-ci-runner:latest",
+            "env": ["DOCKER_HOST=unix:///var/run/docker.sock"],
+        },
+        {"op": "run", "image": "crewship-ci-runner:latest", "detached": True},
+        {"op": "exec", "name": "repo-a-1"},
+        {"op": "network-create", "name": "host"},
+        {"op": "info", "field": "{{json .}}"},
+    ):
+        _, err = helper.build_docker_command(bad_req, 1001, policy)
+        assert err is not None, f"expected denial for {bad_req}"
+
+    # CLI translator must reject escalation flags, unknown labels, wrong mount targets, and disallowed subcommands.
+    for bad_cli in (
+        ["run", "--privileged", "crewship-ci-runner:latest"],
+        ["run", "--cap-add=SYS_ADMIN", "crewship-ci-runner:latest"],
+        ["run", "--pid=host", "crewship-ci-runner:latest"],
+        ["run", "--label", "crewship.ci.uid=0", "crewship-ci-runner:latest"],
+        ["run", "-v", "/etc:/host-etc:ro", "crewship-ci-runner:latest"],
+        ["run", "-v", f"{place_fg}:/tmp/fork-guard.sh:ro", "crewship-ci-runner:latest"],
+        ["run", "-e", "SOME_SECRET", "crewship-ci-runner:latest"],
+        ["run", "--name=repo-a-1", "crewship-ci-runner:latest"],
+        ["run", "--runtime", "sysbox-runc", "crewship-dind:latest"],
+        ["exec", "c1", "sh"],
+        ["build", "."],
+    ):
+        try:
+            helper.translate_docker_cli(bad_cli)
+            raise AssertionError(f"expected ValueError for {bad_cli}")
+        except ValueError:
+            pass
+
+
+def test_ci_docker_helper_streams_stdin_stdout_and_enforces_ownership_over_unix_socket(
+    tmp_path: Path,
+) -> None:
+    """Intent: runner-up-docker + helper stream stdin/stdout, keep the runner registration off argv, act on full IDs, and bound stalled clients."""
+    import socket as sock_mod
+    import struct
+    import tempfile
+    import threading
+    import time
+
+    helper = _load_docker_helper()
+
+    cache_dir = tmp_path / "cache"
+    for sub in ("cargo-registry", "cargo-git", "sccache", "bun", "npm", "pnpm-store"):
+        (cache_dir / sub).mkdir(parents=True)
+    for lk in ("cargo-lock", "cargo-lock-mutate"):
+        (cache_dir / lk).touch()
+
+    runner_bin = tmp_path / ".runner-up-wrapped"
+    runner_bin.write_text("#!/bin/sh\n")
+    fork_guard_path = helper.write_static_fork_guard(str(tmp_path / "run/fork-guard.sh"))
+    rm_log = tmp_path / "rm.log"
+    env_log = tmp_path / "env.log"
+    owned_id = "1" * 64
+    other_id = "2" * 64
+    net_id = "3" * 64
+
+    fake_docker = tmp_path / "fake-docker"
+    fake_docker.write_text(
+        f"""#!/bin/sh
+case "$1" in
+  run)
+    printf '%s\\n' "$*" > "{env_log}.argv"
+    case " $* " in
+      *" fast-interactive "*) echo "fast-done"; exit 0 ;;
+      *) cat | sed 's/^/JOB-OUT:/'; exit 0 ;;
+    esac ;;
+  inspect)
+    name=""
+    for a in "$@"; do name="$a"; done
+    case "$name" in
+      owned-c1|repo-a-1) printf '%s\\t%s\\n' "{owned_id}" "1001"; exit 0 ;;
+      other-c2) printf '%s\\t%s\\n' "{other_id}" "1002"; exit 0 ;;
+      *) echo "Error: No such container: $name" >&2; exit 1 ;;
+    esac ;;
+  rm)
+    printf '%s\\n' "$*" >> "{rm_log}"
+    echo "removed"
+    exit 0 ;;
+  network)
+    sub="$2"
+    name=""
+    for a in "$@"; do name="$a"; done
+    case "$sub" in
+      create) echo "{net_id}"; exit 0 ;;
+      inspect)
+        if [ "$name" = "{net_id}" ] || [ "$name" = "runner-up-dind-test1" ]; then
+          printf '%s\\t%s\\n' "{net_id}" "1001"
+          exit 0
+        fi
+        echo "Error: No such network: $name" >&2; exit 1 ;;
+      rm)
+        printf 'net-rm %s\\n' "$*" >> "{rm_log}"
+        echo "{net_id}"
+        exit 0 ;;
+    esac ;;
+esac
+exit 1
+"""
+    )
+    fake_docker.chmod(0o755)
+
+    policy = helper.HelperPolicy(
+        docker_bin=str(fake_docker),
+        required_slice="runnerup.slice",
+        allowed_images=("crewship-ci-runner:latest",),
+        shared_cache=str(cache_dir),
+        runner_up_bin=str(runner_bin),
+        fork_guard_path=fork_guard_path,
+    )
+
+    with tempfile.TemporaryDirectory(dir="/tmp", prefix="ci-hlp-") as td:
+        sock_path = str(Path(td) / "helper.sock")
+        client_wrapper = Path(td) / "docker-client"
+        client_wrapper.write_text(
+            f'#!/bin/sh\nexec "{sys.executable}" "{ROOT / "blueprint/maintenance/ci-docker-helper.py"}" --client --socket "{sock_path}" "$@"\n'
+        )
+        client_wrapper.chmod(0o755)
+
+        server = helper.ThreadingUnixStreamServer(
+            sock_path, helper.make_handler(policy, peer_uid_override=1001, req_timeout=0.5)
+        )
+        t = threading.Thread(target=server.serve_forever, daemon=True)
+        t.start()
+        try:
+            # 1. Run blueprint/maintenance/runner-up-docker itself with exact runner-up 0.1.13 dockerArgs.
+            place_fg = tmp_path / "state/repo-a/places/repo-a-1/fork-guard.sh"
+            res = subprocess.run(
+                [
+                    str(ROOT / "blueprint/maintenance/runner-up-docker"),
+                    "run",
+                    "--rm",
+                    "-i",
+                    "--name",
+                    "runner-up-repo-a-1",
+                    "--label",
+                    "runner-up.place=repo-a-1",
+                    "--cpus",
+                    "2",
+                    "--memory",
+                    "4096m",
+                    "-e",
+                    "ACTIONS_RUNNER_HOOK_JOB_STARTED=/opt/runner-up/fork-guard.sh",
+                    "-e",
+                    "RUNNER_UP_CORES=2",
+                    "-e",
+                    "RUNNER_UP_MEMORY_MB=4096",
+                    "-v",
+                    f"{runner_bin}:/opt/runner-up/runner-up:ro",
+                    "-v",
+                    f"{place_fg}:/opt/runner-up/fork-guard.sh:ro",
+                    "--entrypoint",
+                    "/bin/sh",
+                    "crewship-ci-runner:latest",
+                    "-c",
+                    'cfg=$(cat); exec "$1" --jitconfig "$cfg"',
+                    "runner-up",
+                    "/home/runner/run.sh",
+                ],
+                input=b"jit-config-token\n",
+                env={
+                    **os.environ,
+                    "RUNNER_UP_DOCKER": str(client_wrapper),
+                    "RUNNER_UP_DOCKER_SOCK": sock_path,
+                    "RUNNER_UP_SHARED_CACHE": str(cache_dir),
+                    "RUNNER_UP_SLICE": "runnerup.slice",
+                    "RUNNER_UP_NAME_POLL": "1",
+                    "RUNNER_UP_NAME_WAIT": "1",
+                    "RUNNER_UP_EARLY_DIR": str(tmp_path / "early"),
+                },
+                capture_output=True,
+                timeout=15,
+            )
+            assert res.returncode == 0, f"stderr: {res.stderr.decode()}"
+            assert res.stdout == b"JOB-OUT:jit-config-token\n"
+            assert "runner-up.place=repo-a-1" in Path(f"{env_log}.argv").read_text()
+            assert "jit-config-token" not in Path(f"{env_log}.argv").read_text()
+
+            # 2. Owned container rm passes the immutable 64-char ID from inspect, not the name.
+            r_rm = subprocess.run(
+                [str(client_wrapper), "rm", "-f", "owned-c1"], capture_output=True, timeout=10
+            )
+            assert r_rm.returncode == 0
+            assert f"rm -f -- {owned_id}" in rm_log.read_text()
+
+            # 3. Network create -> 64-char hex ID -> network rm by ID passes full ID.
+            r_nc = subprocess.run(
+                [
+                    str(client_wrapper),
+                    "network",
+                    "create",
+                    "--driver",
+                    "bridge",
+                    "--label",
+                    "runner-up.dind",
+                    "runner-up-dind-test1",
+                ],
+                capture_output=True,
+                timeout=10,
+            )
+            assert r_nc.returncode == 0 and r_nc.stdout.decode().strip() == net_id
+            r_nr = subprocess.run(
+                [str(client_wrapper), "network", "rm", net_id], capture_output=True, timeout=10
+            )
+            assert r_nr.returncode == 0
+            assert f"net-rm network rm -- {net_id}" in rm_log.read_text()
+
+            # 4. Non-owned and missing containers are both refused because every action requires a matching owner label.
+            r_other = subprocess.run(
+                [str(client_wrapper), "rm", "-f", "other-c2"], capture_output=True, timeout=10
+            )
+            r_miss = subprocess.run(
+                [str(client_wrapper), "rm", "-f", "missing-c3"], capture_output=True, timeout=10
+            )
+            assert r_other.returncode != 0 and b"No such container" in r_other.stderr
+            assert r_miss.returncode != 0 and b"No such container" in r_miss.stderr
+
+            # 5. Stalled client that sends no request hits req_timeout quickly.
+            t0 = time.monotonic()
+            s = sock_mod.socket(sock_mod.AF_UNIX, sock_mod.SOCK_STREAM)
+            s.connect(sock_path)
+            s.settimeout(3.0)
+            data = s.recv(4096)
+            s.close()
+            assert data and (time.monotonic() - t0) < 2.5
+
+            # 6. Interactive run (use_stdin=True) exits promptly once Docker closes stdout/stderr even if client keeps stdin open.
+            s2 = sock_mod.socket(sock_mod.AF_UNIX, sock_mod.SOCK_STREAM)
+            s2.connect(sock_path)
+            s2.settimeout(3.0)
+            payload = json.dumps(
+                {"op": "run", "image": "crewship-ci-runner:latest", "name": "fast-interactive"}
+            ).encode()
+            s2.sendall(struct.pack("!I", len(payload)) + payload)
+            # Do NOT call shutdown(SHUT_WR); server must still send CH_EXIT immediately after docker exits.
+            got_exit = False
+            while not got_exit:
+                hdr = s2.recv(5)
+                if len(hdr) < 5:
+                    break
+                ch, ln = struct.unpack("!BI", hdr)
+                if ln:
+                    _ = s2.recv(ln)
+                if ch == helper.CH_EXIT:
+                    got_exit = True
+            s2.close()
+            assert got_exit, "expected CH_EXIT even with client write side still open"
+
+            # 7. Concurrency limit is per peer UID: UID 1001 at its limit cannot block UID 1002.
+            cap_sock = str(Path(td) / "cap.sock")
+            current_uid = [1001]
+            cap_server = helper.ThreadingUnixStreamServer(
+                cap_sock,
+                helper.make_handler(
+                    policy,
+                    peer_uid_override=lambda: current_uid[0],
+                    req_timeout=5.0,
+                    max_concurrent=1,
+                ),
+            )
+            cap_thread = threading.Thread(target=cap_server.serve_forever, daemon=True)
+            cap_thread.start()
+            try:
+                # Hold UID 1001's single slot open without sending a request yet.
+                holder = sock_mod.socket(sock_mod.AF_UNIX, sock_mod.SOCK_STREAM)
+                holder.connect(cap_sock)
+                time.sleep(0.1)
+
+                # A second connection from UID 1001 must be rejected immediately.
+                r_dup = subprocess.run(
+                    [
+                        sys.executable,
+                        str(ROOT / "blueprint/maintenance/ci-docker-helper.py"),
+                        "--client",
+                        "--socket",
+                        cap_sock,
+                        "info",
+                        "--format",
+                        "{{.CgroupDriver}}",
+                    ],
+                    capture_output=True,
+                    timeout=5,
+                )
+                assert r_dup.returncode == 125 and b"too many concurrent requests" in r_dup.stderr
+
+                # Meanwhile UID 1002 is unaffected and succeeds.
+                current_uid[0] = 1002
+                r_other_uid = subprocess.run(
+                    [
+                        sys.executable,
+                        str(ROOT / "blueprint/maintenance/ci-docker-helper.py"),
+                        "--client",
+                        "--socket",
+                        cap_sock,
+                        "run",
+                        "--rm",
+                        "-i",
+                        "--name",
+                        "fast-interactive",
+                        "crewship-ci-runner:latest",
+                    ],
+                    input=b"",
+                    capture_output=True,
+                    timeout=5,
+                )
+                assert r_other_uid.returncode == 0 and b"fast-done" in r_other_uid.stdout
+                holder.close()
+            finally:
+                cap_server.shutdown()
+                cap_server.server_close()
+        finally:
+            server.shutdown()
+            server.server_close()

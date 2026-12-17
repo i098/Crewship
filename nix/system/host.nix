@@ -181,6 +181,21 @@ in
         default = true;
         description = "Enforce fs.suid_dumpable=0 and log_martians=1 via sysctl.";
       };
+      ciJitRunners = mkOption {
+        type = types.bool;
+        default = true;
+        description = "Run one-job JIT CI runners under per-repository ci-* system users with no sudo.";
+      };
+      serviceSandbox = mkOption {
+        type = types.bool;
+        default = true;
+        description = "Run CI services under dedicated svc-* system users with the systemd sandbox block.";
+      };
+      encryptedCredentialsDir = mkOption {
+        type = types.str;
+        default = "/etc/credstore.encrypted";
+        description = "Directory holding systemd-creds encrypted credential files.";
+      };
     };
     rustRamDisk = {
       enable = mkOption {

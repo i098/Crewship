@@ -122,6 +122,14 @@ guard)
   resume=${RUNNER_UP_RESUME_PCT:-75}
   state=${RUNNER_UP_GUARD_STATE:-${XDG_RUNTIME_DIR:-/tmp}/runner-up-guard.paused}
   io_state=${RUNNER_UP_IO_STATE:-${XDG_RUNTIME_DIR:-/tmp}/runner-up-io.paused}
+  unit_prefix=${RUNNER_UP_UNIT_PREFIX:-runner-up@}
+  sctl() {
+    if [ "${RUNNER_UP_SYSTEMCTL_SCOPE:-user}" = system ]; then
+      systemctl "$@"
+    else
+      systemctl --user "$@"
+    fi
+  }
   managed() {
     case " ${RUNNER_UP_INSTANCES-} " in *" $1 "*) return 0 ;; *) return 1 ;; esac
   }
@@ -148,12 +156,18 @@ guard)
     [ "$used" -lt "$pause" ] || full=1
     [ "$used" -ge "$resume" ] || roomy=1
   fi
-  queue_start() { timeout --kill-after=1s 2s systemctl --user --no-block start "$@"; }
+  queue_start() {
+    if [ "${RUNNER_UP_SYSTEMCTL_SCOPE:-user}" = system ]; then
+      timeout --kill-after=1s 2s systemctl --no-block start "$@"
+    else
+      timeout --kill-after=1s 2s systemctl --user --no-block start "$@"
+    fi
+  }
   if [ "$full" = 1 ]; then
     for i in ${RUNNER_UP_INSTANCES-}; do
-      unit=runner-up@$i.service
-      case "$(systemctl --user is-active "$unit")" in active|reloading|activating) ;; *) continue ;; esac
-      if systemctl --user stop "$unit" && ! grep -qxF "$i" "$state" 2>/dev/null; then
+      unit=${unit_prefix}$i.service
+      case "$(sctl is-active "$unit")" in active|reloading|activating) ;; *) continue ;; esac
+      if sctl stop "$unit" && ! grep -qxF "$i" "$state" 2>/dev/null; then
         printf '%s\n' "$i" >> "$state"
       fi
     done
@@ -162,8 +176,8 @@ guard)
     set --
     while read -r i; do
       managed "$i" || continue
-      unit=runner-up@$i.service
-      systemctl --user is-active --quiet "$unit" && continue
+      unit=${unit_prefix}$i.service
+      sctl is-active --quiet "$unit" && continue
       io_paused "$unit" && continue
       printf '%s\n' "$i" >> "$state.new"
       set -- "$@" "$unit"
@@ -187,12 +201,12 @@ guard)
       [ -s "$io_calm" ] || echo "$now" > "$io_calm"
       if [ $((now - $(cat "$io_calm"))) -ge "${RUNNER_UP_IO_CALM_SECS:-120}" ]; then
         while read -r unit < "$io_state"; do
-          i=${unit#runner-up@}
+          i=${unit#"$unit_prefix"}
           i=${i%.service}
           tail -n +2 "$io_state" > "$io_state.new"
-          if [ "${unit%.service}" = "runner-up@$i" ] && managed "$i"; then
-            unit=runner-up@$i.service
-            if ! systemctl --user is-active --quiet "$unit"; then
+          if [ "${unit%.service}" = "${unit_prefix}$i" ] && managed "$i"; then
+            unit=${unit_prefix}$i.service
+            if ! sctl is-active --quiet "$unit"; then
               printf '%s\n' "$unit" >> "$io_state.new"
               queue_start "$unit" || :
             fi
@@ -213,9 +227,9 @@ guard)
       newest=
       newest_at=-1
       for i in ${RUNNER_UP_IO_HEAVY-}; do
-        u=runner-up@$i.service
-        systemctl --user is-active --quiet "$u" || continue
-        at=$(systemctl --user show -p ActiveEnterTimestampMonotonic --value "$u" | tr -dc 0-9)
+        u=${unit_prefix}$i.service
+        sctl is-active --quiet "$u" || continue
+        at=$(sctl show -p ActiveEnterTimestampMonotonic --value "$u" | tr -dc 0-9)
         if [ "${at:-0}" -gt "$newest_at" ]; then newest=$u; newest_at=${at:-0}; fi
       done
       [ -z "$newest" ] || "$0" io-pause "$newest"
@@ -229,8 +243,8 @@ guard)
   if [ "$full" = 0 ]; then
     set --
     for i in ${RUNNER_UP_INSTANCES-}; do
-      u=runner-up@$i.service
-      systemctl --user is-failed --quiet "$u" || continue
+      u=${unit_prefix}$i.service
+      sctl is-failed --quiet "$u" || continue
       grep -qxF "$i" "$state" 2>/dev/null && continue
       io_paused "$u" && continue
       case " ${RUNNER_UP_IO_HEAVY-} " in *" $i "*) ! io_above || continue ;; esac
@@ -243,10 +257,18 @@ guard)
 io-pause)
   shift
   [ "$#" -gt 0 ] || { echo "usage: runner-up-maintain io-pause <unit...>" >&2; exit 2; }
+  unit_prefix=${RUNNER_UP_UNIT_PREFIX:-runner-up@}
+  sctl() {
+    if [ "${RUNNER_UP_SYSTEMCTL_SCOPE:-user}" = system ]; then
+      systemctl "$@"
+    else
+      systemctl --user "$@"
+    fi
+  }
   for u in "$@"; do
     case "${u%.service}" in
-      runner-up@?*)
-        i=${u#runner-up@}
+      "${unit_prefix}"?*)
+        i=${u#"$unit_prefix"}
         case "${i%.service}" in *[!a-z0-9-]*) ;; *) continue ;; esac ;;
     esac
     echo 'io-pause accepts only runner-up coordinator units.' >&2
@@ -257,7 +279,7 @@ io-pause)
   flock 8
   for u in "$@"; do
     u=${u%.service}.service
-    systemctl --user stop "$u" || continue
+    sctl stop "$u" || continue
     io_paused "$u" || echo "$u" >> "$io_state"
   done
   rm -f "$io_state.calm" ;;

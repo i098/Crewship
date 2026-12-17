@@ -29,13 +29,17 @@
         pkgs = nixpkgs.legacyPackages.x86_64-linux;
         inherit system-manager home-manager;
       };
+      ciChecks = import ./nix/tests/ci-checks.nix {
+        pkgs = nixpkgs.legacyPackages.x86_64-linux;
+        inherit system-manager home-manager;
+      };
     in {
       packages = forAll (pkgs: pkgsFor pkgs // {
         # The bootstrap runs these two with `nix run`, so the cache must hold them.
         system-manager = system-manager.packages.${pkgs.stdenv.hostPlatform.system}.default;
         home-manager = home-manager.packages.${pkgs.stdenv.hostPlatform.system}.default;
       });
-      checks = forAll (pkgs: pkgsFor pkgs // golden.checks // {
+      checks = forAll (pkgs: pkgsFor pkgs // golden.checks // ciChecks // {
         # TLC on the pull model and Z3 on its idle guard (nix/tests/model).
         pull-model = pkgs.runCommand "crewship-pull-model" { nativeBuildInputs = [ pkgs.tlaplus pkgs.z3 ]; } ''
           cp ${./nix/tests/model}/* .
