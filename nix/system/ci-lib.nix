@@ -1,5 +1,5 @@
 # Pure Nix helpers and assertions for the CI area (runner-up, Docker, Forgejo)
-# and SCR-581 lockdown fixes 1, 3, and 8.
+# and its lockdown options: encrypted credentials, JIT runners and the service sandbox.
 { lib }:
 let
   reservedLabels = [ "self-hosted" "linux" "windows" "macos" "x64" "arm64" "arm" "x86" ];
@@ -22,7 +22,7 @@ let
   isReservedLabel = label:
     builtins.elem (lib.toLower label) reservedLabels;
 
-  # SCR-581 fix 8 systemd sandbox block shared by svc-* and ci-* units.
+  # Systemd sandbox block shared by svc-* and ci-* units.
   sandboxBlock =
     { user
     , group ? user

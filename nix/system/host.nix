@@ -184,17 +184,17 @@ in
       ciJitRunners = mkOption {
         type = types.bool;
         default = true;
-        description = "SCR-581 fix 3: run one-job JIT CI runners under per-repository ci-* system users with no sudo.";
+        description = "Run one-job JIT CI runners under per-repository ci-* system users with no sudo.";
       };
       serviceSandbox = mkOption {
         type = types.bool;
         default = true;
-        description = "SCR-581 fix 8: run CI services under dedicated svc-* system users with the systemd sandbox block.";
+        description = "Run CI services under dedicated svc-* system users with the systemd sandbox block.";
       };
       encryptedCredentialsDir = mkOption {
         type = types.str;
         default = "/etc/credstore.encrypted";
-        description = "Directory holding systemd-creds encrypted credential files (SCR-581 fix 1, SCR-469).";
+        description = "Directory holding systemd-creds encrypted credential files.";
       };
     };
     rustRamDisk = {

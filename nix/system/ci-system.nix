@@ -1,9 +1,9 @@
 # Native Nix system-manager module for the CI area:
-# - Docker engine from Nix (modeled on crewship-fleet/hosts/spare/system.nix) + preActivation data-root guard
+# - Docker engine from Nix + preActivation data-root guard
 # - Small root-owned fixed-command Docker helper for CI runners (crewship-ci-docker-helper)
-# - runner-up slice, per-repository ci-* JIT coordinators (SCR-581 fix 3), and timers
-# - Forgejo under svc-forgejo (SCR-581 fix 8) with Secrets-backed encrypted keys, preActivation migration guard, and init units
-# - Every service key arrives exclusively via LoadCredentialEncrypted (SCR-581 fix 1, SCR-469)
+# - runner-up slice, per-repository ci-* JIT coordinators, and timers
+# - Forgejo under svc-forgejo with Secrets-backed encrypted keys, preActivation migration guard, and init units
+# - Every service key arrives exclusively via LoadCredentialEncrypted
 { lib, config, pkgs, cs, ... }:
 let
   inherit (cs) doc on repo lockdown;

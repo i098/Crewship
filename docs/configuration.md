@@ -601,7 +601,7 @@ Running processes keep their inherited paths until a new process receives new se
 When managing a host with Nix (`nix/system/host.nix`, `nix/system/ci.nix`), the CI area exposes typed options alongside `crewship.config`:
 
 - `crewship.lockdown.ciJitRunners` (default `true`): run runner-up coordinators under per-repository `ci-*` nologin users with no sudo.
-- `crewship.lockdown.serviceSandbox` (default `true`): run CI services (`svc-forgejo`, `runner-up-*`) under dedicated system users with the SCR-581 fix 8 systemd sandbox block.
+- `crewship.lockdown.serviceSandbox` (default `true`): run CI services (`svc-forgejo`, `runner-up-*`) under dedicated system users inside a shared systemd sandbox block.
 - `crewship.lockdown.encryptedCredentialsDir` (default `/etc/credstore.encrypted`): root-only directory for `systemd-creds` encrypted credentials.
 - CI jobs run in containers without a `uv` `exclude-newer` delay so locked installs (`uv sync --locked`) work unchanged.
 - `crewship.ci.dockerGroupUsers` (default `[]`): explicit opt-in accounts added to the `docker` group.
