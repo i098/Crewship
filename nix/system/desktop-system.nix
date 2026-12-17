@@ -37,6 +37,12 @@ let
     RateLimitBurst=1000
   '';
 
+  journaldRatelimitApply = pkgs.writeShellApplication {
+    name = "crewship-journald-ratelimit";
+    runtimeInputs = [ pkgs.coreutils ];
+    text = builtins.readFile ../../blueprint/maintenance/crewship-journald-ratelimit;
+  };
+
   voxlServeScript = pkgs.writeShellScript "crewship-voxl-serve" ''
     set -euo pipefail
     tailnet_host=${lib.escapeShellArg (if cs.host.tailnetHost != null then cs.host.tailnetHost else "")}
@@ -111,11 +117,10 @@ in
       crewship-journald-ratelimit = {
         description = "Restart journald after fleet rate-limit drop-in changes (Crewship managed)";
         wantedBy = [ "system-manager.target" ];
-        restartTriggers = [ journaldRatelimit ];
         serviceConfig = {
           Type = "oneshot";
           RemainAfterExit = true;
-          ExecStart = "/bin/sh -c 'systemctl restart systemd-journald.service || true'";
+          ExecStart = "${journaldRatelimitApply}/bin/crewship-journald-ratelimit ${journaldRatelimit}";
         };
       };
     }

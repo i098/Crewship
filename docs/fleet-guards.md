@@ -229,7 +229,8 @@ symlink, and the tier picks up the new binary at its next idle refresh or
 restart, because Obscura restarts only when no lane is connected to it.
 
 Log flood cap: apply writes `/etc/systemd/journald.conf.d/50-fleet-ratelimit.conf`
-(`RateLimitIntervalSec=30s`, `RateLimitBurst=1000`) and restarts journald. The cap
+(`RateLimitIntervalSec=30s`, `RateLimitBurst=1000`) and restarts journald when the
+drop-in is new or changed, never at a boot where journald already read it. The cap
 is host-wide, counts lines not bytes, and is the only limit on journald intake:
 a user unit's own `LogRateLimit*` is ignored, and the `page task error` warning
 Obscura logs for a page whose top-level await never resolves is not suppressed
