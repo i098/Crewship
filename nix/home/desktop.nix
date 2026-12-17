@@ -82,7 +82,8 @@ let
     if [ -r "$HOME/.Xresources" ]; then
         xrdb "$HOME/.Xresources"
     fi
-    exec dbus-launch --exit-with-session startxfce4
+    # Nix's dbus-launch reads /etc/dbus-1/session.conf by default, which Ubuntu does not have.
+    exec dbus-launch --config-file=${pkgs.dbus}/share/dbus-1/session.conf --exit-with-session startxfce4
   '';
 
   vncChrome = ''
@@ -123,6 +124,17 @@ let
         "$@"
   '';
 
+  # Nix's TigerVNC vncserver script takes no -xstartup and needs the host's Xsession and a session desktop file,
+  # so xinit runs Xvnc with the xstartup script. As vncserver does, each start gives the display a new cookie,
+  # so only this account's clients can open it.
+  vncStart = pkgs.writeShellScript "crewship-vnc-start" ''
+    set -eu
+    export XAUTHORITY="$HOME/.Xauthority"
+    cookie=$(${pkgs.coreutils}/bin/od -An -N16 -tx1 /dev/urandom | ${pkgs.coreutils}/bin/tr -d ' \n')
+    ${pkgs.xorg.xauth}/bin/xauth -q -f "$XAUTHORITY" add ":${toString display}" . "$cookie"
+    exec ${pkgs.xinit}/bin/xinit ${vncDir}/xstartup -- ${pkgs.tigervnc}/bin/Xvnc :${toString display} -auth "$XAUTHORITY" -localhost -SecurityTypes VncAuth -rfbauth ${vncPasswordFile} -geometry ${geometry} -depth 24
+  '';
+
   vncService = ''
     # Crewship managed (Nix)
     [Unit]
@@ -133,7 +145,7 @@ let
     [Service]
     Type=simple
     Environment=PATH=${desktopPath}
-    ExecStart=${pkgs.tigervnc}/bin/vncserver :${toString display} -fg -localhost yes -SecurityTypes VncAuth -rfbauth ${vncPasswordFile} -xstartup ${vncDir}/xstartup -geometry ${geometry} -depth 24
+    ExecStart=${vncStart}
     KillMode=control-group
     TimeoutStopSec=30
     Restart=on-failure
