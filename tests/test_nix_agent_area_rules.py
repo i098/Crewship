@@ -14,7 +14,8 @@ Formal verification rules covered here (and in nix/tests/golden.nix for Nix modu
    finishes on the next run.
    (Checked across five stop points—after git init, after marker write before merge, mid-merge with
    .git/index.lock, after merge before marker unlink, and after marker unlink before stamp write—plus
-   refusal cases in test_firstmate_checkout_preserves_untracked_and_ignored_files_on_pin_bump.)
+   refusal cases and a real kill at the merge, with and without an untracked, ignored or folder-replacing
+   file in the way, in test_firstmate_checkout_preserves_untracked_and_ignored_files_on_pin_bump.)
 """
 
 from __future__ import annotations
@@ -23,6 +24,7 @@ import itertools
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -256,13 +258,14 @@ def test_firstmate_checkout_preserves_untracked_and_ignored_files_on_pin_bump(
         if include_old:
             (root / "bin/old").write_text("old\n", encoding="utf-8")
         if extra_file:
+            (root / extra_file).parent.mkdir(parents=True, exist_ok=True)
             (root / extra_file).write_text("tracked-new\n", encoding="utf-8")
 
     populate_src(src_v1, "v1\n", include_old=True, legacy_as_symlink=False)
     populate_src(src_v2, "v2\n", legacy_as_symlink=True)
     populate_src(src_v3, "v3\n", legacy_as_symlink=True, extra_file="notes.md")
 
-    def run_checkout(src: Path, stamp: str, rev: str) -> subprocess.CompletedProcess[str]:
+    def run_checkout(src: Path, stamp: str, rev: str, git_first: Path | None = None) -> subprocess.CompletedProcess[str]:
         py = (
             fm_checkout_body.replace("#!${pkgs.python3}/bin/python3\n", "")
             .replace('${builtins.toJSON "${pkgs.git}/bin/git"}', '"git"')
@@ -280,7 +283,8 @@ def test_firstmate_checkout_preserves_untracked_and_ignored_files_on_pin_bump(
         )
         p = tmp_path / f"run-{rev}.py"
         p.write_text(py, encoding="utf-8")
-        return subprocess.run([sys.executable, str(p)], capture_output=True, text=True)
+        path = f"{git_first}:{os.environ['PATH']}" if git_first else os.environ["PATH"]
+        return subprocess.run([sys.executable, str(p)], capture_output=True, text=True, env={**os.environ, "PATH": path})
 
     # Interrupted first install (git init ran, no commit yet): recovers cleanly on next run
     fm_dir.mkdir(parents=True)
@@ -338,6 +342,33 @@ def test_firstmate_checkout_preserves_untracked_and_ignored_files_on_pin_bump(
     assert r_collision.returncode != 0
     assert (fm_dir / "notes.md").read_text(encoding="utf-8") == "user-notes\n"
     assert not (fm_dir / ".git/crewship-updating").exists()
+
+    # CREW-117 review: an update killed before Git's own collision check must leave no marker, or the next run's hard
+    # reset overwrites the file. The stand-in git kills the update when it reaches its merge. The person's file is
+    # untracked, ignored, or inside a folder that the new pin replaces with a file.
+    kill_at_merge = tmp_path / "kill-at-merge"
+    kill_at_merge.mkdir()
+    (kill_at_merge / "git").write_text(
+        f'#!/bin/sh\ncase " $* " in *" merge "*) kill -9 "$PPID"; exit 1;; esac\nexec "{shutil.which("git")}" "$@"\n',
+        encoding="utf-8",
+    )
+    (kill_at_merge / "git").chmod(0o755)
+    src_tools = tmp_path / "src-tools"
+    populate_src(src_tools, "v2\n", legacy_as_symlink=True, extra_file=".tools/helper")
+    src_omp = tmp_path / "src-omp"
+    populate_src(src_omp, "v2\n", legacy_as_symlink=True, extra_file=".omp")
+    in_the_way = [
+        (src_v3, "rev3", "notes.md", "user-notes\n"),
+        (src_tools, "rev-tools", ".tools/helper", "keep\n"),
+        (src_omp, "rev-omp", ".omp/mcp.json", '{"mcp": true}\n'),
+    ]
+    for src, rev, kept, text in in_the_way:
+        for git_first in (kill_at_merge, None):
+            r_kept = run_checkout(src, f"/nix/store/fm-{rev}", rev, git_first)
+            assert (fm_dir / kept).read_text(encoding="utf-8") == text
+            assert not (fm_dir / ".git/crewship-updating").exists()
+            assert r_kept.returncode == 1
+            assert f"move {kept} away" in r_kept.stderr
     (fm_dir / "notes.md").unlink()
 
     # User edits a tracked file after the refused merge -> next run must refuse and keep the edit
@@ -435,6 +466,15 @@ def test_firstmate_checkout_preserves_untracked_and_ignored_files_on_pin_bump(
     r_dirty = run_checkout(src_v1, "/nix/store/fm-v4", "rev4")
     assert r_dirty.returncode != 0
     assert (fm_dir / "bin/run").read_text(encoding="utf-8") == "dirty-edit\n"
+
+    # The same kill with nothing in the way leaves the marker, and the next run finishes the update.
+    subprocess.run(["git", "-C", str(fm_dir), "checkout", "--", "bin/run"], check=True)
+    assert run_checkout(src_v1, "/nix/store/fm-v4", "rev4", kill_at_merge).returncode == -9
+    assert (fm_dir / ".git/crewship-updating").is_file()
+    assert run_checkout(src_v1, "/nix/store/fm-v4", "rev4").returncode == 0
+    assert (fm_dir / "bin/run").read_text(encoding="utf-8") == "v1\n"
+    assert not (fm_dir / ".git/crewship-updating").exists()
+    assert (fm_dir / ".tools/helper").read_text(encoding="utf-8") == "keep\n"
 
 
 class _UserUnitSwitch:

@@ -389,6 +389,17 @@ let
                     sys.exit(f"refusing to overwrite unknown local commit {sha} in {dest}")
         commit = build_tree_and_commit(parent=head)
         if commit:
+            # The marker lets the next run hard-reset to commit, so it may exist only once no untracked or ignored
+            # file sits where commit puts a path or replaces a folder with a file; the merge checks again after it.
+            kinds = {}
+            for entry in run_git("ls-tree", "-r", "-t", "-z", commit, capture=True).stdout.split("\0")[:-1]:
+                meta, path = entry.split("\t", 1)
+                kinds[path] = meta.split()[1]
+            for path in run_git("ls-files", "-o", "-z", capture=True).stdout.split("\0")[:-1]:
+                parts = path.rstrip("/").split("/")
+                under_file = any(kinds.get("/".join(parts[:i]), "tree") != "tree" for i in range(1, len(parts)))
+                if under_file or "/".join(parts) in kinds:
+                    sys.exit(f"refusing to update Firstmate checkout at {dest}: move {path} away, the new pin puts a file there")
             marker.write_text(f"{commit}\n", encoding="utf-8")
             merged = subprocess.run([git, "-C", str(dest), "merge", "-q", "--ff-only", "--no-overwrite-ignore", commit])
             marker.unlink()
