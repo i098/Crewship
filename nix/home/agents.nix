@@ -543,11 +543,14 @@ in
     ${pkgs.python3}/bin/python3 -I ${../../scripts/usage.py} --data-dir ${lib.escapeShellArg usageState} --mount ${lib.escapeShellArg usageCfg.mount} check > /dev/null
   '');
 
-  # The old schedule and any report in progress stop before linkGeneration replaces changed report inputs; with
-  # start_services false the switch refuses changed inputs while the timer is linked or may still run: an offline
-  # disable removes the link but stops nothing, so the record of the last managed switch (crew.nix) also counts.
-  home.activation.stopTokenScheduleForNewInputs = lib.mkIf tsConfigured (lib.hm.dag.entryBetween [ "linkGeneration" ] [ "writeBoundary" ] ''
-    if [ -e ${lib.escapeShellArg "${tsAssets}/config.json"} ] && ! ${pkgs.diffutils}/bin/cmp -s ${lib.escapeShellArg "${tsAssets}/config.json"} ${tsConfigFile}; then
+  # The old schedule and any report in progress stop before linkGeneration replaces or removes the report inputs
+  # (config.json, which only a Nix generation links); with start_services false the switch refuses that while the timer
+  # is linked or may still run: an offline disable removes the link but stops nothing, so the record of user units
+  # (crew.nix) also counts. Without the refusal a timer still loaded would run the report with the next inputs unchecked.
+  home.activation.stopTokenScheduleForNewInputs = lib.hm.dag.entryBetween [ "linkGeneration" ] [ "writeBoundary" ] ''
+    if ${if tsConfigured
+      then "[ -e ${lib.escapeShellArg "${tsAssets}/config.json"} ] && ! ${pkgs.diffutils}/bin/cmp -s ${lib.escapeShellArg "${tsAssets}/config.json"} ${tsConfigFile}"
+      else "[ -L ${lib.escapeShellArg "${tsAssets}/config.json"} ]"}; then
       ${if doc.start_services then ''
         export XDG_RUNTIME_DIR="''${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
         if [ -S "$XDG_RUNTIME_DIR/bus" ]; then
@@ -562,7 +565,7 @@ in
         fi
       ''}
     fi
-  '');
+  '';
 
   home.packages =
     [ localPkgs.rex ]

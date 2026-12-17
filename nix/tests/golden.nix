@@ -4,6 +4,7 @@
 # - native Nix agent-area units, every ExecStart/ExecStartPre store binary, the store paths each user unit names (all in
 #   its own home's closure), moved unit text, private-skills setup, lockdown toggles, and Blaze XFS settings build and pass
 #   verification in `agent-area`
+# - a home switch that removes token suggestions stops their schedule first, or refuses with service management off
 # The container proof runs the same listing with --live on a switched host. These roles are test fixtures with fake
 # release pins and facts: never a host's config, and never pushed to the cache.
 { pkgs, system-manager, home-manager }:
@@ -897,6 +898,44 @@ PY
 
     touch $out
   '';
+  # CREW-117 review: an offline switch that removed token_suggestions deleted config.json while the timer could still
+  # run, and a later install with new inputs then found no file to compare. Run the real step of two homes without
+  # token suggestions in a home whose last generation linked config.json: managed, it stops the timer and then the
+  # report; offline, it refuses while the timer is linked or the record says it may run.
+  loggingSystemctl = pkgs.writeShellScript "logging-systemctl" "printf '%s\\n' \"$*\" >> \"$SCTL_LOG\"";
+  tsRemovalStep = h: pkgs.writeText "stop-token-schedule"
+    (builtins.replaceStrings [ h.systemd.user.systemctlPath ] [ "${loggingSystemctl}" ] h.home.activation.stopTokenScheduleForNewInputs.data);
+  tsRemovalCheck = pkgs.runCommand "crewship-token-suggestions-removal-stops-or-refuses" { } ''
+    set -euo pipefail
+    export HOME=$TMPDIR/home SCTL_LOG=$TMPDIR/sctl.log XDG_RUNTIME_DIR=$TMPDIR/xdg
+    ts=$HOME/.local/share/crewship/token-suggestions
+    wants=$HOME/.config/systemd/user/timers.target.wants
+    record=$HOME/.local/state/crewship/managed-user-units.json
+    mkdir -p "$ts" "$wants" "$(dirname "$record")" "$XDG_RUNTIME_DIR"
+    ${pkgs.python3}/bin/python3 -c 'import socket, sys; socket.socket(socket.AF_UNIX).bind(sys.argv[1])' "$XDG_RUNTIME_DIR/bus"
+    sed "s|/home/crew/|$HOME/|g" ${tsRemovalStep agentHome} > managed.sh
+    sed "s|/home/crew/|$HOME/|g" ${tsRemovalStep offlineAgentHome.config} > offline.sh
+    # Home Manager's activation defines run; it differs only in a dry run.
+    switch() { ${pkgs.bash}/bin/bash -euo pipefail -c 'run() { "$@"; }; . "$1"' step "$1"; }
+    ln -s /nix/store/00000000000000000000000000000000-config.json "$ts/config.json"
+    ln -s ../crewship-token-suggestions.timer "$wants/crewship-token-suggestions.timer"
+
+    switch managed.sh
+    printf -- '--user stop crewship-token-suggestions.timer\n--user stop crewship-token-suggestions.service\n' | cmp - "$SCTL_LOG"
+    if switch offline.sh 2> err; then echo "offline removal went ahead while the timer was linked" >&2; exit 1; fi
+    grep -qF "Enable service management" err
+    rm "$wants/crewship-token-suggestions.timer"
+    echo '{"crewship-token-suggestions.timer": {"wanted": true}}' > "$record"
+    if switch offline.sh 2> err; then echo "offline removal went ahead while the record said the timer may run" >&2; exit 1; fi
+    echo '{"crewship-token-suggestions.timer": {"wanted": false}}' > "$record"
+    switch offline.sh
+    # A config.json that no generation linked, as Ansible wrote it, is the takeover's to move.
+    rm "$ts/config.json" "$SCTL_LOG"
+    echo '{}' > "$ts/config.json"
+    switch managed.sh
+    test ! -e "$SCTL_LOG"
+    touch $out
+  '';
 in
 {
   inherit systemConfigs homeConfigurations;
@@ -910,6 +949,7 @@ in
     render-manifest-check = renderManifestCheck;
     rex-activation-check = rexActivationCheck;
     agent-area = agentAreaCheck;
+    token-suggestions-removal = tsRemovalCheck;
   } // lib.mapAttrs' (role: _: lib.nameValuePair "golden-${role}" (pkgs.runCommand "golden-${role}" { } ''
     ${pkgs.python3}/bin/python3 ${./golden.py} ${systemConfigs.${role}.config.crewship.rendered} \
       ${homeConfigurations.${role}.config.crewship.rendered} > listing
