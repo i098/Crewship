@@ -1,4 +1,4 @@
-{ lib, stdenvNoCC, makeWrapper, git, openssh, jq, coreutils, gnused, gnugrep, findutils }:
+{ lib, stdenvNoCC, makeWrapper, git, openssh, jq, coreutils, gnused, gnugrep, findutils, nftables, procps }:
 stdenvNoCC.mkDerivation {
   pname = "crewship-pull";
   version = "1";
@@ -8,9 +8,11 @@ stdenvNoCC.mkDerivation {
   # nix, systemctl, runuser, getent, docker and rex-crew stay host tools: the unit's PATH has them.
   installPhase = ''
     install -D $src $out/libexec/crewship-pull
-    patchShebangs $out/libexec/crewship-pull
+    install -D ${../../blueprint/maintenance/crewship-restore-pre-nix-paths} $out/libexec/crewship-restore-pre-nix-paths
+    install -D ${../../blueprint/maintenance/crewship-firewall-release} $out/libexec/crewship-firewall-release
+    patchShebangs $out/libexec
     makeWrapper $out/libexec/crewship-pull $out/bin/crewship-pull \
-      --prefix PATH : ${lib.makeBinPath [ git openssh jq coreutils gnused gnugrep findutils ]}
+      --prefix PATH : ${lib.makeBinPath [ git openssh jq coreutils gnused gnugrep findutils nftables procps ]}
   '';
   meta.mainProgram = "crewship-pull";
 }

@@ -32,6 +32,7 @@ let
     desktop = docDefaults.desktop // (cfg.config.desktop or { });
   };
   on = name: (doc.profiles.${name} or false);
+  startServices = doc.start_services or true;
   supportedUbuntu = [ "24.04" "26.04" ];
   archMap = { x86_64 = "x86_64"; amd64 = "x86_64"; aarch64 = "aarch64"; arm64 = "aarch64"; };
   normalizedArch = archMap.${cfg.host.architecture} or cfg.host.architecture;
@@ -105,12 +106,13 @@ let
       message = "crewship.rustRamDisk.uid must be a positive non-root integer (got ${toString cfg.rustRamDisk.uid})";
     }
   ];
-
   repo = lib.fileset.toSource {
     root = ../..;
     fileset = lib.fileset.unions [ ../../blueprint ../../apps ../../tools ../../scripts ../../docs/validation-postmortems.md ];
   };
   python = pkgs.python3.withPackages (p: [ p.jinja2 p.pyyaml ]);
+  caBundle = pkgs.callPackage ../pkgs/ca-bundle.nix { };
+  callPkg = lib.callPackageWith (pkgs // { ca-bundle = caBundle; callPackage = callPkg; });
 in
 {
   imports = [ ./agents.nix ./ci.nix ./edge.nix ./messaging.nix ./desktop.nix ./guards.nix ];
@@ -169,6 +171,21 @@ in
         default = true;
         description = "Manage shell PATH and environment variables via home-manager.";
       };
+      sshPorts = mkOption {
+        type = types.listOf types.port;
+        default = [ 22 ];
+        description = "SSH TCP ports to allow in the host firewall (never probed from sshd -T at apply time).";
+      };
+      tailnetAddress = mkOption {
+        type = types.nullOr types.str;
+        default = null;
+        description = "This host's Tailscale IPv4 or IPv6 address (for listener-watch, mac_ssh, and optional sshd ListenAddress).";
+      };
+      tailnetHost = mkOption {
+        type = types.nullOr types.str;
+        default = null;
+        description = "This host's Tailscale MagicDNS hostname (for publishing voxl over tailscale serve).";
+      };
     };
     lockdown = {
       privateHomeAndTokens = mkOption {
@@ -195,6 +212,87 @@ in
         type = types.str;
         default = "/etc/credstore.encrypted";
         description = "Directory holding systemd-creds encrypted credential files.";
+      };
+      firewall = {
+        enable = mkOption {
+          type = types.bool;
+          default = startServices;
+          description = "Install and load the boot-persisted nftables host firewall.";
+        };
+        sshOnTailnetOnly = mkOption {
+          type = types.bool;
+          default = false;
+          description = "Restrict inbound SSH accepts to tailscale0 only (requires profiles.tailscale).";
+        };
+        listenerWatch = {
+          enable = mkOption {
+            type = types.bool;
+            default = startServices;
+            description = "Run the 5-minute root listener-watch timer (SCR-581 fix 4) that alerts on unexpected listening sockets.";
+          };
+          extraAllowedPatterns = mkOption {
+            type = types.listOf types.str;
+            default = [ ];
+            description = "Additional extended regex patterns permitted by crewship-listen-watch.";
+          };
+        };
+      };
+      sshd = {
+        enable = mkOption {
+          type = types.bool;
+          default = startServices;
+          description = "Write hardened OpenSSH daemon settings (SCR-581 fix 11) to /etc/ssh/sshd_config.d/00-crewship-hardening.conf.";
+        };
+        passwordAuthentication = mkOption {
+          type = types.bool;
+          default = false;
+          description = "OpenSSH PasswordAuthentication setting.";
+        };
+        kbdInteractiveAuthentication = mkOption {
+          type = types.bool;
+          default = false;
+          description = "OpenSSH KbdInteractiveAuthentication setting.";
+        };
+        permitRootLogin = mkOption {
+          type = types.enum [ "no" "prohibit-password" "yes" ];
+          default = "no";
+          description = "OpenSSH PermitRootLogin setting.";
+        };
+        x11Forwarding = mkOption {
+          type = types.bool;
+          default = false;
+          description = "OpenSSH X11Forwarding setting.";
+        };
+        allowAgentForwarding = mkOption {
+          type = types.bool;
+          default = false;
+          description = "OpenSSH AllowAgentForwarding setting.";
+        };
+        allowTcpForwarding = mkOption {
+          type = types.nullOr (types.enum [ "yes" "no" "all" "local" "remote" ]);
+          default = null;
+          description = "Optional OpenSSH AllowTcpForwarding setting (null leaves sshd default so local tunnels like noVNC work unless locked down).";
+        };
+        maxAuthTries = mkOption {
+          type = types.ints.positive;
+          default = 3;
+          description = "OpenSSH MaxAuthTries setting.";
+        };
+        loginGraceTime = mkOption {
+          type = types.ints.positive;
+          default = 30;
+          description = "OpenSSH LoginGraceTime in seconds.";
+        };
+        listenAddress = mkOption {
+          type = types.nullOr types.str;
+          default = null;
+          description = "Optional OpenSSH ListenAddress (for example crewship.host.tailnetAddress for tailnet-only SSH).";
+        };
+        ports = mkOption {
+          type = types.listOf types.port;
+          default = cfg.host.sshPorts;
+          description = "SSH ports configured in 00-crewship-hardening.conf (defaults to crewship.host.sshPorts).";
+        };
       };
     };
     rustRamDisk = {
@@ -267,10 +365,13 @@ in
   config.assertions = checks;
 
   config._module.args.cs = {
-    inherit doc on repo;
+    inherit doc on repo callPkg;
+    vars = cfg.vars;
     host = cfg.host // { architecture = normalizedArch; };
     lockdown = cfg.lockdown;
     rustRamDisk = cfg.rustRamDisk;
+    mkLink = name: target:
+      lib.mkForce (pkgs.runCommand "link-${name}" { } "ln -s ${lib.escapeShellArg target} $out");
     # The file tasks of `crewship.tasks` below `root` (minus `exclude`) as <out>/files, and the tasks that
     # stay at run time in <out>/unported.
     render = name: root: exclude: pkgs.runCommand "crewship-render-${name}" {

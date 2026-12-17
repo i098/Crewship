@@ -650,3 +650,79 @@ def test_a_host_chosen_desk_model_is_rendered_as_vetted():
 
     assert 'Environment="FM_IMESSAGE_DESK_VETTED=wafer Some-Model"' in render({"desk_provider": "wafer", "desk_model": "Some-Model"})
     assert "DESK_VETTED" not in render({})
+
+
+def _chmod_tree(root, dir_mode, file_mode):
+    for current, dirs, files in os.walk(root, topdown=False):
+        for name in files:
+            os.chmod(os.path.join(current, name), file_mode)
+        for name in dirs:
+            os.chmod(os.path.join(current, name), dir_mode)
+    os.chmod(root, dir_mode)
+
+
+def test_deploy_handles_readonly_symlinked_stage_and_node_modules(rig):
+    """Nix-managed hosts link stage files and node_modules into read-only store paths.
+
+    Verify three full rolling deploys (blue -> green -> blue) succeed and that changing
+    a linked file inside stage makes `needed` exit 3.
+    """
+    ro_dirs = []
+    try:
+        store_mods = rig.root / "nix-store-node-modules"
+        shutil.move(str(rig.dir / "node_modules"), str(store_mods))
+        _chmod_tree(store_mods, 0o555, 0o444)
+        ro_dirs.append(store_mods)
+        os.symlink(store_mods, rig.dir / "node_modules")
+
+        def make_stage_gen(tag):
+            store_stage = rig.root / f"nix-store-stage-{tag}"
+            shutil.copytree(
+                ROOT / "apps/imessage",
+                store_stage,
+                ignore=shutil.ignore_patterns("fm-*", "*.test.ts", "bluebubbles-relay"),
+            )
+            bridge = store_stage / "bridge.ts"
+            bridge.write_text(bridge.read_text() + f"\n// generation {tag}\n")
+            _chmod_tree(store_stage, 0o555, 0o444)
+            ro_dirs.append(store_stage)
+
+            stage_dir = rig.dir / "stage"
+            if stage_dir.is_symlink():
+                stage_dir.unlink()
+            elif stage_dir.exists():
+                shutil.rmtree(stage_dir)
+            stage_dir.mkdir()
+            for entry in store_stage.iterdir():
+                os.symlink(entry, stage_dir / entry.name)
+
+        # Deploy 1: none -> blue
+        make_stage_gen("v1")
+        assert rig.needed() == 3
+        r1 = rig.deploy()
+        assert r1.returncode == 0, r1.stdout + r1.stderr
+        assert rig.active() == "blue" and rig.alive("blue")
+        assert rig.needed() == 0
+        rig.inbound("m1")
+
+        # Changing a linked file in stage must make `needed` report exit 3.
+        make_stage_gen("v2")
+        assert rig.needed() == 3
+
+        # Deploy 2: blue -> green
+        r2 = rig.deploy()
+        assert r2.returncode == 0, r2.stdout + r2.stderr
+        assert rig.active() == "green" and rig.alive("green")
+        assert rig.needed() == 0
+
+        # Deploy 3: green -> blue (replaces previously installed blue slot whose source was read-only)
+        make_stage_gen("v3")
+        assert rig.needed() == 3
+        r3 = rig.deploy()
+        assert r3.returncode == 0, r3.stdout + r3.stderr
+        assert rig.active() == "blue" and rig.alive("blue")
+        assert rig.needed() == 0
+    finally:
+        for d in ro_dirs:
+            if d.exists():
+                _chmod_tree(d, 0o755, 0o644)

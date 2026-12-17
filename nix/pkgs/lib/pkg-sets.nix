@@ -35,10 +35,16 @@ pkgs: with pkgs; {
   ];
 
   desktop = [
+    xfce.xfce4-session
+    xfce.xfconf
+    xfce.xfce4-settings
     xfce.xfwm4
+    xfce.xfce4-panel
+    xfce.xfdesktop
     xfce.xfce4-terminal
     dbus
     xorg.xauth
+    xorg.xrdb
     xorg.xsetroot
     dejavu_fonts
     tigervnc

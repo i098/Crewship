@@ -1,0 +1,26 @@
+#!/bin/sh
+# Restore pre-existing non-Nix paths moved aside by nix/home/crew.nix's
+# crewshipBackupOldPaths activation step during a home rollback or takeover undo.
+# Usage: crewship-restore-pre-nix-paths [home] [undo]
+# Always run as the target account (never as root inside the account's home).
+# A rollback's old home never owned these paths, so only empty places are filled. takeover.sh --undo
+# keeps the Nix home active, so with `undo` its link into /nix/store gives way to the backed-up path.
+set -eu
+home_dir=${1:-${HOME:?HOME is required}}
+latest_backup=$(find "$home_dir/.local/state/crewship/pre-nix-backup" -mindepth 1 -maxdepth 1 -type d 2>/dev/null | sort | tail -n 1 || true)
+[ -n "$latest_backup" ] || exit 0
+for rel in \
+  ".local/share/crewship/imessage/node_modules" \
+  "oss-fleet/browsers/obscura" \
+  "oss-fleet/browsers/obscura-worker" \
+  "oss-fleet/browsers/voxl"; do
+  src_item="$latest_backup/$rel"
+  dest="$home_dir/$rel"
+  [ -e "$src_item" ] || [ -L "$src_item" ] || continue
+  if [ "${2:-}" = undo ] && [ -L "$dest" ]; then
+    case $(readlink "$dest") in /nix/store/*) rm "$dest" ;; esac
+  fi
+  if [ ! -e "$dest" ] && [ ! -L "$dest" ]; then
+    mkdir -p "$(dirname "$dest")" && mv "$src_item" "$dest"
+  fi
+done

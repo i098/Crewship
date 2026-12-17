@@ -269,7 +269,7 @@ EOF
   ];
 in
 {
-  imports = [ ./host.nix ./rust-ram-disk.nix ./ci-system.nix ../cache.nix ];
+  imports = [ ./host.nix ./rust-ram-disk.nix ./ci-system.nix ../cache.nix ./edge-system.nix ./desktop-system.nix ./guards-system.nix ];
 
   nixpkgs.hostPlatform = lib.mkDefault (
     if cs.host.architecture == "aarch64" then "aarch64-linux" else "x86_64-linux"
@@ -348,6 +348,8 @@ in
   systemd.services.crewship-sysctl = lib.mkIf startServices {
     description = "Load Crewship sysctl settings (Crewship managed)";
     wantedBy = [ "system-manager.target" ];
+    # Starting UFW applies /etc/ufw/sysctl.conf, which sets log_martians to 0, so these values go after it.
+    after = [ "ufw.service" ];
     restartTriggers = [ agentSysctlFile ] ++ lib.optionals cs.lockdown.sysctl [ lockdownSysctlFile ];
     serviceConfig = {
       Type = "oneshot";
@@ -392,7 +394,7 @@ in
     description = "Verify Crewship host state after switch (Crewship managed)";
     serviceConfig = {
       Type = "oneshot";
-      Environment = "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:${pkgs.coreutils}/bin:${pkgs.iproute2}/bin:${pkgs.git}/bin";
+      Environment = "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:${pkgs.coreutils}/bin:${pkgs.iproute2}/bin:${pkgs.git}/bin:${pkgs.nftables}/bin";
       ExecStart = "${crewshipVerify}/bin/crewship-verify --config /etc/crewship/verify.json";
     };
   };
