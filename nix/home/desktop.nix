@@ -126,12 +126,15 @@ let
 
   # Nix's TigerVNC vncserver script takes no -xstartup and needs the host's Xsession and a session desktop file,
   # so xinit runs Xvnc with the xstartup script. As vncserver does, each start gives the display a new cookie,
-  # so only this account's clients can open it.
+  # so only this account's clients can open it. The cookie goes to xauth on standard input, because other accounts can
+  # read a process's arguments.
   vncStart = pkgs.writeShellScript "crewship-vnc-start" ''
     set -eu
     export XAUTHORITY="$HOME/.Xauthority"
     cookie=$(${pkgs.coreutils}/bin/od -An -N16 -tx1 /dev/urandom | ${pkgs.coreutils}/bin/tr -d ' \n')
-    ${pkgs.xorg.xauth}/bin/xauth -q -f "$XAUTHORITY" add ":${toString display}" . "$cookie"
+    ${pkgs.xorg.xauth}/bin/xauth -q -f "$XAUTHORITY" source - <<EOF
+    add :${toString display} . $cookie
+    EOF
     exec ${pkgs.xinit}/bin/xinit ${vncDir}/xstartup -- ${pkgs.tigervnc}/bin/Xvnc :${toString display} -auth "$XAUTHORITY" -localhost -SecurityTypes VncAuth -rfbauth ${vncPasswordFile} -geometry ${geometry} -depth 24
   '';
 
