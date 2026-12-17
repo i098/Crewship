@@ -3,8 +3,10 @@
 import subprocess
 from pathlib import Path
 
+from system_path import system_path
+
 SCRIPT = Path(__file__).parents[1] / "scripts/firstmate-patch-layer.sh"
-ENV = {"GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_SYSTEM": "/dev/null", "PATH": "/usr/bin:/bin:/usr/local/bin"}
+ENV = {"GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_SYSTEM": "/dev/null", "PATH": f"{system_path()}:/usr/local/bin"}
 
 
 def git(cwd, *args):
