@@ -330,7 +330,7 @@ Do not change published releases, including `0.4.7`.
 1. Every PR adds one fragment file, `changelog.d/<issue>.<type>.md`, where `<issue>` is the number of the issue it resolves and `<type>` is the section that fits: `added`, `changed`, `deprecated`, `removed`, `fixed`, or `security`. The file holds one sentence, without the issue link; the release step adds the link. For example, `changelog.d/58.fixed.md`:
 
    ```text
-   `scripts/stow-secrets.sh` no longer fails once `super.env` has more than 100 variables.
+   The import now accepts more than 100 variables.
    ```
 
    A PR with nothing to note, for example a test-only change, gets the `no changelog` label instead.

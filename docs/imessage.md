@@ -756,7 +756,7 @@ Skip this section when `transports` is `[bluebubbles]`.
    PHOTON_PROJECT_SECRET=...
    ```
 
-   Edit `super.env` on the primary VPS, push it, and fetch it on the host, as [Shared credentials](secrets.md) describes. On a host without the shared store, add the lines to `~/super.env` directly and keep the file at mode `600`. A later fetch replaces that file.
+   Add the lines to the host’s `~/super.env` and keep the file at mode `600`.
 
 See [Enable it](#enable-it) for credential loading and shell requirements.
 
@@ -809,7 +809,7 @@ A relay is a Mac that runs [BlueBubbles server](https://bluebubbles.app) and is 
 8. Make sure that the Mac does not sleep.
    Enable automatic start only after the safety check passes.
 
-Add each password to `~/super.env` as [Shared credentials](secrets.md) describes, for example `BLUEBUBBLES_PASSWORD=...`. The host config names the variable, never the password.
+Add each password to `~/super.env`, for example `BLUEBUBBLES_PASSWORD=...`. The host config names the variable, never the password.
 
 ### Choose the transports
 
@@ -1118,7 +1118,7 @@ The bubble opens on his phone, so the page listener needs a public HTTPS address
 
 1. In the Cloudflare account that holds the domain, make a remotely managed tunnel (for example, `crewship-cards`). Give it one public hostname, for example `cards.example.com`, to `http://127.0.0.1:8767`. The catch-all rule stays `http_status:404`.
 2. Make sure that the DNS record of that hostname is a proxied `CNAME` to `<tunnel id>.cfargotunnel.com`.
-3. Add the tunnel token to `~/super.env` as `CARDS_TUNNEL_TOKEN=...`, as [Shared credentials](secrets.md) describes.
+3. Add the tunnel token to `~/super.env` as `CARDS_TUNNEL_TOKEN=...`.
 4. Add the `cards` block to the `imessage` block in `.local/host.yml`, then run `./ship.sh launch`:
 
    ```yaml
