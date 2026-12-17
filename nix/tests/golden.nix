@@ -515,20 +515,18 @@ PY
     crewship.lockdown.agentUser.enable = false;
     crewship.lockdown.packageGuards.enable = false;
   };
-  blazeXfsSystem = mkSystem {
+  # runner_up needs the docker profile and a repository (nix/system/ci-lib.nix).
+  blazeDoc = {
+    profiles.docker = true;
     runner_up = {
       build_gate = true;
       blaze_xfs_mount = "/mnt/blaze-xfs";
+      repos = [ { repo = "i098/crewship"; slots = 1; labels = [ "crewship" ]; } ];
     };
-  } { };
+  };
+  blazeXfsSystem = mkSystem blazeDoc { };
   # With start_services false a switch starts nothing, and system-manager starts every unit it lists.
-  offlineBlazeSystem = mkSystem {
-    start_services = false;
-    runner_up = {
-      build_gate = true;
-      blaze_xfs_mount = "/mnt/blaze-xfs";
-    };
-  } { };
+  offlineBlazeSystem = mkSystem (blazeDoc // { start_services = false; }) { };
   offlineAgentHome = home-manager.lib.homeManagerConfiguration {
     inherit pkgs;
     modules = [ ../home/crew.nix (host { start_services = false; }) ];
@@ -556,6 +554,7 @@ PY
           project_databases = true;
           public_skills = true;
           agent_instructions = true;
+          docker = true;
         };
         skills = {
           private_source = "/tmp/crewship-private-skills-fixture";
@@ -581,10 +580,7 @@ PY
             issue = 7;
           };
         };
-        runner_up = {
-          build_gate = true;
-          blaze_xfs_mount = "/mnt/blaze-xfs";
-        };
+        inherit (blazeDoc) runner_up;
       })
     ];
   };
