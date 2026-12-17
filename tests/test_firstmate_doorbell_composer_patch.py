@@ -201,11 +201,7 @@ line=$(fm_task_inbox_doorbell_line "$FAKE_TERN_STATE/demo.inbox/.probe")
 [ -n "$line" ] || { echo "doorbell line empty" >&2; exit 1; }
 holds() {  # <class> <composer-text>
   printf '%s' "$2" > "$FAKE_TERN_STATE/composer"
-  if fm_task_inbox_composer_holds tern "1:2" "$line"; then
-    echo "$1=held"
-  else
-    echo "$1=free"
-  fi
+  fm_task_inbox_composer_holds tern "1:2" "$line" && echo "$1=held" || echo "$1=free"
 }
 holds empty ""
 holds line "$line"
