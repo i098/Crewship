@@ -415,6 +415,7 @@ let
         && (fullSys.system-manager.preActivationAssertions ? crewship-forgejo-old-data)
         && (fullSys.systemd.services ? forgejo-reset-admin-password)
         && fullSys.systemd.services.forgejo-reset-admin-password.wantedBy == [ ]
+        && fullSys.systemd.services.forgejo-reset-admin-password.restartIfChanged == false
         && fullSys.systemd.services.forgejo.serviceConfig.TimeoutStartSec == 900
         && builtins.any (c: lib.hasPrefix "github-push-token:" c) fullSys.systemd.services.forgejo.serviceConfig.LoadCredentialEncrypted
         && (fullSys.systemd.sockets ? forgejo-no-mistakes-token)
