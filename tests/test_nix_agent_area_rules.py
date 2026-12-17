@@ -706,7 +706,8 @@ def test_manage_user_units_records_running_units_without_systemd_calls_when_offl
 def test_manage_user_units_stops_units_staged_offline_after_a_user_manager_restart(tmp_path: Path) -> None:
     """Review finding: an offline switch adds crewboard, enables a timer and changes vnc; a user manager restart then
     starts them from their wants links. The next managed switch that takes them back must stop the board and the timer
-    and restart vnc, though a record from an earlier managed switch exists."""
+    and restart vnc, though a record from an earlier managed switch exists. vnc restarts whichever text that switch
+    brings, because either may run (docs/agent-host-move.md: a changed unit restarts)."""
     sw = _UserUnitSwitch(tmp_path)
     timer = ("[Timer]\nOnCalendar=daily\n", None)
     vnc = ("[Service]\nType=simple\nExecStart=/nix/store/vnc-1\n", "default.target.wants")
@@ -718,11 +719,17 @@ def test_manage_user_units_stops_units_staged_offline_after_a_user_manager_resta
         "crewboard.service": (BOARD, "default.target.wants"),
     }
     assert sw.switch(staged, args=("--record-only",)) == (0, [])
-    # The user manager restarts here and starts what the staged wants links name.
-    code, calls = sw.switch({**managed, "vnc.service": staged["vnc.service"]})
+    # The user manager restarts here and starts what the staged wants links name, so vnc-2 runs.
+    code, calls = sw.switch(managed)
     assert code == 0
     assert "--user stop crewboard.service" in calls
     assert "--user stop crewship-token-suggestions.timer" in calls
+    assert "--user restart vnc.service" in calls
+
+    # Without that restart vnc-1 still runs when the next managed switch keeps the staged text.
+    assert sw.switch(staged, args=("--record-only",)) == (0, [])
+    code, calls = sw.switch({**managed, "vnc.service": staged["vnc.service"]})
+    assert code == 0
     assert "--user restart vnc.service" in calls
 
 

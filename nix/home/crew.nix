@@ -94,11 +94,14 @@ let
     if sys.argv[1:] == ["--record-only"]:
         # start_services false allows no systemd call (CONTRIBUTING.md). The units that run now keep running, and a user
         # manager restart starts the staged ones, so the record holds both: the next managed switch then stops what left
-        # either and restarts what changed. The running unit's hash stays, so a changed unit restarts.
+        # either. A changed unit may then run either text, so its hash becomes one that matches no unit text: the next
+        # managed switch restarts it also when it brings back the text that ran before.
         staged = {**current, **prev}
         for name in set(prev) & set(current):
-            if isinstance(prev[name], dict):
-                staged[name] = {**prev[name], "wanted": prev[name].get("wanted", True) or current[name]["wanted"]}
+            old = prev[name] if isinstance(prev[name], dict) else {"sha256": prev[name]}
+            staged[name] = {**old, "wanted": old.get("wanted", True) or current[name]["wanted"]}
+            if old.get("sha256") != current[name]["sha256"]:
+                staged[name]["sha256"] = "staged"
         if staged:
             write_record(staged)
         sys.exit(0)

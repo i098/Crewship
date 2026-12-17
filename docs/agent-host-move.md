@@ -124,6 +124,7 @@ After a failed switch the record also holds the units that the switch started, s
 With `start_services: false`, or when the account has no user bus, the switch writes the units and their links and makes no systemd call.
 It adds the units of the new generation to the record and keeps the record of the units that run now.
 So the next switch with service management on stops the units that left and restarts the changed ones, also when a restart of the user manager already started the new units from their links.
+A unit that changed while service management was off restarts at that switch also when the switch brings back its earlier text, because a restart of the user manager can have started the staged text.
 The step is skipped in a dry run.
 `nix/home/ci.nix` stops and disables the legacy user-level CI units (`forgejo.service`, `forgejo-dump.timer`, and `runner-up*`) after Home Manager's link-collision check and before `linkGeneration` when the native Nix system CI units take over; this step is skipped when the account has no user bus, and in a dry run.
 The `retireDispatcher` step in `nix/home/crew.nix` stops the retired Cloudflare dispatcher (`cf-runner-dispatch.service`) when the account has a user bus, and deletes its unit and files.
