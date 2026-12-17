@@ -20,13 +20,15 @@ let
   blazeXfsEnabled = (runnerUp.build_gate or false) && blazeXfsMount != "";
   blazeXfsCargoHome = "${home}/.local/share/crewship/tools/blaze/cargo-home";
   # With start_services false the Blaze units are written with their boot links and nothing starts them (CONTRIBUTING.md).
-  # system-manager starts every unit wanted by multi-user.target or timers.target and reload-or-restarts every changed
-  # unit it manages at each switch, and a timer cannot opt out of that restart (it reads X-RestartIfChanged only from
-  # [Service]). So on such a host the units are disabled for system-manager and their text goes in through
-  # systemd.packages, which system-manager links but never starts, stops or restarts, with links in the real targets'
-  # .wants folders, which only a boot follows.
+  # system-manager starts every unit wanted by multi-user.target or timers.target, reload-or-restarts every changed
+  # unit it manages and stops every unit it no longer manages at each switch. A timer cannot opt out of that restart (it
+  # reads X-RestartIfChanged only from [Service]), so the clean-up units are disabled for system-manager and their text
+  # goes in through systemd.packages, which system-manager links but never starts, stops or restarts, with the timer's
+  # link in the real timers.target.wants, which only a boot follows. The daemon stays managed, so a switch from
+  # start_services true does not stop a running build; its boot link sits in default.target.wants, which system-manager
+  # does not start, and restartIfChanged = false keeps a changed daemon running.
   blazeStaged = blazeXfsEnabled && !cs.doc.start_services;
-  blazeUnits = [ "blaze-pinned.service" "crewship-blaze-xfs-clean.service" "crewship-blaze-xfs-clean.timer" ];
+  blazeUnits = [ "crewship-blaze-xfs-clean.service" "crewship-blaze-xfs-clean.timer" ];
   blazeStagedUnits = pkgs.runCommand "crewship-blaze-staged-units" { } (
     ''
       d=$out/lib/systemd/system
@@ -207,9 +209,8 @@ in
   systemd.services = lib.mkIf blazeXfsEnabled {
     # Never restarted on switch: a restart terminates in-flight builds (docs/runner-up.md).
     blaze-pinned = {
-      enable = !blazeStaged;
       description = "Pinned Blaze daemon (Crewship managed)";
-      wantedBy = [ "multi-user.target" ];
+      wantedBy = [ (if blazeStaged then "default.target" else "multi-user.target") ];
       restartIfChanged = false;
       unitConfig = {
         RequiresMountsFor = blazeXfsMount;
