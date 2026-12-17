@@ -10,9 +10,10 @@ import json
 import re
 import sys
 from html import unescape
+from itertools import dropwhile, takewhile
 from pathlib import Path
 
-from check_pr_body import CHECKBOX, TEMPLATE, check_body, sections
+from check_pr_body import CHECKBOX, TEMPLATE, check_body, check_issue_reference, sections
 
 SECTION = "Pull request checklist"
 # Each is true of one change at a time, never of a batch.
@@ -89,11 +90,16 @@ def template_body(references, summary, changes, items, pictures=()):
 
 def fill(description, template):
     intro, *parts = re.split(r"^# (.+)\n", description, flags=re.M)
-    changes = list(zip(parts[::2], parts[1::2], strict=True))
+    # infinitary-apps#1463 puts the changes' own templates, issue reference first, between the list
+    # and the stories. A shell comment in one looks like a title.
+    intro = "\n".join(takewhile(check_issue_reference, intro.split("\n")))
+    listed = re.findall(r"^- (.+)$", intro, flags=re.M)
+    stories = zip(parts[::2], parts[1::2], strict=True)
+    changes = list(dropwhile(lambda change: plain(change[0]) not in listed, stories))
     given = [plain(title) for title, _ in changes]
     errors = [
         f"{title}: this description does not hold its story."
-        for title in re.findall(r"^- (.+)$", intro, flags=re.M)
+        for title in listed
         if title not in given
     ]
     if not changes and not errors:
