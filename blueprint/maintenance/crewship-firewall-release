@@ -2,10 +2,12 @@
 # Take Crewship's nftables host firewall down: start UFW again and allow the SSH ports in it, then delete
 # the table and the accepted copy, so no later boot loads a ruleset that nothing manages.
 # Rule: after it runs in a system generation without crewship-firewall.service, no Crewship firewall state
-# remains, UFW runs when it is enabled and allows each SSH port from where the table allowed it, and
-# Crewship's lockdown sysctl values are in force. When it fails, the table and its copy stay, and UFW runs
-# only when the table is gone.
-# Bounded check: tests/test_nix_firewall.py::test_firewall_load_bounded_event_sequences.
+# remains, UFW runs when it is enabled, UFW allows each SSH port that its saved rules do not name, from
+# where the table allowed it, and Crewship's lockdown sysctl values are in force. When it fails, the table
+# and its copy stay, and a failure before the last allow stops UFW while the table is loaded.
+# Checks: tests/test_nix_firewall.py (test_firewall_load_bounded_event_sequences,
+# test_firewall_release_keeps_the_table_when_it_cannot_finish, test_firewall_release_allows_the_ports_sshd_listens_on)
+# and firewall-bounded-check in nix/tests/golden.nix.
 # crewship-firewall.service runs it as ExecStop. A switch to a generation without that unit never runs
 # ExecStop: system-manager reloads systemd before it stops removed units, so systemd has forgotten the
 # command. bootstrap.sh, crewship-pull and takeover.sh --undo therefore run it with --if-unmanaged after
@@ -32,7 +34,7 @@ if [ -n "$ufw_init" ] && [ -x "$ufw_init" ]; then
   "$ufw_init" start || fail
   status=$("$ufw" status) || fail
   if printf '%s\n' "$status" | grep '^Status: active' >/dev/null; then
-    # A port the host's saved rules already name keeps that rule, which may limit it or allow it from fewer places.
+    # A port the host's saved rules already name keeps the host's own rule, which may limit, narrow, widen or deny it.
     added=$("$ufw" show added) || fail
     tailnet_only=false
     if grep '^ *iifname "tailscale0" tcp dport {' "$accepted" >/dev/null; then tailnet_only=true; fi
@@ -43,7 +45,11 @@ if [ -n "$ufw_init" ] && [ -x "$ufw_init" ]; then
       sed -n 's/.*tcp dport { \([0-9, ]*\) } accept$/\1/p' "$accepted" | tr -cs '0-9' '\n'
       "${CREWSHIP_SSHD_BIN-/usr/sbin/sshd}" -T 2>/dev/null | sed -n 's/^port //p' || true
     } | sort -nu); do
-      if printf '%s\n' "$added" | grep -v udp | grep -E "(^|[ ,])$port([ ,/]|\$)" >/dev/null; then continue; fi
+      # Only an inbound TCP rule for the port itself counts, not a comment, an outbound or route rule or a source port.
+      if printf '%s\n' "$added" | sed "s/ comment '.*//" | grep -v -e ' out' -e '^ufw route' -e udp |
+        grep -E "(^ufw [a-z]+( log| log-all)?| to [^ ]+ port) ([0-9:]+,)*$port([,/ ]|\$)" >/dev/null; then
+        continue
+      fi
       if $tailnet_only; then
         "$ufw" allow in on tailscale0 to any port "$port" proto tcp comment 'Crewship SSH' || fail
       else
