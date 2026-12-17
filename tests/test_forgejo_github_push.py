@@ -1,10 +1,13 @@
 """blueprint/maintenance/forgejo-github-push: what the post-receive hook pushes to GitHub.
 
 A local bare repository stands in for GitHub, and a systemd-run stub runs the queued
-push at once, so each test sees exactly what the hook would send.
+push at once, so each test sees exactly what the hook would send. Each test also gives
+the hook a stand-in user bus: without one, the hook detaches the push and returns before
+the push runs, so the test would read GitHub too early on a host with no user bus.
 """
 
 import os
+import stat
 import subprocess
 from pathlib import Path
 
@@ -25,6 +28,9 @@ def setup(tmp_path, enabled=True):
     bin_dir.mkdir()
     (bin_dir / "systemd-run").write_text(SYSTEMD_RUN)
     (bin_dir / "systemd-run").chmod(0o755)
+    (tmp_path / "run").mkdir()
+    # mknod, not bind: a bound socket's path must fit in 108 bytes, which a long TMPDIR exceeds.
+    os.mknod(tmp_path / "run/bus", stat.S_IFSOCK | 0o600)
     work = tmp_path / "work"
     git("init", "-q", "-b", "main", str(work))
     for name in ("forgejo.git", "github.git"):
@@ -81,6 +87,8 @@ def run_hook(tmp_path, lines):
         **os.environ,
         "PATH": f"{tmp_path / 'bin'}:{os.environ['PATH']}",
         "GIT_DIR": str(tmp_path / "forgejo.git"),
+        "XDG_RUNTIME_DIR": str(tmp_path / "run"),
+        "FORGEJO_PUSH_DIRECT": "0",
     }
     return subprocess.run(
         [SCRIPT, "hook"], input="".join(lines), env=env, capture_output=True, text=True
