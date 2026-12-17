@@ -461,6 +461,10 @@ def terminal_install(release, responses):
     pid, terminal = pty.fork()
     if pid == 0:
         termios.tcsetwinsize(0, (40, 120))
+        # A shell without job control starts a background job, such as pytest, with SIGINT
+        # ignored, and exec keeps the ignore, so Ctrl-C would not stop the installer. A terminal
+        # starts its programs with SIGINT at its default.
+        signal.signal(signal.SIGINT, signal.SIG_DFL)
         os.execve(BASH, [BASH, str(ROOT / "scripts/install.sh")], release.env)
     output = b""
     deadline = time.monotonic() + 20
