@@ -898,7 +898,7 @@ PY
 
     touch $out
   '';
-  # CREW-117 review: an offline switch that removed token_suggestions deleted config.json while the timer could still
+  # Review finding: an offline switch that removed token_suggestions deleted config.json while the timer could still
   # run, and a later install with new inputs then found no file to compare. Run the real step of two homes without
   # token suggestions in a home whose last generation linked config.json: managed, it stops the timer and then the
   # report; offline, it refuses while the timer is linked or the record says it may run.
@@ -936,7 +936,7 @@ PY
     test ! -e "$SCTL_LOG"
     touch $out
   '';
-  # CREW-117 review: a rollback to main's home generation left a crew board the failed switch had started running, since
+  # Review finding: a rollback to main's home generation left a crew board the failed switch had started running, since
   # that generation's activation only starts timers. Run the rollback script of the failed generation the way
   # crewship-pull and bootstrap.sh do, against a stand-in for main's generation whose activate records current-home.
   rollbackCheck = let

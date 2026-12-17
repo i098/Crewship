@@ -744,7 +744,7 @@ def test_crewship_pull_rolls_back_and_does_not_retry_when_verify_fails(tmp_path:
 
 
 def test_crewship_pull_rolls_back_the_home_through_the_failed_generation(tmp_path: Path) -> None:
-    """CREW-117 review: the old home can be main's generation, whose activation leaves a unit the failed switch started
+    """Review finding: the old home can be main's generation, whose activation leaves a unit the failed switch started
     running, so the rollback runs the failed generation's crewship-home-rollback with both generations."""
     env, _, _, log_file = _setup_pull_env(tmp_path, verify_rc=1)
     _home_rollback(tmp_path / "home-gen-2", log_file)
@@ -910,7 +910,7 @@ def test_bootstrap_rolls_back_when_verify_fails(tmp_path: Path, old_env_in_store
 
 
 def test_bootstrap_rolls_back_when_the_home_switch_fails(tmp_path: Path) -> None:
-    """CREW-104 review: a home switch that fails during activation leaves its profile on the failed generation, so
+    """Review finding: a home switch that fails during activation leaves its profile on the failed generation, so
     bootstrap returns both the system and the home to the generations from before the run."""
     env, sys_profile, home_profile, log_file = _setup_bootstrap_env(tmp_path, verify_rc=0, home_rc=1)
     res = subprocess.run(
@@ -931,7 +931,7 @@ def test_bootstrap_rolls_back_when_the_home_switch_fails(tmp_path: Path) -> None
 
 
 def test_bootstrap_rolls_back_the_home_through_the_failed_generation(tmp_path: Path) -> None:
-    """CREW-117 review: bootstrap.sh goes back to main's home on a first upgrade, so it runs the failed generation's
+    """Review finding: bootstrap.sh goes back to main's home on a first upgrade, so it runs the failed generation's
     crewship-home-rollback, which stops what the failed switch started."""
     env, _, _, log_file = _setup_bootstrap_env(tmp_path, verify_rc=0, home_rc=1)
     _home_rollback(tmp_path / "home-gen-2", log_file)

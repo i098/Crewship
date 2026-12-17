@@ -343,7 +343,7 @@ def test_firstmate_checkout_preserves_untracked_and_ignored_files_on_pin_bump(
     assert (fm_dir / "notes.md").read_text(encoding="utf-8") == "user-notes\n"
     assert not (fm_dir / ".git/crewship-updating").exists()
 
-    # CREW-117 review: an update killed before Git's own collision check must leave no marker, or the next run's hard
+    # Review finding: an update killed before Git's own collision check must leave no marker, or the next run's hard
     # reset overwrites the file. The stand-in git kills the update when it reaches its merge. The person's file is
     # untracked, ignored, or inside a folder that the new pin replaces with a file.
     kill_at_merge = tmp_path / "kill-at-merge"
@@ -637,7 +637,7 @@ def test_manage_user_units_starts_restarts_and_stops_without_sd_switch(tmp_path:
 
 
 def test_manage_user_units_fails_a_refused_setup_and_rolls_back_what_it_started(tmp_path: Path) -> None:
-    """CREW-104 review: a refused Firstmate pin or failed private sync fails the switch, a retry runs the setup again,
+    """Review finding: a refused Firstmate pin or failed private sync fails the switch, a retry runs the setup again,
     and a rollback to the old home stops the service the failed switch added and restarts the one it changed."""
     sw = _UserUnitSwitch(tmp_path)
     old = {
@@ -675,7 +675,7 @@ def test_manage_user_units_fails_a_refused_setup_and_rolls_back_what_it_started(
 
 
 def test_manage_user_units_records_running_units_without_systemd_calls_when_offline(tmp_path: Path) -> None:
-    """CONTRIBUTING.md: start_services false makes no systemd call. CREW-104 review: the first offline switch after
+    """CONTRIBUTING.md: start_services false makes no systemd call. Review finding: the first offline switch after
     main's crew.nix keeps the old generation's units as the record, so the next managed switch catches up."""
     sw = _UserUnitSwitch(tmp_path)
     old = {
@@ -704,7 +704,7 @@ def test_manage_user_units_records_running_units_without_systemd_calls_when_offl
 
 
 def test_manage_user_units_stops_units_staged_offline_after_a_user_manager_restart(tmp_path: Path) -> None:
-    """CREW-117 review: an offline switch adds crewboard, enables a timer and changes vnc; a user manager restart then
+    """Review finding: an offline switch adds crewboard, enables a timer and changes vnc; a user manager restart then
     starts them from their wants links. The next managed switch that takes them back must stop the board and the timer
     and restart vnc, though a record from an earlier managed switch exists."""
     sw = _UserUnitSwitch(tmp_path)
@@ -727,7 +727,7 @@ def test_manage_user_units_stops_units_staged_offline_after_a_user_manager_resta
 
 
 def test_manage_user_units_fails_a_service_start_that_fails_after_queueing(tmp_path: Path) -> None:
-    """CREW-104 review: a start that hits the start limit fails the switch; systemctl --no-block would report it queued."""
+    """Review finding: a start that hits the start limit fails the switch; systemctl --no-block would report it queued."""
     sw = _UserUnitSwitch(tmp_path)
     code, calls = sw.switch({"crewboard.service": (BOARD, "default.target.wants")}, fail={"start crewboard.service": 1})
     assert code != 0
@@ -767,7 +767,7 @@ def test_manage_user_units_disable_stops_timer_then_running_job(tmp_path: Path) 
 
 def test_manage_user_units_reruns_a_timer_check_and_leaves_same_name_replacements(tmp_path: Path) -> None:
     """docs/usage.md: the token suggestions timer starts only after a fresh pass of its receipt check, and a refused
-    check keeps it stopped without failing the switch (CREW-104 review). A unit someone else put at a removed unit's
+    check keeps it stopped without failing the switch (review finding). A unit someone else put at a removed unit's
     path is left running (docs/agent-host-move.md)."""
     sw = _UserUnitSwitch(tmp_path)
     check = "[Unit]\nDefaultDependencies=false\n[Service]\nType=oneshot\nRemainAfterExit=true\nExecStart=/bin/false\n"
@@ -826,7 +826,7 @@ def test_manage_user_units_reruns_a_timer_check_and_leaves_same_name_replacement
 
 def test_manage_user_units_removal_stops_a_report_started_by_hand(tmp_path: Path) -> None:
     """docs/usage.md: with service management on, removing token suggestions also stops a report started by hand, here
-    while the timer was never enabled (CREW-104 review)."""
+    while the timer was never enabled (review finding)."""
     sw = _UserUnitSwitch(tmp_path)
     configured = {
         "crewship-token-suggestions.timer": ("[Timer]\nOnCalendar=daily\n", None),
