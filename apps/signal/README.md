@@ -90,8 +90,6 @@ When the delete fails, it replies `saved GITHUB_TOKEN (delete the note by hand)`
 - A phone with number privacy may hide the account number in a message.
   Such a message is ignored.
   Use the account's ACI as `account` in that case.
-- `scripts/fetch-secrets.sh` replaces `~/super.env` from the fleet-secrets Worker and drops a value the Worker lacks.
-  Run `scripts/stow-secrets.sh` after a save when the Worker holds your secrets.
 
 ## Tests
 
