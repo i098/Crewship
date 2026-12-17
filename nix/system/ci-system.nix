@@ -3,7 +3,6 @@
 # - Small root-owned fixed-command Docker helper for CI runners (crewship-ci-docker-helper)
 # - runner-up slice, per-repository ci-* JIT coordinators (SCR-581 fix 3), and timers
 # - Forgejo under svc-forgejo (SCR-581 fix 8) with Secrets-backed encrypted keys, preActivation migration guard, and init units
-# - Cloudflare container runner deploy + dispatcher under svc-cf-runner with encrypted credentials
 # - Every service key arrives exclusively via LoadCredentialEncrypted (SCR-581 fix 1, SCR-469)
 { lib, config, pkgs, cs, ... }:
 let
@@ -20,8 +19,7 @@ let
 
   dockerEnabled = on "docker";
   forgejoEnabled = on "forgejo";
-  cfEnabled = doc ? cloudflare_runner;
-  anyCi = dockerEnabled || ru.enabled || forgejoEnabled || cfEnabled;
+  anyCi = dockerEnabled || ru.enabled || forgejoEnabled;
 
   # Pinned packages from nix/pkgs/.
   caBundle = pkgs.callPackage ../pkgs/ca-bundle.nix { };
@@ -74,17 +72,9 @@ let
 #!/bin/sh
 exec ${pkgs.python3}/bin/python3 ${ciDockerHelperScript} --client --socket ${ciDockerHelperSock} "$@"
 EOF
-    cat > $out/cf-build-and-push <<'EOF'
-#!/bin/sh
-case "''${1-}" in
-  build) shift; exec ${pkgs.python3}/bin/python3 ${ciDockerHelperScript} --cf-build --socket ${ciDockerHelperSock} "$@" ;;
-  push) shift; exec ${pkgs.python3}/bin/python3 ${ciDockerHelperScript} --cf-push --socket ${ciDockerHelperSock} "$@" ;;
-  *) echo "usage: cf-build-and-push <build|push> ..." >&2; exit 2 ;;
-esac
-EOF
-    chmod 0755 $out/docker $out/cf-build-and-push
+    chmod 0755 $out/docker
   '';
-  useDockerHelper = ru.enabled || (cfEnabled && dockerEnabled);
+  useDockerHelper = ru.enabled;
 
   runnerUpWrapper = pkgs.writeShellScript "crewship-runner-up-serve" ''
     set -euo pipefail
@@ -520,144 +510,6 @@ finally:
     timeout 60 tailscale serve --bg "--https=${toString forgejoPort}" "http://127.0.0.1:${toString forgejoPort}"
   '';
 
-  # --- Cloudflare container runner ------------------------------------------
-  cf = doc.cloudflare_runner or { };
-  cfUser = if lockdown.serviceSandbox then "svc-cf-runner" else doc.user;
-  cfStateDir = if lockdown.serviceSandbox then "/var/lib/cf-runner" else "${doc.home}/.local/state/cf-runner";
-  cfSourceDir = "${repo}/blueprint/containers/cf-runner";
-  cfKvzKnownHostsPath = "/etc/crewship/cf-runner/known_hosts";
-  cfHasKvzKnownHosts = lib.trim ciCfg.cfRunnerKvzKnownHosts != "";
-  cfReposWithKvz = map (entry:
-    if entry ? kvz then
-      entry // {
-        kvz = entry.kvz
-          // lib.optionalAttrs (ciCfg.cfRunnerKvzSshCred != null) {
-            ssh_key = "/run/credentials/cf-runner-dispatch.service/kvz-ssh-key";
-          }
-          // lib.optionalAttrs cfHasKvzKnownHosts {
-            ssh_known_hosts = cfKvzKnownHostsPath;
-          };
-      }
-    else
-      entry
-  ) (cf.repos or [ ]);
-  # The deploy finds bwrap on its PATH, and this one comes first there. Ubuntu's
-  # kernel.apparmor_restrict_unprivileged_userns blocks the user namespace of any bwrap that no
-  # AppArmor profile names, and Ubuntu 24.04 ships none, even for /usr/bin/bwrap. This is Ubuntu
-  # 26.04's bwrap-userns-restrict for the Nix path under names of our own, written for abi 4.0 so
-  # 24.04's parser reads it too: bwrap may make the namespace, and every program it starts is stacked
-  # with a profile that denies all capabilities, so no program it starts holds a capability in the namespace.
-  # Stacking, not a plain transition, because the deploy runs with NoNewPrivileges.
-  cfBwrapBin = "${pkgs.bubblewrap}/bin";
-  cfBwrapProfileText = ''
-    abi <abi/4.0>,
-
-    include <tunables/global>
-
-    profile crewship-nix-bwrap ${cfBwrapBin}/bwrap flags=(attach_disconnected,mediate_deleted) {
-      allow capability,
-      allow file rwlkm /{**,},
-      allow network,
-      allow unix,
-      allow ptrace,
-      allow signal,
-      allow mqueue,
-      allow io_uring,
-      allow userns,
-      allow mount,
-      allow umount,
-      allow pivot_root,
-      allow dbus,
-      allow pix /** -> &crewship-nix-bwrap//&crewship-nix-unpriv-bwrap,
-    }
-
-    profile crewship-nix-unpriv-bwrap flags=(attach_disconnected,mediate_deleted) {
-      allow file rwlkm /{**,},
-      allow network,
-      allow unix,
-      allow ptrace,
-      allow signal,
-      allow mqueue,
-      allow io_uring,
-      allow userns,
-      allow mount,
-      allow umount,
-      allow pivot_root,
-      allow dbus,
-      allow pix /** -> &crewship-nix-unpriv-bwrap,
-      audit deny capability,
-    }
-  '';
-  cfKvzImages = lib.unique (
-    lib.concatMap (r: lib.optional (r ? kvz && r.kvz ? image) r.kvz.image) (cf.repos or [ ])
-  );
-  cfConfigJson = builtins.toJSON {
-    repos = cfReposWithKvz;
-    # Secrets arrive via LoadCredentialEncrypted at systemd's fixed runtime path.
-    credentials_file = "/run/credentials/cf-runner-deploy.service/cloudflare-creds";
-    max_instances = cf.max_instances or 4;
-    poll_seconds = cf.poll_seconds or 60;
-    state_dir = cfStateDir;
-    source_dir = cfSourceDir;
-  } + "\n";
-
-  cfInitTokenScript = pkgs.writeShellScript "crewship-cf-runner-init-token" ''
-    set -euo pipefail
-    umask 077
-    install -d -m 0700 ${lib.escapeShellArg credDir}
-    dest="${credDir}/cf-runner-dispatch-token.cred"
-    if [ -f "$dest" ]; then
-      exit 0
-    fi
-    val="$(head -c 32 /dev/urandom | base64 | tr -d '/+=\n')"
-    [ -n "$val" ] || { echo "cf-runner: failed to generate dispatch token" >&2; exit 1; }
-    printf '%s' "$val" | ${systemdCreds} encrypt --with-key=auto --name=dispatch-token - "$dest.new"
-    mv -f "$dest.new" "$dest"
-    chmod 0600 "$dest"
-  '';
-
-  cfRunWithGh = cmd: pkgs.writeShellScript "crewship-cf-runner-${cmd}" ''
-    set -euo pipefail
-    : "''${CREDENTIALS_DIRECTORY:?systemd CREDENTIALS_DIRECTORY is required}"
-    gh_file="''${CREDENTIALS_DIRECTORY}/github-token"
-    if [ ! -s "$gh_file" ]; then
-      echo "cf-runner: missing or empty github-token credential in $CREDENTIALS_DIRECTORY" >&2
-      exit 1
-    fi
-    GH_TOKEN="$(cat "$gh_file")"
-    export GH_TOKEN
-    exec ${pkgs.python3}/bin/python3 ${repo}/blueprint/maintenance/cf-runner.py ${cmd}
-  '';
-
-  cfDeployWrapper = pkgs.writeShellScript "crewship-cf-runner-deploy" ''
-    set -euo pipefail
-    : "''${CREDENTIALS_DIRECTORY:?systemd CREDENTIALS_DIRECTORY is required}"
-    gh_file="''${CREDENTIALS_DIRECTORY}/github-token"
-    if [ ! -s "$gh_file" ]; then
-      echo "cf-runner: missing or empty github-token credential in $CREDENTIALS_DIRECTORY" >&2
-      exit 1
-    fi
-    GH_TOKEN="$(cat "$gh_file")"
-    export GH_TOKEN
-    set +e
-    err="$(${pkgs.python3}/bin/python3 ${repo}/blueprint/maintenance/cf-runner.py deploy 2>&1)"
-    rc=$?
-    set -e
-    printf '%s\n' "$err" >&2
-    if [ "$rc" != 0 ] && printf '%s' "$err" | grep -q 'job(s) in flight'; then
-      exit 75
-    fi
-    exit "$rc"
-  '';
-  cfDispatchWrapper = cfRunWithGh "dispatch";
-
-  cfDispatchCreds = [
-    "dispatch-token:${credDir}/cf-runner-dispatch-token.cred"
-    "github-token:${credDir}/cf-runner-github-token.cred"
-  ] ++ lib.optionals (ciCfg.cfRunnerKvzSshCred != null) [
-    "kvz-ssh-key:${ciCfg.cfRunnerKvzSshCred}"
-  ];
-
   # Pre-create shared cache subdirs/locks and build-gate slot files as root so a second ci-* user
   # never hits fs.protected_regular or chmod EPERM.
   sharedCacheSubdirs = [ "cargo-registry" "cargo-git" "sccache" "bun" "npm" "pnpm-store" ];
@@ -706,8 +558,7 @@ in
   users.groups =
     lib.optionalAttrs dockerEnabled { docker = { }; }
     // ciGroups
-    // lib.optionalAttrs (forgejoEnabled && lockdown.serviceSandbox) { "svc-forgejo" = { }; }
-    // lib.optionalAttrs (cfEnabled && lockdown.serviceSandbox) { "svc-cf-runner" = { }; };
+    // lib.optionalAttrs (forgejoEnabled && lockdown.serviceSandbox) { "svc-forgejo" = { }; };
 
   users.users = lib.mkMerge [
     (lib.optionalAttrs dockerEnabled (
@@ -722,16 +573,6 @@ in
         isSystemUser = true;
         group = "svc-forgejo";
         home = forgejoWork;
-        createHome = true;
-        shell = "/usr/sbin/nologin";
-      };
-    })
-    (lib.optionalAttrs (cfEnabled && lockdown.serviceSandbox) {
-      "svc-cf-runner" = {
-        isSystemUser = true;
-        group = "svc-cf-runner";
-        extraGroups = lib.optionals dockerEnabled [ "ci-docker" ];
-        home = cfStateDir;
         createHome = true;
         shell = "/usr/sbin/nologin";
       };
@@ -763,26 +604,7 @@ in
         text = forgejoAppIni;
         mode = "0644";
       };
-    }
-    // lib.optionalAttrs cfEnabled (
-      {
-        "crewship/cf-runner/config.json" = {
-          text = cfConfigJson;
-          mode = "0644";
-        };
-        # Outside /etc/apparmor.d, so only cf-runner-bwrap-apparmor loads it, not Ubuntu's apparmor.service.
-        "crewship/cf-runner/bwrap.apparmor" = {
-          text = cfBwrapProfileText;
-          mode = "0644";
-        };
-      }
-      // lib.optionalAttrs cfHasKvzKnownHosts {
-        "crewship/cf-runner/known_hosts" = {
-          text = ciCfg.cfRunnerKvzKnownHosts;
-          mode = "0644";
-        };
-      }
-    );
+    };
 
   systemd.tmpfiles.rules =
     lib.optionals anyCi [ "d ${credDir} 0700 root root -" ]
@@ -877,7 +699,7 @@ in
                 ) (lib.attrValues repoConfigs)
               );
               allowedImages = lib.unique (
-                lib.optionals ru.enabled [ ru.image ru.dindImage ] ++ localPlaceImages ++ cfKvzImages
+                lib.optionals ru.enabled [ ru.image ru.dindImage ] ++ localPlaceImages
               );
             in
             lib.concatStringsSep " " (
@@ -896,10 +718,6 @@ in
                 "--runner-up-bin" "${runnerUpPkg}/bin/.runner-up-wrapped"
               ]
               ++ lib.concatMap (img: [ "--allowed-image" img ]) allowedImages
-              ++ lib.optionals cfEnabled [
-                "--cf-builder-user" cfUser
-                "--cf-source-dir" "${../../blueprint/containers/cf-runner}"
-              ]
             );
           Restart = "always";
           RestartSec = 2;
@@ -1127,106 +945,7 @@ in
           ExecStart = "${forgejoTailscaleServeScript}";
         };
       };
-    })
-    // lib.optionalAttrs cfEnabled {
-      cf-runner-init-token = {
-        description = "Generate Cloudflare runner dispatch token once as encrypted credential (Crewship managed, Nix)";
-        wantedBy = [ "system-manager.target" ];
-        before = [ "cf-runner-deploy.service" "cf-runner-dispatch.service" ];
-        unitConfig.ConditionPathExists = "!${credDir}/cf-runner-dispatch-token.cred";
-        serviceConfig = {
-          Type = "oneshot";
-          RemainAfterExit = true;
-          UMask = "0077";
-          ExecStart = "${cfInitTokenScript}";
-        };
-      };
-      cf-runner-bwrap-apparmor = {
-        description = "Load the AppArmor profiles of the Nix bubblewrap that cf-runner-deploy uses (Crewship managed, Nix)";
-        wantedBy = [ "system-manager.target" ];
-        before = [ "cf-runner-deploy.service" ];
-        unitConfig.ConditionSecurity = "apparmor";
-        serviceConfig = {
-          Type = "oneshot";
-          RemainAfterExit = true;
-          ExecStart = "${pkgs.apparmor-parser}/bin/apparmor_parser --replace ${config.environment.etc."crewship/cf-runner/bwrap.apparmor".source}";
-        };
-      };
-      cf-runner-deploy = {
-        description = "Deploy Cloudflare container runner Worker using encrypted credentials (Crewship managed, Nix)";
-        wantedBy = [ "system-manager.target" ];
-        after = [ "network-online.target" "cf-runner-init-token.service" "cf-runner-bwrap-apparmor.service" ]
-          ++ lib.optionals dockerEnabled [ "crewship-ci-docker-helper.service" ];
-        wants = [ "cf-runner-bwrap-apparmor.service" ];
-        before = [ "cf-runner-dispatch.service" ];
-        unitConfig.ConditionPathExists = "${credDir}/cf-runner-cloudflare.cred";
-        serviceConfig =
-          let
-            baseSvc = {
-              Type = "exec";
-              # Retry ONLY when a deploy waited for an in-flight job (exit 75), never looping on a real failure.
-              Restart = "no";
-              RestartForceExitStatus = 75;
-              RestartSec = 300;
-              # Allow namespaces, mount syscalls, and /proc mount in this one unit for bubblewrap deploys.
-              RestrictNamespaces = false;
-              ProtectKernelTunables = false;
-              SystemCallFilter = [ "@system-service" "@mount" ];
-              Environment = [
-                "CF_RUNNER_CONFIG=/etc/crewship/cf-runner/config.json"
-                "PATH=${lib.optionalString dockerEnabled "${ciDockerClientDir}:"}${ghPkg}/bin:${pkgs.python3}/bin:${pkgs.nodejs}/bin:${cfBwrapBin}:${pkgs.docker}/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
-              ] ++ lib.optionals dockerEnabled [
-                "CF_RUNNER_DOCKER_HELPER=${ciDockerClientDir}/cf-build-and-push"
-              ];
-              LoadCredentialEncrypted = [
-                "dispatch-token:${credDir}/cf-runner-dispatch-token.cred"
-                "github-token:${credDir}/cf-runner-github-token.cred"
-                "cloudflare-creds:${credDir}/cf-runner-cloudflare.cred"
-              ];
-              ExecStart = "${cfDeployWrapper}";
-            };
-          in
-          if lockdown.serviceSandbox then
-            ciLib.sandboxBlock {
-              user = cfUser;
-              stateDir = "cf-runner";
-              readWritePaths = [ cfStateDir ] ++ lib.optionals dockerEnabled [ ciDockerSockDir ];
-              extraServiceConfig = baseSvc;
-            }
-          else
-            baseSvc // { User = cfUser; Group = cfUser; };
-      };
-      cf-runner-dispatch = {
-        description = "Cloudflare container runner dispatcher (Crewship managed, Nix)";
-        wantedBy = [ "system-manager.target" ];
-        after = [ "network-online.target" "cf-runner-init-token.service" "cf-runner-deploy.service" ]
-          ++ lib.optionals dockerEnabled [ "crewship-ci-docker-helper.service" ];
-        wants = [ "network-online.target" "cf-runner-init-token.service" ];
-        serviceConfig =
-          let
-            baseSvc = {
-              Environment = [
-                "CF_RUNNER_CONFIG=/etc/crewship/cf-runner/config.json"
-                "PATH=${lib.optionalString dockerEnabled "${ciDockerClientDir}:"}${ghPkg}/bin:${pkgs.python3}/bin:${pkgs.docker}/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
-              ];
-              LoadCredentialEncrypted = cfDispatchCreds;
-              ExecStart = "${cfDispatchWrapper}";
-              Restart = "on-failure";
-              RestartSec = 10;
-              Nice = 10;
-            };
-          in
-          if lockdown.serviceSandbox then
-            ciLib.sandboxBlock {
-              user = cfUser;
-              stateDir = "cf-runner";
-              readWritePaths = [ cfStateDir ] ++ lib.optionals dockerEnabled [ ciDockerSockDir ];
-              extraServiceConfig = baseSvc;
-            }
-          else
-            baseSvc // { User = cfUser; Group = cfUser; };
-      };
-    };
+    });
 
   systemd.timers =
     lib.optionalAttrs ru.enabled {

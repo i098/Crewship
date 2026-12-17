@@ -601,12 +601,11 @@ Running processes keep their inherited paths until a new process receives new se
 When managing a host with Nix (`nix/system/host.nix`, `nix/system/ci.nix`), the CI area exposes typed options alongside `crewship.config`:
 
 - `crewship.lockdown.ciJitRunners` (default `true`): run runner-up coordinators under per-repository `ci-*` nologin users with no sudo.
-- `crewship.lockdown.serviceSandbox` (default `true`): run CI services (`svc-forgejo`, `svc-cf-runner`, `runner-up-*`) under dedicated system users with the SCR-581 fix 8 systemd sandbox block.
+- `crewship.lockdown.serviceSandbox` (default `true`): run CI services (`svc-forgejo`, `runner-up-*`) under dedicated system users with the SCR-581 fix 8 systemd sandbox block.
 - `crewship.lockdown.encryptedCredentialsDir` (default `/etc/credstore.encrypted`): root-only directory for `systemd-creds` encrypted credentials.
 - CI jobs run in containers without a `uv` `exclude-newer` delay so locked installs (`uv sync --locked`) work unchanged.
 - `crewship.ci.dockerGroupUsers` (default `[]`): explicit opt-in accounts added to the `docker` group.
 - `crewship.ci.dockerDaemonSettings` (default `{}`): extra keys merged into `/etc/docker/daemon.json` (for example `sysbox-runc` runtime or cgroup driver settings).
 - `crewship.ci.runnerUpOverrides` (default `{}`): per-repository config transform functions keyed by instance slug.
 - `crewship.ci.runnerUpKnownHosts` (default `""`): SSH public host keys written to `/etc/crewship/runner-up/known_hosts`; required whenever `runner_up.machines` is configured.
-- `crewship.ci.cfRunnerKvzKnownHosts` (default `""`): SSH public host keys written to `/etc/crewship/cf-runner/known_hosts`; required whenever any `cloudflare_runner.repos` entry has a `kvz` block.
-- `crewship.ci.forgejoPort` (`20250`), `crewship.ci.forgejoRootUrl`, `crewship.ci.forgejoDumpKeep` (`7`), `crewship.ci.forgejoTailscaleServe` (`false`), `crewship.ci.forgejoGithubPushCred` (`null`), and `crewship.ci.cfRunnerKvzSshCred` (`null`).
+- `crewship.ci.forgejoPort` (`20250`), `crewship.ci.forgejoRootUrl`, `crewship.ci.forgejoDumpKeep` (`7`), `crewship.ci.forgejoTailscaleServe` (`false`), and `crewship.ci.forgejoGithubPushCred` (`null`).

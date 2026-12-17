@@ -1,4 +1,4 @@
-# Pure Nix helpers and assertions for the CI area (runner-up, Docker, Forgejo, cloudflare-runner)
+# Pure Nix helpers and assertions for the CI area (runner-up, Docker, Forgejo)
 # and SCR-581 lockdown fixes 1, 3, and 8.
 { lib }:
 let
@@ -302,45 +302,8 @@ let
         message = "${first.repo}: pool ${first.label} serves both plain and Docker-in-Docker places";
       }
     ) mixedPools);
-
-  # Nix assertions matching validate_cloudflare_runner (scripts/ship.py).
-  cloudflareRunnerAssertions = { doc, kvzKnownHosts ? "" }:
-    let
-      enabled = doc ? cloudflare_runner;
-      cf = doc.cloudflare_runner or { };
-      repos = cf.repos or [ ];
-      repoNames = map (e: lib.toLower e.repo) repos;
-      credFile = cf.credentials_file or "";
-      hasKvz = builtins.any (e: e ? kvz) repos;
-    in
-    lib.optionals enabled ([
-      {
-        assertion = repos != [ ];
-        message = "cloudflare_runner.repos must not be empty";
-      }
-      {
-        assertion = !hasTraversal credFile;
-        message = "cloudflare_runner.credentials_file must not traverse; give a plain path";
-      }
-      {
-        assertion = builtins.length (lib.unique repoNames) == builtins.length repoNames;
-        message = "cloudflare_runner.repos names a repository twice";
-      }
-      {
-        assertion = (cf.max_instances or 4) >= 1 && (cf.poll_seconds or 60) >= 5;
-        message = "cloudflare_runner max_instances must be >= 1 and poll_seconds >= 5";
-      }
-      {
-        assertion = !hasKvz || lib.trim kvzKnownHosts != "";
-        message = "cloudflare_runner.repos[].kvz requires crewship.ci.cfRunnerKvzKnownHosts (SSH host public keys for /etc/crewship/cf-runner/known_hosts)";
-      }
-    ]
-    ++ map (e: {
-      assertion = !(isReservedLabel e.label) && !(isHostedLabel e.label);
-      message = "${e.repo}: label ${e.label} is a label every runner has or a GitHub-hosted one; give a label of its own";
-    }) repos);
 in
 {
   inherit reservedLabels hostedPrefixes slugify hasTraversal isHostedLabel isReservedLabel
-    sandboxBlock mkRunnerUp runnerUpAssertions cloudflareRunnerAssertions;
+    sandboxBlock mkRunnerUp runnerUpAssertions;
 }

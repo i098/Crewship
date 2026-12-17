@@ -23,7 +23,6 @@ let
     overrides = ciCfg.runnerUpOverrides;
   };
   forgejoEnabled = on "forgejo";
-  cfEnabled = doc ? cloudflare_runner;
   forgejoBaseUrl = lib.removeSuffix "/" ciCfg.forgejoRootUrl;
   forgejoWork = if lockdown.serviceSandbox then "/var/lib/forgejo" else "${doc.home}/.local/share/forgejo";
   stopLegacyUnits =
@@ -34,8 +33,7 @@ let
       "runner-up-guard.timer"
       "runner-up-image.timer"
     ]
-    ++ lib.optionals forgejoEnabled [ "forgejo.service" "forgejo-dump.timer" ]
-    ++ lib.optionals cfEnabled [ "cf-runner-dispatch.service" ];
+    ++ lib.optionals forgejoEnabled [ "forgejo.service" "forgejo-dump.timer" ];
 in
 {
   home.file =

@@ -1,1 +1,1 @@
-Moved the CI area (runner-up, Docker, Forgejo, retired CI pool, and Cloudflare container runner) to native Nix modules with systemd encrypted credentials and SCR-581 lockdown options (`ci-*` JIT users and `svc-*` sandboxed services).
+Moved the CI area (runner-up, Docker, Forgejo, and the retired CI pool) to native Nix modules with systemd encrypted credentials and SCR-581 lockdown options (`ci-*` JIT users and `svc-*` sandboxed services).

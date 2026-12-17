@@ -6,16 +6,13 @@ Instead, CI units invoke this script in --client mode over a Unix domain socket
 (/run/crewship-ci-docker/helper.sock, group ci-docker, mode 0660). The root daemon:
 - Identifies the caller via kernel SO_PEERCRED (refuses unknown UIDs).
 - Accepts only a small, strictly validated JSON request (<= 64 KiB, with a read timeout
-  and per-UID concurrency cap) for one of 9 fixed operations: run, inspect-container,
-  rm-container, image-inspect, info, network-create, network-rm, plus cf-build and cf-push
-  exclusively for the configured svc-cf-runner builder UID.
+  and per-UID concurrency cap) for one of 7 fixed operations: run, inspect-container,
+  rm-container, image-inspect, info, network-create, network-rm.
 - Constructs a fixed `docker` argv itself: CI callers cannot pass --privileged,
   --cap-add, --security-opt, host namespaces, devices, or arbitrary host bind paths.
 - Supplies all host bind paths from its own startup arguments (fixed root-owned shared
   cache dirs/locks, pinned runner-up binary at /opt/runner-up/runner-up, and a root-owned
   static fork-guard.sh at /opt/runner-up/fork-guard.sh).
-- Keeps JITCONFIG off root's docker command line by passing only `-e JITCONFIG` and
-  supplying the value exclusively in the child process environment.
 - Verifies container/network ownership from Docker's crewship.ci.uid label and acts on
   Docker's immutable 64-char ID on every follow-up call.
 """
@@ -25,7 +22,6 @@ import grp
 import json
 import os
 import posixpath
-import pwd
 import re
 import select
 import signal
@@ -34,18 +30,14 @@ import socketserver
 import struct
 import subprocess
 import sys
-import tempfile
 import threading
 
 MAX_REQ_BYTES = 64 * 1024
-MAX_PASSWORD_BYTES = 16 * 1024
 REQ_READ_TIMEOUT = 10.0
 MAX_CONCURRENT_REQUESTS = 64
 NAME_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$")
 NET_RE = re.compile(r"^runner-up-dind-[a-zA-Z0-9-]{1,64}$")
 DOCKER_ID_RE = re.compile(r"^[0-9a-f]{64}$")
-TAG_RE = re.compile(r"^[a-zA-Z0-9._-]{1,64}$")
-NS_RE = re.compile(r"^[a-zA-Z0-9_-]{1,128}$")
 ENV_KEY_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 MEM_RE = re.compile(r"^[1-9][0-9]*[kmgKMG]?$")
 CONTAINER_PATH_RE = re.compile(r"^/[a-zA-Z0-9_./-]{1,255}$")
@@ -77,12 +69,10 @@ RUN_KEYS = frozenset(
         "memory",
         "dind",
         "network",
-        "detached",
         "use_cache",
         "mount_runner_up",
         "mount_fork_guard",
         "env",
-        "jitconfig",
         "entrypoint",
         "cmd",
     }
@@ -91,7 +81,6 @@ INFO_FORMATS = {
     "sysbox-runc-path": '{{with index .Runtimes "sysbox-runc"}}{{.Path}}{{end}}',
     "cgroup-driver": "{{.CgroupDriver}}",
 }
-CF_REGISTRY = "registry.cloudflare.com"
 
 # Fixed docker subcommands that name one object last, by the words they start with.
 NAMED_SUBCOMMANDS = (
@@ -104,8 +93,6 @@ RUN_SWITCHES = {
     "--rm": None,
     "-i": None,
     "--interactive": None,
-    "-d": "detached",
-    "--detach": "detached",
     "--runtime=sysbox-runc": "dind",
 }
 RUN_VALUE_KEYS = {
@@ -185,8 +172,6 @@ class HelperPolicy:
         cache_max_gb: int = 20,
         runner_up_bin: str = "",
         fork_guard_path: str = "",
-        cf_builder_uids: frozenset[int] = frozenset(),
-        cf_source_dir: str = "",
     ) -> None:
         self.docker_bin = docker_bin
         self.required_slice = required_slice
@@ -196,8 +181,6 @@ class HelperPolicy:
         self.cache_max_gb = cache_max_gb
         self.runner_up_bin = os.path.realpath(runner_up_bin) if runner_up_bin else ""
         self.fork_guard_path = fork_guard_path
-        self.cf_builder_uids = cf_builder_uids
-        self.cf_source_dir = cf_source_dir
 
 
 def _check_docker_owner(
@@ -247,19 +230,18 @@ class _Refused(Exception):
 
 def build_docker_command(
     req: dict, peer_uid: int | None, policy: HelperPolicy
-) -> tuple[list[str] | None, dict[str, str], str | None]:
-    """Validate a structured helper request and return (fixed_docker_argv, extra_env, error_or_None)."""
+) -> tuple[list[str] | None, str | None]:
+    """Validate a structured helper request and return (fixed_docker_argv, error_or_None)."""
     if peer_uid is None:
-        return None, {}, "cannot determine peer UID on Unix socket"
+        return None, "cannot determine peer UID on Unix socket"
     if not isinstance(req, dict):
-        return None, {}, "request must be a JSON object"
+        return None, "request must be a JSON object"
     try:
         if req.get("op") == "run":
-            argv, extra_env = _build_run(req, peer_uid, policy)
-            return argv, extra_env, None
-        return _build_fixed(req, peer_uid, policy), {}, None
+            return _build_run(req, peer_uid, policy), None
+        return _build_fixed(req, peer_uid, policy), None
     except _Refused as exc:
-        return None, {}, str(exc)
+        return None, str(exc)
 
 
 def _build_fixed(req: dict, peer_uid: int, policy: HelperPolicy) -> list[str]:
@@ -304,14 +286,14 @@ def _build_fixed(req: dict, peer_uid: int, policy: HelperPolicy) -> list[str]:
     raise _Refused(f"unsupported helper operation: {op}")
 
 
-def _build_run(req: dict, peer_uid: int, policy: HelperPolicy) -> tuple[list[str], dict[str, str]]:
+def _build_run(req: dict, peer_uid: int, policy: HelperPolicy) -> list[str]:
     """Strictly validate `run` fields; never accept arbitrary docker flags or host bind paths."""
-    image, name, place, detached, dind = _check_run_identity(req, peer_uid, policy)
+    image, name, place, dind = _check_run_identity(req, peer_uid, policy)
     argv = [
         policy.docker_bin,
         "run",
         "--rm",
-        "-d" if detached else "-i",
+        "-i",
         "--cgroup-parent",
         policy.required_slice,
         "--pids-limit",
@@ -329,18 +311,16 @@ def _build_run(req: dict, peer_uid: int, policy: HelperPolicy) -> tuple[list[str
         argv += _cache_args(policy)
     argv += _mount_args(req, policy)
     argv += _env_args(req.get("env") or [])
-    jit_args, extra_env = _jitconfig_args(req.get("jitconfig"))
-    argv += jit_args
     argv += _entrypoint_args(req.get("entrypoint"))
     cmd = req.get("cmd") or []
     if not isinstance(cmd, list) or not all(isinstance(a, str) for a in cmd):
         raise _Refused("cmd must be a list of strings")
-    return [*argv, image, *cmd], extra_env
+    return [*argv, image, *cmd]
 
 
 def _check_run_identity(
     req: dict, peer_uid: int, policy: HelperPolicy
-) -> tuple[str, str | None, str | None, bool, bool]:
+) -> tuple[str, str | None, str | None, bool]:
     extra = set(req.keys()) - RUN_KEYS
     if extra:
         raise _Refused(f"forbidden run fields: {', '.join(sorted(extra))}")
@@ -353,13 +333,10 @@ def _check_run_identity(
         raise _Refused(f"container image not allowlisted for CI: {image}")
     name = _optional_name(req.get("name"), "invalid container name")
     place = _optional_name(req.get("place"), "invalid runner-up.place label")
-    detached = bool(req.get("detached", False))
-    if detached and peer_uid not in policy.cf_builder_uids and peer_uid != 0:
-        raise _Refused("detached containers are only allowed for cf-runner")
     dind = bool(req.get("dind", False))
     if dind and policy.dind_image and image != policy.dind_image:
         raise _Refused(f"dind mode requires image {policy.dind_image}")
-    return image, name, place, detached, dind
+    return image, name, place, dind
 
 
 def _optional_name(value: object, error: str) -> str | None:
@@ -450,37 +427,21 @@ def _env_args(env_list: object) -> list[str]:
     return args
 
 
-def _jitconfig_args(jit: object) -> tuple[list[str], dict[str, str]]:
-    if jit is None:
-        return [], {}
-    if not isinstance(jit, str):
-        raise _Refused("jitconfig must be a string")
-    # Pass only the variable name on argv; keep the registration secret in child env.
-    return ["-e", "JITCONFIG"], {"JITCONFIG": jit}
-
-
 def _entrypoint_args(ep: object) -> list[str]:
     if ep is None:
         return []
-    if ep != "sh" and not _valid_container_path(ep):
+    if not _valid_container_path(ep):
         raise _Refused(f"invalid entrypoint: {ep}")
     return ["--entrypoint", str(ep)]
 
 
-def _run_streaming(
-    conn: socket.socket,
-    argv: list[str],
-    use_stdin: bool,
-    extra_env: dict[str, str] | None = None,
-) -> int:
+def _run_streaming(conn: socket.socket, argv: list[str], use_stdin: bool) -> int:
     """Run docker command, streaming stdin from conn and stdout/stderr back as framed packets."""
-    child_env = {**os.environ, **extra_env} if extra_env else None
     proc = subprocess.Popen(
         argv,
         stdin=subprocess.PIPE if use_stdin else subprocess.DEVNULL,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
-        env=child_env,
     )
     assert proc.stdout is not None and proc.stderr is not None
     os.set_blocking(proc.stdout.fileno(), False)
@@ -563,119 +524,6 @@ def _try_refuse(conn: socket.socket, message: bytes, rc: int) -> None:
         _refuse(conn, message, rc)
     except OSError:
         pass
-
-
-def _cf_image(
-    conn: socket.socket, req: dict, peer_uid: int, policy: HelperPolicy, op: str
-) -> str | None:
-    """The Cloudflare runner image a cf-build or cf-push request names, or None after refusing it."""
-    if peer_uid not in policy.cf_builder_uids and peer_uid != 0:
-        _refuse(conn, f"ci-docker-helper: {op} is only allowed for svc-cf-runner\n".encode())
-        return None
-    tag, ns = req.get("tag"), req.get("namespace")
-    if not (isinstance(tag, str) and TAG_RE.match(tag) and isinstance(ns, str) and NS_RE.match(ns)):
-        _refuse(conn, b"ci-docker-helper: invalid tag or namespace\n")
-        return None
-    return f"{CF_REGISTRY}/{ns}/crewship-cf-runner-runner:{tag}"
-
-
-def _handle_cf_build(conn: socket.socket, req: dict, peer_uid: int, policy: HelperPolicy) -> None:
-    """Build the Cloudflare runner image exclusively for svc-cf-runner (before registry login)."""
-    image = _cf_image(conn, req, peer_uid, policy, "cf-build")
-    if image is None:
-        return
-    if not policy.cf_source_dir:
-        _refuse(conn, b"ci-docker-helper: missing cf-runner source dir\n")
-        return
-    _run_streaming(
-        conn,
-        [
-            policy.docker_bin,
-            "build",
-            "--load",
-            "--platform",
-            "linux/amd64",
-            "--provenance=false",
-            "-t",
-            image,
-            policy.cf_source_dir,
-        ],
-        use_stdin=False,
-    )
-
-
-def _handle_cf_push(
-    conn: socket.socket, req: dict, peer_uid: int, policy: HelperPolicy, req_timeout: float
-) -> None:
-    """Login (password on stdin), push the built Cloudflare runner image, and logout (svc-cf-runner only)."""
-    image = _cf_image(conn, req, peer_uid, policy, "cf-push")
-    if image is None:
-        return
-    user = req.get("username")
-    if not (
-        isinstance(user, str)
-        and user
-        and "\n" not in user
-        and "\r" not in user
-        and policy.cf_source_dir
-    ):
-        _refuse(conn, b"ci-docker-helper: missing registry username or cf-runner source dir\n")
-        return
-    password = _read_registry_password(conn, req_timeout)
-    if password is not None:
-        _login_push_logout(conn, policy, user, image, password)
-
-
-def _read_registry_password(conn: socket.socket, req_timeout: float) -> bytes | None:
-    """Read the registry password from the socket stream (never in JSON or argv); None after refusing."""
-    conn.settimeout(req_timeout)
-    pw_buf = bytearray()
-    try:
-        while True:
-            chunk = conn.recv(4096)
-            if not chunk:
-                break
-            pw_buf.extend(chunk)
-            if len(pw_buf) > MAX_PASSWORD_BYTES:
-                raise ValueError("registry password exceeds size limit")
-    except Exception as exc:
-        _refuse(conn, f"ci-docker-helper: invalid registry password stream: {exc}\n".encode())
-        return None
-    finally:
-        try:
-            conn.settimeout(None)
-        except OSError:
-            pass
-    pw_bytes = bytes(pw_buf).strip()
-    if not pw_bytes:
-        _refuse(conn, b"ci-docker-helper: empty registry password on stdin\n")
-        return None
-    return pw_bytes
-
-
-def _login_push_logout(
-    conn: socket.socket, policy: HelperPolicy, user: str, image: str, password: bytes
-) -> None:
-    with tempfile.TemporaryDirectory(prefix="cf-docker-cfg-") as cfg_dir:
-        env = {**os.environ, "DOCKER_CONFIG": cfg_dir}
-        r1 = subprocess.run(
-            [policy.docker_bin, "login", "--password-stdin", "--username", user, CF_REGISTRY],
-            input=password,
-            env=env,
-            capture_output=True,
-        )
-        if r1.returncode != 0:
-            _refuse(conn, r1.stderr, r1.returncode)
-            return
-        try:
-            r2 = subprocess.run([policy.docker_bin, "push", image], env=env, capture_output=True)
-        finally:
-            subprocess.run([policy.docker_bin, "logout", CF_REGISTRY], env=env, capture_output=True)
-        if r2.stdout:
-            _send_frame(conn, CH_OUT, r2.stdout)
-        if r2.stderr:
-            _send_frame(conn, CH_ERR, r2.stderr)
-        _send_frame(conn, CH_EXIT, struct.pack("!i", r2.returncode))
 
 
 class ThreadingUnixStreamServer(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
@@ -765,14 +613,7 @@ def _serve_request(
     if not ok:
         return
     op = req.get("op") if isinstance(req, dict) else None
-    if op == "cf-build":
-        _handle_cf_build(conn, req, peer_uid, policy)
-        return
-    if op == "cf-push":
-        _handle_cf_push(conn, req, peer_uid, policy, req_timeout)
-        return
-
-    argv, extra_env, err = build_docker_command(req, peer_uid, policy)
+    argv, err = build_docker_command(req, peer_uid, policy)
     if err is not None or argv is None:
         _refuse(conn, f"ci-docker-helper: {err}\n".encode())
         return
@@ -781,9 +622,7 @@ def _serve_request(
         return
     if op == "run" and not _pin_dind_network(conn, req, argv, policy, peer_uid):
         return
-    _run_streaming(
-        conn, argv, use_stdin=(op == "run" and not req.get("detached")), extra_env=extra_env
-    )
+    _run_streaming(conn, argv, use_stdin=(op == "run"))
 
 
 def _owned_id(
@@ -831,7 +670,7 @@ def _pin_dind_network(
 
 
 def translate_docker_cli(args: list[str]) -> dict:
-    """Translate the fixed docker CLI calls of runner-up, runner-up-docker, and cf-runner into a helper request."""
+    """Translate the fixed docker CLI calls of runner-up and runner-up-docker into a helper request."""
     if not args:
         raise ValueError("missing docker subcommand")
     if args[0] == "run":
@@ -893,14 +732,9 @@ def _translate_run_flag(req: dict, args: list[str], i: int) -> int:
 
 
 def _translate_env(req: dict, val: str) -> None:
-    if val == "JITCONFIG":
-        req["jitconfig"] = os.environ.get("JITCONFIG", "")
-    elif val.startswith("JITCONFIG="):
-        raise ValueError("JITCONFIG must be passed by name (-e JITCONFIG), not on argv")
-    elif "=" not in val:
-        raise ValueError(f"env entry must be KEY=VAL (only -e JITCONFIG reads from env): {val}")
-    else:
-        req["env"].append(val)
+    if "=" not in val:
+        raise ValueError(f"env entry must be KEY=VAL: {val}")
+    req["env"].append(val)
 
 
 def _translate_volume(req: dict, spec: str) -> None:
@@ -978,7 +812,7 @@ def run_client(sock_path: str, docker_args: list[str]) -> int:
 
     payload = json.dumps(req).encode("utf-8")
     conn = _connect(sock_path)
-    use_stdin = req["op"] == "run" and not req.get("detached")
+    use_stdin = req["op"] == "run"
     try:
         conn.sendall(struct.pack("!I", len(payload)) + payload)
         if not use_stdin:
@@ -993,46 +827,6 @@ def run_client(sock_path: str, docker_args: list[str]) -> int:
     return _read_frames(conn)
 
 
-def _send_and_read(sock_path: str, payload: bytes, extra_stdin: bytes = b"") -> int:
-    conn = _connect(sock_path)
-    try:
-        conn.sendall(struct.pack("!I", len(payload)) + payload + extra_stdin)
-        conn.shutdown(socket.SHUT_WR)
-    except OSError:
-        pass
-    return _read_frames(conn)
-
-
-def _cf_build_main(args_list: list[str]) -> int:
-    p = argparse.ArgumentParser(prog="ci-docker-helper.py --cf-build")
-    p.add_argument("--socket", required=True)
-    p.add_argument("--namespace", required=True)
-    p.add_argument("--tag", required=True)
-    ns_args = p.parse_args(args_list)
-    payload = json.dumps(
-        {"op": "cf-build", "namespace": ns_args.namespace, "tag": ns_args.tag}
-    ).encode("utf-8")
-    return _send_and_read(ns_args.socket, payload)
-
-
-def _cf_push_main(args_list: list[str]) -> int:
-    p = argparse.ArgumentParser(prog="ci-docker-helper.py --cf-push")
-    p.add_argument("--socket", required=True)
-    p.add_argument("--namespace", required=True)
-    p.add_argument("--tag", required=True)
-    p.add_argument("--username", required=True)
-    ns_args = p.parse_args(args_list)
-    payload = json.dumps(
-        {
-            "op": "cf-push",
-            "namespace": ns_args.namespace,
-            "tag": ns_args.tag,
-            "username": ns_args.username,
-        }
-    ).encode("utf-8")
-    return _send_and_read(ns_args.socket, payload, sys.stdin.buffer.read())
-
-
 def _client_main(args_list: list[str]) -> int:
     if len(args_list) < 3 or args_list[0] != "--socket":
         print(
@@ -1043,24 +837,11 @@ def _client_main(args_list: list[str]) -> int:
     return run_client(args_list[1], args_list[2:])
 
 
-CLIENT_MODES = {"--cf-build": _cf_build_main, "--cf-push": _cf_push_main, "--client": _client_main}
-
-
 def main(argv: list[str] | None = None) -> int:
     args_list = list(sys.argv[1:] if argv is None else argv)
-    if args_list and args_list[0] in CLIENT_MODES:
-        return CLIENT_MODES[args_list[0]](args_list[1:])
+    if args_list[:1] == ["--client"]:
+        return _client_main(args_list[1:])
     return _serve(args_list)
-
-
-def _cf_builder_uids(names: list[str]) -> frozenset[int]:
-    uids: set[int] = set()
-    for uname in names:
-        try:
-            uids.add(pwd.getpwnam(uname).pw_uid)
-        except KeyError:
-            print(f"ci-docker-helper: warning: builder user {uname!r} not found", file=sys.stderr)
-    return frozenset(uids)
 
 
 def _serve(args_list: list[str]) -> int:
@@ -1076,10 +857,7 @@ def _serve(args_list: list[str]) -> int:
     parser.add_argument("--shared-cache", default="")
     parser.add_argument("--cache-max-gb", type=int, default=20)
     parser.add_argument("--runner-up-bin", default="")
-    parser.add_argument("--cf-builder-user", action="append", default=[])
-    parser.add_argument("--cf-source-dir", default="")
     args = parser.parse_args(args_list)
-    cf_uids = _cf_builder_uids(args.cf_builder_user)
 
     sock_dir = os.path.dirname(args.listen)
     if sock_dir:
@@ -1095,8 +873,6 @@ def _serve(args_list: list[str]) -> int:
         cache_max_gb=args.cache_max_gb,
         runner_up_bin=args.runner_up_bin,
         fork_guard_path=fork_guard_path,
-        cf_builder_uids=cf_uids,
-        cf_source_dir=args.cf_source_dir,
     )
 
     if os.path.exists(args.listen):

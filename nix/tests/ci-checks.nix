@@ -41,26 +41,6 @@ let
         { name = "mac"; ssh = [ "mac" ]; cores = 2; memory_gb = 4; }
       ];
     };
-    cloudflare_runner = {
-      repos = [
-        { repo = "i098/crewship"; label = "cf-crewship"; }
-        {
-          repo = "i098/kvz-demo";
-          label = "cf-kvz";
-          kvz = {
-            ssh = "kvz-host";
-            node = [ "n1" ];
-            namespace = "ci";
-            image = "ghcr.io/i098/kvz-runner:latest";
-            cpu = "2";
-            memory = "4Gi";
-            max = 1;
-            cpu_pct = 80;
-            mem_pct = 80;
-          };
-        }
-      ];
-    };
   };
 
   fullCi = {
@@ -70,8 +50,6 @@ let
     };
     runnerUpKnownHosts = "mac ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExampleKeyForMacHost\n";
     forgejoGithubPushCred = "/etc/credstore.encrypted/forgejo-github-push.cred";
-    cfRunnerKvzSshCred = "/etc/credstore.encrypted/cf-runner-kvz-ssh.cred";
-    cfRunnerKvzKnownHosts = "kvz-host ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExampleKeyForKvzHost\n";
   };
 
   fullSys = (evalSystem fullDoc { ci = fullCi; }).config;
@@ -132,8 +110,6 @@ let
     "runner-up-i098-stargazing"
     "forgejo"
     "forgejo-dump"
-    "cf-runner-deploy"
-    "cf-runner-dispatch"
   ];
 
   credentialServiceNames = [
@@ -141,8 +117,6 @@ let
     "runner-up-i098-stargazing"
     "forgejo"
     "forgejo-no-mistakes-token@"
-    "cf-runner-deploy"
-    "cf-runner-dispatch"
   ];
 
   hasNoEnvFile = svc: !(svc.serviceConfig ? EnvironmentFile);
@@ -158,7 +132,7 @@ let
     && svc.serviceConfig.ProtectHome == true
     && svc.serviceConfig.CapabilityBoundingSet == "";
 
-  ciAndSvcUsers = [ "ci-i098-crewship" "ci-i098-stargazing" "svc-forgejo" "svc-cf-runner" ];
+  ciAndSvcUsers = [ "ci-i098-crewship" "ci-i098-stargazing" "svc-forgejo" ];
 
   userIsUnprivileged = name:
     let u = fullSys.users.users.${name};
@@ -207,14 +181,6 @@ let
     { name = "runner-up-bad-io-device"; expect = "io_write_device must be an absolute path"; doc = { profiles.docker = true; runner_up = { io_write_device = "dev/sda"; repos = [ { repo = "a/b"; slots = 1; labels = [ "ci" ]; } ]; }; }; facts = baseFacts; ci = { }; }
     { name = "runner-up-bad-io-mb"; expect = "io_write_mb and io_write_iops must be positive"; doc = { profiles.docker = true; runner_up = { io_write_mb = 0; repos = [ { repo = "a/b"; slots = 1; labels = [ "ci" ]; } ]; }; }; facts = baseFacts; ci = { }; }
     { name = "runner-up-dind-on-2604"; expect = "requires Ubuntu 24.04"; doc = { profiles.docker = true; runner_up.repos = [ { repo = "a/b"; slots = 1; labels = [ "ci" ]; docker = "dind"; } ]; }; facts = baseFacts // { distribution_version = "26.04"; }; ci = { }; }
-    { name = "cf-empty-repos"; expect = "cloudflare_runner.repos must not be empty"; doc = { cloudflare_runner.repos = [ ]; }; facts = baseFacts; ci = { }; }
-    { name = "cf-dup-repo"; expect = "names a repository twice"; doc = { cloudflare_runner.repos = [ { repo = "a/b"; label = "l1"; } { repo = "A/B"; label = "l2"; } ]; }; facts = baseFacts; ci = { }; }
-    { name = "cf-reserved-label"; expect = "give a label of its own"; doc = { cloudflare_runner.repos = [ { repo = "a/b"; label = "linux"; } ]; }; facts = baseFacts; ci = { }; }
-    { name = "cf-hosted-label"; expect = "give a label of its own"; doc = { cloudflare_runner.repos = [ { repo = "a/b"; label = "ubuntu-24.04"; } ]; }; facts = baseFacts; ci = { }; }
-    { name = "cf-traversal"; expect = "must not traverse"; doc = { cloudflare_runner = { credentials_file = "/tmp/../secret"; repos = [ { repo = "a/b"; label = "cf"; } ]; }; }; facts = baseFacts; ci = { }; }
-    { name = "cf-bad-max-instances"; expect = "max_instances must be >= 1"; doc = { cloudflare_runner = { max_instances = 0; repos = [ { repo = "a/b"; label = "cf"; } ]; }; }; facts = baseFacts; ci = { }; }
-    { name = "cf-bad-poll-seconds"; expect = "poll_seconds >= 5"; doc = { cloudflare_runner = { poll_seconds = 2; repos = [ { repo = "a/b"; label = "cf"; } ]; }; }; facts = baseFacts; ci = { }; }
-    { name = "cf-kvz-missing-known-hosts"; expect = "requires crewship.ci.cfRunnerKvzKnownHosts"; doc = { cloudflare_runner.repos = [ { repo = "a/b"; label = "cf"; kvz = { ssh = "h"; node = [ "n1" ]; namespace = "ci"; image = "img"; }; } ]; }; facts = baseFacts; ci = { }; }
   ];
 
   # Fixed expected runner-up config for i098/crewship matching Ansible's runner-up.config.json.j2
@@ -317,7 +283,6 @@ let
       touch $out
     '';
 
-  cfConfig = builtins.fromJSON (builtins.unsafeDiscardStringContext fullSys.environment.etc."crewship/cf-runner/config.json".text);
   dockerJson = builtins.fromJSON (builtins.unsafeDiscardStringContext fullSys.environment.etc."docker/daemon.json".text);
   hostDockerJson = builtins.fromJSON (builtins.unsafeDiscardStringContext hostPathSys.environment.etc."docker/daemon.json".text);
   crewshipRuJson = builtins.fromJSON (builtins.unsafeDiscardStringContext fullSys.environment.etc."crewship/runner-up/i098-crewship.json".text);
@@ -325,22 +290,6 @@ let
   optOutSandboxedRuJson = builtins.fromJSON (builtins.unsafeDiscardStringContext optOutSandboxedSys.environment.etc."crewship/runner-up/i098-crewship.json".text);
 
   helperExec = fullSys.systemd.services.crewship-ci-docker-helper.serviceConfig.ExecStart;
-  kvzRepo = builtins.head (builtins.filter (r: r ? kvz) cfConfig.repos);
-
-  cfDeploy = fullSys.systemd.services.cf-runner-deploy;
-  cfBwrapLoader = fullSys.systemd.services.cf-runner-bwrap-apparmor;
-  cfBwrapProfile = fullSys.environment.etc."crewship/cf-runner/bwrap.apparmor";
-  # lib.hasInfix builds a regex, which may not hold store paths, so these compare as plain text.
-  cfBwrapProfileText = builtins.unsafeDiscardStringContext cfBwrapProfile.text;
-  cfDeployPath = lib.splitString ":" (builtins.unsafeDiscardStringContext
-    (lib.removePrefix "PATH=" (lib.findFirst (e: lib.hasPrefix "PATH=" e) "PATH=" cfDeploy.serviceConfig.Environment)));
-  # cf-runner.py runs the first bwrap on this PATH. Of its folders, only the bubblewrap package and the
-  # host's own folders can hold one, and Ubuntu 24.04 has no profile for /usr/bin/bwrap.
-  cfFirstBwrapDir = lib.findFirst
-    (d: builtins.elem d [ "/usr/local/sbin" "/usr/local/bin" "/usr/sbin" "/usr/bin" "/sbin" "/bin" ]
-      || builtins.match ".*-bubblewrap-[^/]*/bin" d != null)
-    null cfDeployPath;
-  cfUnprivBwrapBlock = lib.last (lib.splitString "profile crewship-nix-unpriv-bwrap " cfBwrapProfileText);
 
   # Live proof: a fresh host's first switch failed with "Detected unsafe path transition /var/lib/forgejo (owned by
   # svc-forgejo) -> /var/lib/forgejo/data (owned by root)", because systemd-tmpfiles creates a missing parent as root.
@@ -391,7 +340,7 @@ let
       ok = (failedAssertions fullDoc baseFacts fullCi) == [ ];
     }
     {
-      name = "all-25-invalid-configs-rejected-with-expected-message";
+      name = "all-17-invalid-configs-rejected-with-expected-message";
       ok = builtins.all (c:
         builtins.any (a: lib.hasInfix c.expect a.message) (failedAssertions c.doc c.facts c.ci)
       ) invalidCases;
@@ -441,9 +390,6 @@ let
         && (fullSys.systemd.services ? crewship-ci-docker-helper)
         && lib.hasInfix "--runner-up-bin " helperExec
         && lib.hasInfix ".runner-up-wrapped" helperExec
-        && lib.hasInfix "--cf-builder-user svc-cf-runner" helperExec
-        && lib.hasInfix "--cf-source-dir " helperExec
-        && lib.hasInfix "--allowed-image ghcr.io/i098/kvz-runner:latest" helperExec
         && builtins.elem "d /var/cache/runner-up/ci-shared-cache 0750 root ci-docker -" fullSys.systemd.tmpfiles.rules
         && (fullSys.environment.etc ? "crewship/runner-up/known_hosts")
         && fullSys.systemd.slices.runnerup.sliceConfig.CPUWeight == 20
@@ -485,40 +431,6 @@ let
         && lib.hasInfix "crewship-no-mistakes-daemon" dropInText
         && !(lib.hasInfix "EnvironmentFile" dropInText)
         && !(lib.hasInfix "LoadCredentialEncrypted" dropInText);
-    }
-    {
-      name = "cf-runner-deploy-retry75-bwrap-gh-proxy-kvz-ssh-and-no-plaintext-file";
-      ok = (fullSys.systemd.services ? cf-runner-deploy)
-        && !(fullSys.systemd.timers ? cf-runner-deploy)
-        && (fullSys.systemd.services ? cf-runner-dispatch)
-        && fullSys.systemd.services.cf-runner-deploy.serviceConfig.Type == "exec"
-        && fullSys.systemd.services.cf-runner-deploy.serviceConfig.Restart == "no"
-        && fullSys.systemd.services.cf-runner-deploy.serviceConfig.RestartForceExitStatus == 75
-        && fullSys.systemd.services.cf-runner-deploy.serviceConfig.RestrictNamespaces == false
-        && fullSys.systemd.services.cf-runner-deploy.serviceConfig.ProtectKernelTunables == false
-        && builtins.elem "@mount" fullSys.systemd.services.cf-runner-deploy.serviceConfig.SystemCallFilter
-        && builtins.any (e: lib.hasPrefix "CF_RUNNER_DOCKER_HELPER=" e && lib.hasInfix "cf-build-and-push" e) fullSys.systemd.services.cf-runner-deploy.serviceConfig.Environment
-        && builtins.any (e: lib.hasPrefix "PATH=" e && lib.hasInfix "gh-" e) fullSys.systemd.services.cf-runner-dispatch.serviceConfig.Environment
-        && builtins.any (c: lib.hasPrefix "kvz-ssh-key:" c) fullSys.systemd.services.cf-runner-dispatch.serviceConfig.LoadCredentialEncrypted
-        && cfConfig.credentials_file == "/run/credentials/cf-runner-deploy.service/cloudflare-creds"
-        && kvzRepo.kvz.ssh_key == "/run/credentials/cf-runner-dispatch.service/kvz-ssh-key"
-        && kvzRepo.kvz.ssh_known_hosts == "/etc/crewship/cf-runner/known_hosts"
-        && (fullSys.environment.etc ? "crewship/cf-runner/known_hosts");
-    }
-    {
-      name = "cf-runner-deploy-bwrap-is-the-profiled-one-and-its-children-lose-capabilities";
-      ok = cfFirstBwrapDir != null
-        && builtins.match ".*-bubblewrap-[^/]*/bin" cfFirstBwrapDir != null
-        && lib.hasInfix "profile crewship-nix-bwrap ${cfFirstBwrapDir}/bwrap " cfBwrapProfileText
-        && lib.hasInfix "allow pix /** -> &crewship-nix-bwrap//&crewship-nix-unpriv-bwrap," cfBwrapProfileText
-        && lib.hasInfix "audit deny capability," cfUnprivBwrapBlock
-        && !(lib.hasInfix "allow capability" cfUnprivBwrapBlock)
-        && !(lib.hasInfix "unconfined" cfBwrapProfileText)
-        && (cfBwrapLoader.unitConfig.ConditionSecurity or null) == "apparmor"
-        && builtins.elem "system-manager.target" cfBwrapLoader.wantedBy
-        && lib.hasSuffix "/bin/apparmor_parser --replace ${cfBwrapProfile.source}" cfBwrapLoader.serviceConfig.ExecStart
-        && builtins.elem "cf-runner-bwrap-apparmor.service" cfDeploy.after
-        && builtins.elem "cf-runner-bwrap-apparmor.service" cfDeploy.wants;
     }
     {
       name = "repo-removal-drops-unit-config-and-ci-user";

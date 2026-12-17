@@ -113,7 +113,7 @@ Undo: as root, run `blueprint/nix/takeover.sh --flake <fleet>#<name> --user <acc
 
 The home switch has no `sd-switch`: its first run stopped every active user unit while the account's login sessions closed.
 Instead, each home activation reloads the user manager (`systemctl --user daemon-reload`) and starts every enabled user timer without waiting (`nix/home/crew.nix`).
-Running services and login sessions stay up, except legacy user-level CI units (`forgejo.service`, `forgejo-dump.timer`, `cf-runner-dispatch.service`, and `runner-up*`), which `nix/home/ci.nix` stops and disables after Home Manager's link-collision check and before `linkGeneration` when the native Nix system CI units take over.
+Running services and login sessions stay up, except legacy user-level CI units (`forgejo.service`, `forgejo-dump.timer`, and `runner-up*`), which `nix/home/ci.nix` stops and disables after Home Manager's link-collision check and before `linkGeneration` when the native Nix system CI units take over.
 The step is skipped when the account has no user bus, and in a dry run.
 The account has lingering on, so its user units run without a login.
 

@@ -59,24 +59,13 @@ in
       default = null;
       description = "Optional encrypted credential path for forgejo-github-push HTTPS authentication to GitHub.";
     };
-    cfRunnerKvzSshCred = mkOption {
-      type = types.nullOr types.str;
-      default = null;
-      description = "Optional encrypted credential path for kvz cluster SSH key used by cf-runner-dispatch.";
-    };
-    cfRunnerKvzKnownHosts = mkOption {
-      type = types.lines;
-      default = "";
-      description = "SSH public host keys for kvz cluster hosts used by cf-runner-dispatch, written to /etc/crewship/cf-runner/known_hosts.";
-    };
   };
 
-  # Stop nix/render.py from reading the 5 CI task files; they stay on disk for ship.sh launch.
+  # Stop nix/render.py from reading these task files, which Nix modules replace; they stay on disk for ship.sh launch.
   config.crewship.ported = [
     "ci_pool_retired.yml"
     "retire_dispatcher.yml"
     "runner_up.yml"
-    "cloudflare_runner.yml"
     "docker.yml"
     "forgejo.yml"
   ];
@@ -88,9 +77,5 @@ in
       facts = config.crewship.facts;
       overrides = config.crewship.ci.runnerUpOverrides;
       knownHosts = config.crewship.ci.runnerUpKnownHosts;
-    }
-    ++ ciLib.cloudflareRunnerAssertions {
-      inherit (cs) doc;
-      kvzKnownHosts = config.crewship.ci.cfRunnerKvzKnownHosts;
     };
 }
