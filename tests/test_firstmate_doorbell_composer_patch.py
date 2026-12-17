@@ -286,3 +286,82 @@ echo FOREIGN-OK
         state=state,
     )
     assert "FOREIGN-OK" in out
+
+
+def test_stuck_line_is_read_again_until_submitted(firstmate, tmp_path):
+    """#1610: a doorbell line whose Enters are lost stays stamped until a read shows it gone."""
+    state = fake_tern_state(tmp_path)
+    (tmp_path / "bin").mkdir()
+    (tmp_path / "bin" / "tern").write_text(FAKE_TERN)
+    (tmp_path / "bin" / "tern").chmod(0o755)
+    out, _ = run_bash(
+        firstmate,
+        tmp_path,
+        """\
+set -uo pipefail
+source "$1/bin/fm-task-inbox-lib.sh"
+dir="$FAKE_TERN_STATE/state/demo.inbox"
+mkdir -p "$dir/handled"
+rec=$(fm_task_inbox_write "$FAKE_TERN_STATE/state" demo "instruction one")
+line=$(fm_task_inbox_doorbell_line "$rec")
+held() { [ -s "$FAKE_TERN_STATE/composer" ] && echo yes || echo no; }
+stamp() { [ -f "$dir/.doorbell-sent" ] && echo yes || echo no; }
+# 4 Enters are lost: every one the ring presses and at least one quiet poll's.
+echo 4 > "$FAKE_TERN_STATE/swallow-left"
+fm_task_inbox_ring tern "1:2" "$rec"
+echo "ring held=$(held) stamp=$(stamp)"
+codes=
+for n in 1 2 3 4 5; do
+  fm_task_inbox_stuck_poll tern "1:2" "$dir" "$line"
+  codes="$codes $?"
+  [ "$(stamp)" = yes ] || break
+done
+echo "polls:$codes held=$(held) stamp=$(stamp) lost-left=$(cat "$FAKE_TERN_STATE/swallow-left")"
+echo "submissions=$(grep -c '^SUBMIT:' "$FAKE_TERN_STATE/submissions")"
+""",
+        state=state,
+    )
+    ring, polls, submissions = out.splitlines()
+    assert ring == "ring held=yes stamp=yes"
+    # Polls press Enter until one lands, then one more poll reads the line gone.
+    assert polls.endswith("held=no stamp=no lost-left=0")
+    assert set(polls.split(" held=")[0].removeprefix("polls:").split()) == {"0"}
+    assert submissions == "submissions=1"
+
+
+def test_stuck_line_reports_once_after_five_failed_polls(firstmate, tmp_path):
+    """#1610: after 5 polls whose Enter is lost, the next poll returns 3 once, then stops."""
+    state = fake_tern_state(tmp_path)
+    (tmp_path / "bin").mkdir()
+    (tmp_path / "bin" / "tern").write_text(FAKE_TERN)
+    (tmp_path / "bin" / "tern").chmod(0o755)
+    out, _ = run_bash(
+        firstmate,
+        tmp_path,
+        """\
+set -uo pipefail
+source "$1/bin/fm-task-inbox-lib.sh"
+dir="$FAKE_TERN_STATE/state/demo.inbox"
+mkdir -p "$dir/handled"
+rec=$(fm_task_inbox_write "$FAKE_TERN_STATE/state" demo "instruction one")
+line=$(fm_task_inbox_doorbell_line "$rec")
+echo 99 > "$FAKE_TERN_STATE/swallow-left"
+fm_task_inbox_ring tern "1:2" "$rec"
+codes=
+for n in 1 2 3 4 5 6 7; do
+  fm_task_inbox_stuck_poll tern "1:2" "$dir" "$line"
+  codes="$codes $?"
+done
+echo "codes:$codes"
+echo "stamp=$([ -f "$dir/.doorbell-sent" ] && echo yes || echo no)"
+echo "submissions=$(grep -c '^SUBMIT:' "$FAKE_TERN_STATE/submissions")"
+echo "composer=$(cat "$FAKE_TERN_STATE/composer")"
+""",
+        state=state,
+    )
+    codes, stamp, submissions, composer = out.splitlines()
+    assert codes == "codes: 0 0 0 0 0 3 0"
+    assert stamp == "stamp=no"
+    assert submissions == "submissions=0"
+    # The report leaves the line where it is: nothing clears a composer.
+    assert composer != "composer="
