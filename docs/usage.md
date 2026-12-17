@@ -579,11 +579,14 @@ systemctl --user start crewship-token-suggestions.timer
 
 Apply stops the timer and any active report, and removes the timer activation link, before replacing changed report inputs.
 With service management off, it rejects changed inputs while a timer activation link exists.
-A Nix home switch stops the timer and any active report before it links changed inputs, and with service management off it rejects them while the timer is enabled.
+A Nix home switch stops the timer and any active report before it links changed inputs.
+With service management off it rejects them while the timer is enabled, or while the timer can still run from an earlier switch.
+When a Nix home switch starts the timer, it runs the check first, and a refused check leaves the timer stopped.
 
 Setting `enabled: false` stops the timer before checking and stopping an active report when service management is on.
 It also removes any timer activation link.
 With `start_services: false`, apply changes files only; it makes no runtime systemd calls.
 Removing `token_suggestions` removes the managed reader, configuration, and units.
+With service management on, a Nix home switch also stops an active report, also one started by hand.
 Existing metadata, authentication files, and private reports remain untouched.
 Deleting reports requires a separate explicit request.

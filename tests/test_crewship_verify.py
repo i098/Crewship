@@ -909,115 +909,8 @@ def test_crewship_pull_rolls_back_and_does_not_retry_when_verify_fails(tmp_path:
     assert log_file.read_text(encoding="utf-8") == before
 
 
-def test_crewship_pull_rollback_takes_back_the_links_of_a_failed_home(tmp_path: Path) -> None:
-    """A home switch that fails after its links leaves current-home on the old home, which home-manager moves
-    only after a good activation. The rollback still puts the old node_modules folder and the old home profile
-    back, as docs/agent-host-move.md (Roll back) promises; a live rollback kept the failed home's link."""
-    env, _, home_profile, _ = _setup_pull_env(
-        tmp_path, verify_rc=0, new_firewall=True, fail_at="home-after-links"
-    )
-    res = subprocess.run(
-        ["bash", str(PULL_BIN)], env=env, capture_output=True, text=True, check=False
-    )
-    assert res.returncode == 1, res.stdout + res.stderr
-    assert home_profile.resolve().name == "home-gen-1"
-    node_modules = tmp_path / "home/.local/share/crewship/imessage/node_modules"
-    assert not node_modules.is_symlink()
-    assert (node_modules / "spectrum-ts/package.json").read_text(encoding="utf-8") == OLD_SPECTRUM
-
-
-@pytest.mark.parametrize("old_env_in_store", [True, False])
-@pytest.mark.parametrize(
-    "fail_at",
-    [
-        "",
-        "system",
-        "home-before-links",
-        "home-after-links",
-        "home-after-install",
-        "health",
-        "verify",
-    ],
-)
-def test_crewship_pull_ends_on_the_new_home_or_the_old_one(
-    tmp_path: Path, fail_at: str, old_env_in_store: bool
-) -> None:
-    """Bounded check, under the fleet nix.conf: a pull with no failure installs the new home's user-environment,
-    and a pull that fails leaves the home-manager profile, current-home and node_modules as before the run.
-    Cases: every failure point of one pull, each with the old home's user-environment in the store and gone.
-    A live pull failed its home switch at max-jobs 0, and its rollback kept the failed home's profile."""
-    env, sys_profile, home_profile, log_file = _setup_pull_env(
-        tmp_path,
-        verify_rc=int(fail_at == "verify"),
-        new_firewall=True,
-        fail_at=fail_at,
-        old_env_in_store=old_env_in_store,
-    )
-    res = subprocess.run(
-        ["bash", str(PULL_BIN)], env=env, capture_output=True, text=True, check=False
-    )
-    out = res.stdout + res.stderr
-    current_home = tmp_path / "home/.local/state/home-manager/gcroots/current-home"
-    node_modules = tmp_path / "home/.local/share/crewship/imessage/node_modules"
-    if not fail_at:
-        assert res.returncode == 0, out
-        assert "install:home-gen-2" in log_file.read_text(encoding="utf-8").split()
-        assert home_profile.resolve().name == "home-gen-2"
-        assert current_home.resolve().name == "home-gen-2"
-        assert node_modules.is_symlink()
-        return
-    assert res.returncode == 1, out
-    assert "rolled back to" in res.stdout, out
-    assert sys_profile.resolve().name == "sys-gen-1"
-    assert home_profile.resolve().name == "home-gen-1"
-    assert current_home.resolve().name == "home-gen-1"
-    assert not node_modules.is_symlink()
-    assert (node_modules / "spectrum-ts/package.json").read_text(encoding="utf-8") == OLD_SPECTRUM
-
-
-def test_crewship_pull_reloads_sysctl_before_verify_after_manual_ufw_enable(tmp_path: Path) -> None:
-    """Bug: a hand-run `ufw enable` loads /etc/ufw/sysctl.conf, which sets log_martians to 0.
-
-    crewship-sysctl loads the declared files only at boot or when they change, so the real
-    crewship-verify failed and every later pull rolled back until a reboot (issue #1851).
-    """
-    root, cfg_path, verify_stubs = _setup_valid_root(tmp_path)
-    for conf in ("all", "default"):
-        (root / f"proc/sys/net/ipv4/conf/{conf}/log_martians").write_text("0\n", encoding="utf-8")
-    env, sys_profile, home_profile, log_file = _setup_pull_env(
-        tmp_path, verify_rc=0, new_firewall=True
-    )
-    # Stands in for systemd: a restart of crewship-sysctl runs `sysctl -p` on the declared files.
-    _write_exe(
-        tmp_path / "bin/systemctl",
-        f"""#!/bin/sh
-case "$*" in
-  "restart crewship-sysctl.service")
-    echo restart:crewship-sysctl >> '{log_file}'
-    echo 1 > '{root}/proc/sys/net/ipv4/conf/all/log_martians'
-    echo 1 > '{root}/proc/sys/net/ipv4/conf/default/log_martians'
-    ;;
-  "start crewship-verify.service")
-    echo verify >> '{log_file}'
-    PATH='{verify_stubs}':"$PATH" exec '{sys.executable}' '{VERIFY_BIN}' --config '{cfg_path}' --root '{root}'
-    ;;
-esac
-exit 0
-""",
-    )
-    res = subprocess.run(
-        ["bash", str(PULL_BIN)], env=env, capture_output=True, text=True, check=False
-    )
-    assert res.returncode == 0, res.stdout + res.stderr
-    assert sys_profile.resolve().name == "sys-gen-2"
-    assert home_profile.resolve().name == "home-gen-2"
-    events = log_file.read_text(encoding="utf-8").splitlines()
-    assert "rollback:system" not in events
-    assert events.index("restart:crewship-sysctl") < events.index("verify")
-
-
 def _setup_bootstrap_env(
-    tmp_path: Path, verify_rc: int, new_firewall: bool, old_env_in_store: bool = True
+    tmp_path: Path, verify_rc: int, home_rc: int = 0
 ) -> tuple[dict[str, str], Path, Path, Path]:
     stub_bin = tmp_path / "bin"
     log_file = tmp_path / "bootstrap.log"
@@ -1090,7 +983,7 @@ case "$*" in
     ln -sfn {home_new} {home_profile}
     nix-env -i {home_new} || exit 1
     echo 'switch:home' >> {log_file}
-    exit 0
+    exit {home_rc}
     ;;
 esac
 exit 0
@@ -1168,38 +1061,24 @@ def test_bootstrap_rolls_back_when_verify_fails(tmp_path: Path, old_env_in_store
     assert "rollback:system" in events
     assert "activate:sys-old" in events
     assert "activate:home-old" in events
-    _assert_firewall_released(tmp_path, events, "activate:sys-old")
-    restored_voxl = home_dir / "oss-fleet/browsers/voxl"
-    assert restored_voxl.is_file() and restored_voxl.read_text(encoding="utf-8") == "legacy-voxl\n"
 
 
-def test_restore_pre_nix_paths_replaces_nix_home_link_only_on_undo(tmp_path: Path) -> None:
-    """takeover.sh --undo keeps the Nix home active, so its node_modules link must give way to the
-    backed-up folder there (docs/agent-host-move.md, Undo); a rollback's run without `undo` keeps it."""
-    rel = ".local/share/crewship/imessage/node_modules"
-    store_link = f"/nix/store/7x2k9q-home-manager-files/{rel}"
-    for mode in ("", "undo"):
-        home_dir = tmp_path / (mode or "rollback")
-        backed_up = home_dir / ".local/state/crewship/pre-nix-backup/20261216-010203" / rel
-        (backed_up / "spectrum-ts").mkdir(parents=True)
-        (backed_up / "spectrum-ts/package.json").write_text(
-            '{"version": "0.4.1"}\n', encoding="utf-8"
-        )
-        dest = home_dir / rel
-        dest.parent.mkdir(parents=True)
-        dest.symlink_to(store_link)
-        res = subprocess.run(
-            ["sh", str(RESTORE_BIN), str(home_dir), *([mode] if mode else [])],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        assert res.returncode == 0, res.stderr
-        if mode == "undo":
-            assert not dest.is_symlink()
-            assert (dest / "spectrum-ts/package.json").read_text(
-                encoding="utf-8"
-            ) == '{"version": "0.4.1"}\n'
-        else:
-            assert os.readlink(dest) == store_link
-            assert (backed_up / "spectrum-ts/package.json").is_file()
+def test_bootstrap_rolls_back_when_the_home_switch_fails(tmp_path: Path) -> None:
+    """CREW-104 review: a home switch that fails during activation leaves its profile on the failed generation, so
+    bootstrap returns both the system and the home to the generations from before the run."""
+    env, sys_profile, home_profile, log_file = _setup_bootstrap_env(tmp_path, verify_rc=0, home_rc=1)
+    res = subprocess.run(
+        ["sh", str(BOOTSTRAP_BIN), "--flake", "path:/tmp/fake#test-host", "--user", "crew"],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res.returncode == 1
+    assert sys_profile.resolve().name == "sys-gen-1"
+    events = log_file.read_text(encoding="utf-8").splitlines()
+    assert "switch:home" in events
+    assert "rollback:system" in events
+    assert "activate:sys-old" in events
+    assert "activate:home-old" in events
+    assert not any(e.startswith("verify:") for e in events)

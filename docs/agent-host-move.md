@@ -112,13 +112,17 @@ Undo: as root, run `blueprint/nix/takeover.sh --flake <fleet>#<name> --user <acc
 ### What a Nix switch keeps running
 
 The home switch has no `sd-switch`: its first run stopped every active user unit while the account's login sessions closed.
-Instead, each home activation reloads the user manager (`systemctl --user daemon-reload`) and manages only the units that the home generation enables in its own `default.target.wants` and `timers.target.wants` folders (`nix/home/crew.nix`).
-It starts enabled timers and new oneshot setup units together (so `After=`/`Wants=` ordering holds), restarts managed oneshot and long-running services whose unit text or `X-Restart-Triggers` changed, and stops managed units removed from the generation.
-A removed timer stops before its service, so a running usage export or token report ends and does not start again.
+Instead, each home activation reloads the user manager (`systemctl --user daemon-reload`) and manages only the unit files of the home generation (`nix/home/crew.nix`); its own `default.target.wants` and `timers.target.wants` folders say which units it enables.
+It starts enabled timers and new oneshot setup units together (so `After=`/`Wants=` ordering holds), restarts enabled oneshot and long-running services whose unit text or `X-Restart-Triggers` changed, and stops managed units that left the generation or are no longer enabled.
+A stopped timer stops before its service, so a running usage export or token report, also one started by hand, ends and does not start again.
+Before it starts a timer that requires a check unit (the token suggestions receipt check), it runs the check again when the timer is stopped or the check changed; a refused check keeps the timer stopped and does not fail the switch.
 Unchanged running services, login sessions, and the account's other units (such as `no-mistakes-daemon-*`, or units another home-manager profile links from `/nix/store`) stay up untouched, also when another tool puts a unit file under the name of a removed unit.
-A failed start, restart or stop fails the switch.
-The step then keeps its record of the last switch that succeeded (`~/.local/state/crewship/managed-user-units.json`), so the next switch compares against it and tries again.
-With `start_services: false` the switch writes the units and their links and makes no systemd call; the next switch with service management on catches up on what changed.
+Each start, restart and stop waits for its systemd job, and a failed job fails the switch.
+The step keeps a record of the units that may run (`~/.local/state/crewship/managed-user-units.json`).
+After a failed switch the record also holds the units that the switch started, so the next switch runs the failed units again, and a rollback stops the new units and restarts the changed ones.
+With `start_services: false` the switch writes the units and their links and makes no systemd call.
+While the user manager runs, the first such switch keeps the units of the old generation as the record.
+So the next switch with service management on stops the units that left and restarts the changed ones, also when a restart of the user manager already started the new units from their links.
 The step is skipped when the account has no user bus, and in a dry run.
 `nix/home/ci.nix` stops and disables the legacy user-level CI units (`forgejo.service`, `forgejo-dump.timer`, and `runner-up*`) after Home Manager's link-collision check and before `linkGeneration` when the native Nix system CI units take over; this step is skipped when the account has no user bus, and in a dry run.
 The `retireDispatcher` step in `nix/home/crew.nix` stops the retired Cloudflare dispatcher (`cf-runner-dispatch.service`) when the account has a user bus, and deletes its unit and files.
@@ -145,8 +149,9 @@ Read the result with `journalctl -u crewship-pull`: `healthy`, `wait: <reason>`,
 
 ### Roll back
 
-A failed pull or `blueprint/nix/bootstrap.sh` switch (including a failed `crewship-verify.service`) rolls back by itself. It returns the system profile and the home to the generations from before the run, activates them, starts UFW again with the SSH ports allowed when the older system has no Nix firewall, restores any backed-up old paths from `~/.local/state/crewship/pre-nix-backup` as the account, and exits 1, so the unit shows failed.
-To go back by hand after a good switch, as root first keep the path of the Nix `nft` with `nft_bin=$(readlink -f /run/system-manager/sw/bin/nft)`, because the older generation may not have it. Then run `nix-env -p /nix/var/nix/profiles/system-manager-profiles/system-manager --rollback`, `/nix/var/nix/profiles/system-manager-profiles/system-manager/bin/activate` and `CREWSHIP_NFT_BIN="$nft_bin" blueprint/maintenance/crewship-firewall-release --if-unmanaged`, which starts UFW again when that generation has no Nix firewall. Run the home generation's `activate` as the account with `NIX_CONFIG='max-jobs = 1'`, because its `nix-env` builds the user environment again when the store no longer has it.
+A failed pull or `blueprint/nix/bootstrap.sh` switch (including a failed `crewship-verify.service`) rolls back by itself. It returns the system profile and the home to the generations from before the run, activates them, and exits 1, so the unit shows failed.
+When the home switch itself failed, the old home's activation also removes the links of the failed generation and stops the units that it added.
+To go back by hand after a good switch, as root run `nix-env -p /nix/var/nix/profiles/system-manager-profiles/system-manager --rollback` and then `/nix/var/nix/profiles/system-manager-profiles/system-manager/bin/activate`. Run the home generation's `activate` as the account.
 The pull does not retry a commit it handled, so push a fixed commit to `release` to move on.
 To leave Nix and go back to Ansible, use the undo step above.
 

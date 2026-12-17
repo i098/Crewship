@@ -54,15 +54,21 @@ if [ -n "$home_dir" ] && [ -e "$home_dir/.local/state/nix/profiles/home-manager"
 fi
 
 switch() { nix --option max-jobs "$maxjobs" run "$ref#system-manager" -- --nix-option max-jobs "$maxjobs" switch --flake "$ref#$host"; }
-release() { sh "$(dirname "$0")/../maintenance/crewship-firewall-release" --if-unmanaged; }
-# An activation can take nftables off the system profile, so the release after it uses the nft from before.
-keep_nft() {
-  if [ -e /run/system-manager/sw/bin/nft ]; then
-    CREWSHIP_NFT_BIN=$(readlink -f /run/system-manager/sw/bin/nft)
-    export CREWSHIP_NFT_BIN
+# Back to the generations from before this run. A home switch that failed during activation left its profile on the
+# failed generation, so the old home's activation removes that generation's links and units (nix/home/crew.nix).
+rollback() {
+  echo "bootstrap: $1; rolling back" >&2
+  if [ -n "$old" ] && [ "$(readlink -f "$P" 2>/dev/null || true)" != "$old" ]; then
+    nix-env -p "$P" --rollback
+    "$old/bin/activate"
+    systemctl restart nix-daemon
   fi
+  home_dir=$(getent passwd "$user" 2>/dev/null | cut -d: -f6 || true)
+  if [ -n "$old_home" ] && [ -n "$home_dir" ] && [ "$(readlink -f "$home_dir/.local/state/nix/profiles/home-manager" 2>/dev/null || true)" != "$old_home" ]; then
+    sudo -u "$user" -H sh -c '. "$2" && exec "$1/activate"' sh "$old_home" "$nix_daemon_sh"
+  fi
+  exit 1
 }
-keep_nft
 # system-manager waits 30 s for systemd jobs; a slow restart (journald on a loaded host) outlasts that.
 # Wait up to 10 min for the job queue to empty, then switch once more: the second switch reuses the generation.
 switch || { timeout 600 sh -c 'while [ -n "$(systemctl list-jobs --no-legend)" ]; do sleep 5; done'; switch; }
@@ -70,28 +76,12 @@ systemctl restart nix-daemon
 release
 # Fetch the home under the same max-jobs first. The switch then builds one thing: nix-env's user-environment,
 # which never comes from a cache (allowSubstitutes = false), so it gets one local job.
-nix build --max-jobs "$maxjobs" --no-link "$ref#homeConfigurations.\"$user@$host\".activationPackage" "$ref#home-manager"
+nix build --max-jobs "$maxjobs" --no-link "$ref#homeConfigurations.\"$user@$host\".activationPackage" "$ref#home-manager" ||
+  rollback "the home build failed"
 hjobs=$maxjobs; [ "$hjobs" != 0 ] || hjobs=1
 sudo -u "$user" -H sh -c '. "$5" && NIX_CONFIG="max-jobs = $4" exec nix run "$1#home-manager" -- switch -b crewship-bak --flake "$1#$2@$3" --max-jobs "$4"' \
-  sh "$ref" "$user" "$host" "$hjobs" "$nix_daemon_sh"
-# The home switch's activation reloads the user manager and starts the enabled timers and rex.socket (nix/home/crew.nix).
+  sh "$ref" "$user" "$host" "$hjobs" "$nix_daemon_sh" || rollback "the home switch failed"
+# The home switch's activation reloads the user manager and starts the enabled timers (nix/home/crew.nix).
 
 # Run post-switch verification; roll back both generations if crewship-verify fails.
-if ! systemctl start crewship-verify.service; then
-  echo "bootstrap: crewship-verify failed; rolling back" >&2
-  if [ -n "$old" ] && [ "$(readlink -f "$P" 2>/dev/null || true)" != "$old" ]; then
-    keep_nft
-    nix-env -p "$P" --rollback
-    "$old/bin/activate"
-    systemctl restart nix-daemon
-    release || echo "bootstrap: firewall release failed" >&2
-  fi
-  home_dir=$(getent passwd "$user" 2>/dev/null | cut -d: -f6 || true)
-  if [ -n "$old_home" ] && [ -n "$home_dir" ] && [ "$(readlink -f "$home_dir/.local/state/nix/profiles/home-manager" 2>/dev/null || true)" != "$old_home" ]; then
-    # The switch's job count: the old activate's nix-env builds its user-environment again when the store lacks it.
-    sudo -u "$user" -H sh -c '. "$2" && NIX_CONFIG="max-jobs = $3" exec "$1/activate"' sh "$old_home" "$nix_daemon_sh" "$hjobs"
-  fi
-  # Root reads the script and the account runs it from stdin: the account cannot open root's clone.
-  [ -z "$home_dir" ] || sudo -u "$user" -H sh -s "$home_dir" < "$(dirname "$0")/../maintenance/crewship-restore-pre-nix-paths"
-  exit 1
-fi
+systemctl start crewship-verify.service || rollback "crewship-verify failed"

@@ -1,9 +1,9 @@
 # The crew account: home-manager links the home half of the rendered tasks (user units, scripts, configs).
 # No sd-switch: its first run stopped every active user unit while the account's login sessions closed.
-# Instead, manageUserUnits reloads the user manager and manages ONLY the units the home generation lists in its
-# wants folders (leaving foreign units such as no-mistakes-daemon-* alone): it starts enabled timers and new
-# oneshot setup units in batch so After=/Wants= ordering holds, restarts changed oneshots and long-running
-# services (including X-Restart-Triggers changes), and stops removed managed units.
+# Instead, manageUserUnits reloads the user manager and manages ONLY the unit files of the home generation (leaving
+# foreign units such as no-mistakes-daemon-* alone): it starts enabled timers and new oneshot setup units in batch so
+# After=/Wants= ordering holds, restarts changed enabled oneshots and long-running services (including
+# X-Restart-Triggers changes), and stops units that left the generation or are no longer enabled.
 { lib, cs, config, pkgs, ... }:
 let
   inherit (cs.doc) user home;
@@ -35,6 +35,7 @@ let
     systemctl = os.environ.get("CREWSHIP_SYSTEMCTL", ${builtins.toJSON config.systemd.user.systemctlPath})
     unit_dir = home_dir / ".config/systemd/user"
     state_file = home_dir / ".local/state/crewship/managed-user-units.json"
+    old_gen = os.environ.get("CREWSHIP_OLD_GEN_PATH", "").strip()
     failed = []
 
     def run_ctl(*args, allow=(0,)):
@@ -45,29 +46,37 @@ let
         return pathlib.Path(gen_path) / "home-files/.config/systemd/user"
 
     def collect(gen_path):
-        # A generation's own wants folders list the units it owns; a unit another tool linked into /nix/store is not
-        # Crewship's. Rendered wants links point into the live home, so read the unit file kept beside the wants folder.
+        # Every unit file of a generation is Crewship's, and its own wants folders say which ones it enables; a unit
+        # another tool linked into /nix/store is in no generation. Rendered wants links point into the live home, so
+        # read the unit file kept in the generation.
         base_dir = units_dir(gen_path)
+        if not base_dir.is_dir():
+            return {}
+        enabled = {e.name for w in ("default.target.wants", "timers.target.wants") if (base_dir / w).is_dir()
+                   for e in (base_dir / w).iterdir()}
         units = {}
-        for wants in ("default.target.wants", "timers.target.wants"):
-            wdir = base_dir / wants
-            if not wdir.is_dir():
+        for entry in sorted(base_dir.iterdir()):
+            name = entry.name
+            if "@" in name or not (name.endswith(".service") or name.endswith(".timer")):
                 continue
-            for entry in sorted(wdir.iterdir()):
-                name = entry.name
-                if "@" in name or not (name.endswith(".service") or name.endswith(".timer")):
-                    continue
-                target = (base_dir / name).resolve()
-                if not target.is_file():
-                    continue
-                raw = target.read_bytes()
-                lines = [line.strip() for line in raw.decode("utf-8", errors="replace").splitlines()]
-                units[name] = {
-                    "sha256": hashlib.sha256(raw).hexdigest(),
-                    "oneshot": "Type=oneshot" in lines,
-                    "requires": [u for line in lines if line.startswith("Requires=") for u in line[9:].split()],
-                }
+            target = entry.resolve()
+            if not target.is_file():
+                continue
+            raw = target.read_bytes()
+            lines = [line.strip() for line in raw.decode("utf-8", errors="replace").splitlines()]
+            units[name] = {
+                "sha256": hashlib.sha256(raw).hexdigest(),
+                "oneshot": "Type=oneshot" in lines,
+                "requires": [u for line in lines if line.startswith("Requires=") for u in line[9:].split()],
+                "wanted": name in enabled,
+            }
         return units
+
+    def write_record(units):
+        state_file.parent.mkdir(parents=True, exist_ok=True)
+        tmp = state_file.with_suffix(".tmp")
+        tmp.write_text(json.dumps(units, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+        tmp.replace(state_file)
 
     prev = {}
     if state_file.is_file():
@@ -75,10 +84,16 @@ let
             prev = json.loads(state_file.read_text(encoding="utf-8"))
         except Exception:
             prev = {}
-    elif os.environ.get("CREWSHIP_OLD_GEN_PATH", "").strip():
-        # First switch with this script on an existing Nix host: compare against oldGenPath
-        # so changed services and oneshots restart while unchanged services stay running.
-        prev = collect(os.environ["CREWSHIP_OLD_GEN_PATH"].strip())
+    elif old_gen:
+        # No record yet, as on the first switch after main's crew.nix: the old generation's units are the ones that run.
+        prev = collect(old_gen)
+
+    if sys.argv[1:] == ["--record-only"]:
+        # start_services false allows no systemd call (CONTRIBUTING.md). Keep the units that run now as the record, so
+        # the next managed switch stops what left and restarts what changed meanwhile, also after a user manager restart.
+        if prev and not state_file.is_file():
+            write_record(prev)
+        sys.exit(0)
 
     new_dir = units_dir(os.environ["CREWSHIP_NEW_GEN_PATH"])
     current = collect(os.environ["CREWSHIP_NEW_GEN_PATH"])
@@ -95,51 +110,58 @@ let
         path = unit_dir / name
         return name in new_files or not (path.exists() or path.is_symlink())
 
+    def active(name):
+        return subprocess.run([systemctl, "--user", "is-active", "--quiet", name], check=False).returncode == 0
+
     run_ctl("daemon-reload")
 
-    # Stop managed units that left the generation. A removed timer stops first, then its service, which ends a run
-    # in progress (usage export, token report) without the timer starting another.
-    removed = sorted(set(prev) - set(current))
-    timers_gone = [n for n in removed if n.endswith(".timer")]
-    for name in dict.fromkeys(timers_gone + [n[: -len(".timer")] + ".service" for n in timers_gone] + removed):
+    # Stop managed units that left the generation or are no longer enabled. A timer stops first, then its service, which
+    # ends a run in progress (usage export, manual or timed token report) without the timer starting another.
+    was_on = {n for n, meta in prev.items() if not isinstance(meta, dict) or meta.get("wanted", True)}
+    is_on = {n for n, meta in current.items() if meta["wanted"]}
+    gone = sorted((set(prev) - set(current)) | (was_on - is_on))
+    timers_gone = [n for n in gone if n.endswith(".timer")]
+    for name in dict.fromkeys(timers_gone + [n[: -len(".timer")] + ".service" for n in timers_gone] + gone):
         if ours(name):
             # 5: the unit is no longer loaded because it was already stopped, as after a rollback.
             run_ctl("stop", name, allow=(0, 5))
 
-    timers = sorted(n for n in current if n.endswith(".timer"))
-    if timers:
-        run_ctl("start", "--no-block", *timers)
-
-    # A check unit a timer requires may refuse until its condition holds (the token suggestions receipt check does
-    # until a manual cycle succeeds). Its refusal keeps that timer stopped by design, so it is queued, never awaited.
-    gates = {u for n, meta in current.items() if n.endswith(".timer") for u in meta.get("requires", ())}
+    # A timer that requires a check unit (the token suggestions receipt check) rearms only on a fresh pass of that
+    # check, never on a RemainAfterExit pass from before: when the timer is stopped or the check changed, the check runs
+    # again first. Its refusal (no completed cycle for these inputs) keeps the timer stopped by design, so it is the one
+    # result that does not fail the switch. A running timer with an unchanged check is left as it is.
+    gates = set()
+    for name in sorted(n for n in is_on if n.endswith(".timer")):
+        need = current[name]["requires"]
+        gates.update(need)
+        if need and (not active(name) or any(u in current and changed(u) for u in need)):
+            if subprocess.run([systemctl, "--user", "restart", *need], check=False).returncode != 0:
+                continue
+        run_ctl("start", name)
 
     # Batch oneshot units so systemd honors After=/Wants= ordering across them;
     # restart oneshots whose recorded unit text or X-Restart-Triggers changed so RemainAfterExit units re-run.
     oneshot_start = []
     oneshot_restart = []
-    for name in sorted(n for n, meta in current.items() if n.endswith(".service") and meta["oneshot"]):
-        if name in gates:
-            run_ctl("restart" if changed(name) else "start", "--no-block", name)
-        else:
-            (oneshot_restart if changed(name) else oneshot_start).append(name)
+    for name in sorted(n for n in is_on - gates if n.endswith(".service") and current[n]["oneshot"]):
+        (oneshot_restart if changed(name) else oneshot_start).append(name)
     if oneshot_start:
         run_ctl("start", *oneshot_start)
     if oneshot_restart:
         run_ctl("restart", *oneshot_restart)
 
-    # Start new long-running managed services and restart ones whose unit text or X-Restart-Triggers changed.
-    for name in sorted(n for n, meta in current.items() if n.endswith(".service") and not meta["oneshot"]):
-        run_ctl("restart" if changed(name) else "start", "--no-block", name)
+    # Start new long-running services and restart ones whose unit text or X-Restart-Triggers changed. Each call waits
+    # for its job, so a start that fails (such as at the start limit) fails the switch.
+    for name in sorted(n for n in is_on if n.endswith(".service") and not current[n]["oneshot"]):
+        run_ctl("restart" if changed(name) else "start", name)
 
-    # A failed setup (such as a refused Firstmate pin) fails the switch and leaves the last good record, so the
-    # next switch compares against it and tries again.
     if failed:
-        sys.exit("crewship: these user unit actions failed, so this switch is not recorded: " + "; ".join(failed))
-    state_file.parent.mkdir(parents=True, exist_ok=True)
-    tmp = state_file.with_suffix(".tmp")
-    tmp.write_text(json.dumps(current, indent=2, sort_keys=True) + "\n", encoding="utf-8")
-    tmp.replace(state_file)
+        # A failed setup (such as a refused Firstmate pin) fails the switch. The record then also holds what this switch
+        # may have started, so a retry runs the failed units again and a rollback stops the new ones and restarts the
+        # changed ones.
+        write_record({**prev, **current})
+        sys.exit("crewship: these user unit actions failed, so the switch fails: " + "; ".join(failed))
+    write_record(current)
   '';
 in
 {
@@ -158,18 +180,29 @@ in
   home.activation.retireDispatcher = lib.hm.dag.entryBetween [ "linkGeneration" ] [ "writeBoundary" ] ''
     run ${pkgs.runtimeShell} ${../../blueprint/maintenance/retire-dispatcher.sh} offline ${config.systemd.user.systemctlPath}
   '';
+  # A switch that fails during activation leaves the home profile, and often its links, on the failed generation, while
+  # current-home still names the generation before it. When a rollback (crewship-pull, bootstrap.sh) activates that older
+  # generation again, compare against the failed one, so writeBoundary sets the profile back and linkGeneration removes
+  # the failed generation's links, such as the unit file of a service it added.
+  home.activation.undoFailedSwitch = lib.hm.dag.entryBefore [ "writeBoundary" ] ''
+    failedGenPath="$(readlink -e "$genProfilePath" || true)"
+    if [ "''${oldGenPath:-}" = "$newGenPath" ] && [ -n "$failedGenPath" ] && [ "$failedGenPath" != "$newGenPath" ]; then
+      oldGenPath="$failedGenPath"
+    fi
+  '';
   # After seedCargoConfig: the Blaze cargo unit copies ~/.cargo/config.toml and is skipped while it is absent.
-  # With start_services false the switch writes units and their wants links but makes no systemd call (CONTRIBUTING.md),
-  # and the record of the last managed generation stays, so the next managed switch catches up on what changed meanwhile.
-  home.activation.manageUserUnits = lib.mkIf cs.doc.start_services (lib.hm.dag.entryAfter [ "linkGeneration" "seedCargoConfig" ] ''
+  # With start_services false the switch writes units and their wants links but makes no systemd call (CONTRIBUTING.md);
+  # while a user manager runs, it keeps the units of the last managed generation as the record, so the next managed
+  # switch catches up on what changed meanwhile.
+  home.activation.manageUserUnits = lib.hm.dag.entryAfter [ "linkGeneration" "seedCargoConfig" ] ''
     xdg_runtime="''${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
     if [ -z "''${DRY_RUN:-}" ] && [ -S "$xdg_runtime/bus" ]; then
       export XDG_RUNTIME_DIR="$xdg_runtime"
       export CREWSHIP_OLD_GEN_PATH="''${oldGenPath:-}"
       export CREWSHIP_NEW_GEN_PATH="$newGenPath"
-      ${manageUserUnitsScript}
+      ${manageUserUnitsScript}${lib.optionalString (!cs.doc.start_services) " --record-only"}
     fi
-  '');
+  '';
   home.activation.installChecks = lib.hm.dag.entryAfter [ "writeBoundary" ] ''
     cd ${checks}
     find . ${stateFiles} | while read -r f; do

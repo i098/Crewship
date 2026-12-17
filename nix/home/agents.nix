@@ -533,7 +533,8 @@ in
   '');
 
   # The old schedule and any report in progress stop before linkGeneration replaces changed report inputs; with
-  # start_services false the switch refuses changed inputs while the timer is linked (docs/usage.md).
+  # start_services false the switch refuses changed inputs while the timer is linked or may still run: an offline
+  # disable removes the link but stops nothing, so the record of the last managed switch (crew.nix) also counts.
   home.activation.stopTokenScheduleForNewInputs = lib.mkIf tsConfigured (lib.hm.dag.entryBetween [ "linkGeneration" ] [ "writeBoundary" ] ''
     if [ -e ${lib.escapeShellArg "${tsAssets}/config.json"} ] && ! ${pkgs.diffutils}/bin/cmp -s ${lib.escapeShellArg "${tsAssets}/config.json"} ${tsConfigFile}; then
       ${if doc.start_services then ''
@@ -543,7 +544,8 @@ in
           run ${config.systemd.user.systemctlPath} --user stop crewship-token-suggestions.service
         fi
       '' else ''
-        if [ -L "$HOME/.config/systemd/user/timers.target.wants/crewship-token-suggestions.timer" ]; then
+        if [ -L "$HOME/.config/systemd/user/timers.target.wants/crewship-token-suggestions.timer" ] \
+          || ${pkgs.jq}/bin/jq -e '."crewship-token-suggestions.timer".wanted' "$HOME/.local/state/crewship/managed-user-units.json" > /dev/null 2>&1; then
           echo "Enable service management before changing inputs of an enabled timer." >&2
           exit 1
         fi

@@ -664,8 +664,11 @@ PY
       "with start_services false the Blaze units must be left out, or system-manager starts them")
     (assertTrue (offlineBlazeSys.system-manager.preActivationAssertions.crewshipBlazeXfsMount.enable)
       "the Blaze XFS mount check must still refuse a switch with start_services false")
-    (assertTrue (!(offlineAgentHome.config.home.activation ? manageUserUnits) && offlineAgentHome.config.home.activation.reloadSystemd.data == "")
-      "with start_services false the home switch must make no systemd call")
+    (assertTrue (lib.hasInfix " --record-only" offlineAgentHome.config.home.activation.manageUserUnits.data)
+      "with start_services false the home switch must only keep its record of user units")
+    (assertTrue (!(lib.hasInfix "--record-only" allHome.home.activation.manageUserUnits.data)) "with start_services true the home switch must manage user units")
+    (assertTrue (offlineAgentHome.config.home.activation.reloadSystemd.data == "") "with start_services false the home switch must make no systemd reload")
+    (assertTrue (lib.elem "writeBoundary" allHome.home.activation.undoFailedSwitch.before) "undoFailedSwitch must run before writeBoundary sets the home profile")
     # Ordering & semantics on setup units
     (assertTrue (lib.elem "crewship-seed-no-mistakes-config.service" allHome.systemd.user.services.crewship-no-mistakes-agent-setup.Unit.Wants) "no-mistakes-agent-setup must Want seed unit")
     (assertTrue (lib.elem "crewship-firstmate-checkout.service" allHome.systemd.user.services.crewship-gh-replies-register.Unit.Wants) "gh-replies-register must Want firstmate-checkout")

@@ -456,14 +456,16 @@ class _UserUnitSwitch:
         self.script = tmp_path / "manage-user-units.py"
         self.script.write_text(body, encoding="utf-8")
         self.log = tmp_path / "systemctl.log"
-        # The stand-in systemctl exits with the code a test sets for a call containing a given word.
+        # The stand-in systemctl exits with the code a test sets for a call containing a given run of words. Like
+        # systemctl, it reports success for --no-block once the job is queued, before the job can fail.
         self.codes = tmp_path / "codes"
         self.codes.write_text("", encoding="utf-8")
         self.ctl = tmp_path / "systemctl"
         self.ctl.write_text(
             "#!/usr/bin/env bash\n"
             f'echo "$*" >> "{self.log}"\n'
-            f'while read -r word code; do case " $* " in *" $word "*) exit "$code";; esac; done < "{self.codes}"\n',
+            'case " $* " in *" --no-block "*) exit 0;; esac\n'
+            f'while IFS="|" read -r words code; do case " $* " in *" $words "*) exit "$code";; esac; done < "{self.codes}"\n',
             encoding="utf-8",
         )
         self.ctl.chmod(0o755)
@@ -477,7 +479,7 @@ class _UserUnitSwitch:
         self.linked: set[str] = set()
 
     def switch(self, units: dict[str, tuple[str, str | None]], fail: dict[str, int] | None = None,
-               old_gen: Path | None = None) -> tuple[int, list[str]]:
+               old_gen: Path | None = None, args: tuple[str, ...] = ()) -> tuple[int, list[str]]:
         """units maps a unit name to (unit text, wants folder or None); returns the exit code and systemctl calls."""
         self.generation += 1
         gen = self.tmp / f"gen-{self.generation}"
@@ -501,7 +503,7 @@ class _UserUnitSwitch:
                 live.unlink()
             live.symlink_to(files / rel)
         self.linked = wanted
-        self.codes.write_text("".join(f"{word} {code}\n" for word, code in (fail or {}).items()), encoding="utf-8")
+        self.codes.write_text("".join(f"{words}|{code}\n" for words, code in (fail or {}).items()), encoding="utf-8")
         self.log.write_text("", encoding="utf-8")
         env = {
             "HOME": str(self.home),
@@ -510,7 +512,7 @@ class _UserUnitSwitch:
             "CREWSHIP_OLD_GEN_PATH": str(old_gen or ""),
             "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
         }
-        run = subprocess.run([sys.executable, str(self.script)], env=env, capture_output=True, text=True)
+        run = subprocess.run([sys.executable, str(self.script), *args], env=env, capture_output=True, text=True)
         return run.returncode, self.log.read_text(encoding="utf-8").splitlines()
 
 
@@ -544,10 +546,10 @@ def test_manage_user_units_starts_restarts_and_stops_without_sd_switch(tmp_path:
     code, calls1 = sw.switch(first)
     assert code == 0
     assert "--user daemon-reload" in calls1
-    assert "--user start --no-block chrome-autoprune.timer" in calls1
+    assert "--user start chrome-autoprune.timer" in calls1
     # Oneshots start in ONE batch call so systemd honors After=/Wants=.
     assert "--user start crewship-a.service crewship-b.service" in calls1
-    assert "--user start --no-block crewboard.service" in calls1
+    assert "--user start crewboard.service" in calls1
     assert not any(name in c for c in calls1 for name in untouched)
 
     # Switch 2: change X-Restart-Triggers on BOTH a RemainAfterExit oneshot and a long-running service.
@@ -557,7 +559,7 @@ def test_manage_user_units_starts_restarts_and_stops_without_sd_switch(tmp_path:
     code, calls2 = sw.switch(second)
     assert code == 0
     assert "--user restart crewship-a.service" in calls2
-    assert "--user restart --no-block crewboard.service" in calls2
+    assert "--user restart crewboard.service" in calls2
     assert not any(name in c for c in calls2 for name in untouched)
 
     # Switch 3: remove crewboard.service and the foreign links -> only crewboard stops.
@@ -588,29 +590,85 @@ def test_manage_user_units_starts_restarts_and_stops_without_sd_switch(tmp_path:
         old_gen=old_gen,
     )
     assert code == 0
-    assert "--user restart --no-block crewboard.service" in calls_first
-    assert "--user start --no-block vnc.service" in calls_first
-    assert "--user restart --no-block vnc.service" not in calls_first
+    assert "--user restart crewboard.service" in calls_first
+    assert "--user start vnc.service" in calls_first
+    assert "--user restart vnc.service" not in calls_first
     assert "--user stop removed.service" in calls_first
 
 
-def test_manage_user_units_fails_a_refused_setup_and_keeps_the_last_record(tmp_path: Path) -> None:
-    """CREW-104 review: a refused Firstmate pin or failed skills sync fails the switch instead of recording success."""
+def test_manage_user_units_fails_a_refused_setup_and_rolls_back_what_it_started(tmp_path: Path) -> None:
+    """CREW-104 review: a refused Firstmate pin or failed private sync fails the switch, a retry runs the setup again,
+    and a rollback to the old home stops the service the failed switch added and restarts the one it changed."""
     sw = _UserUnitSwitch(tmp_path)
-    units = {"crewship-a.service": (ONESHOT_A, "default.target.wants")}
-    assert sw.switch(units)[0] == 0
-    recorded = sw.state.read_text(encoding="utf-8")
+    old = {
+        "crewship-a.service": (ONESHOT_A, "default.target.wants"),
+        "vnc.service": ("[Service]\nType=simple\nExecStart=/nix/store/vnc-1\n", "default.target.wants"),
+    }
+    assert sw.switch(old)[0] == 0
 
-    refused = {"crewship-a.service": ("[Unit]\nX-Restart-Triggers=/nix/store/new-pin\n" + ONESHOT_A, "default.target.wants")}
-    code, calls = sw.switch(refused, fail={"crewship-a.service": 1})
+    refused = {
+        "crewship-a.service": ("[Unit]\nX-Restart-Triggers=/nix/store/new-pin\n" + ONESHOT_A, "default.target.wants"),
+        "vnc.service": ("[Service]\nType=simple\nExecStart=/nix/store/vnc-2\n", "default.target.wants"),
+        "crewboard.service": (BOARD, "default.target.wants"),
+    }
+    code, calls = sw.switch(refused, fail={"restart crewship-a.service": 1})
     assert code != 0
     assert "--user restart crewship-a.service" in calls
-    assert sw.state.read_text(encoding="utf-8") == recorded
+    assert "--user start crewboard.service" in calls
+    assert "--user restart vnc.service" in calls
 
-    # The next switch compares against the last good record, so the setup runs again.
+    # A rollback: the old home's activation removes the failed generation's links (undoFailedSwitch in crew.nix), so
+    # the harness links the old units again in place of the failed ones.
+    code, calls = sw.switch(old)
+    assert code == 0
+    assert "--user stop crewboard.service" in calls
+    assert "--user restart vnc.service" in calls
+    assert "--user restart crewship-a.service" in calls
+
+    # A retry instead runs the failed setup again and leaves what already runs alone.
+    assert sw.switch(refused, fail={"restart crewship-a.service": 1})[0] != 0
     code, calls = sw.switch(refused)
     assert code == 0
-    assert "--user restart crewship-a.service" in calls
+    assert "--user start crewship-a.service" in calls
+    assert "--user restart vnc.service" not in calls
+    assert not any(c.startswith("--user stop ") for c in calls)
+
+
+def test_manage_user_units_records_running_units_without_systemd_calls_when_offline(tmp_path: Path) -> None:
+    """CONTRIBUTING.md: start_services false makes no systemd call. CREW-104 review: the first offline switch after
+    main's crew.nix keeps the old generation's units as the record, so the next managed switch catches up."""
+    sw = _UserUnitSwitch(tmp_path)
+    old = {
+        "crewboard.service": ("[Unit]\nX-Restart-Triggers=/nix/store/old\n[Service]\nType=simple\n", "default.target.wants"),
+        "removed.service": ("[Service]\nType=simple\nExecStart=/nix/store/old\n", "default.target.wants"),
+    }
+    sw.switch(old)
+    old_gen = tmp_path / f"gen-{sw.generation}"
+    sw.state.unlink()
+    staged = {"crewboard.service": ("[Unit]\nX-Restart-Triggers=/nix/store/new\n[Service]\nType=simple\n", "default.target.wants")}
+
+    code, calls = sw.switch(staged, old_gen=old_gen, args=("--record-only",))
+    assert code == 0
+    assert calls == []
+    assert sorted(json.loads(sw.state.read_text(encoding="utf-8"))) == ["crewboard.service", "removed.service"]
+
+    # A second offline switch keeps that record: it still names what runs.
+    staged_gen = tmp_path / f"gen-{sw.generation}"
+    assert sw.switch(staged, old_gen=staged_gen, args=("--record-only",)) == (0, [])
+    assert sorted(json.loads(sw.state.read_text(encoding="utf-8"))) == ["crewboard.service", "removed.service"]
+
+    code, calls = sw.switch(staged, old_gen=tmp_path / f"gen-{sw.generation}")
+    assert code == 0
+    assert "--user stop removed.service" in calls
+    assert "--user restart crewboard.service" in calls
+
+
+def test_manage_user_units_fails_a_service_start_that_fails_after_queueing(tmp_path: Path) -> None:
+    """CREW-104 review: a start that hits the start limit fails the switch; systemctl --no-block would report it queued."""
+    sw = _UserUnitSwitch(tmp_path)
+    code, calls = sw.switch({"crewboard.service": (BOARD, "default.target.wants")}, fail={"start crewboard.service": 1})
+    assert code != 0
+    assert "--user start crewboard.service" in calls
 
 
 def test_manage_user_units_disable_stops_timer_then_running_job(tmp_path: Path) -> None:
@@ -641,9 +699,10 @@ def test_manage_user_units_disable_stops_timer_then_running_job(tmp_path: Path) 
     ]
 
 
-def test_manage_user_units_queues_a_timer_check_and_leaves_same_name_replacements(tmp_path: Path) -> None:
-    """A refused token receipt check keeps its timer stopped without failing the switch; a unit someone else put at a
-    removed unit's path is left running (docs/agent-host-move.md)."""
+def test_manage_user_units_reruns_a_timer_check_and_leaves_same_name_replacements(tmp_path: Path) -> None:
+    """docs/usage.md: the token suggestions timer starts only after a fresh pass of its receipt check, and a refused
+    check keeps it stopped without failing the switch (CREW-104 review). A unit someone else put at a removed unit's
+    path is left running (docs/agent-host-move.md)."""
     sw = _UserUnitSwitch(tmp_path)
     check = "[Unit]\nDefaultDependencies=false\n[Service]\nType=oneshot\nRemainAfterExit=true\nExecStart=/bin/false\n"
     units = {
@@ -655,11 +714,38 @@ def test_manage_user_units_queues_a_timer_check_and_leaves_same_name_replacement
         ),
         "crewboard.service": (BOARD, "default.target.wants"),
     }
-    # systemctl --no-block only queues the job, so the check's refusal cannot reach the switch.
+    timer_stopped = {"is-active --quiet crewship-token-suggestions.timer": 3}
+    rerun = "--user restart crewship-token-suggestions-check.service"
+    arm = "--user start crewship-token-suggestions.timer"
+    refused = {**timer_stopped, "restart crewship-token-suggestions-check.service": 1}
+
+    code, calls = sw.switch(units, fail=refused)
+    assert code == 0
+    assert rerun in calls
+    assert arm not in calls
+
+    # The timer is still stopped and the check is unchanged: its earlier result does not count, so it runs again.
+    code, calls = sw.switch(units, fail=refused)
+    assert code == 0
+    assert rerun in calls
+    assert arm not in calls
+    code, calls = sw.switch(units, fail=timer_stopped)
+    assert code == 0
+    assert calls.index(rerun) < calls.index(arm)
+
+    # A running timer with an unchanged check is left as it is.
     code, calls = sw.switch(units)
     assert code == 0
-    assert "--user start --no-block crewship-token-suggestions-check.service" in calls
-    assert not any(c.startswith("--user start crewship-token-suggestions-check.service") for c in calls)
+    assert not any("crewship-token-suggestions-check.service" in c for c in calls)
+
+    # New inputs change the check, which runs again before the running timer is confirmed.
+    units["crewship-token-suggestions-check.service"] = (
+        "[Unit]\nX-Restart-Triggers=/nix/store/new-inputs\n" + check,
+        "default.target.wants",
+    )
+    code, calls = sw.switch(units)
+    assert code == 0
+    assert calls.index(rerun) < calls.index(arm)
 
     # crewboard.service leaves the generation, and the person installs their own unit under that name.
     del units["crewboard.service"]
@@ -670,3 +756,69 @@ def test_manage_user_units_queues_a_timer_check_and_leaves_same_name_replacement
     code, calls = sw.switch(units)
     assert code == 0
     assert not any("crewboard.service" in c for c in calls)
+
+
+def test_manage_user_units_removal_stops_a_report_started_by_hand(tmp_path: Path) -> None:
+    """docs/usage.md: with service management on, removing token suggestions also stops a report started by hand, here
+    while the timer was never enabled (CREW-104 review)."""
+    sw = _UserUnitSwitch(tmp_path)
+    configured = {
+        "crewship-token-suggestions.timer": ("[Timer]\nOnCalendar=daily\n", None),
+        "crewship-token-suggestions.service": ("[Service]\nType=oneshot\nExecStart=/bin/true\n", None),
+    }
+    code, calls = sw.switch(configured)
+    assert code == 0
+    assert not any(c.startswith("--user start ") for c in calls)
+
+    code, calls = sw.switch({})
+    assert code == 0
+    assert [c for c in calls if c.startswith("--user stop ")] == [
+        "--user stop crewship-token-suggestions.timer",
+        "--user stop crewship-token-suggestions.service",
+    ]
+
+
+def test_undo_failed_switch_compares_a_rollback_with_the_failed_generation(tmp_path: Path) -> None:
+    """CREW-104 review: after a home switch failed during activation, the old home's activation must compare against
+    the failed generation, so writeBoundary sets the profile back and linkGeneration removes the failed links. Home
+    Manager 5c6bfac9 sets oldGenPath from current-home, which a failed switch never moved."""
+    body = _extract_block(
+        CREW_HOME, r"home\.activation\.undoFailedSwitch = lib\.hm\.dag\.entryBefore \[ \"writeBoundary\" \] ''(.*?)'';"
+    ).replace("''${", "${")
+    snippet = tmp_path / "undo-failed-switch.sh"
+    snippet.write_text(body, encoding="utf-8")
+    gens = {}
+    for name in ("old", "failed", "new"):
+        gens[name] = tmp_path / f"home-manager-files-{name}"
+        gens[name].mkdir()
+    profile = tmp_path / "profiles/home-manager"
+    profile.parent.mkdir()
+
+    def old_gen_path(profile_gen: str | None, current_home: str | None, activating: str) -> str:
+        if profile.is_symlink():
+            profile.unlink()
+        if profile_gen:
+            profile.symlink_to(gens[profile_gen])
+        set_old = f'oldGenPath="{gens[current_home]}"; ' if current_home else ""
+        script = (
+            f'set -euo pipefail; genProfilePath="{profile}"; newGenPath="{gens[activating]}"; {set_old}'
+            f'. "{snippet}"; echo "${{oldGenPath-unset}}"'
+        )
+        run = subprocess.run(["bash", "-c", script], capture_output=True, text=True, check=True)
+        return run.stdout.strip()
+
+    # Rollback after a failed switch: the profile names the failed generation, current-home the old one.
+    assert old_gen_path("failed", "old", "old") == str(gens["failed"])
+    # A normal switch: home-manager set the profile to the new generation before activation.
+    assert old_gen_path("new", "old", "new") == str(gens["old"])
+    # Rollback after a switch that passed and a check that failed: current-home already names the new generation.
+    assert old_gen_path("new", "new", "old") == str(gens["new"])
+    # Direct activation of another generation, and activation of the same generation again.
+    assert old_gen_path("old", "old", "new") == str(gens["old"])
+    assert old_gen_path("old", "old", "old") == str(gens["old"])
+    # Another generation while the profile names a third one, as after `nix-env --switch-generation` with no
+    # activation: the links on disk can be current-home's, so Home Manager's choice stays.
+    assert old_gen_path("failed", "old", "new") == str(gens["old"])
+    # First activation: no profile and no current-home. Then a profile someone removed.
+    assert old_gen_path(None, None, "new") == "unset"
+    assert old_gen_path(None, "old", "old") == str(gens["old"])
