@@ -703,6 +703,29 @@ def test_manage_user_units_records_running_units_without_systemd_calls_when_offl
     assert "--user restart crewboard.service" in calls
 
 
+def test_manage_user_units_stops_units_staged_offline_after_a_user_manager_restart(tmp_path: Path) -> None:
+    """CREW-117 review: an offline switch adds crewboard, enables a timer and changes vnc; a user manager restart then
+    starts them from their wants links. The next managed switch that takes them back must stop the board and the timer
+    and restart vnc, though a record from an earlier managed switch exists."""
+    sw = _UserUnitSwitch(tmp_path)
+    timer = ("[Timer]\nOnCalendar=daily\n", None)
+    vnc = ("[Service]\nType=simple\nExecStart=/nix/store/vnc-1\n", "default.target.wants")
+    managed = {"vnc.service": vnc, "crewship-token-suggestions.timer": timer}
+    assert sw.switch(managed)[0] == 0
+    staged = {
+        "vnc.service": ("[Service]\nType=simple\nExecStart=/nix/store/vnc-2\n", "default.target.wants"),
+        "crewship-token-suggestions.timer": (timer[0], "timers.target.wants"),
+        "crewboard.service": (BOARD, "default.target.wants"),
+    }
+    assert sw.switch(staged, args=("--record-only",)) == (0, [])
+    # The user manager restarts here and starts what the staged wants links name.
+    code, calls = sw.switch({**managed, "vnc.service": staged["vnc.service"]})
+    assert code == 0
+    assert "--user stop crewboard.service" in calls
+    assert "--user stop crewship-token-suggestions.timer" in calls
+    assert "--user restart vnc.service" in calls
+
+
 def test_manage_user_units_fails_a_service_start_that_fails_after_queueing(tmp_path: Path) -> None:
     """CREW-104 review: a start that hits the start limit fails the switch; systemctl --no-block would report it queued."""
     sw = _UserUnitSwitch(tmp_path)

@@ -88,15 +88,21 @@ let
         # No record yet, as on the first switch after main's crew.nix: the old generation's units are the ones that run.
         prev = collect(old_gen)
 
-    if sys.argv[1:] == ["--record-only"]:
-        # start_services false allows no systemd call (CONTRIBUTING.md). Keep the units that run now as the record, so
-        # the next managed switch stops what left and restarts what changed meanwhile, also after a user manager restart.
-        if prev and not state_file.is_file():
-            write_record(prev)
-        sys.exit(0)
-
     new_dir = units_dir(os.environ["CREWSHIP_NEW_GEN_PATH"])
     current = collect(os.environ["CREWSHIP_NEW_GEN_PATH"])
+
+    if sys.argv[1:] == ["--record-only"]:
+        # start_services false allows no systemd call (CONTRIBUTING.md). The units that run now keep running, and a user
+        # manager restart starts the staged ones, so the record holds both: the next managed switch then stops what left
+        # either and restarts what changed. The running unit's hash stays, so a changed unit restarts.
+        staged = {**current, **prev}
+        for name in set(prev) & set(current):
+            if isinstance(prev[name], dict):
+                staged[name] = {**prev[name], "wanted": prev[name].get("wanted", True) or current[name]["wanted"]}
+        if staged:
+            write_record(staged)
+        sys.exit(0)
+
     new_files = {p.name for p in new_dir.iterdir()} if new_dir.is_dir() else set()
 
     def changed(name):
@@ -193,18 +199,25 @@ in
     fi
   '';
   # After seedCargoConfig: the Blaze cargo unit copies ~/.cargo/config.toml and is skipped while it is absent.
-  # With start_services false the switch writes units and their wants links but makes no systemd call (CONTRIBUTING.md);
-  # while a user manager runs, it keeps the units of the last managed generation as the record, so the next managed
-  # switch catches up on what changed meanwhile.
-  home.activation.manageUserUnits = lib.hm.dag.entryAfter [ "linkGeneration" "seedCargoConfig" ] ''
-    xdg_runtime="''${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
-    if [ -z "''${DRY_RUN:-}" ] && [ -S "$xdg_runtime/bus" ]; then
-      export XDG_RUNTIME_DIR="$xdg_runtime"
+  # With start_services false, or with no user manager to reach, the switch writes units and their wants links but makes
+  # no systemd call (CONTRIBUTING.md); it adds the staged units to the record, so the next managed switch catches up on
+  # what changed meanwhile.
+  home.activation.manageUserUnits = lib.hm.dag.entryAfter [ "linkGeneration" "seedCargoConfig" ] (''
+    if [ -z "''${DRY_RUN:-}" ]; then
       export CREWSHIP_OLD_GEN_PATH="''${oldGenPath:-}"
       export CREWSHIP_NEW_GEN_PATH="$newGenPath"
-      ${manageUserUnitsScript}${lib.optionalString (!cs.doc.start_services) " --record-only"}
+  '' + (if cs.doc.start_services then ''
+      xdg_runtime="''${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+      if [ -S "$xdg_runtime/bus" ]; then
+        XDG_RUNTIME_DIR="$xdg_runtime" ${manageUserUnitsScript}
+      else
+        ${manageUserUnitsScript} --record-only
+      fi
+  '' else ''
+      ${manageUserUnitsScript} --record-only
+  '') + ''
     fi
-  '';
+  '');
   home.activation.installChecks = lib.hm.dag.entryAfter [ "writeBoundary" ] ''
     cd ${checks}
     find . ${stateFiles} | while read -r f; do

@@ -660,9 +660,12 @@ PY
       "with start_services false the Blaze units must be left out, or system-manager starts them")
     (assertTrue (offlineBlazeSys.system-manager.preActivationAssertions.crewshipBlazeXfsMount.enable)
       "the Blaze XFS mount check must still refuse a switch with start_services false")
-    (assertTrue (lib.hasInfix " --record-only" offlineAgentHome.config.home.activation.manageUserUnits.data)
-      "with start_services false the home switch must only keep its record of user units")
-    (assertTrue (!(lib.hasInfix "--record-only" allHome.home.activation.manageUserUnits.data)) "with start_services true the home switch must manage user units")
+    (let
+      managedCall = data: lib.any (lib.hasSuffix "-crewship-manage-user-units") (lib.splitString "\n" data);
+    in assertTrue (managedCall allHome.home.activation.manageUserUnits.data
+      && !(managedCall offlineAgentHome.config.home.activation.manageUserUnits.data)
+      && lib.hasInfix " --record-only" offlineAgentHome.config.home.activation.manageUserUnits.data)
+      "with start_services true the home switch must manage user units, and with false only keep its record of them")
     (assertTrue (offlineAgentHome.config.home.activation.reloadSystemd.data == "") "with start_services false the home switch must make no systemd reload")
     (assertTrue (lib.elem "writeBoundary" allHome.home.activation.undoFailedSwitch.before) "undoFailedSwitch must run before writeBoundary sets the home profile")
     # Ordering & semantics on setup units
