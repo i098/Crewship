@@ -1,9 +1,9 @@
-"""Slice E patch test: the doorbell-composer decision and the ring with a fake pane.
+"""Slice E patch test: the doorbell-composer check and the ring with a fake pane.
 
-The patch 0016 adds `fm_task_inbox_composer_action` (a pure decision over the
-composer text and the constant doorbell line) and makes the ring read the
-composer again after a delivery attempt, submitting a stuck copy of its own
-line once and never touching foreign text. This test drives the pure function
+The patch 0016 makes the ring read the composer again after a delivery attempt,
+submitting a stuck copy of its own line once and never touching foreign text.
+Upstream's `fm_task_inbox_composer_holds` decides whether the composer holds
+that line, for the ring and for each quiet poll. This test drives that check
 across its input classes and drives `fm_task_inbox_ring` against a fake `tern`
 pane command, so no real pane is ever typed into.
 """
@@ -186,7 +186,7 @@ def run_bash(firstmate, tmp_path, body, state=None):
     return result.stdout, result.stderr
 
 
-def test_composer_action_classes(firstmate, tmp_path):
+def test_composer_holds_classes(firstmate, tmp_path):
     state = fake_tern_state(tmp_path)
     (tmp_path / "bin").mkdir()
     (tmp_path / "bin" / "tern").write_text(FAKE_TERN)
@@ -195,26 +195,38 @@ def test_composer_action_classes(firstmate, tmp_path):
         firstmate,
         tmp_path,
         """\
-set -euo pipefail
+set -uo pipefail
 source "$1/bin/fm-task-inbox-lib.sh"
 line=$(fm_task_inbox_doorbell_line "$FAKE_TERN_STATE/demo.inbox/.probe")
 [ -n "$line" ] || { echo "doorbell line empty" >&2; exit 1; }
-# Empty composer: none.
-[ "$(fm_task_inbox_composer_action "" "$line")" = none ]
-# The doorbell line alone: submit.
-[ "$(fm_task_inbox_composer_action "$line" "$line")" = submit ]
-# A text a person typed: foreign, never submitted or cleared.
-[ "$(fm_task_inbox_composer_action "I typed this myself" "$line")" = foreign ]
-# A person's text that only contains the words of the doorbell: foreign.
-[ "$(fm_task_inbox_composer_action "Firstmate instruction waiting: list the mails please" "$line")" = foreign ]
-# Line wrapping and stray whitespace in the composer still mean our line.
-wrapped=$(printf '%s' "$line" | sed 's/ / \\n/g')
-[ "$(fm_task_inbox_composer_action "$wrapped" "$line")" = submit ]
-echo CLASSES-OK
+holds() {  # <class> <composer-text>
+  printf '%s' "$2" > "$FAKE_TERN_STATE/composer"
+  if fm_task_inbox_composer_holds tern "1:2" "$line"; then
+    echo "$1=held"
+  else
+    echo "$1=free"
+  fi
+}
+holds empty ""
+holds line "$line"
+holds draft "I typed this myself"
+holds words "Firstmate instruction waiting: list the mails please"
+holds wrapped "$(printf '%s' "$line" | fold -s -w 60)"
 """,
         state=state,
     )
-    assert "CLASSES-OK" in out
+    assert out.splitlines() == [
+        # An empty composer holds no doorbell line.
+        "empty=free",
+        # The doorbell line alone: the ring and each quiet poll submit it.
+        "line=held",
+        # A text a person typed is never submitted or cleared.
+        "draft=free",
+        # A person's text that only contains the words of the doorbell.
+        "words=free",
+        # The line wrapped at a pane width of 60 columns still means our line.
+        "wrapped=held",
+    ]
 
 
 def test_ring_submits_its_stuck_line_after_a_swallowed_enter(firstmate, tmp_path):
