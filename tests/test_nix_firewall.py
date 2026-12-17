@@ -743,22 +743,7 @@ exit 0
                         unit.unlink(missing_ok=True)
                         ever_accepted = False
                         if kind == "drop":
-                            proc = subprocess.run(
-                                [str(FIREWALL_RELEASE), "--if-unmanaged"],
-                                env=env,
-                                capture_output=True,
-                                text=True,
-                            )
-                            assert proc.returncode == 0, f"{where}: {proc.stderr}"
-                            assert not loaded.exists() and not accepted.exists(), (
-                                f"{where}: firewall state left after its unit was dropped"
-                            )
-                            assert running.exists() == ufw_on, f"{where}: UFW is not running"
-                            if ufw_on and had_accepted:
-                                assert (
-                                    "allow 2222/tcp comment 'Crewship SSH'"
-                                    in rules.read_text().splitlines()
-                                ), f"{where}: UFW came back without the SSH port"
+                            _assert_release_after_drop(env, where, state_dir, ufw_on, had_accepted)
                     else:
                         unit.write_text("[Service]\n")
                         ports_ok = port_ok
@@ -805,20 +790,46 @@ exit 0
                                 f"{where}: UFW state changed on refused load"
                             )
 
-                    if loaded.exists():
-                        assert 2222 in _ssh_ports(loaded.read_text()), (
-                            f"{where}: loaded a ruleset that misses SSH port 2222"
-                        )
-                    if ever_accepted:
-                        assert loaded.exists(), f"{where}: no ruleset loaded after one was accepted"
-                    assert enabled.exists() == ufw_on, f"{where}: UFW's ENABLED setting changed"
-                    if ufw_on:
-                        assert loaded.exists() or running.exists(), (
-                            f"{where}: UFW is enabled, but neither UFW nor the Crewship table runs"
-                        )
-                    assert martians.read_text() == "1\n", f"{where}: log_martians is not 1"
+                    _assert_host_invariants(where, state_dir, ufw_on, ever_accepted)
                 checked += 1
     assert checked == 798
+
+
+def _assert_release_after_drop(
+    env: dict[str, str], where: str, state_dir: Path, ufw_on: bool, had_accepted: bool
+) -> None:
+    proc = subprocess.run(
+        [str(FIREWALL_RELEASE), "--if-unmanaged"], env=env, capture_output=True, text=True
+    )
+    assert proc.returncode == 0, f"{where}: {proc.stderr}"
+    assert not (state_dir / "loaded.nft").exists(), (
+        f"{where}: table left after its unit was dropped"
+    )
+    assert not (state_dir / "firewall-accepted.nft").exists(), (
+        f"{where}: accepted copy left after its unit was dropped"
+    )
+    assert (state_dir / "ufw.running").exists() == ufw_on, f"{where}: UFW is not running"
+    if ufw_on and had_accepted:
+        assert (
+            "allow 2222/tcp comment 'Crewship SSH'"
+            in (state_dir / "ufw.rules").read_text().splitlines()
+        ), f"{where}: UFW came back without the SSH port"
+
+
+def _assert_host_invariants(where: str, state_dir: Path, ufw_on: bool, ever_accepted: bool) -> None:
+    loaded = state_dir / "loaded.nft"
+    if loaded.exists():
+        assert 2222 in _ssh_ports(loaded.read_text()), (
+            f"{where}: loaded a ruleset that misses SSH port 2222"
+        )
+    if ever_accepted:
+        assert loaded.exists(), f"{where}: no ruleset loaded after one was accepted"
+    assert (state_dir / "ufw.enabled").exists() == ufw_on, f"{where}: UFW's ENABLED setting changed"
+    if ufw_on:
+        assert loaded.exists() or (state_dir / "ufw.running").exists(), (
+            f"{where}: UFW is enabled, but neither UFW nor the Crewship table runs"
+        )
+    assert (state_dir / "log_martians").read_text() == "1\n", f"{where}: log_martians is not 1"
 
 
 def _run_firewall_release(
