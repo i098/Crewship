@@ -59,8 +59,9 @@ esac
 @pytest.mark.parametrize("outage", ["none", "update", "download", "slow-update", "slow-download"])
 def test_base_packages_install_through_a_snapshot_outage(tmp_path, outage):
     step = next(
-        run for run in re.findall(r"^RUN ((?:.*\\\n)*.*)$", DOCKERFILE.read_text(), re.M)
-        if "snapshot.ubuntu.com" in run
+        run
+        for run in re.findall(r"^RUN ((?:.*\\\n)*.*)$", DOCKERFILE.read_text(), re.M)
+        if "/tmp/snapshot-sources" in run
     )
     for directory in ("etc/apt/sources.list.d", "tmp", "var/lib/apt/lists", "bin"):
         (tmp_path / directory).mkdir(parents=True)
@@ -79,7 +80,9 @@ def test_base_packages_install_through_a_snapshot_outage(tmp_path, outage):
     script = re.sub(r"(?<![\w.:/}])/(etc|tmp|var)/", rf"{tmp_path}/\1/", step)
     result = subprocess.run(
         ["sh", "-c", f'PATH="{tmp_path}/bin:$PATH"; {script}'],
-        capture_output=True, text=True, timeout=30,
+        capture_output=True,
+        text=True,
+        timeout=30,
     )
 
     assert result.returncode == 0, result.stderr
