@@ -78,11 +78,16 @@ if [ "$(readlink -f "$P")" != "$old" ]; then nix-env -p "$P" --rollback; fi
 [ "$(readlink -f "$P")" = "$old" ] || { log "rollback did not reach $old"; exit 1; }
 "$old/bin/activate"
 daemon
-# The failed home generation carries its way back (nix/home/crew.nix); one without it goes back through the old activate.
+"$libexec/crewship-firewall-release" --if-unmanaged || log "firewall release failed"
+# The failed home generation carries its way back (nix/home/crew.nix). One without it goes back through the old activate,
+# after current-home names the failed generation: home-manager moves current-home only after an activation ends well,
+# and an activate removes the links of the generation current-home names, so the failed home loses its links.
+# The old activate's nix-env builds its user-environment again when the store no longer has it: one job, as above.
 failed_home=$(readlink -f "$home_dir/.local/state/nix/profiles/home-manager")
 if [ "$failed_home" != "$old_home" ]; then
-  runuser -u "$user" -- env NIX_DAEMON_SH="$nix_daemon_sh" sh -c 'if [ -r "$NIX_DAEMON_SH" ]; then . "$NIX_DAEMON_SH"; fi
-    if [ -x "$1/crewship-home-rollback" ]; then exec "$1/crewship-home-rollback" "$1" "$2"; fi; exec "$2/activate"' sh "$failed_home" "$old_home"
+  runuser -u "$user" -- env NIX_CONFIG='max-jobs = 1' NIX_DAEMON_SH="$nix_daemon_sh" sh -c 'if [ -r "$NIX_DAEMON_SH" ]; then . "$NIX_DAEMON_SH"; fi
+    if [ -x "$1/crewship-home-rollback" ]; then exec "$1/crewship-home-rollback" "$1" "$2"; fi
+    ln -sfn "$1" "$3/.local/state/home-manager/gcroots/current-home"; exec "$2/activate"' sh "$failed_home" "$old_home" "$home_dir"
 fi
 runuser -u "$user" -- "$libexec/crewship-restore-pre-nix-paths" "$home_dir"
 log "rolled back to $old"

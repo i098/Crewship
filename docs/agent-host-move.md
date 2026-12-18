@@ -115,6 +115,7 @@ The home switch has no `sd-switch`: its first run stopped every active user unit
 Instead, each home activation manages only the unit files of the home generation (`nix/home/crew.nix`); its own `default.target.wants` and `timers.target.wants` folders say which units it enables.
 It first stops managed units that left the generation or are no longer enabled, and only then reloads the user manager (`systemctl --user daemon-reload`), because a reload first makes systemd fail a removed timer instead of stopping it.
 Then it starts enabled timers and new oneshot setup units together (so `After=`/`Wants=` ordering holds), and restarts enabled oneshot and long-running services whose unit text or `X-Restart-Triggers` changed.
+It never restarts `crewship-vnc.service`, which would end the review desktop session, or `fm-imessage.service`: after the units step, it rolls out the iMessage bridge with `imessage-deploy.ts` when a staged build differs.
 A stopped timer stops before its service, so a running usage export or token report, also one started by hand, ends and does not start again.
 Before it starts a timer that requires a check unit (the token suggestions receipt check), it runs the check again when the timer is stopped or the check changed; a refused check keeps the timer stopped and does not fail the switch.
 Unchanged running services, login sessions, and the account's other units (such as `no-mistakes-daemon-*`, or units another home-manager profile links from `/nix/store`) stay up untouched, also when another tool puts a unit file under the name of a removed unit.
@@ -126,6 +127,7 @@ It adds the units of the new generation to the record and keeps the record of th
 So the next switch with service management on stops the units that left and restarts the changed ones, also when a restart of the user manager already started the new units from their links.
 A unit that changed while service management was off restarts at that switch also when the switch brings back its earlier text, because a restart of the user manager can have started the staged text.
 The step is skipped in a dry run.
+Running agent sessions and login sessions stay up, with two exceptions.
 `nix/home/ci.nix` stops and disables the legacy user-level CI units (`forgejo.service`, `forgejo-dump.timer`, and `runner-up*`) after Home Manager's link-collision check and before `linkGeneration` when the native Nix system CI units take over; this step is skipped when the account has no user bus, and in a dry run.
 The `retireDispatcher` step in `nix/home/crew.nix` stops the retired Cloudflare dispatcher (`cf-runner-dispatch.service`) when the account has a user bus, and deletes its unit and files.
 The account has lingering on, so its user units run without a login.
@@ -151,12 +153,12 @@ Read the result with `journalctl -u crewship-pull`: `healthy`, `wait: <reason>`,
 
 ### Roll back
 
-A failed pull or `blueprint/nix/bootstrap.sh` switch (including a failed `crewship-verify.service`) rolls back by itself. It returns the system profile and the home to the generations from before the run, activates them, and exits 1, so the unit shows failed.
+A failed pull or `blueprint/nix/bootstrap.sh` switch (including a failed `crewship-verify.service`) rolls back by itself. It returns the system profile and the home to the generations from before the run, activates them, starts UFW again with the SSH ports allowed when the older system has no Nix firewall, restores any backed-up old paths from `~/.local/state/crewship/pre-nix-backup` as the account, and exits 1, so the unit shows failed.
 The home goes back through `crewship-home-rollback` in the failed generation, with the failed and the old generation as arguments.
 The script names the failed generation as current, so the activation of the old generation sets the home profile back and removes the links of the failed generation.
 When the old generation has no `crewship-home-rollback` of its own, its activation only starts timers. The script then stops the units that the failed switch started and restarts the units that it changed. With service management off, it only keeps them in the record.
 A pull runs the `crewship-pull` of the system generation from before it. A copy older than `crewship-home-rollback` runs the old home's `activate` and leaves those units as they are, so make the first switch to these generations with `blueprint/nix/bootstrap.sh`.
-To go back by hand after a good switch, as root run `nix-env -p /nix/var/nix/profiles/system-manager-profiles/system-manager --rollback` and then `/nix/var/nix/profiles/system-manager-profiles/system-manager/bin/activate`. As the account, run `G=$(readlink -f ~/.local/state/nix/profiles/home-manager); "$G/crewship-home-rollback" "$G" <old generation>`.
+To go back by hand after a good switch, as root first keep the path of the Nix `nft` with `nft_bin=$(readlink -f /run/system-manager/sw/bin/nft)`, because the older generation may not have it. Then run `nix-env -p /nix/var/nix/profiles/system-manager-profiles/system-manager --rollback`, `/nix/var/nix/profiles/system-manager-profiles/system-manager/bin/activate` and `CREWSHIP_NFT_BIN="$nft_bin" blueprint/maintenance/crewship-firewall-release --if-unmanaged`, which starts UFW again when that generation has no Nix firewall. As the account, run `G=$(readlink -f ~/.local/state/nix/profiles/home-manager); NIX_CONFIG='max-jobs = 1' "$G/crewship-home-rollback" "$G" <old generation>`, because the old generation's `nix-env` builds the user environment again when the store no longer has it.
 The pull does not retry a commit it handled, so push a fixed commit to `release` to move on.
 To leave Nix and go back to Ansible, use the undo step above.
 

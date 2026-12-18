@@ -162,9 +162,12 @@ let
         run_ctl("restart", *oneshot_restart)
 
     # Start new long-running services and restart ones whose unit text or X-Restart-Triggers changed. Each call waits
-    # for its job, so a start that fails (such as at the start limit) fails the switch.
+    # for its job, so a start that fails (such as at the start limit) fails the switch. A restart would end the review
+    # desktop's session, and the iMessage bridge upgrades only through imessage-deploy (docs/imessage.md), so a switch
+    # only starts those two.
     for name in sorted(n for n in is_on if n.endswith(".service") and not current[n]["oneshot"]):
-        run_ctl("restart" if changed(name) else "start", name)
+        keep = name in ("crewship-vnc.service", "fm-imessage.service")
+        run_ctl("restart" if changed(name) and not keep else "start", name)
 
     if failed:
         # A failed setup (such as a refused Firstmate pin) fails the switch. The record then also holds what this switch
@@ -180,7 +183,20 @@ let
   runManageUserUnits = if cs.doc.start_services then ''
     xdg_runtime="''${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
     if [ -S "$xdg_runtime/bus" ]; then
-      XDG_RUNTIME_DIR="$xdg_runtime" ${manageUserUnitsScript}
+      export XDG_RUNTIME_DIR="$xdg_runtime"
+      ${manageUserUnitsScript}
+      if [ -x "$HOME/.local/bin/imessage-deploy.ts" ] && [ -d "$HOME/.local/share/crewship/imessage/stage" ]; then
+        (
+          # The activation PATH holds only home-manager's own tools, and the deploy tool runs flock and systemctl.
+          export FM_DEPLOY_SYSTEMCTL=${config.systemd.user.systemctlPath} FM_IMESSAGE_DIR="$HOME/.local/share/crewship/imessage" PATH="${pkgs.util-linux}/bin:$PATH"
+          bun_bin="${cs.callPkg ../pkgs/bun.nix { }}/bin/bun"
+          rc=0
+          "$bun_bin" "$HOME/.local/bin/imessage-deploy.ts" needed || rc=$?
+          if [ "$rc" -eq 3 ]; then
+            "$bun_bin" "$HOME/.local/bin/imessage-deploy.ts"
+          fi
+        )
+      fi
     else
       ${manageUserUnitsScript} --record-only
     fi
@@ -222,6 +238,30 @@ in
   home.activation.reloadSystemd = lib.mkForce (lib.hm.dag.entryAfter [ "linkGeneration" ] "");
   home.activation.retireDispatcher = lib.hm.dag.entryBetween [ "linkGeneration" ] [ "writeBoundary" ] ''
     run ${pkgs.runtimeShell} ${../../blueprint/maintenance/retire-dispatcher.sh} offline ${config.systemd.user.systemctlPath}
+  '';
+  # Move pre-existing non-Nix-store paths out of the way before home-manager checks link targets,
+  # so upgrading an Ansible or earlier-Nix host never aborts with "would be clobbered".
+  home.activation.crewshipBackupOldPaths = lib.hm.dag.entryBefore [ "checkLinkTargets" ] ''
+    if [ -z "''${DRY_RUN:-}" ]; then
+      backup_dir="$HOME/.local/state/crewship/pre-nix-backup/$(date +%Y%m%d-%H%M%S)"
+      for rel in \
+        ".local/share/crewship/imessage/node_modules" \
+        "oss-fleet/browsers/obscura" \
+        "oss-fleet/browsers/obscura-worker" \
+        "oss-fleet/browsers/voxl"; do
+        target="$HOME/$rel"
+        if [ -e "$target" ] || [ -L "$target" ]; then
+          resolved=$(readlink -f "$target" 2>/dev/null || true)
+          case "$resolved" in
+            /nix/store/*) ;;
+            *)
+              run mkdir -p "$backup_dir/$(dirname "$rel")"
+              run mv "$target" "$backup_dir/$rel"
+              ;;
+          esac
+        fi
+      done
+    fi
   '';
   # After seedCargoConfig: the Blaze cargo unit copies ~/.cargo/config.toml and is skipped while it is absent.
   home.activation.manageUserUnits = lib.hm.dag.entryAfter [ "linkGeneration" "seedCargoConfig" ] ''
