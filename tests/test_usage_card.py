@@ -5,8 +5,10 @@ import importlib.util
 import json
 import os
 import shlex
+import struct
 import subprocess
 import time
+import zlib
 from pathlib import Path
 
 import jinja2
@@ -144,6 +146,34 @@ def test_text_card_send_is_a_png_unless_a_card_is_asked_for(monkeypatch, ask, ca
         assert not calls and not shots
     else:
         assert [c[0] for c in calls] == [["fm-imessage", "--image", shots[0]]] and not os.path.exists(shots[0])
+
+
+def test_crop_keeps_pad_around_drawn_pixels(tmp_path):
+    card = load("fm-text-card")
+    w, h, pixel = 10, 8, bytes([200, 100, 50, 255])
+    rows = [bytes(4 * w) for _ in range(h)]
+    rows[2] = bytes(12) + pixel + bytes(4 * w - 16)
+    raw, prev = b"", bytes(4 * w)
+    for y, r in enumerate(rows):  # cycle Sub, Up, Average, Paeth (the pixel row is Average, the row under it Paeth)
+        ft, enc = y % 4 + 1, bytearray()
+        for i in range(4 * w):
+            left, up, ul = (r[i - 4], prev[i], prev[i - 4]) if i >= 4 else (0, prev[i], 0)
+            pa, pb, pc = abs(up - ul), abs(left - ul), abs(left + up - 2 * ul)
+            paeth = left if pa <= pb and pa <= pc else up if pb <= pc else ul
+            enc.append((r[i] - (left, up, (left + up) >> 1, paeth)[ft - 1]) & 255)
+        raw += bytes([ft]) + enc
+        prev = r
+
+    def chunk(kind, data):
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+    png = tmp_path / "c.png"
+    png.write_bytes(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 6, 0, 0, 0))
+                    + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b""))
+    card.crop(png, pad=1)
+    data = png.read_bytes()
+    assert struct.unpack(">II", data[16:24]) == (3, 3)
+    out = zlib.decompress(data[41:-12])
+    assert [out[i * 13 + 1:(i + 1) * 13] for i in range(3)] == [bytes(12), bytes(4) + pixel + bytes(4), bytes(12)]
 
 
 def test_chrome_falls_back_to_omp_puppeteer(tmp_path, monkeypatch):
