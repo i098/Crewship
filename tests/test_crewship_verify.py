@@ -643,6 +643,12 @@ def _setup_pull_env(
     state = tmp_path / "state"
     state.mkdir()
     log_file = tmp_path / "events.log"
+    # A host with Nix installed has the real nix-daemon.sh, whose PATH prepends real Nix ahead of the stubs.
+    nix_profile = tmp_path / "nix-daemon.sh"
+    nix_profile.write_text(
+        "CREWSHIP_TEST_NIX_PROFILE_SOURCED=1\nexport CREWSHIP_TEST_NIX_PROFILE_SOURCED\n",
+        encoding="utf-8",
+    )
     fw_env, old_fw, new_fw = _firewall_generations(tmp_path, log_file, new_firewall)
     home_dir = tmp_path / "home"
     (home_dir / ".local/state/nix/profiles").mkdir(parents=True)
@@ -664,6 +670,10 @@ def _setup_pull_env(
         _write_exe(
             d / "activate",
             f"""#!/bin/sh
+if [ "${{CREWSHIP_TEST_NIX_PROFILE_SOURCED-}}" != 1 ]; then
+  echo 'nix-daemon.sh was not sourced' >&2
+  exit 1
+fi
 old=$(readlink -f {current_home})
 if [ "$old" = {d} ]; then
   echo 'No change so reusing latest profile generation'
@@ -794,6 +804,7 @@ exit 0
         "STATE_DIRECTORY": str(state),
         "CREWSHIP_PULL_SYSTEM_PROFILE": str(sys_profile),
         "CREWSHIP_PULL_NIX_CONF": str(nix_conf),
+        "CREWSHIP_PULL_NIX_PROFILE": str(nix_profile),
         **fw_env,
     }
     return env, sys_profile, home_profile, log_file
