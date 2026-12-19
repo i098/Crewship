@@ -221,3 +221,180 @@ def test_golden_roles_match_and_catch_new_runtime_ansible_step(tmp_path: Path) -
     assert "unported unlisted_synthetic.yml: task file not in crewship.tasks" in dirty_actual
     assert "unported unlisted_synthetic.yml: Synthetic unlisted task" in dirty_actual
     assert "unported data_dir.yml: Synthetic nested unported step" in dirty_actual
+
+
+def _base_vars(repo: Path, doc: dict) -> dict:
+    return {
+        "crewship": doc,
+        "crewship_repo": str(repo),
+        "ansible_facts": {
+            "architecture": "x86_64",
+            "user_id": "crew",
+            "processor_vcpus": 8,
+            "memtotal_mb": 16384,
+            "distribution_release": "noble",
+        },
+        "ansible_managed": "Crewship managed (Nix)",
+        "crewship_group": "crew",
+        "crewship_user_uid": "1000",
+        "crewship_account_ready": True,
+        "crewship_retired_found": {"existing": []},
+        "crewship_latest": LATEST,
+    }
+
+
+def _render_manifest(repo: Path, doc: dict, root: str, out_dir: Path) -> dict:
+    out_dir.mkdir(parents=True, exist_ok=True)
+    spec = {
+        "root": root,
+        "exclude": "/home/crew" if root == "/" else None,
+        "profileDefaults": PROFILE_DEFAULTS,
+        "tasks": _collect_list(repo, "tasks"),
+        "ported": _collect_list(repo, "ported"),
+        "vars": _base_vars(repo, doc),
+    }
+    spec_path = out_dir / "spec.json"
+    spec_path.write_text(json.dumps(spec))
+    subprocess.run(
+        [
+            sys.executable,
+            str(repo / "nix/render.py"),
+            str(repo),
+            str(spec_path),
+            str(out_dir / "render"),
+        ],
+        check=True,
+    )
+    return json.loads((out_dir / "render/manifest.json").read_text())
+
+
+def _manifest_conditions(doc: dict) -> dict[str, bool]:
+    profiles = {**PROFILE_DEFAULTS, **(doc.get("profiles") or {})}
+    usage = doc.get("usage") or {}
+    runner_up = doc.get("runner_up") or {}
+    return {
+        "agents": profiles.get("agents", False),
+        "firstmate": profiles.get("firstmate", False),
+        "chat": profiles.get("chat", False),
+        "project_databases": profiles.get("project_databases", False),
+        "token_suggestions": "token_suggestions" in doc,
+        "board": "board" in doc,
+        "github_board": "github_board" in doc,
+        "usage": bool(usage.get("endpoint") or "") and bool(usage.get("enabled", True)),
+        "blaze_xfs": bool(runner_up.get("build_gate", False))
+        and bool(runner_up.get("blaze_xfs_mount") or ""),
+    }
+
+
+def _expected_manifest_entries(entries: list[dict], doc: dict) -> list[str]:
+    conditions = _manifest_conditions(doc)
+    infinitary = doc.get("infinitary") or {}
+    account = infinitary.get("account") or doc.get("user", "crew")
+    return sorted(
+        entry["name"].replace("{infinitary_account}", account)
+        for entry in entries
+        if any(conditions.get(name, False) for name in entry["when"])
+    )
+
+
+MANIFEST_CASES = {
+    "default": {},
+    "none": {"profiles": {"agents": False, "firstmate": False}},
+    "agents": {"profiles": {"agents": True, "firstmate": False}},
+    "firstmate": {"profiles": {"agents": False, "firstmate": True}},
+    "chat": {"profiles": {"agents": False, "firstmate": False, "chat": True}},
+    "board": {"profiles": {"agents": False, "firstmate": False}, "board": {"history": 100}},
+    "github_board": {
+        "profiles": {"agents": False, "firstmate": False},
+        "github_board": {"repo": "i098/board", "project": 1},
+    },
+    "token_suggestions": {
+        "profiles": {"agents": False, "firstmate": False},
+        "token_suggestions": {"fm_home": "/home/crew/Dev/firstmate"},
+    },
+    "usage": {
+        "profiles": {"agents": False, "firstmate": False},
+        "usage": {
+            "endpoint": "https://usage.example/v1",
+            "enabled": True,
+            "mount": "/mnt/usage",
+            "state_dir": "/var/lib/crewship/usage",
+        },
+    },
+    "project_databases": {
+        "profiles": {"agents": False, "firstmate": False, "project_databases": True}
+    },
+    "blaze_xfs": {
+        "profiles": {"agents": False, "firstmate": False},
+        "runner_up": {
+            "repos": [{"repo": "i098/crewship", "slots": 1, "labels": ["crewship"]}],
+            "build_gate": True,
+            "blaze_xfs_mount": "/mnt/blaze",
+        },
+    },
+}
+
+SYSTEM_MANIFEST_CASES = {
+    "default": {},
+    "none": {"profiles": {"agents": False, "firstmate": True}},
+    "custom_account": {
+        "profiles": {"agents": True, "firstmate": False},
+        "infinitary": {"account": "infinitary-user"},
+    },
+}
+
+
+def test_checked_in_render_manifest_matches_rendered_home_entries(tmp_path: Path) -> None:
+    manifest = json.loads((ROOT / "nix/render-manifest.json").read_text())
+    condition_names = {
+        "agents",
+        "firstmate",
+        "chat",
+        "project_databases",
+        "token_suggestions",
+        "board",
+        "github_board",
+        "usage",
+        "blaze_xfs",
+    }
+    assert {
+        name for entry in manifest["home"]["entries"] + manifest["system"]["etc"] for name in entry["when"]
+    } == condition_names
+    from concurrent.futures import ThreadPoolExecutor
+
+    def render_case(item: tuple[str, str, dict]) -> tuple[str, str, dict, list[str]]:
+        kind, name, case = item
+        doc = {
+            "user": "crew",
+            "home": "/home/crew",
+            "workspace": "/home/crew/Dev",
+            "data_dir": "",
+            **case,
+        }
+        root = "/home/crew" if kind == "home" else "/"
+        entries = manifest["home"]["entries"] if kind == "home" else manifest["system"]["etc"]
+        actual = _render_manifest(ROOT, doc, root, tmp_path / kind / name)
+        expected = _expected_manifest_entries(entries, doc)
+        return kind, name, actual, expected
+
+    tasks = [("home", name, case) for name, case in MANIFEST_CASES.items()] + [
+        ("system", name, case) for name, case in SYSTEM_MANIFEST_CASES.items()
+    ]
+    exercised_home: set[str] = set()
+    exercised_etc: set[str] = set()
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        rendered_cases = list(pool.map(render_case, tasks))
+    for kind, name, actual, expected in rendered_cases:
+        if kind == "home":
+            assert actual["entries"] == expected, name
+            assert actual["etc"] == [], name
+            assert sorted(p.name for p in (tmp_path / kind / name / "render/files").iterdir()) == expected
+            exercised_home.update(expected)
+        else:
+            assert actual["etc"] == expected, name
+            exercised_etc.update(expected)
+    assert exercised_home == {entry["name"] for entry in manifest["home"]["entries"]}
+    assert exercised_etc == {
+        "sudoers.d/91-crew-infinitary-update",
+        "sudoers.d/91-infinitary-user-infinitary-update",
+    }

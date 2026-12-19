@@ -35,6 +35,7 @@ let
   };
   on = name: (doc.profiles.${name} or false);
   startServices = doc.start_services or true;
+  rendered = import ./render-manifest.nix { inherit lib doc; };
   supportedUbuntu = [ "24.04" "26.04" ];
   archMap = { x86_64 = "x86_64"; amd64 = "x86_64"; aarch64 = "aarch64"; arm64 = "aarch64"; };
   normalizedArch = archMap.${cfg.host.architecture} or cfg.host.architecture;
@@ -350,6 +351,16 @@ in
       internal = true;
       description = "The rendered tree of this config (system or home), for the golden checks.";
     };
+    renderedHomeEntries = mkOption {
+      type = types.listOf types.str;
+      internal = true;
+      description = "Top-level home entries from the checked-in render manifest, used instead of reading the rendered tree at evaluation time.";
+    };
+    renderedSystemEtc = mkOption {
+      type = types.listOf types.str;
+      internal = true;
+      description = "Non-systemd /etc files from the checked-in render manifest, used instead of reading the rendered tree at evaluation time.";
+    };
     tasks = mkOption {
       type = types.listOf types.str;
       default = [ ];
@@ -376,9 +387,13 @@ in
   ];
 
   config.assertions = checks;
+  config.crewship.renderedHomeEntries = rendered.homeEntries;
+  config.crewship.renderedSystemEtc = rendered.systemEtc;
 
   config._module.args.cs = {
     inherit doc on repo callPkg;
+    renderedHomeEntries = rendered.homeEntries;
+    renderedSystemEtc = rendered.systemEtc;
     vars = cfg.vars;
     host = cfg.host // { architecture = normalizedArch; };
     lockdown = cfg.lockdown;
