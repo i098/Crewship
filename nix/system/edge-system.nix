@@ -192,6 +192,10 @@ in
         serviceConfig = {
           Type = "oneshot";
           RemainAfterExit = true;
+          # On Ubuntu 24.04 ssh.socket is active before ssh.service ever starts, and ssh.service creates
+          # /run/sshd through RuntimeDirectory; sshd -t (and -T) fail without it. crewship-firewall.service
+          # creates it the same way and starts after this unit.
+          ExecStartPre = "${pkgs.coreutils}/bin/mkdir -p -m 0755 /run/sshd";
           ExecStart = "${sshdReloadPkg}/bin/crewship-sshd-reload";
         };
       };
