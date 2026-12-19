@@ -228,7 +228,6 @@ unported instagram_dm.yml: Enable and start the Instagram DM listener and poll t
 unported instagram_dm.yml: Enable and start the Instagram front desk when the thread agent is disabled
 unported instagram_dm.yml: Enable and start the Instagram reel curator timer
 unported instagram_dm.yml: Enable and start the Instagram thread agent
-unported instagram_dm.yml: Install the pinned OptMem executable for the Instagram agent
 unported instagram_dm.yml: Stop and disable the Instagram reel curator timer
 unported instagram_dm.yml: Stop the Instagram thread agent when it is disabled
 unported koncreet.yml: Extract koncreet

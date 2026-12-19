@@ -62,6 +62,7 @@ EXTRA_NPM_PACKAGES = {
 GIT_SOURCES = {
     "firstmate": ("kunchenguid/firstmate", "branch", "main"),
     "kun": ("kunchenguid/kun", "branch", "main"),
+    "optmem": ("VictorTaelin/OptMem", "branch", "main"),
     "security-audit": ("cloudflare/security-audit-skill", "branch", "main"),
     "sgrep": ("context-dot-dev/sgrep", "branch", "main"),
     "vision": ("kunchenguid/vision", "branch", "main"),
