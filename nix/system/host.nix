@@ -384,6 +384,7 @@ in
     "nvim.yml"
     "btop.yml"
     "omp_models.yml"
+    "rex.yml"
   ];
 
   config.assertions = checks;
