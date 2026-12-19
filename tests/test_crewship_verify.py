@@ -75,7 +75,7 @@ def _setup_valid_root(tmp_path: Path) -> tuple[Path, Path, Path]:
         stub_bin / "systemctl",
         """#!/bin/sh
 if [ "$1" = "is-active" ] && [ "$2" = "--quiet" ]; then exit 0; fi
-if [ "$1" = "--user" ] && [ "$2" = "is-active" ]; then echo "active"; exit 0; fi
+if [ "$1" = "--user" ] && [ "$2" = "show" ]; then printf 'ActiveState=active\nSubState=running\n'; exit 0; fi
 exit 0
 """,
     )
@@ -190,7 +190,7 @@ def test_crewship_verify_passes_on_valid_host_and_catches_faults(tmp_path: Path)
         stub_bin / "systemctl",
         """#!/bin/sh
 if [ "$1" = "is-active" ] && [ "$2" = "--quiet" ]; then exit 0; fi
-if [ "$1" = "--user" ] && [ "$2" = "is-active" ]; then echo "failed"; exit 3; fi
+if [ "$1" = "--user" ] && [ "$2" = "show" ]; then printf 'ActiveState=failed\nSubState=failed\n'; exit 0; fi
 exit 0
 """,
     )
@@ -201,7 +201,7 @@ exit 0
         stub_bin / "systemctl",
         """#!/bin/sh
 if [ "$1" = "is-active" ] && [ "$2" = "--quiet" ]; then exit 0; fi
-if [ "$1" = "--user" ] && [ "$2" = "is-active" ]; then echo "active"; exit 0; fi
+if [ "$1" = "--user" ] && [ "$2" = "show" ]; then printf 'ActiveState=active\nSubState=running\n'; exit 0; fi
 exit 0
 """,
     )
@@ -377,6 +377,89 @@ esac
     assert no_fw_cmd.returncode == 1
     assert "Traceback" not in no_fw_cmd.stderr
     assert "host firewall is not active" in no_fw_cmd.stderr
+
+
+# Each SubState a unit can report, under the ActiveState it maps to, typed from
+# state_translation_table in systemd v259 src/core/service.c, socket.c and timer.c.
+SYSTEMD_STATES = {
+    "service": {
+        "inactive": "dead dead-before-auto-restart dead-resources-pinned",
+        "activating": "condition start-pre start start-post auto-restart auto-restart-queued",
+        "active": "running exited",
+        "reloading": "reload reload-signal reload-notify reload-post",
+        "refreshing": "refresh-extensions mounting",
+        "deactivating": "stop stop-watchdog stop-sigterm stop-sigkill stop-post"
+        " final-watchdog final-sigterm final-sigkill",
+        "failed": "failed failed-before-auto-restart",
+        "maintenance": "cleaning",
+    },
+    "socket": {
+        "inactive": "dead",
+        "activating": "start-pre start-open start-chown start-post",
+        "active": "listening deferred running",
+        "deactivating": "stop-pre stop-pre-sigterm stop-pre-sigkill stop-post"
+        " final-sigterm final-sigkill",
+        "failed": "failed",
+        "maintenance": "cleaning",
+    },
+    "timer": {"inactive": "dead", "active": "waiting running elapsed", "failed": "failed"},
+}
+# The substates of a start, as opposed to the wait before an automatic restart.
+START_SUBSTATES = {"condition", "start-pre", "start", "start-post", "start-open", "start-chown"}
+
+
+def test_crewship_verify_fails_restart_loop_and_accepts_first_start(tmp_path: Path) -> None:
+    """A user unit that systemd restarts automatically fails; one on its first start passes.
+
+    Bug: a desktop VNC unit failed at every start after a reboot (NRestarts 54 in
+    about five minutes), and verify passed it because `systemctl is-active` says
+    "activating" during the wait between restarts. Bounded check: every
+    (ActiveState, SubState) pair systemd v259 can report, with NRestarts 0, 1 and
+    54 for services; sockets and timers have no NRestarts ("-").
+    """
+    root, cfg_path, stub_bin = _setup_valid_root(tmp_path)
+    cases = [
+        f"{kind}:{active}:{sub}:{restarts}"
+        for kind, states in SYSTEMD_STATES.items()
+        for active, subs in states.items()
+        for sub in subs.split()
+        for restarts in (("0", "1", "54") if kind == "service" else ("-",))
+    ]
+    cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
+    cfg["expected_user_units"] = cases
+    cfg_path.write_text(json.dumps(cfg), encoding="utf-8")
+    _write_exe(
+        stub_bin / "systemctl",
+        """#!/bin/sh
+if [ "$1" = "is-active" ] && [ "$2" = "--quiet" ]; then exit 0; fi
+for unit; do :; done
+IFS=: read -r kind active sub restarts <<EOF
+$unit
+EOF
+printf 'ActiveState=%s\\nSubState=%s\\n' "$active" "$sub"
+[ "$restarts" = "-" ] || printf 'NRestarts=%s\\n' "$restarts"
+""",
+    )
+
+    res = _run_verify(root, cfg_path, stub_bin)
+
+    passing = {
+        case
+        for case in cases
+        if case.split(":")[1] == "active"
+        or (case.split(":")[2] in START_SUBSTATES and case.split(":")[3] in ("-", "0"))
+    }
+    failed = {
+        line.split()[4]
+        for line in res.stderr.splitlines()
+        if line.startswith("crewship-verify: FAIL: user unit ")
+    }
+    assert res.returncode == 1
+    assert failed == set(cases) - passing
+    assert (
+        "user unit service:activating:auto-restart:54 is restarting"
+        " (auto-restart, 54 automatic restarts) (expected active)"
+    ) in res.stderr
 
 
 def _firewall_generations(
