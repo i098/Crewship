@@ -238,6 +238,16 @@
             "url"
           ]
         },
+        "infinitary": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "account": {
+              "type": "string",
+              "pattern": "^$|^[a-z_][a-z0-9_-]{0,31}$"
+            }
+          }
+        },
         "mac_ssh": {
           "type": "object",
           "additionalProperties": false,
