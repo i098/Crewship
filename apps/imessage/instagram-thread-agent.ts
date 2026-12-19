@@ -29,6 +29,8 @@ export class InstagramThreadAgent {
   private stopped = false;
   private activeTurn?: Promise<void>;
   private readonly noteProcesses = new Set<Promise<number>>();
+  private noteQueue = Promise.resolve();
+  private readonly startedAt = Date.now() / 1000;
   private readonly notify: string[];
 
   constructor(private readonly o: AgentOptions) {
@@ -53,6 +55,7 @@ export class InstagramThreadAgent {
     this.stopped = true;
     if (this.timer) clearTimeout(this.timer);
     await this.activeTurn;
+    await this.noteQueue;
     await Promise.all(this.noteProcesses);
   };
 
@@ -106,6 +109,7 @@ export class InstagramThreadAgent {
 
   private inbound(row: Row) {
     if (!row.thread || row.by === "agent") return;
+    if (row.at && row.at < this.startedAt) return;
     this.note(`DM thread=${row.thread}: ${row.url ?? row.text ?? row.type ?? "message"}`);
     if (this.muted) return;
     this.pending.push(row);
@@ -140,12 +144,16 @@ export class InstagramThreadAgent {
   private note(text: string) {
     const flat = text.replace(/\s+/g, " ").trim();
     const bounded = Buffer.from(flat).subarray(0, 280).toString().replace(/\uFFFD+$/, "");
-    try {
-      const proc = Bun.spawn([this.o.memo, "note", bounded], { env: { ...this.o.env, MEMORY_DIR: join(this.o.state, "memory") }, stdout: "ignore", stderr: "ignore" });
-      const process = proc.exited;
-      this.noteProcesses.add(process);
-      void process.then((code) => { if (code !== 0) this.log(`memo note failed exit=${code}`); }).finally(() => this.noteProcesses.delete(process));
-    } catch (error) { this.log(`memo note spawn failed: ${error instanceof Error ? error.message : String(error)}`); }
+    this.noteQueue = this.noteQueue.then(async () => {
+      try {
+        const proc = Bun.spawn([this.o.memo, "note", bounded], { env: { ...this.o.env, MEMORY_DIR: join(this.o.state, "memory") }, stdout: "ignore", stderr: "ignore" });
+        const process = proc.exited;
+        this.noteProcesses.add(process);
+        const code = await process;
+        if (code !== 0) this.log(`memo note failed exit=${code}`);
+        this.noteProcesses.delete(process);
+      } catch (error) { this.log(`memo note failed: ${error instanceof Error ? error.message : String(error)}`); }
+    });
   }
 
   private async turn() {
@@ -231,9 +239,14 @@ export class InstagramThreadAgent {
     try {
       const value = JSON.parse(draft) as { kind?: string; answer?: unknown };
       return value.kind === "reply" && typeof value.answer === "string" ? value.answer.trim().slice(0, 500) || undefined : undefined;
-    } catch {
-      const match = /^REPLY:\s*(.+)$/ms.exec(draft);
-      return match?.[1]?.trim().slice(0, 500);
+    } catch (error) {
+      this.log(`model returned non-JSON output: ${draft.slice(0, 300)}`);
+      const match = /```(?:json)?\s*([\s\S]*?)\s*```/.exec(draft);
+      if (!match) return undefined;
+      try {
+        const value = JSON.parse(match[1]) as { kind?: string; answer?: unknown };
+        return value.kind === "reply" && typeof value.answer === "string" ? value.answer.trim().slice(0, 500) || undefined : undefined;
+      } catch { return undefined; }
     }
   }
 
