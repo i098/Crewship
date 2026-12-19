@@ -1,0 +1,52 @@
+import { afterEach, expect, test } from "bun:test";
+import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { InstagramThreadAgent } from "./instagram-thread-agent.ts";
+
+const dirs: string[] = [];
+const make = () => {
+  const dir = mkdtempSync(join(process.env.TMPDIR || "/tmp", "instagram-agent-"));
+  dirs.push(dir);
+  const bin = join(dir, "bin");
+  const state = join(dir, "state");
+  mkdirSync(bin, { recursive: true });
+  mkdirSync(state, { recursive: true });
+  const messages = join(dir, "messages.jsonl");
+  const sent = join(dir, "sent.jsonl");
+  writeFileSync(messages, "");
+  writeFileSync(sent, "");
+  const memo = join(bin, "memo");
+  const model = join(bin, "model");
+  const reply = join(bin, "reply");
+  for (const file of [memo, model, reply]) writeFileSync(file, "");
+  writeFileSync(memo, `#!/bin/sh\nprintf '%s\\n' "$*" >> ${JSON.stringify(join(dir, "memo.log"))}\n`);
+  writeFileSync(model, `#!/bin/sh\ncat >/dev/null\nprintf '%s\\n' '{"kind":"reply","answer":"I got the reel."}'\n`);
+  writeFileSync(reply, `#!/bin/sh\nprintf '%s|%s\\n' "$INSTAGRAM_DM_ACTOR" "$*" >> ${JSON.stringify(join(dir, "reply.log"))}\n`);
+  for (const file of [memo, model, reply]) chmodSync(file, 0o755);
+  return { dir, state, messages, sent, memo, model, reply };
+};
+
+afterEach(() => { for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true }); });
+
+test("reads a fake DM log, records OptMem notes, and sends one bounded reply", async () => {
+  const h = make();
+  const agent = new InstagramThreadAgent({ state: h.state, messages: h.messages, sent: h.sent, stopFile: join(h.state, "stop"), memo: h.memo, reply: [h.reply], model: "fake", modelCmd: [h.model], quietMs: 5, reelQuietMs: 5 });
+  appendFileSync(h.messages, JSON.stringify({ at: Date.now() / 1000, thread: "T", id: "m1", url: "https://instagram.com/reel/X/" }) + "\n");
+  agent.tick();
+  await Bun.sleep(30);
+  const replies = readFileSync(join(h.dir, "reply.log"), "utf8");
+  expect(replies).toContain("agent|--thread T -- I got the reel.");
+  expect(readFileSync(join(h.dir, "memo.log"), "utf8")).toContain("DM thread=T");
+});
+
+test("stop flag blocks a pending thread and mailbox directives are recorded", async () => {
+  const h = make();
+  writeFileSync(join(h.state, "stop"), "halted");
+  writeFileSync(join(h.state, "inbox.jsonl"), JSON.stringify({ command: "say", text: "wait for me" }) + "\n");
+  const agent = new InstagramThreadAgent({ state: h.state, messages: h.messages, sent: h.sent, stopFile: join(h.state, "stop"), memo: h.memo, reply: [h.reply], model: "fake", modelCmd: [h.model], quietMs: 5, reelQuietMs: 5 });
+  appendFileSync(h.messages, JSON.stringify({ at: Date.now() / 1000, thread: "T", id: "m1", text: "hello" }) + "\n");
+  agent.tick();
+  await Bun.sleep(20);
+  expect(existsSync(join(h.dir, "reply.log")) ? readFileSync(join(h.dir, "reply.log"), "utf8") : "").toBe("");
+  expect(readFileSync(join(h.state, "outbox.jsonl"), "utf8")).toContain("received");
+});

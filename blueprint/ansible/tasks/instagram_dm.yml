@@ -44,8 +44,30 @@
     dest: "{{ crewship_instagram_desk_dir }}/{{ item }}"
     mode: "0644"
     remote_src: true
-  loop: [instagram-desk.ts, desk.ts, memory.ts, ste.ts, zoom.ts, instagram-graph.ts]
+  loop: [instagram-desk.ts, desk.ts, memory.ts, ste.ts, zoom.ts, instagram-graph.ts, instagram-thread-agent.ts, fm-ig-agent.ts]
   notify: restart instagram-desk
+
+- name: Install the independent Instagram agent mailbox
+  ansible.builtin.template:
+    src: fm-ig-agent.j2
+    dest: "{{ crewship_instagram_agent_mailbox }}"
+    mode: "0755"
+  when: crewship_instagram_agent_enabled | bool
+
+- name: Install the pinned OptMem executable for the Instagram agent
+  ansible.builtin.get_url:
+    url: "https://raw.githubusercontent.com/VictorTaelin/OptMem/{{ crewship_instagram_agent_optmem_commit }}/memo"
+    dest: "{{ crewship_instagram_agent_memo }}"
+    mode: "0755"
+  when: crewship_instagram_agent_enabled | bool
+
+- name: Render the independent Instagram thread agent unit
+  ansible.builtin.template:
+    src: instagram-thread-agent.service.j2
+    dest: "{{ crewship_user_units }}/instagram-thread-agent.service"
+    mode: "0644"
+  notify: reload user systemd
+  when: crewship_instagram_agent_enabled | bool
 
 - name: Render the Instagram DM listener, poll unit and timer
   ansible.builtin.template:
@@ -193,12 +215,83 @@
     state: link
     force: true
     follow: false
+  when: not (crewship_instagram_agent_enabled | bool)
 
-- name: Enable and start the Instagram front desk
+- name: Statically enable the Instagram thread agent
+  ansible.builtin.file:
+    src: "{{ crewship_user_units }}/instagram-thread-agent.service"
+    dest: "{{ crewship_user_units }}/default.target.wants/instagram-thread-agent.service"
+    state: link
+    force: true
+    follow: false
+  when: crewship_instagram_agent_enabled | bool
+
+- name: Disable the Instagram front desk while the thread agent runs
+  ansible.builtin.systemd_service:
+    scope: user
+    name: instagram-desk.service
+    enabled: false
+    state: stopped
+  environment: "{{ crewship_user_systemd_env }}"
+  when:
+    - crewship_instagram_agent_enabled | bool
+    - crewship_manage_services | bool
+
+- name: Remove the Instagram front desk enablement while the thread agent runs
+  ansible.builtin.file:
+    path: "{{ crewship_user_units }}/default.target.wants/instagram-desk.service"
+    state: absent
+  notify: reload user systemd
+  when: crewship_instagram_agent_enabled | bool
+
+- name: Enable and start the Instagram thread agent
+  ansible.builtin.systemd_service:
+    scope: user
+    name: instagram-thread-agent.service
+    enabled: true
+    state: started
+  environment: "{{ crewship_user_systemd_env }}"
+  when:
+    - crewship_instagram_agent_enabled | bool
+    - crewship_manage_services | bool
+
+- name: Stop the Instagram thread agent when it is disabled
+  ansible.builtin.systemd_service:
+    scope: user
+    name: instagram-thread-agent.service
+    enabled: false
+    state: stopped
+  environment: "{{ crewship_user_systemd_env }}"
+  when:
+    - not (crewship_instagram_agent_enabled | bool)
+    - crewship_manage_services | bool
+
+- name: Enable and start the Instagram front desk when the thread agent is disabled
   ansible.builtin.systemd_service:
     scope: user
     name: instagram-desk.service
     enabled: true
     state: started
   environment: "{{ crewship_user_systemd_env }}"
-  when: crewship_manage_services | bool
+  when:
+    - not (crewship_instagram_agent_enabled | bool)
+    - crewship_manage_services | bool
+
+- name: Statically enable the Instagram front desk when the thread agent is disabled
+  ansible.builtin.file:
+    src: "{{ crewship_user_units }}/instagram-desk.service"
+    dest: "{{ crewship_user_units }}/default.target.wants/instagram-desk.service"
+    state: link
+    force: true
+    follow: false
+  when: not (crewship_instagram_agent_enabled | bool)
+
+- name: Remove the disabled Instagram thread agent unit
+  ansible.builtin.file:
+    path: "{{ crewship_user_units }}/{{ item }}"
+    state: absent
+  loop:
+    - default.target.wants/instagram-thread-agent.service
+    - instagram-thread-agent.service
+  notify: reload user systemd
+  when: not (crewship_instagram_agent_enabled | bool)

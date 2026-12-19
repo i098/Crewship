@@ -1,0 +1,32 @@
+{{ ansible_managed | comment }}
+# One independent writer for the Instagram operator thread. It owns no Crewship task or crewmate pane.
+
+[Unit]
+Description=Independent Instagram thread agent (Crewship managed)
+After=network-online.target instagram-dm-listen.service
+
+[Service]
+WorkingDirectory={{ crewship_instagram_desk_dir }}
+Environment=PATH=%h/.local/bin:%h/.bun/bin:/usr/local/bin:/usr/bin:/bin
+Environment=FM_HOME={{ crewship_firstmate_dir }}
+Environment=INSTAGRAM_DM_DIR={{ crewship_instagram_dm_state }}
+Environment=INSTAGRAM_DM_LOG={{ crewship_instagram_dm_log }}
+Environment=INSTAGRAM_DM_SENT={{ crewship_instagram_dm_state }}/sent.jsonl
+Environment=INSTAGRAM_AGENT_STATE={{ crewship_instagram_agent_state }}
+Environment=INSTAGRAM_AGENT_MEMO={{ crewship_instagram_agent_memo }}
+Environment=INSTAGRAM_AGENT_MODEL={{ crewship_instagram_agent_model }}
+Environment=INSTAGRAM_AGENT_QUIET_MS={{ crewship_instagram_agent_quiet_ms }}
+Environment=INSTAGRAM_AGENT_REEL_QUIET_MS={{ crewship_instagram_agent_reel_quiet_ms }}
+Environment=INSTAGRAM_AGENT_NOTIFY={{ crewship_firstmate_dir }}/bin/fm-inbox.sh note
+Environment=FM_INSTA_REPLY_CMD={{ crewship_instagram_dm_reply }}
+Environment=INSTAGRAM_AGENT_MODEL_CMD={{ crewship_local_bin }}/omp --no-tools --no-session --model {{ crewship_instagram_agent_model }}
+EnvironmentFile=-{{ crewship_instagram_dm_session | dirname }}/dm.env
+StateDirectory=instagram-agent
+StateDirectoryMode=0700
+UMask=0077
+ExecStart={{ crewship_local_bin }}/bun {{ crewship_instagram_agent_script }}
+Restart=always
+RestartSec=15
+
+[Install]
+WantedBy=default.target
