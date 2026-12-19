@@ -1,6 +1,7 @@
 # The crew account: home-manager links the home half of the rendered tasks (user units, scripts, configs).
 # No sd-switch: its first run stopped every active user unit while the account's login sessions closed (the cause is inferred from the journal).
-# The activation entry below reloads the user manager and starts the enabled timers on every activation; running services keep running.
+# The activation entry below reloads the user manager and starts the enabled timers and rex.socket when services
+# are on; running services keep running.
 { lib, cs, config, pkgs, ... }:
 let
   inherit (cs.doc) user home;
@@ -62,6 +63,10 @@ in
       export XDG_RUNTIME_DIR="$xdg_runtime"
       sctl=${config.systemd.user.systemctlPath}
       "$sctl" --user daemon-reload || true
+      ${lib.optionalString (cs.doc.start_services or true) ''
+        # The socket is not a timer, so start it with them; verify expects rex.socket active after a switch.
+        "$sctl" --user start rex.socket || true
+      ''}
       "$sctl" --user list-unit-files --type=timer --state=enabled --no-legend | cut -d" " -f1 | grep -v "@" | xargs -r "$sctl" --user start --no-block || true
       # Converge only the services owned by the four ported areas (never herdr or unrelated units).
       # On a first switch with no saved hash, record the hash without restarting already-running services.

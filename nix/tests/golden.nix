@@ -290,6 +290,27 @@ let
   fleetHomeFiles = homeConfigurations.fleet.config.home-files;
   agentHomeFiles = homeConfigurations.agent.config.home-files;
   igHomeFiles = igHome.config.home-files;
+  rexPackages = lib.filter (p: (p.pname or p.name or "") == "rex")
+    homeConfigurations.agent.config.home.packages;
+  rexPkg = if rexPackages == [ ] then throw "agent home does not install the pinned rex package" else lib.head rexPackages;
+  noServicesHome = home-manager.lib.homeManagerConfiguration {
+    inherit pkgs;
+    modules = [ ../home/crew.nix (host { start_services = false; }) ];
+  };
+  rexActivationCheck =
+    let
+      withServices = homeConfigurations.agent.config.home.activation.startUserTimers.data;
+      withoutServices = noServicesHome.config.home.activation.startUserTimers.data;
+      assertCheck = cond: msg: if cond then true else throw "rex activation check failed: ${msg}";
+    in
+    assert assertCheck (lib.hasInfix "start rex.socket" withServices) "start_services=true does not start rex.socket";
+    assert assertCheck (!(lib.hasInfix "start rex.socket" withoutServices)) "start_services=false starts rex.socket";
+    pkgs.runCommand "crewship-rex-activation-check" { } ''
+      test -e ${noServicesHome.config.home-files}/.config/systemd/user/rex.socket
+      test -e ${noServicesHome.config.home-files}/.config/systemd/user/rex.service
+      test -L ${noServicesHome.config.home-files}/.config/systemd/user/sockets.target.wants/rex.socket
+      touch $out
+    '';
   expectedFleetUnits = [
     "crewship-dev-server-reaper.service" "crewship-dev-server-reaper.timer"
     "crewship-devtools-bridge-reaper.service" "crewship-devtools-bridge-reaper.timer"
@@ -370,6 +391,22 @@ PY
     sysctl_unit=${agentEtc."systemd/system".source}/crewship-sysctl.service
     grep -Eq '^After=(.* )?apport\.service( |$)' "$sysctl_unit"
     grep -Eq '^PartOf=(.* )?apport\.service( |$)' "$sysctl_unit"
+
+    # 7. The pinned rex package and its socket unit are in the Nix home, so a fresh host passes verify.
+    rex_socket=${agentHomeFiles}/.config/systemd/user/rex.socket
+    rex_service=${agentHomeFiles}/.config/systemd/user/rex.service
+    test -x ${rexPkg}/bin/rex
+    grep -q '^ListenStream=%t/rex/server.sock$' "$rex_socket"
+    grep -q '^SocketMode=0600$' "$rex_socket"
+    grep -q '^WantedBy=sockets.target$' "$rex_socket"
+    grep -q '^Type=notify$' "$rex_service"
+    grep -q '^ExecStart=${rexPkg}/bin/rex server run --log-format text$' "$rex_service"
+    grep -q '^Delegate=yes$' "$rex_service"
+    grep -q '^DelegateSubgroup=server$' "$rex_service"
+    grep -q '^Environment=REX_CGROUP_DELEGATED=1$' "$rex_service"
+    test -L '${agentHomeFiles}/.config/systemd/user/sockets.target.wants/rex.socket'
+    test -e '${fleetHomeFiles}/.config/systemd/user/rex.socket'
+    test -L '${fleetHomeFiles}/.config/systemd/user/sockets.target.wants/rex.socket'
     touch $out
   '';
   # The checked-in manifest (nix/render-manifest.json) feeds Nix evaluation so it never builds
@@ -414,6 +451,7 @@ in
     native-units-check = nativeUnitsCheck;
     infinitary-update-right = infinitaryUpdateRightCheck;
     render-manifest-check = renderManifestCheck;
+    rex-activation-check = rexActivationCheck;
   } // lib.mapAttrs' (role: _: lib.nameValuePair "golden-${role}" (pkgs.runCommand "golden-${role}" { } ''
     ${pkgs.python3}/bin/python3 ${./golden.py} ${systemConfigs.${role}.config.crewship.rendered} \
       ${homeConfigurations.${role}.config.crewship.rendered} > listing
