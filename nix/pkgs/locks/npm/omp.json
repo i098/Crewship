@@ -22,93 +22,93 @@
     },
     {
       "path": "node_modules/@oh-my-pi/omp-stats",
-      "url": "https://registry.npmjs.org/@oh-my-pi/omp-stats/-/omp-stats-19.5.1.tgz",
-      "hash": "sha512-j+rEik+n6bf6jIAdJtTdyOPyPFHZyly1n7kOrhaxpqf+PukE0hofLRi4KF+3R96sP16SlKCewd+GPEd1v9LtXw=="
+      "url": "https://registry.npmjs.org/@oh-my-pi/omp-stats/-/omp-stats-19.7.0.tgz",
+      "hash": "sha512-x+ydUDSA+YtJf5WHgQuomzFkvHCC92cEVYapzG7WKQaxUE7wf1ygbObCY0FQ73OA1VIe05jy8Dl+mTerh0V/NA=="
     },
     {
       "path": "node_modules/@oh-my-pi/omptype",
-      "url": "https://registry.npmjs.org/@oh-my-pi/omptype/-/omptype-19.5.1.tgz",
-      "hash": "sha512-GeZHFJG6DXk+OPVaYVvxUG+n29mysRq4o4NOShXaYk1qmZzvS6a17uO331qDep31aAli+/TBOuDBCpRVJALJkQ=="
+      "url": "https://registry.npmjs.org/@oh-my-pi/omptype/-/omptype-19.7.0.tgz",
+      "hash": "sha512-IwNRMKrMZy60eliYngcUAIllpOSOTAFI13uxnlNC5Fn+0IJo7z5/zID0XxAg2HL/oJsz4U37x3YqtN3GC8DhAw=="
     },
     {
       "path": "node_modules/@oh-my-pi/pi-agent-core",
-      "url": "https://registry.npmjs.org/@oh-my-pi/pi-agent-core/-/pi-agent-core-19.5.1.tgz",
-      "hash": "sha512-uFyn9jGsY5NkFLU+kjLNAXS/iPcmKFeHLGqfZepWUP5QOiOxfDjYR2NRQcH0qX2bUpaRR1tNcytKfFeUPf7pVQ=="
+      "url": "https://registry.npmjs.org/@oh-my-pi/pi-agent-core/-/pi-agent-core-19.7.0.tgz",
+      "hash": "sha512-MEAk6xEHLplPreGkKXMezxKHkcpkHOCW5VuiNbmxYPBqUJTUX/Tei7oVFFoMcG6Z2ZgtzNZOQ+Ye/TByI29xyA=="
     },
     {
       "path": "node_modules/@oh-my-pi/pi-ai",
-      "url": "https://registry.npmjs.org/@oh-my-pi/pi-ai/-/pi-ai-19.5.1.tgz",
-      "hash": "sha512-Chw1+lmTYX+p7ROP/8nfp+i+HjkGluWkkxdho5R/OkcUZ9NP9JXLtySq0dDcoHMJrILPHrPoeysJHXX+2o+rmw=="
+      "url": "https://registry.npmjs.org/@oh-my-pi/pi-ai/-/pi-ai-19.7.0.tgz",
+      "hash": "sha512-E3JPOjyT0biM6InJCRYa4Qy+K+CYa7Va2mdficaHRl0Q2Ilf0xCjVUCsNHCUwq83xSnaGW8GBk2/AbgCLa5KDA=="
     },
     {
       "path": "node_modules/@oh-my-pi/pi-catalog",
-      "url": "https://registry.npmjs.org/@oh-my-pi/pi-catalog/-/pi-catalog-19.5.1.tgz",
-      "hash": "sha512-8HCPdR/f0WYqkSD639WtFOwH3nHApmeFz0MAmI/tflmt70mYmth5r35Wug1BOU6HdFatzHJ6jUb3rN1nuhQSsA=="
+      "url": "https://registry.npmjs.org/@oh-my-pi/pi-catalog/-/pi-catalog-19.7.0.tgz",
+      "hash": "sha512-v2nw5WZlYLBtpOxCYGnS3K9asqpNOsFaHGb8CXv724suPdekQRwNGO8eUAfiuR9qMSnow2rUzmMCA7hJPLZsAA=="
     },
     {
       "path": "node_modules/@oh-my-pi/pi-coding-agent",
-      "url": "https://registry.npmjs.org/@oh-my-pi/pi-coding-agent/-/pi-coding-agent-19.5.1.tgz",
-      "hash": "sha512-/rW+hdAZSLNHojDiXDD0dqzej07iwqMIPgGRDY1xOQcMw7Qr8S7qRE/Oi/OL+Kkv8XSd4/aNui5gwTNgCjgf7A=="
+      "url": "https://registry.npmjs.org/@oh-my-pi/pi-coding-agent/-/pi-coding-agent-19.7.0.tgz",
+      "hash": "sha512-51HYmodIXoG8zUrlrkLPoAsKpjXtU7JcZYrv3Xb3ctEMisWU2RRW4LiZOteIHG6n8bRWk1yPpsXx7xBW6lXbdw=="
     },
     {
       "path": "node_modules/@oh-my-pi/pi-mnemopi",
-      "url": "https://registry.npmjs.org/@oh-my-pi/pi-mnemopi/-/pi-mnemopi-19.5.1.tgz",
-      "hash": "sha512-UFARnEeg+FQ+Nld+jgc0u9CCKW4DrMJ9ANRgJdzxSKJO5MPOKuqIf+GM4RwxacnAyLY4tQ3yXv1Vn9uPYr5avg=="
+      "url": "https://registry.npmjs.org/@oh-my-pi/pi-mnemopi/-/pi-mnemopi-19.7.0.tgz",
+      "hash": "sha512-pG47YPiuzQ2H/uZUnSbwHqBqbQZeIsMTErgw+bhfa/smOB7d3YHEzki7/qYlq5QezJwd7sw6HkVrjWpLjOww5A=="
     },
     {
       "path": "node_modules/@oh-my-pi/pi-natives",
-      "url": "https://registry.npmjs.org/@oh-my-pi/pi-natives/-/pi-natives-19.5.1.tgz",
-      "hash": "sha512-m61Nl9b4dzwN1L6g4fIWPa8EhBa+QNZE4wKq4nLi8e0g1euIn5Oys2jZy9fEHAEhTjvlukqveX4xGkTFaO089A=="
+      "url": "https://registry.npmjs.org/@oh-my-pi/pi-natives/-/pi-natives-19.7.0.tgz",
+      "hash": "sha512-gpZQYDkxtuMCmoJJrMLRqmV1PcchEXNqugkHclWKwH2U5QA9XXWsNeyhXSyj1OUdqo1uNqIXoIQNqWL4ff505Q=="
     },
     {
       "path": "node_modules/@oh-my-pi/pi-natives-darwin-arm64",
-      "url": "https://registry.npmjs.org/@oh-my-pi/pi-natives-darwin-arm64/-/pi-natives-darwin-arm64-19.5.1.tgz",
-      "hash": "sha512-QpaBjRkQraqoFL1sFq2IXMlmbJkr9xOKbU2accKodCaPG54UDlHx/Y3G6I6RiTPRc3MN5pIxvP49jdgtxBk+1Q=="
+      "url": "https://registry.npmjs.org/@oh-my-pi/pi-natives-darwin-arm64/-/pi-natives-darwin-arm64-19.7.0.tgz",
+      "hash": "sha512-JMn0KjQS56Yvkbu0XJh+/fGwtpzkKwxwAbVmuqiRvzelOLdn8Dj4ajAWPjeZyxRyeWdDoMLn60WQgO5VM8u2Vg=="
     },
     {
       "path": "node_modules/@oh-my-pi/pi-natives-darwin-x64",
-      "url": "https://registry.npmjs.org/@oh-my-pi/pi-natives-darwin-x64/-/pi-natives-darwin-x64-19.5.1.tgz",
-      "hash": "sha512-NfKxP7v6pPws9flYvL6MyzaWPXnwPcBrwXxb2FIAC3RUsvhaTLT/xkS25rRTtkdToMait0gHo5Jax1mDI4MM3g=="
+      "url": "https://registry.npmjs.org/@oh-my-pi/pi-natives-darwin-x64/-/pi-natives-darwin-x64-19.7.0.tgz",
+      "hash": "sha512-+nS4+HQG5iPJ2na3g4EYAOnpiF2/hthIvYyLrXhnLtdWStHuuqeQiuRJyFWhRWrBRJN4XcNsWo2WTIO8jkfr/Q=="
     },
     {
       "path": "node_modules/@oh-my-pi/pi-natives-linux-arm64",
-      "url": "https://registry.npmjs.org/@oh-my-pi/pi-natives-linux-arm64/-/pi-natives-linux-arm64-19.5.1.tgz",
-      "hash": "sha512-hySo5ROSxb8zoT0aDqPR9JwmiUw8rm2DyD5BqaROA6T0zQ6XNdUQOm5Dm04sXlH7pVZq8yjZQtFrhCOO5vHQAw=="
+      "url": "https://registry.npmjs.org/@oh-my-pi/pi-natives-linux-arm64/-/pi-natives-linux-arm64-19.7.0.tgz",
+      "hash": "sha512-bhap1Ccjv5RzNvBcfEqeQCP1TSwpxcdlEXjhdLP33iobzR8H9ULknUyC/94+alz+pftq/TwvG1ytky3S0A73AQ=="
     },
     {
       "path": "node_modules/@oh-my-pi/pi-natives-linux-x64",
-      "url": "https://registry.npmjs.org/@oh-my-pi/pi-natives-linux-x64/-/pi-natives-linux-x64-19.5.1.tgz",
-      "hash": "sha512-Rhp6e7j9IAnZkJpwG4EztaY7ooG/C7GhuoUCOudLSXvOUJnCZl8qEnly7yU1U9QyJTlN0WlRTBzCdCbB66xo6A=="
+      "url": "https://registry.npmjs.org/@oh-my-pi/pi-natives-linux-x64/-/pi-natives-linux-x64-19.7.0.tgz",
+      "hash": "sha512-ZTpti85onsT+myHVjDlY0a6vymtI2xDcNCkukJGBMEc/uL+LCUFdv+Anw9hnTkHtq9qxaPMbMmWpTaDoay1O+g=="
     },
     {
       "path": "node_modules/@oh-my-pi/pi-natives-win32-arm64",
-      "url": "https://registry.npmjs.org/@oh-my-pi/pi-natives-win32-arm64/-/pi-natives-win32-arm64-19.5.1.tgz",
-      "hash": "sha512-ZvZfkGYXDCMuNIyhJkn+sR+n1bdBW/zdA/Qm5bjVbLfKGzPbnoOgYcl6eBAG9vpi+uwd319oD3ZXtpQqitMsBQ=="
+      "url": "https://registry.npmjs.org/@oh-my-pi/pi-natives-win32-arm64/-/pi-natives-win32-arm64-19.7.0.tgz",
+      "hash": "sha512-6134PeS3vA75QDJ1E1/2jvtUOSA0U33Buo7TTf3PK4FADclelsI2BeMcPVco84dG+6h8mkIwKj8KyZTUbfh8tg=="
     },
     {
       "path": "node_modules/@oh-my-pi/pi-natives-win32-x64",
-      "url": "https://registry.npmjs.org/@oh-my-pi/pi-natives-win32-x64/-/pi-natives-win32-x64-19.5.1.tgz",
-      "hash": "sha512-3ctmVe5WZ5rBUK9RE8gSEAiEO534pcFNdzyngOD8pMkFie54+lDXqiud2ScH4ry6AZNvy98G95RCbzrkUEYWbw=="
+      "url": "https://registry.npmjs.org/@oh-my-pi/pi-natives-win32-x64/-/pi-natives-win32-x64-19.7.0.tgz",
+      "hash": "sha512-tx9wBoxvCdGMsp1mkFJugIZF1zlYvxL2ekGJfljhtp1HKeO/VWSnRcorR2DLqh4wva9cDpHyjFgO6DyI8qLI8A=="
     },
     {
       "path": "node_modules/@oh-my-pi/pi-tui",
-      "url": "https://registry.npmjs.org/@oh-my-pi/pi-tui/-/pi-tui-19.5.1.tgz",
-      "hash": "sha512-Sfdb/XlIyi9p+NzlSf0Ih1F8W7J7G87DzV1G5D+9VU2/tPXoVLv4pR+UHYSXvoZtJWLQEQz++GsvOg0CxhISrQ=="
+      "url": "https://registry.npmjs.org/@oh-my-pi/pi-tui/-/pi-tui-19.7.0.tgz",
+      "hash": "sha512-zzCFMrMRXttb9oWNHdGNGj7roLyJ7oBgus5qHCnV0LR8MjFzqPW6Ly2nIfzEe3+t0dS/yI56o5t7ODmzHP/Wsw=="
     },
     {
       "path": "node_modules/@oh-my-pi/pi-utils",
-      "url": "https://registry.npmjs.org/@oh-my-pi/pi-utils/-/pi-utils-19.5.1.tgz",
-      "hash": "sha512-/Y/RnBoC2fOQCDxy9/daT+4X83m2GsU/hjWBRzNnlQ/picKZDgdPJI5RpwcEyqwX96VC/f8cJ1PGUAzQmF9u3Q=="
+      "url": "https://registry.npmjs.org/@oh-my-pi/pi-utils/-/pi-utils-19.7.0.tgz",
+      "hash": "sha512-lJfeeDb/vOF7LD5qSc40wRkCx1cqSF2NuuiNpQovG2vk66HvVMF9GhprFRFphY1Lfo8YlRLGBc0EfhqFFo/SvA=="
     },
     {
       "path": "node_modules/@oh-my-pi/pi-wire",
-      "url": "https://registry.npmjs.org/@oh-my-pi/pi-wire/-/pi-wire-19.5.1.tgz",
-      "hash": "sha512-/NiKAXhU3kbnWOlnu40/V8qZZ1DNJ+2ZGdn87EnS+5qaHwEQyu585SVeR1TcB7FTocifRn0pAfRYwznOEA6DwQ=="
+      "url": "https://registry.npmjs.org/@oh-my-pi/pi-wire/-/pi-wire-19.7.0.tgz",
+      "hash": "sha512-fnZbbOBF/dxtl1Hm7KWKT3+1oN2BAOKHe1anJ3YrtvvB8KqjtMwm87dIy9flafT8pUa8zH5UcljxHOvk/ZDvaw=="
     },
     {
       "path": "node_modules/@oh-my-pi/snapcompact",
-      "url": "https://registry.npmjs.org/@oh-my-pi/snapcompact/-/snapcompact-19.5.1.tgz",
-      "hash": "sha512-Zt/sPE6gsmfHEkgXn9Nvci7PKusglASRBYcdHYagOIIzUWotTcvONjNIG6rhcf7tON4/ct2nMz/iQlZgYX7IFw=="
+      "url": "https://registry.npmjs.org/@oh-my-pi/snapcompact/-/snapcompact-19.7.0.tgz",
+      "hash": "sha512-srY5mx8T+R9N6x1Tg219sIYPuIiM1JCxCbBBeNuRtk9I5S4nHsxfX+u/5eAADHh/Ycp8sx/p44lxOlqy04/oBg=="
     },
     {
       "path": "node_modules/@opentelemetry/api",
@@ -242,8 +242,8 @@
     },
     {
       "path": "node_modules/lucide-react",
-      "url": "https://registry.npmjs.org/lucide-react/-/lucide-react-1.92.0.tgz",
-      "hash": "sha512-132BJrvYBJKRNpi7NKbtgc/Lop5ZUIHf4QgbAObkyl3BJm14dozoOuTwxqjOitOqmaPL826wo3705qgeJmbiDQ=="
+      "url": "https://registry.npmjs.org/lucide-react/-/lucide-react-1.93.0.tgz",
+      "hash": "sha512-/G3G0jHhAYLAvx693YoDupWHSZlheTIF66t25dnhxi8vfd2DrT6DcsuF1toZyst6iQLLGDp15Q6PKDb7tdwoyQ=="
     },
     {
       "path": "node_modules/mitt",
@@ -307,8 +307,8 @@
     },
     {
       "path": "node_modules/ws",
-      "url": "https://registry.npmjs.org/ws/-/ws-8.23.2.tgz",
-      "hash": "sha512-k8Zc7HsqpROHbKpQHKLrwhmxCjtQjinQaM0+9KTmMvwl+kKvLKS3DZWvJYcBVcc1bRX0lo9T0zgVwmmclQ9V7g=="
+      "url": "https://registry.npmjs.org/ws/-/ws-8.23.3.tgz",
+      "hash": "sha512-ezVYJPCegmCKBHT601xMRCmEkPIfkpOPwDjbAtrqG2JTYl5BlJgC5EUDoHRCq81oSMoqA0Tr0S4pns1xtL+PSg=="
     },
     {
       "path": "node_modules/y18n",
@@ -327,8 +327,8 @@
     },
     {
       "path": "node_modules/yargs-parser",
-      "url": "https://registry.npmjs.org/yargs-parser/-/yargs-parser-22.0.0.tgz",
-      "hash": "sha512-rwu/ClNdSMpkSrUb+d6BRsSkLUq1fmfsY6TOpYzTwvwkg1/NRG85KBy3kq++A8LKQwX6lsu+aWad+2khvuXrqw=="
+      "url": "https://registry.npmjs.org/yargs-parser/-/yargs-parser-22.0.1.tgz",
+      "hash": "sha512-gkUDz4TQOR0uDZku22nSnyeaCEpfoKlTKLGH1T5dpNU25rDX185GjC0y2xupfLAX0V+cxwjAoqREmh9XWqv5vQ=="
     },
     {
       "path": "node_modules/zod",
