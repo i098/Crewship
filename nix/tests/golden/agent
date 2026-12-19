@@ -94,13 +94,6 @@ unported gh_webhook.yml: Start the webhook receiver
 unported github_board.yml: Enable and start the GitHub board timer
 unported github_board.yml: Look for an installed GitHub board timer
 unported github_board.yml: Stop the GitHub board timer
-unported imessage.yml: Check whether the staged iMessage bridge is deployed
-unported imessage.yml: Enable and start the card tunnel
-unported imessage.yml: Enable and start the iMessage bridge
-unported imessage.yml: Install the latest spectrum-ts and tz-lookup
-unported imessage.yml: Read the installed spectrum-ts version
-unported imessage.yml: Read the installed tz-lookup version
-unported imessage.yml: Report the spectrum-ts install that check mode cannot perform
 unported project_databases.yml: Check explicit target-account Docker access
 unported project_databases.yml: Record the projects directory for the project database seeder
 unported project_databases.yml: Start the project database seeder timer
@@ -129,7 +122,6 @@ unported rename.yml: Stop the units that use the pre-rename paths
 unported rename.yml: Stop when a pre-rename path and its new name both exist
 unported rex.yml: Install the Rex user socket and server
 unported rex.yml: Verify the Rex server accepts local connections
-unported signal.yml: Enable and start the Signal bridge
 unported site.yml: Apply pending unit reloads and restarts before verification
 unported site.yml: Archive managed Herdr files and switch idle Firstmate homes to Rex
 unported site.yml: Check retired system links
@@ -145,7 +137,6 @@ unported site.yml: Restart the Chrome autoprune timer
 unported site.yml: Restart the Cloudflare tunnel
 unported site.yml: Restart the Docker daemon after a configuration merge
 unported site.yml: Restart the Instagram front desk
-unported site.yml: Restart the Instagram thread agent
 unported site.yml: Restart the Signal bridge
 unported site.yml: Restart the crew board
 unported site.yml: Restart the crew board GitHub sink
