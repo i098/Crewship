@@ -71,7 +71,7 @@ ARG CREWSHIP_WORKSPACE=/home/coder/Dev
 # development profile (rustup toolchains need a C toolchain and pkg-config),
 # and the behavior smoke script (procps/iproute2/jq).
 #
-# This step reads the Ubuntu archive as snapshot.ubuntu.com kept it an hour
+# This step first reads the Ubuntu archive as snapshot.ubuntu.com kept it an hour
 # before the build, not from the archive.ubuntu.com and security.ubuntu.com
 # mirrors. A mirror in mid-sync can serve an index that no longer matches its
 # InRelease ("File has unexpected size ... Mirror sync in progress?"), and that
@@ -81,19 +81,26 @@ ARG CREWSHIP_WORKSPACE=/home/coder/Dev
 # well. The snapshot sources live in a scratch directory for this step only,
 # so the image and `launch` keep the regular sources and the live archive.
 # snapshot.ubuntu.com answers only over HTTPS, and the base image has no CA
-# store until this step installs ca-certificates, so these two apt commands
-# skip the certificate check for that host alone. apt still checks the archive
+# store until this step installs ca-certificates, so the apt commands that use
+# it skip the certificate check for that host alone. apt still checks the archive
 # signature on each InRelease and the hashes of every index and package, as it
 # does over the mirrors' plain HTTP. ports.ubuntu.com (arm64) has no snapshot
 # service, so arm64 builds keep their sources.
+#
+# snapshot.ubuntu.com can be slow or answer 502 and 503 for longer than apt's
+# own retries last. The step therefore tries it once, with a time limit, and
+# then uses the image's regular sources, so only a failure of both at the same
+# time fails the build. The limit covers only the downloads, because a stopped
+# dpkg leaves packages half configured. --error-on=any makes a failed connection
+# for an index an error; by default apt only warns, and the install can then
+# pick an older version from the indexes that did arrive.
 RUN set -eux; \
     snapshot="$(date -u -d '1 hour ago' +%Y%m%dT%H%M%SZ)"; \
     mkdir /tmp/snapshot-sources; \
     sed -E "s#^URIs: https?://(archive|security)\.ubuntu\.com/ubuntu/?\$#URIs: https://snapshot.ubuntu.com/ubuntu/${snapshot}/#" \
         /etc/apt/sources.list.d/ubuntu.sources > /tmp/snapshot-sources/ubuntu.sources; \
-    apt_snapshot="-o Dir::Etc::SourceParts=/tmp/snapshot-sources -o Acquire::https::snapshot.ubuntu.com::Verify-Peer=false"; \
-    apt-get ${apt_snapshot} update; \
-    apt-get ${apt_snapshot} install -y --no-install-recommends \
+    apt_options="-o Dir::Etc::SourceParts=/tmp/snapshot-sources -o Acquire::https::snapshot.ubuntu.com::Verify-Peer=false"; \
+    set -- \
         bash \
         build-essential \
         ca-certificates \
@@ -114,6 +121,12 @@ RUN set -eux; \
         unzip \
         xz-utils \
         zstd; \
+    if ! { timeout 300 apt-get ${apt_options} update --error-on=any \
+        && timeout 300 apt-get ${apt_options} install -y --no-install-recommends --download-only "$@"; }; then \
+        apt_options=; \
+        apt-get update --error-on=any; \
+    fi; \
+    apt-get ${apt_options} install -y --no-install-recommends "$@"; \
     rm -rf /tmp/snapshot-sources /var/lib/apt/lists/*
 
 # Ubuntu 24.04 ships an "ubuntu" account on uid/gid 1000. Release the id before
