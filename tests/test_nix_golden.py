@@ -185,10 +185,10 @@ def test_golden_roles_match_and_catch_new_runtime_ansible_step(tmp_path: Path) -
     for sub in ("nix", "apps", "tools", "scripts", "docs"):
         (dirty_repo / sub).symlink_to(ROOT / sub)
 
-    # 1. Gated still-unported file (tailscale.yml is off in both golden roles)
-    tailscale_yml = dirty_repo / "blueprint/ansible/tasks/tailscale.yml"
-    tailscale_yml.write_text(
-        tailscale_yml.read_text()
+    # 1. Gated still-unported file (project_databases.yml is off in both golden roles)
+    project_databases_yml = dirty_repo / "blueprint/ansible/tasks/project_databases.yml"
+    project_databases_yml.write_text(
+        project_databases_yml.read_text()
         + "\n- name: Synthetic gated runtime step\n  ansible.builtin.command: /bin/true\n"
     )
 
@@ -217,7 +217,7 @@ def test_golden_roles_match_and_catch_new_runtime_ansible_step(tmp_path: Path) -
     dirty_actual = _render_golden(dirty_repo, "agent", tmp_path / "dirty-agent")
     clean_expected = (ROOT / "nix/tests/golden/agent").read_text()
     assert dirty_actual != clean_expected
-    assert "unported tailscale.yml: Synthetic gated runtime step" in dirty_actual
+    assert "unported project_databases.yml: Synthetic gated runtime step" in dirty_actual
     assert "unported unlisted_synthetic.yml: task file not in crewship.tasks" in dirty_actual
     assert "unported unlisted_synthetic.yml: Synthetic unlisted task" in dirty_actual
     assert "unported data_dir.yml: Synthetic nested unported step" in dirty_actual

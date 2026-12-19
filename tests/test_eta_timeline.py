@@ -40,7 +40,15 @@ ITEMS = [
 ]
 
 
+def need_chrome():
+    try:
+        return eta.chrome()
+    except SystemExit as e:
+        pytest.skip(f"needs headless Chrome: {e}")
+
+
 def test_renders_840_wide_png_at_least_630_tall(tmp_path):
+    need_chrome()
     src, out = tmp_path / "items.json", tmp_path / "eta.png"
     src.write_text(json.dumps(ITEMS))
     subprocess.run(
@@ -81,10 +89,7 @@ def test_duration_and_ticks_follow_the_operator_clock():
 def test_send_is_a_png_unless_card_is_asked_for(tmp_path, flags, card_exit):
     png = not flags or card_exit
     if png:
-        try:
-            eta.chrome()
-        except SystemExit:
-            pytest.skip("the PNG needs headless Chrome")
+        need_chrome()
     log, src = tmp_path / "calls.jsonl", tmp_path / "items.json"
     src.write_text(json.dumps(ITEMS))
     stub = tmp_path / "bin/fm-imessage"
@@ -159,7 +164,7 @@ def chart_geometry(tmp_path, end, start="2026-10-19T09:00"):
     src.write_text(page.replace("</body>", script + "</body>"))
     result = subprocess.run(
         [
-            eta.chrome(), "--headless=new", "--no-sandbox", "--window-size=840,630",
+            need_chrome(), "--headless=new", "--no-sandbox", "--window-size=840,630",
             "--dump-dom", src.as_uri(),
         ],
         capture_output=True, text=True, check=True,

@@ -266,7 +266,7 @@ def _check_units(cfg: dict, failures: list[str]) -> None:
     uid = str(cfg.get("uid", 1000))
     runtime_dir = f"/run/user/{uid}"
     for unit in cfg.get("expected_user_units", []):
-        cmd = ["systemctl", "--user", "is-active", unit]
+        cmd = ["systemctl", "--user", "show", "-p", "ActiveState", "-p", "SubState", "-p", "NRestarts", unit]
         env = {**os.environ, "XDG_RUNTIME_DIR": runtime_dir, "DBUS_SESSION_BUS_ADDRESS": f"unix:path={runtime_dir}/bus"}
         if os.geteuid() == 0:
             cmd = [
@@ -277,10 +277,21 @@ def _check_units(cfg: dict, failures: list[str]) -> None:
             ]
             env = None
         rc, stdout, stderr = _run(cmd, env=env)
-        state = stdout.strip()
-        if state not in ("active", "activating"):
-            detail = state or stderr.strip() or f"rc={rc}"
-            failures.append(f"user unit {unit} is {detail} (expected active)")
+        props = dict(line.split("=", 1) for line in stdout.splitlines() if "=" in line)
+        state = props.get("ActiveState", "")
+        sub = props.get("SubState", "")
+        # "activating" covers both a first start and the wait between the
+        # restarts of a crash loop. NRestarts counts automatic restarts since
+        # the last manual start, so a switch's own restart sets it back to 0.
+        # Sockets and timers have no NRestarts.
+        restarts = props.get("NRestarts", "0")
+        first_start = state == "activating" and not sub.startswith("auto-restart") and restarts == "0"
+        if state == "active" or first_start:
+            continue
+        if state == "activating":
+            state = f"restarting ({sub}, {restarts} automatic restarts)"
+        detail = state or stderr.strip() or f"rc={rc}"
+        failures.append(f"user unit {unit} is {detail} (expected active)")
 
 
 def _check_desktop_loopback(cfg: dict, failures: list[str]) -> None:
@@ -299,9 +310,17 @@ def _check_desktop_loopback(cfg: dict, failures: list[str]) -> None:
         failures.append("desktop listeners exposed outside loopback: " + " | ".join(public))
 
 
-def _check_firewall(cfg: dict, failures: list[str]) -> None:
+def _check_firewall(root: Path, cfg: dict, failures: list[str]) -> None:
     if not cfg.get("start_services", True):
         return
+    ruleset = _rooted(root, "/etc/nftables.d/crewship-firewall.nft")
+    if ruleset.is_file():
+        accepted = _rooted(root, "/var/lib/crewship/firewall-accepted.nft")
+        if not accepted.is_file() or accepted.read_bytes() != ruleset.read_bytes():
+            failures.append(
+                "firewall ruleset in /etc/nftables.d/crewship-firewall.nft was not accepted"
+            )
+            return
     nft_rc, nft_out, _ = _run(["nft", "list", "tables"])
     if nft_rc == 0 and any(t in nft_out for t in ("crew_quarantine", "crewship")):
         return
@@ -348,7 +367,7 @@ def main(argv: list[str] | None = None) -> int:
     _check_firstmate(root, cfg, failures)
     _check_units(cfg, failures)
     _check_desktop_loopback(cfg, failures)
-    _check_firewall(cfg, failures)
+    _check_firewall(root, cfg, failures)
 
     if failures:
         for msg in failures:

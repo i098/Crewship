@@ -4,16 +4,26 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import stat
 import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 ROOT = Path(__file__).resolve().parent.parent
 VERIFY_BIN = ROOT / "blueprint/maintenance/crewship-verify"
 PULL_BIN = ROOT / "blueprint/maintenance/crewship-pull"
+OLD_SPECTRUM = '{"name": "spectrum-ts", "version": "0.4.1"}\n'
 BOOTSTRAP_BIN = ROOT / "blueprint/nix/bootstrap.sh"
+RESTORE_BIN = ROOT / "blueprint/maintenance/crewship-restore-pre-nix-paths"
+FLEET_NIX_CONF = (
+    "experimental-features = nix-command flakes\nmax-jobs = "
+    + re.search(r"max-jobs = (\d+);", (ROOT / "nix/cache.nix").read_text(encoding="utf-8"))[1]
+    + "\n"
+)
 
 
 def _write_exe(path: Path, content: str) -> None:
@@ -65,7 +75,7 @@ def _setup_valid_root(tmp_path: Path) -> tuple[Path, Path, Path]:
         stub_bin / "systemctl",
         """#!/bin/sh
 if [ "$1" = "is-active" ] && [ "$2" = "--quiet" ]; then exit 0; fi
-if [ "$1" = "--user" ] && [ "$2" = "is-active" ]; then echo "active"; exit 0; fi
+if [ "$1" = "--user" ] && [ "$2" = "show" ]; then printf 'ActiveState=active\nSubState=running\n'; exit 0; fi
 exit 0
 """,
     )
@@ -180,7 +190,7 @@ def test_crewship_verify_passes_on_valid_host_and_catches_faults(tmp_path: Path)
         stub_bin / "systemctl",
         """#!/bin/sh
 if [ "$1" = "is-active" ] && [ "$2" = "--quiet" ]; then exit 0; fi
-if [ "$1" = "--user" ] && [ "$2" = "is-active" ]; then echo "failed"; exit 3; fi
+if [ "$1" = "--user" ] && [ "$2" = "show" ]; then printf 'ActiveState=failed\nSubState=failed\n'; exit 0; fi
 exit 0
 """,
     )
@@ -191,7 +201,7 @@ exit 0
         stub_bin / "systemctl",
         """#!/bin/sh
 if [ "$1" = "is-active" ] && [ "$2" = "--quiet" ]; then exit 0; fi
-if [ "$1" = "--user" ] && [ "$2" = "is-active" ]; then echo "active"; exit 0; fi
+if [ "$1" = "--user" ] && [ "$2" = "show" ]; then printf 'ActiveState=active\nSubState=running\n'; exit 0; fi
 exit 0
 """,
     )
@@ -209,6 +219,22 @@ exit 0
     assert bad_fw.returncode == 1
     assert "host firewall is not active" in bad_fw.stderr
     _write_exe(stub_bin / "ufw", "#!/bin/sh\necho 'Status: active'\n")
+
+    # Refused Nix firewall ruleset fails even when UFW is still active; accepted ruleset passes.
+    fw_etc = root / "etc/nftables.d/crewship-firewall.nft"
+    fw_etc.parent.mkdir(parents=True, exist_ok=True)
+    fw_etc.write_text("table inet crewship_firewall { # v2\n}\n", encoding="utf-8")
+    fw_acc = root / "var/lib/crewship/firewall-accepted.nft"
+    fw_acc.parent.mkdir(parents=True, exist_ok=True)
+    fw_acc.write_text("table inet crewship_firewall { # v1\n}\n", encoding="utf-8")
+    refused_fw = _run_verify(root, cfg_path, stub_bin)
+    assert refused_fw.returncode == 1
+    assert "was not accepted" in refused_fw.stderr
+    fw_acc.write_text(fw_etc.read_text(encoding="utf-8"), encoding="utf-8")
+    accepted_fw = _run_verify(root, cfg_path, stub_bin)
+    assert accepted_fw.returncode == 0, accepted_fw.stderr
+    fw_etc.unlink()
+    fw_acc.unlink()
 
     # UID mismatch fails
     (root / "etc/passwd").write_text("crew:x:1001:1000::/home/crew:/bin/bash\n", encoding="utf-8")
@@ -353,11 +379,183 @@ esac
     assert "host firewall is not active" in no_fw_cmd.stderr
 
 
-def _setup_pull_env(tmp_path: Path, verify_rc: int) -> tuple[dict[str, str], Path, Path, Path]:
+# Each SubState a unit can report, under the ActiveState it maps to, typed from
+# state_translation_table in systemd v259 src/core/service.c, socket.c and timer.c.
+SYSTEMD_STATES = {
+    "service": {
+        "inactive": "dead dead-before-auto-restart dead-resources-pinned",
+        "activating": "condition start-pre start start-post auto-restart auto-restart-queued",
+        "active": "running exited",
+        "reloading": "reload reload-signal reload-notify reload-post",
+        "refreshing": "refresh-extensions mounting",
+        "deactivating": "stop stop-watchdog stop-sigterm stop-sigkill stop-post"
+        " final-watchdog final-sigterm final-sigkill",
+        "failed": "failed failed-before-auto-restart",
+        "maintenance": "cleaning",
+    },
+    "socket": {
+        "inactive": "dead",
+        "activating": "start-pre start-open start-chown start-post",
+        "active": "listening deferred running",
+        "deactivating": "stop-pre stop-pre-sigterm stop-pre-sigkill stop-post"
+        " final-sigterm final-sigkill",
+        "failed": "failed",
+        "maintenance": "cleaning",
+    },
+    "timer": {"inactive": "dead", "active": "waiting running elapsed", "failed": "failed"},
+}
+# The substates of a start, as opposed to the wait before an automatic restart.
+START_SUBSTATES = {"condition", "start-pre", "start", "start-post", "start-open", "start-chown"}
+
+
+def test_crewship_verify_fails_restart_loop_and_accepts_first_start(tmp_path: Path) -> None:
+    """A user unit that systemd restarts automatically fails; one on its first start passes.
+
+    Bug: a desktop VNC unit failed at every start after a reboot (NRestarts 54 in
+    about five minutes), and verify passed it because `systemctl is-active` says
+    "activating" during the wait between restarts. Bounded check: every
+    (ActiveState, SubState) pair systemd v259 can report, with NRestarts 0, 1 and
+    54 for services; sockets and timers have no NRestarts ("-").
+    """
+    root, cfg_path, stub_bin = _setup_valid_root(tmp_path)
+    cases = [
+        f"{kind}:{active}:{sub}:{restarts}"
+        for kind, states in SYSTEMD_STATES.items()
+        for active, subs in states.items()
+        for sub in subs.split()
+        for restarts in (("0", "1", "54") if kind == "service" else ("-",))
+    ]
+    cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
+    cfg["expected_user_units"] = cases
+    cfg_path.write_text(json.dumps(cfg), encoding="utf-8")
+    _write_exe(
+        stub_bin / "systemctl",
+        """#!/bin/sh
+if [ "$1" = "is-active" ] && [ "$2" = "--quiet" ]; then exit 0; fi
+for unit; do :; done
+IFS=: read -r kind active sub restarts <<EOF
+$unit
+EOF
+printf 'ActiveState=%s\\nSubState=%s\\n' "$active" "$sub"
+[ "$restarts" = "-" ] || printf 'NRestarts=%s\\n' "$restarts"
+""",
+    )
+
+    res = _run_verify(root, cfg_path, stub_bin)
+
+    passing = {
+        case
+        for case in cases
+        if case.split(":")[1] == "active"
+        or (case.split(":")[2] in START_SUBSTATES and case.split(":")[3] in ("-", "0"))
+    }
+    failed = {
+        line.split()[4]
+        for line in res.stderr.splitlines()
+        if line.startswith("crewship-verify: FAIL: user unit ")
+    }
+    assert res.returncode == 1
+    assert failed == set(cases) - passing
+    assert (
+        "user unit service:activating:auto-restart:54 is restarting"
+        " (auto-restart, 54 automatic restarts) (expected active)"
+    ) in res.stderr
+
+
+def _firewall_generations(
+    tmp_path: Path, log_file: Path, new_firewall: bool
+) -> tuple[dict[str, str], str, str]:
+    """Give the old and the new system generation Crewship's nftables firewall or none.
+
+    A generation with the firewall has its unit in /etc, and its load saved the accepted copy and
+    stopped UFW's running rules. Activating a generation without it removes only the unit, as on a
+    live host: system-manager never runs the stop command of a unit that a switch removes.
+    Returns the release script's env and the shell commands that activate the old and the new generation.
+    """
+    unit = tmp_path / "etc/systemd/system/crewship-firewall.service"
+    accepted = _accepted_copy(tmp_path)
+    accepted.parent.mkdir(parents=True, exist_ok=True)
+    unit.parent.mkdir(parents=True, exist_ok=True)
+    stub_bin = tmp_path / "fw-bin"
+    _write_exe(
+        stub_bin / "ufw",
+        f'#!/bin/sh\necho "ufw:$*" >> {log_file}\n[ "$1" != status ] || echo "Status: active"\n',
+    )
+    _write_exe(stub_bin / "ufw-init", f'#!/bin/sh\necho "ufw-init:$*" >> {log_file}\n')
+    _write_exe(stub_bin / "nft", f'#!/bin/sh\necho "nft:$*" >> {log_file}\n')
+    with_fw = f"touch {unit}; echo '    tcp dport {{ 22 }} accept' > {accepted}"
+    without_fw = f"rm -f {unit}"
+    if not new_firewall:
+        subprocess.run(["sh", "-c", with_fw], check=True)
+    env = {
+        "CREWSHIP_FIREWALL_UNIT": str(unit),
+        "CREWSHIP_FIREWALL_ACCEPTED": str(accepted),
+        "CREWSHIP_UFW_BIN": str(stub_bin / "ufw"),
+        "CREWSHIP_UFW_INIT": str(stub_bin / "ufw-init"),
+        "CREWSHIP_NFT_BIN": str(stub_bin / "nft"),
+        # Keep the test host's own sshd and sysctl files out of the release.
+        "CREWSHIP_SSHD_BIN": "",
+        "CREWSHIP_LOCKDOWN_SYSCTL": str(tmp_path / "no-lockdown.conf"),
+    }
+    if new_firewall:
+        return env, without_fw, with_fw
+    return env, with_fw, without_fw
+
+
+def _accepted_copy(tmp_path: Path) -> Path:
+    return tmp_path / "var/lib/crewship/firewall-accepted.nft"
+
+
+def _assert_firewall_released(tmp_path: Path, events: list[str], after: str) -> None:
+    """After the given activation, UFW runs again with the SSH port and the Nix firewall's state is gone."""
+    assert not _accepted_copy(tmp_path).exists()
+    start = events.index("ufw-init:start")
+    assert start > events.index(after)
+    assert events.index("ufw:allow 22/tcp comment Crewship SSH") > start
+    assert events.index("nft:delete table inet crewship_firewall") > start
+
+
+def _nix_env(store: Path, nix_conf: Path, log_file: Path, sys_old: Path, sys_profile: Path) -> str:
+    """nix-env as the pull and bootstrap run it: `-p <profile> --rollback` for the system, and `-i <home>` from
+    home-manager's installPackages. `-i` builds a user-environment (allowSubstitutes = false) unless the store
+    still has it, and Nix refuses a local build at max-jobs 0; NIX_CONFIG outranks nix.conf. A live pull's
+    home switch failed this way under the fleet nix.conf."""
+    return f"""#!/bin/sh
+if [ "$1" = -i ]; then
+  out={store}/user-environment-$(basename "$2")
+  jobs=$({{ cat {nix_conf}; printf '%s\\n' "${{NIX_CONFIG-}}"; }} | sed -n 's/^max-jobs = //p' | tail -n 1)
+  if [ ! -e "$out" ] && [ "$jobs" = 0 ]; then
+    echo "error: Cannot build '$out.drv'." >&2
+    echo "       Reason: local builds are disabled (max-jobs = 0)" >&2
+    exit 1
+  fi
+  touch "$out"
+  echo "install:$(basename "$2")" >> {log_file}
+  exit 0
+fi
+ln -sfn {sys_old} {sys_profile}
+echo 'rollback:system' >> {log_file}
+"""
+
+
+def _setup_pull_env(
+    tmp_path: Path,
+    verify_rc: int,
+    new_firewall: bool,
+    fail_at: str = "",
+    old_env_in_store: bool = True,
+) -> tuple[dict[str, str], Path, Path, Path]:
+    """A host with the fleet nix.conf, one pull from the old generations to the new ones.
+
+    fail_at names the step that fails: system (after its new generation), home-before-links,
+    home-after-links, home-after-install or health; verify_rc fails crewship-verify. old_env_in_store
+    False is a store that no longer has the old home's user-environment, so the rollback builds it again.
+    """
     stub_bin = tmp_path / "bin"
     state = tmp_path / "state"
     state.mkdir()
     log_file = tmp_path / "events.log"
+    fw_env, old_fw, new_fw = _firewall_generations(tmp_path, log_file, new_firewall)
     home_dir = tmp_path / "home"
     (home_dir / ".local/state/nix/profiles").mkdir(parents=True)
 
@@ -365,17 +563,54 @@ def _setup_pull_env(tmp_path: Path, verify_rc: int) -> tuple[dict[str, str], Pat
     sys_new = tmp_path / "sys-gen-2"
     home_old = tmp_path / "home-gen-1"
     home_new = tmp_path / "home-gen-2"
-    for d, label in ((sys_old, "sys-old"), (sys_new, "sys-new")):
-        _write_exe(d / "bin/activate", f"#!/bin/sh\necho 'activate:{label}' >> {log_file}\n")
+    _write_exe(
+        sys_old / "bin/activate", f"#!/bin/sh\n{old_fw}\necho 'activate:sys-old' >> {log_file}\n"
+    )
+    _write_exe(sys_new / "bin/activate", f"#!/bin/sh\necho 'activate:sys-new' >> {log_file}\n")
+    home_profile = home_dir / ".local/state/nix/profiles/home-manager"
+    current_home = home_dir / ".local/state/home-manager/gcroots/current-home"
     for d, label in ((home_old, "home-old"), (home_new, "home-new")):
-        _write_exe(d / "activate", f"#!/bin/sh\necho 'activate:{label}' >> {log_file}\n")
+        # As home-manager's activate run directly: the generation current-home names is the old one.
+        # writeBoundary moves the profile only when the two differ, linkGeneration removes the old one's
+        # links that this one lacks, installPackages runs nix-env -i, and current-home moves last.
+        _write_exe(
+            d / "activate",
+            f"""#!/bin/sh
+old=$(readlink -f {current_home})
+if [ "$old" = {d} ]; then
+  echo 'No change so reusing latest profile generation'
+else
+  ln -sfn {d} {home_profile}
+  (cd "$old/home-files" 2>/dev/null && find . -type l | sed 's|^[.]/||') | while read -r rel; do
+    [ -e "{d}/home-files/$rel" ] || [ "$(readlink "{home_dir}/$rel")" != "$old/home-files/$rel" ] || rm "{home_dir}/$rel"
+  done
+fi
+nix-env -i {d} || exit 1
+echo 'activate:{label}' >> {log_file}
+ln -sfn {d} {current_home}
+""",
+        )
+    # The old Ansible-made node_modules folder, and the new home's link for the same place.
+    node_modules = home_dir / ".local/share/crewship/imessage/node_modules"
+    (node_modules / "spectrum-ts").mkdir(parents=True)
+    (node_modules / "spectrum-ts/package.json").write_text(OLD_SPECTRUM, encoding="utf-8")
+    store = tmp_path / "store"
+    store_modules = store / "node_modules"
+    store_modules.mkdir(parents=True)
+    if old_env_in_store:
+        (store / f"user-environment-{home_old.name}").touch()
+    new_link = home_new / "home-files/.local/share/crewship/imessage/node_modules"
+    new_link.parent.mkdir(parents=True)
+    new_link.symlink_to(store_modules)
+    backup = home_dir / ".local/state/crewship/pre-nix-backup/20261216-010203"
 
     sys_profile = tmp_path / "system-manager"
     sys_profile.symlink_to(sys_old)
-    home_profile = home_dir / ".local/state/nix/profiles/home-manager"
     home_profile.symlink_to(home_old)
+    current_home.parent.mkdir(parents=True)
+    current_home.symlink_to(home_old)
     nix_conf = tmp_path / "nix.conf"
-    nix_conf.write_text("experimental-features = nix-command flakes\n", encoding="utf-8")
+    nix_conf.write_text(FLEET_NIX_CONF, encoding="utf-8")
 
     # Minimal git repo with origin/release pointing at a real commit
     repo = state / "fleet"
@@ -424,26 +659,30 @@ fi
 case "$*" in
   *system-manager*switch*)
     ln -sfn {sys_new} {sys_profile}
+    {new_fw}
     echo 'switch:system' >> {log_file}
+    [ "{fail_at}" != system ] || exit 1
     exit 0
     ;;
   *home-manager*switch*)
+    # The CLI sets the profile, then the activate runs crewshipBackupOldPaths, linkGeneration and
+    # installPackages in that order; current-home moves only when the activation ends well.
     ln -sfn {home_new} {home_profile}
     echo 'switch:home' >> {log_file}
+    mkdir -p {backup}/.local/share/crewship/imessage && mv {node_modules} {backup}/.local/share/crewship/imessage/
+    [ "{fail_at}" != home-before-links ] || exit 1
+    ln -s {new_link} {node_modules}
+    [ "{fail_at}" != home-after-links ] || exit 1
+    nix-env -i {home_new} || exit 1
+    [ "{fail_at}" != home-after-install ] || exit 1
+    ln -sfn {home_new} {current_home}
     exit 0
     ;;
 esac
 exit 0
 """,
     )
-    _write_exe(
-        stub_bin / "nix-env",
-        f"""#!/bin/sh
-ln -sfn {sys_old} {sys_profile}
-echo 'rollback:system' >> {log_file}
-exit 0
-""",
-    )
+    _write_exe(stub_bin / "nix-env", _nix_env(store, nix_conf, log_file, sys_old, sys_profile))
     _write_exe(
         stub_bin / "systemctl",
         f"""#!/bin/sh
@@ -452,7 +691,7 @@ if [ "$1" = "start" ] && [ "$2" = "crewship-verify.service" ]; then
   exit {verify_rc}
 fi
 if [ "$1" = "list-dependencies" ]; then exit 0; fi
-if [ "$1" = "is-active" ]; then exit 0; fi
+if [ "$1" = "is-active" ]; then [ "{fail_at}" != health ]; exit; fi
 exit 0
 """,
     )
@@ -467,12 +706,16 @@ exit 0
         "STATE_DIRECTORY": str(state),
         "CREWSHIP_PULL_SYSTEM_PROFILE": str(sys_profile),
         "CREWSHIP_PULL_NIX_CONF": str(nix_conf),
+        **fw_env,
     }
     return env, sys_profile, home_profile, log_file
 
 
 def test_crewship_pull_keeps_generation_when_verify_passes(tmp_path: Path) -> None:
-    env, sys_profile, home_profile, log_file = _setup_pull_env(tmp_path, verify_rc=0)
+    """The new generation turns the Nix firewall off, so the pull also turns UFW back on."""
+    env, sys_profile, home_profile, log_file = _setup_pull_env(
+        tmp_path, verify_rc=0, new_firewall=False
+    )
     res = subprocess.run(
         ["bash", str(PULL_BIN)], env=env, capture_output=True, text=True, check=False
     )
@@ -480,10 +723,22 @@ def test_crewship_pull_keeps_generation_when_verify_passes(tmp_path: Path) -> No
     assert sys_profile.resolve().name == "sys-gen-2"
     assert home_profile.resolve().name == "home-gen-2"
     assert "verify:0" in log_file.read_text(encoding="utf-8")
+    _assert_firewall_released(
+        tmp_path, log_file.read_text(encoding="utf-8").splitlines(), "switch:system"
+    )
 
 
 def test_crewship_pull_rolls_back_and_does_not_retry_when_verify_fails(tmp_path: Path) -> None:
-    env, sys_profile, home_profile, log_file = _setup_pull_env(tmp_path, verify_rc=1)
+    """The old generation has no Nix firewall, so the rollback also turns UFW back on (a live rollback left it off)."""
+    env, sys_profile, home_profile, log_file = _setup_pull_env(
+        tmp_path, verify_rc=1, new_firewall=True
+    )
+    home_dir = tmp_path / "home"
+    backup_voxl = (
+        home_dir / ".local/state/crewship/pre-nix-backup/20261216-010203/oss-fleet/browsers/voxl"
+    )
+    backup_voxl.parent.mkdir(parents=True)
+    backup_voxl.write_text("legacy-voxl\n", encoding="utf-8")
     res = subprocess.run(
         ["bash", str(PULL_BIN)], env=env, capture_output=True, text=True, check=False
     )
@@ -494,6 +749,9 @@ def test_crewship_pull_rolls_back_and_does_not_retry_when_verify_fails(tmp_path:
     assert "rollback:system" in events
     assert "activate:sys-old" in events
     assert "activate:home-old" in events
+    _assert_firewall_released(tmp_path, events, "activate:sys-old")
+    restored_voxl = home_dir / "oss-fleet/browsers/voxl"
+    assert restored_voxl.is_file() and restored_voxl.read_text(encoding="utf-8") == "legacy-voxl\n"
 
     # Second run on the same commit must be a no-op (Pull.tla NoRetry).
     before = log_file.read_text(encoding="utf-8")
@@ -504,9 +762,119 @@ def test_crewship_pull_rolls_back_and_does_not_retry_when_verify_fails(tmp_path:
     assert log_file.read_text(encoding="utf-8") == before
 
 
-def _setup_bootstrap_env(tmp_path: Path, verify_rc: int) -> tuple[dict[str, str], Path, Path, Path]:
+def test_crewship_pull_rollback_takes_back_the_links_of_a_failed_home(tmp_path: Path) -> None:
+    """A home switch that fails after its links leaves current-home on the old home, which home-manager moves
+    only after a good activation. The rollback still puts the old node_modules folder and the old home profile
+    back, as docs/agent-host-move.md (Roll back) promises; a live rollback kept the failed home's link."""
+    env, _, home_profile, _ = _setup_pull_env(
+        tmp_path, verify_rc=0, new_firewall=True, fail_at="home-after-links"
+    )
+    res = subprocess.run(
+        ["bash", str(PULL_BIN)], env=env, capture_output=True, text=True, check=False
+    )
+    assert res.returncode == 1, res.stdout + res.stderr
+    assert home_profile.resolve().name == "home-gen-1"
+    node_modules = tmp_path / "home/.local/share/crewship/imessage/node_modules"
+    assert not node_modules.is_symlink()
+    assert (node_modules / "spectrum-ts/package.json").read_text(encoding="utf-8") == OLD_SPECTRUM
+
+
+@pytest.mark.parametrize("old_env_in_store", [True, False])
+@pytest.mark.parametrize(
+    "fail_at",
+    [
+        "",
+        "system",
+        "home-before-links",
+        "home-after-links",
+        "home-after-install",
+        "health",
+        "verify",
+    ],
+)
+def test_crewship_pull_ends_on_the_new_home_or_the_old_one(
+    tmp_path: Path, fail_at: str, old_env_in_store: bool
+) -> None:
+    """Bounded check, under the fleet nix.conf: a pull with no failure installs the new home's user-environment,
+    and a pull that fails leaves the home-manager profile, current-home and node_modules as before the run.
+    Cases: every failure point of one pull, each with the old home's user-environment in the store and gone.
+    A live pull failed its home switch at max-jobs 0, and its rollback kept the failed home's profile."""
+    env, sys_profile, home_profile, log_file = _setup_pull_env(
+        tmp_path,
+        verify_rc=int(fail_at == "verify"),
+        new_firewall=True,
+        fail_at=fail_at,
+        old_env_in_store=old_env_in_store,
+    )
+    res = subprocess.run(
+        ["bash", str(PULL_BIN)], env=env, capture_output=True, text=True, check=False
+    )
+    out = res.stdout + res.stderr
+    current_home = tmp_path / "home/.local/state/home-manager/gcroots/current-home"
+    node_modules = tmp_path / "home/.local/share/crewship/imessage/node_modules"
+    if not fail_at:
+        assert res.returncode == 0, out
+        assert "install:home-gen-2" in log_file.read_text(encoding="utf-8").split()
+        assert home_profile.resolve().name == "home-gen-2"
+        assert current_home.resolve().name == "home-gen-2"
+        assert node_modules.is_symlink()
+        return
+    assert res.returncode == 1, out
+    assert "rolled back to" in res.stdout, out
+    assert sys_profile.resolve().name == "sys-gen-1"
+    assert home_profile.resolve().name == "home-gen-1"
+    assert current_home.resolve().name == "home-gen-1"
+    assert not node_modules.is_symlink()
+    assert (node_modules / "spectrum-ts/package.json").read_text(encoding="utf-8") == OLD_SPECTRUM
+
+
+def test_crewship_pull_reloads_sysctl_before_verify_after_manual_ufw_enable(tmp_path: Path) -> None:
+    """Bug: a hand-run `ufw enable` loads /etc/ufw/sysctl.conf, which sets log_martians to 0.
+
+    crewship-sysctl loads the declared files only at boot or when they change, so the real
+    crewship-verify failed and every later pull rolled back until a reboot (issue #1851).
+    """
+    root, cfg_path, verify_stubs = _setup_valid_root(tmp_path)
+    for conf in ("all", "default"):
+        (root / f"proc/sys/net/ipv4/conf/{conf}/log_martians").write_text("0\n", encoding="utf-8")
+    env, sys_profile, home_profile, log_file = _setup_pull_env(
+        tmp_path, verify_rc=0, new_firewall=True
+    )
+    # Stands in for systemd: a restart of crewship-sysctl runs `sysctl -p` on the declared files.
+    _write_exe(
+        tmp_path / "bin/systemctl",
+        f"""#!/bin/sh
+case "$*" in
+  "restart crewship-sysctl.service")
+    echo restart:crewship-sysctl >> '{log_file}'
+    echo 1 > '{root}/proc/sys/net/ipv4/conf/all/log_martians'
+    echo 1 > '{root}/proc/sys/net/ipv4/conf/default/log_martians'
+    ;;
+  "start crewship-verify.service")
+    echo verify >> '{log_file}'
+    PATH='{verify_stubs}':"$PATH" exec '{sys.executable}' '{VERIFY_BIN}' --config '{cfg_path}' --root '{root}'
+    ;;
+esac
+exit 0
+""",
+    )
+    res = subprocess.run(
+        ["bash", str(PULL_BIN)], env=env, capture_output=True, text=True, check=False
+    )
+    assert res.returncode == 0, res.stdout + res.stderr
+    assert sys_profile.resolve().name == "sys-gen-2"
+    assert home_profile.resolve().name == "home-gen-2"
+    events = log_file.read_text(encoding="utf-8").splitlines()
+    assert "rollback:system" not in events
+    assert events.index("restart:crewship-sysctl") < events.index("verify")
+
+
+def _setup_bootstrap_env(
+    tmp_path: Path, verify_rc: int, new_firewall: bool, old_env_in_store: bool = True
+) -> tuple[dict[str, str], Path, Path, Path]:
     stub_bin = tmp_path / "bin"
     log_file = tmp_path / "bootstrap.log"
+    fw_env, old_fw, new_fw = _firewall_generations(tmp_path, log_file, new_firewall)
     home_dir = tmp_path / "home"
     (home_dir / ".local/state/nix/profiles").mkdir(parents=True)
     nix_store = tmp_path / "nix-store"
@@ -520,10 +888,21 @@ def _setup_bootstrap_env(tmp_path: Path, verify_rc: int) -> tuple[dict[str, str]
     sys_new = tmp_path / "sys-gen-2"
     home_old = tmp_path / "home-gen-1"
     home_new = tmp_path / "home-gen-2"
-    for d, label in ((sys_old, "sys-old"), (sys_new, "sys-new")):
-        _write_exe(d / "bin/activate", f"#!/bin/sh\necho 'activate:{label}' >> {log_file}\n")
+    _write_exe(
+        sys_old / "bin/activate", f"#!/bin/sh\n{old_fw}\necho 'activate:sys-old' >> {log_file}\n"
+    )
+    _write_exe(sys_new / "bin/activate", f"#!/bin/sh\necho 'activate:sys-new' >> {log_file}\n")
     for d, label in ((home_old, "home-old"), (home_new, "home-new")):
-        _write_exe(d / "activate", f"#!/bin/sh\necho 'activate:{label}' >> {log_file}\n")
+        _write_exe(
+            d / "activate",
+            f"#!/bin/sh\nnix-env -i {d} || exit 1\necho 'activate:{label}' >> {log_file}\n",
+        )
+    store = tmp_path / "store"
+    store.mkdir()
+    if old_env_in_store:
+        (store / f"user-environment-{home_old.name}").touch()
+    nix_conf = tmp_path / "nix.conf"
+    nix_conf.write_text(FLEET_NIX_CONF, encoding="utf-8")
 
     sys_profile = tmp_path / "system-manager"
     sys_profile.symlink_to(sys_old)
@@ -556,11 +935,13 @@ fi
 case "$*" in
   *system-manager*switch*)
     ln -sfn {sys_new} {sys_profile}
+    {new_fw}
     echo 'switch:system' >> {log_file}
     exit 0
     ;;
   *home-manager*switch*)
     ln -sfn {home_new} {home_profile}
+    nix-env -i {home_new} || exit 1
     echo 'switch:home' >> {log_file}
     exit 0
     ;;
@@ -568,14 +949,7 @@ esac
 exit 0
 """,
     )
-    _write_exe(
-        stub_bin / "nix-env",
-        f"""#!/bin/sh
-ln -sfn {sys_old} {sys_profile}
-echo 'rollback:system' >> {log_file}
-exit 0
-""",
-    )
+    _write_exe(stub_bin / "nix-env", _nix_env(store, nix_conf, log_file, sys_old, sys_profile))
     _write_exe(
         stub_bin / "systemctl",
         f"""#!/bin/sh
@@ -594,12 +968,16 @@ exit 0
         "CREWSHIP_BOOTSTRAP_NIX_STORE": str(nix_store),
         "CREWSHIP_BOOTSTRAP_NIX_PROFILE": str(nix_profile),
         "CREWSHIP_BOOTSTRAP_SYSTEM_PROFILE": str(sys_profile),
+        **fw_env,
     }
     return env, sys_profile, home_profile, log_file
 
 
 def test_bootstrap_runs_verify_and_keeps_generation_on_pass(tmp_path: Path) -> None:
-    env, sys_profile, home_profile, log_file = _setup_bootstrap_env(tmp_path, verify_rc=0)
+    """The new generation turns the Nix firewall off, so bootstrap also turns UFW back on."""
+    env, sys_profile, home_profile, log_file = _setup_bootstrap_env(
+        tmp_path, verify_rc=0, new_firewall=False
+    )
     res = subprocess.run(
         ["sh", str(BOOTSTRAP_BIN), "--flake", "path:/tmp/fake#test-host", "--user", "crew"],
         env=env,
@@ -611,10 +989,24 @@ def test_bootstrap_runs_verify_and_keeps_generation_on_pass(tmp_path: Path) -> N
     assert sys_profile.resolve().name == "sys-gen-2"
     assert home_profile.resolve().name == "home-gen-2"
     assert "verify:0" in log_file.read_text(encoding="utf-8")
+    _assert_firewall_released(
+        tmp_path, log_file.read_text(encoding="utf-8").splitlines(), "switch:system"
+    )
 
 
-def test_bootstrap_rolls_back_when_verify_fails(tmp_path: Path) -> None:
-    env, sys_profile, home_profile, log_file = _setup_bootstrap_env(tmp_path, verify_rc=1)
+@pytest.mark.parametrize("old_env_in_store", [True, False])
+def test_bootstrap_rolls_back_when_verify_fails(tmp_path: Path, old_env_in_store: bool) -> None:
+    """The old generation has no Nix firewall, so the rollback also turns UFW back on. The old home's
+    activate also builds its user-environment again under the fleet nix.conf when the store lacks it."""
+    env, sys_profile, home_profile, log_file = _setup_bootstrap_env(
+        tmp_path, verify_rc=1, new_firewall=True, old_env_in_store=old_env_in_store
+    )
+    home_dir = tmp_path / "home"
+    backup_voxl = (
+        home_dir / ".local/state/crewship/pre-nix-backup/20261216-010203/oss-fleet/browsers/voxl"
+    )
+    backup_voxl.parent.mkdir(parents=True)
+    backup_voxl.write_text("legacy-voxl\n", encoding="utf-8")
     res = subprocess.run(
         ["sh", str(BOOTSTRAP_BIN), "--flake", "path:/tmp/fake#test-host", "--user", "crew"],
         env=env,
@@ -629,3 +1021,38 @@ def test_bootstrap_rolls_back_when_verify_fails(tmp_path: Path) -> None:
     assert "rollback:system" in events
     assert "activate:sys-old" in events
     assert "activate:home-old" in events
+    _assert_firewall_released(tmp_path, events, "activate:sys-old")
+    restored_voxl = home_dir / "oss-fleet/browsers/voxl"
+    assert restored_voxl.is_file() and restored_voxl.read_text(encoding="utf-8") == "legacy-voxl\n"
+
+
+def test_restore_pre_nix_paths_replaces_nix_home_link_only_on_undo(tmp_path: Path) -> None:
+    """takeover.sh --undo keeps the Nix home active, so its node_modules link must give way to the
+    backed-up folder there (docs/agent-host-move.md, Undo); a rollback's run without `undo` keeps it."""
+    rel = ".local/share/crewship/imessage/node_modules"
+    store_link = f"/nix/store/7x2k9q-home-manager-files/{rel}"
+    for mode in ("", "undo"):
+        home_dir = tmp_path / (mode or "rollback")
+        backed_up = home_dir / ".local/state/crewship/pre-nix-backup/20261216-010203" / rel
+        (backed_up / "spectrum-ts").mkdir(parents=True)
+        (backed_up / "spectrum-ts/package.json").write_text(
+            '{"version": "0.4.1"}\n', encoding="utf-8"
+        )
+        dest = home_dir / rel
+        dest.parent.mkdir(parents=True)
+        dest.symlink_to(store_link)
+        res = subprocess.run(
+            ["sh", str(RESTORE_BIN), str(home_dir), *([mode] if mode else [])],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert res.returncode == 0, res.stderr
+        if mode == "undo":
+            assert not dest.is_symlink()
+            assert (dest / "spectrum-ts/package.json").read_text(
+                encoding="utf-8"
+            ) == '{"version": "0.4.1"}\n'
+        else:
+            assert os.readlink(dest) == store_link
+            assert (backed_up / "spectrum-ts/package.json").is_file()

@@ -191,3 +191,16 @@ def test_bun_cache_behind_a_symlink_is_readable(live):
     (home / ".bun/install/cache").symlink_to(target)
     result = sandbox(checkout, env, "cat", str(target / "addon.node"))
     assert result.stdout == "addon", result.stderr
+
+
+def test_host_system_tools_and_data_resolve_in_the_sandbox(live):
+    """The validation step runs uv and pytest in the sandbox on NixOS hosts too, where /usr/bin, the CA
+    bundle, /etc/zoneinfo and /run/current-system point into /nix/store, or through /.host-etc in a Nix
+    FHS environment such as appimage-run."""
+    checkout, env, _ = live
+    paths = [shutil.which(tool) for tool in ("sh", "git")]
+    paths += [p for p in ("/etc/ssl/certs/ca-certificates.crt", "/etc/zoneinfo/UTC",
+                          "/usr/share/zoneinfo/UTC") if os.path.exists(p)]
+    result = sandbox(checkout, env, "sh", "-c", 'for p; do [ -r "$p" ] || echo "unreadable $p"; done',
+                     "sh", *paths)
+    assert (result.returncode, result.stdout) == (0, ""), result.stderr

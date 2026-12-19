@@ -29,6 +29,29 @@ OPENTUI_NIX = ROOT / "nix/pkgs/opentui-deps.nix"
 UTC = dt.timezone.utc
 
 
+def _compare_reading(url: str, branch: list[str], forks: dict[str, int] | None = None) -> bytes:
+    """GitHub's /compare/{base}...{head} answer for a linear branch.
+
+    branch lists its commits oldest first, and "main" names its tip. forks maps a
+    commit that is no longer on the branch, such as one a force push dropped, to
+    the index of its parent on the branch.
+    """
+    base, head = url.rsplit("/compare/", 1)[1].split("...")
+    pos = {rev: i for i, rev in enumerate(branch)} | {"main": len(branch) - 1}
+    forks = forks or {}
+    if base == head or (base in pos and head in pos and pos[base] == pos[head]):
+        status = "identical"
+    elif base in pos and head in pos:
+        status = "ahead" if pos[head] > pos[base] else "behind"
+    elif base in pos and head in forks:
+        status = "ahead" if pos[base] <= forks[head] else "diverged"
+    elif base in forks and head in pos:
+        status = "behind" if pos[head] <= forks[base] else "diverged"
+    else:
+        status = "diverged"
+    return json.dumps({"status": status}).encode()
+
+
 def test_pins_manifest_covers_every_expected_tool() -> None:
     """Every tool in provisions.py plus Firstmate and extra Ansible package tools is pinned."""
     data = json.loads(PINS_PATH.read_text(encoding="utf-8"))
@@ -345,7 +368,7 @@ def test_direct_push_branch_advances_after_3_days_via_activity_api(
     """A branch with daily unsigned direct pushes (like kun) advances to the newest push >= 72h old."""
     day0 = dt.datetime(2026, 12, 10, 12, 0, 0, tzinfo=UTC)
     day4 = day0 + dt.timedelta(days=4)
-    old_rev = "1" * 40
+    old_rev = "a" * 40
     # 5 daily direct pushes (day4..day0); idx=3 (72h old at day4) must be selected.
     activity_events = [
         {
@@ -381,7 +404,7 @@ def test_direct_push_branch_advances_after_3_days_via_activity_api(
         if "/activity?" in url:
             return json.dumps(activity_events).encode()
         if "/compare/" in url:
-            return json.dumps({"status": "ahead"}).encode()
+            return _compare_reading(url, [old_rev] + [f"{idx}" * 40 for idx in range(4, -1, -1)])
         return b"archive-bytes-for-day1"
 
     with mock.patch.object(provisions, "fetch", side_effect=fake_fetch):
@@ -443,10 +466,10 @@ def test_force_push_removed_commit_is_skipped_via_compare(tmp_path: Path) -> Non
     def fake_fetch(url: str, what: str) -> bytes:
         if "/activity?" in url:
             return json.dumps(activity_events).encode()
-        if f"/compare/{retracted_rev}...main" in url:
-            return json.dumps({"status": "diverged"}).encode()
-        if f"/compare/{surviving_rev}...main" in url:
-            return json.dumps({"status": "ahead"}).encode()
+        if "/compare/" in url:
+            return _compare_reading(
+                url, [old_rev, surviving_rev, "4" * 40], forks={retracted_rev: 1}
+            )
         return b"archive-bytes-for-surviving"
 
     with mock.patch.object(provisions, "fetch", side_effect=fake_fetch):
@@ -602,7 +625,7 @@ def test_firstmate_bump_rejects_candidate_when_patch_layer_conflicts(tmp_path: P
                 [{"activity_type": "pr_merge", "after": new_rev, "timestamp": old_ts}]
             ).encode()
         if "/compare/" in url:
-            return json.dumps({"status": "identical"}).encode()
+            return _compare_reading(url, [old_rev, new_rev])
         return bad_archive
 
     with mock.patch.object(provisions, "fetch", side_effect=fake_fetch):
@@ -660,7 +683,7 @@ def test_firstmate_bump_promotes_candidate_when_patch_layer_fits(tmp_path: Path)
                 [{"activity_type": "pr_merge", "after": new_rev, "timestamp": old_ts}]
             ).encode()
         if "/compare/" in url:
-            return json.dumps({"status": "identical"}).encode()
+            return _compare_reading(url, [old_rev, new_rev])
         return good_archive
 
     with mock.patch.object(provisions, "fetch", side_effect=fake_fetch):
@@ -670,6 +693,174 @@ def test_firstmate_bump_promotes_candidate_when_patch_layer_fits(tmp_path: Path)
     assert res["changed"] == [{"tool": "firstmate", "from": old_rev[:12], "to": new_rev[:12]}]
     saved = json.loads(pins_file.read_text(encoding="utf-8"))
     assert saved["tools"]["firstmate"]["rev"] == new_rev
+
+
+def test_firstmate_pin_newer_than_mature_commit_is_kept(tmp_path: Path) -> None:
+    """Replays the scheduled bump of 2026-12-17, which tried to move Firstmate back.
+
+    A reviewed pull request had pinned 901ede9d (pushed 2026-12-16) with the patch
+    layer refit to it. The newest push at least 72h old was 35a1b8e6, 16 commits
+    older, and the refit layer does not apply to it. The bump must keep the pin.
+    """
+    now = dt.datetime(2026, 12, 17, 14, 20, 42, tzinfo=UTC)
+    pin = {
+        "kind": "git",
+        "repo": "kunchenguid/firstmate",
+        "version": "901ede9da61d",
+        "rev": "901ede9da61d5e22685997f08d5efe6f944b6c0f",
+        "published_at": "2026-12-16T20:26:07Z",
+        "url": "https://github.com/kunchenguid/firstmate/archive/901ede9da61d5e22685997f08d5efe6f944b6c0f.tar.gz",
+        "sha256": "3b1977e3858ddad75809b22fbf8f64972aa1001c40defedb12da96867b4436f0",
+    }
+    # GitHub's activity feed for refs/heads/main at that time, newest first. Every
+    # entry is a squash merge, so the branch is this list in reverse.
+    activity = [
+        ("9a88e88789fcfcf9e821387b02e31e7fc1046395", "2026-12-17T12:03:09Z"),
+        ("f184e176873bca1918c0a9994deac0487902adb0", "2026-12-17T07:19:28Z"),
+        ("1ad57ab789bcb1c57e7b2955540116183458e5e2", "2026-12-17T03:35:11Z"),
+        ("a0c51db7a1d3d044c8aa444f46acf8748036a691", "2026-12-17T03:16:37Z"),
+        ("a479b110ff7ef40aab098d718c6588b4f9a0bb23", "2026-12-16T23:53:36Z"),
+        ("901ede9da61d5e22685997f08d5efe6f944b6c0f", "2026-12-16T20:26:07Z"),
+        ("4b3e979b36107aded69ce3170b326004c25c93e9", "2026-12-16T19:16:54Z"),
+        ("d718b408753a3a4fa195bface0ace0989bade26d", "2026-12-16T15:45:18Z"),
+        ("5435b268fd5799e9ec7c8e473a5d0799292d5fe7", "2026-12-16T15:20:55Z"),
+        ("4b30dc9b07765f7e52e29635ab016f161a74fb3a", "2026-12-16T11:26:39Z"),
+        ("5353b20852b448307c604ed464ffe893329e16cc", "2026-12-16T07:36:16Z"),
+        ("cbac78925231c66b92d23a5156985c9bbc0f12f8", "2026-12-16T03:24:45Z"),
+        ("b7134097f0a991a120d15daad5ec99cbfcd52165", "2026-12-15T19:41:37Z"),
+        ("9e1f638fccd7a7df680c0cc5bdd93a83f3eb9790", "2026-12-15T19:16:39Z"),
+        ("94a0ec7a9986f1f5118e867d7dd87a86d0bedd21", "2026-12-15T15:46:09Z"),
+        ("1f5c2cc989f2f9c2473d2efa93163ff3078464c1", "2026-12-15T15:22:29Z"),
+        ("b9e555706e093e07f733e3cce9f5fff8ae295e89", "2026-12-15T11:50:29Z"),
+        ("470dcbc9d7841fa1aecfb9d27d4fab93c981a798", "2026-12-15T11:20:57Z"),
+        ("0bf4503c9846798747bc42ac5db7e014780b8409", "2026-12-15T07:46:09Z"),
+        ("1eb9c939d814fcc68d07b55b325bc5f0e7dceaee", "2026-12-15T07:21:46Z"),
+        ("1e7552c5201828fec1dc678795575f5dd4350166", "2026-12-14T23:12:42Z"),
+        ("35a1b8e68b0e4d5312f5eaac715d49a4ce7721d2", "2026-12-13T07:16:40Z"),
+        ("ac21569169f3f14bdb59a19e87f1ea9e554207f7", "2026-12-13T03:45:42Z"),
+        ("595f44046d18cc7c318ca1e0a44cb164e5293202", "2026-12-12T23:21:48Z"),
+    ]
+    branch = [sha for sha, _ in reversed(activity)]
+    pins_file = tmp_path / "pins.json"
+    pins_file.write_text(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "min_age_hours": 72,
+                "platform": "linux-x86_64",
+                "tools": {"firstmate": pin},
+            }
+        )
+    )
+
+    def fake_fetch(url: str, what: str) -> bytes:
+        if "/activity?" in url:
+            return json.dumps(
+                [
+                    {"activity_type": "pr_merge", "after": sha, "timestamp": ts}
+                    for sha, ts in activity
+                ]
+            ).encode()
+        if "/compare/" in url:
+            return _compare_reading(url, branch)
+        raise AssertionError(f"unexpected fetch: {url}")
+
+    with mock.patch.object(provisions, "fetch", side_effect=fake_fetch):
+        res = bmp.bump_pins(pins_file, now=now, only=["firstmate"], min_age_hours=72.0)
+
+    assert res["errors"] == []
+    assert res["changed"] == []
+    assert res["unchanged"] == ["firstmate"]
+    saved = json.loads(pins_file.read_text(encoding="utf-8"))
+    assert saved["tools"]["firstmate"] == pin
+
+
+def test_bounded_branch_pin_moves_only_forward_to_a_mature_push(tmp_path: Path) -> None:
+    """Formal verification, bounded check over every case up to 6 pushes.
+
+    Rule (docs/dependencies.md, 72-hour delay; the 2026-12-17 downgrade): a branch pin
+    moves only to the newest push at least 72 hours old that is still on the branch,
+    and it stays put when that push is older than a pin that is still on the branch.
+
+    Cases: every linear branch of 1 to 6 pushes a day apart, every pin on the branch
+    or on a commit off it (such as one a force push dropped) at each branch position,
+    and every count of pushes past the 72h cut, 224 cases in all.
+    """
+    t0 = dt.datetime(2026, 12, 1, 12, 0, 0, tzinfo=UTC)
+
+    def iso(t: dt.datetime) -> str:
+        return t.isoformat().replace("+00:00", "Z")
+
+    cases = 0
+    for n in range(1, 7):
+        branch = [f"{i + 1:040x}" for i in range(n)]
+        pushed = [t0 + dt.timedelta(days=i) for i in range(n)]
+        pins = [(rev, pushed[i], None) for i, rev in enumerate(branch)] + [
+            (f"f{q + 1:039x}", pushed[q] + dt.timedelta(hours=1), q) for q in range(n)
+        ]
+        for mature in range(n + 1):
+            # Push mature-1 is exactly 72h old and push mature is 48h old.
+            now = t0 + dt.timedelta(hours=48) + dt.timedelta(days=mature)
+            feed = [
+                {"activity_type": "push", "after": rev, "timestamp": iso(t)}
+                for rev, t in reversed(list(zip(branch, pushed)))
+                if t <= now
+            ]
+            for pin_rev, pin_pub, fork_of in pins:
+                cases += 1
+                case = f"n={n} mature={mature} pin={pin_rev[-2:]}"
+                pin = {
+                    "kind": "git",
+                    "repo": "kunchenguid/kun",
+                    "version": pin_rev[:12],
+                    "rev": pin_rev,
+                    "published_at": iso(pin_pub),
+                    "url": f"https://github.com/kunchenguid/kun/archive/{pin_rev}.tar.gz",
+                    "sha256": "a" * 64,
+                }
+                pins_file = tmp_path / "pins.json"
+                pins_file.write_text(
+                    json.dumps(
+                        {
+                            "schema_version": 1,
+                            "min_age_hours": 72,
+                            "platform": "linux-x86_64",
+                            "tools": {"kun": pin},
+                        }
+                    )
+                )
+                forks = {pin_rev: fork_of} if fork_of is not None else {}
+
+                def fake_fetch(url: str, what: str) -> bytes:
+                    if "/activity?" in url:
+                        return json.dumps(feed).encode()
+                    if "/compare/" in url:
+                        return _compare_reading(url, branch, forks)
+                    return f"archive {url}".encode()
+
+                with mock.patch.object(provisions, "fetch", side_effect=fake_fetch):
+                    res = bmp.bump_pins(pins_file, now=now, only=["kun"], min_age_hours=72.0)
+                saved = json.loads(pins_file.read_text(encoding="utf-8"))["tools"]["kun"]
+
+                if mature == 0:
+                    assert res["changed"] == [], case
+                    assert "no branch activity entry" in res["errors"][0]["error"], case
+                    assert saved == pin, case
+                    continue
+                assert res["errors"] == [], case
+                candidate = branch[mature - 1]
+                if fork_of is None and branch.index(pin_rev) >= mature - 1:
+                    assert res["changed"] == [], case
+                    assert saved == pin, case
+                else:
+                    assert res["changed"] == [
+                        {"tool": "kun", "from": pin_rev[:12], "to": candidate[:12]}
+                    ], case
+                    assert saved["rev"] == candidate, case
+                    assert now - bmp.parse_iso8601(saved["published_at"]) >= dt.timedelta(
+                        hours=72
+                    ), case
+    assert cases == 224
 
 
 def test_property_age_and_checksum_gate() -> None:
@@ -849,7 +1040,7 @@ def test_sgrep_bump_refreshes_and_gates_tslp_bundle(tmp_path: Path) -> None:
                     ]
                 ).encode()
             if "/compare/" in url:
-                return json.dumps({"status": "identical"}).encode()
+                return _compare_reading(url, [old_rev, new_rev])
             if url.endswith(f"/archive/{new_rev}.tar.gz"):
                 return sgrep_tarball
             if "/releases/tags/v1.22.0" in url:

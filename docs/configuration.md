@@ -245,6 +245,7 @@ Keep iMessage off by omitting `imessage`; omit `imessage.cards` to keep only the
 
 The Nix Firstmate package (`nix/pkgs/firstmate.nix`) pins upstream Firstmate to a commit SHA and archive hash in `nix/pkgs/pins.json` and applies the [Firstmate patch layer](dependencies.md#firstmate-patch-layer) at build time.
 The daily pin-bump workflow moves that commit pin once a GitHub repository activity entry (`push` or `pr_merge`) on `main` is at least 3 days (72 hours) old, is confirmed still reachable on `main` via GitHub's compare API (skipping commits removed by a later force push), and passes `scripts/firstmate-patch-layer.sh check`; if no eligible entry exists or the patch layer conflicts, the bump errors and keeps the previous pin.
+When the pin is already newer than that entry and still on `main`, such as a commit a reviewed pull request pinned with the patch layer refit to it, the bump keeps the pin.
 During the transition, legacy `./ship.sh launch` still fetches `origin/main` and puts `main` at that revision plus the [Firstmate patch layer](dependencies.md#firstmate-patch-layer) (falling back to the verified revision when the layer no longer fits).
 To track a fork with legacy `./ship.sh launch`, set `firstmate.url` in `.local/host.yml`.
 The URL applies to a fresh clone; verification fails when an existing checkout's `origin` is a different URL, and provisioning never changes it for you.

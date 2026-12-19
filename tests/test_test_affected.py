@@ -79,6 +79,22 @@ def test_git_failure_runs_everything(tmp_path):
     assert _mode(repo) == ["--testmon-noselect tests"]
 
 
+def test_without_cf_sandbox_on_path_the_checkout_copy_runs(tmp_path):
+    """A NixOS host has no cf-sandbox on PATH; the validation step still runs pytest in the sandbox."""
+    repo = _repo(tmp_path)
+    copy = repo / "blueprint" / "maintenance" / "cf-sandbox"
+    copy.parent.mkdir(parents=True)
+    copy.write_text('#!/bin/sh\necho "checkout copy: $*"\n')
+    copy.chmod(0o755)
+    path = os.pathsep.join(
+        d for d in os.environ["PATH"].split(os.pathsep) if not (Path(d) / "cf-sandbox").exists()
+    )
+    env = {**os.environ, "PATH": path, "CF_TESTMON_DIR": str(tmp_path / "tm")}
+    out = subprocess.run([str(SCRIPT)], cwd=repo, env=env, capture_output=True, text=True)
+    assert out.returncode == 0, out.stderr
+    assert out.stdout.startswith("checkout copy: -- uv run pytest "), out.stdout
+
+
 def test_default_data_dir_is_per_checkout(tmp_path):
     fake = tmp_path / "bin"
     fake.mkdir()
