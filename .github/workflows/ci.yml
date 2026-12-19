@@ -537,6 +537,13 @@ jobs:
           done
           install -m 755 "$RUNNER_TEMP/fallow" "$RUNNER_TEMP/sentrux" "$bin/"
           tar -xzf "$RUNNER_TEMP/sentrux-grammars" -C "$HOME/.sentrux/plugins"
+          # The grammars tarball has no plugin.toml or queries; add the pinned
+          # binary's standard plugin files beside each extracted grammar.
+          SENTRUX_SKIP_GRAMMAR_DOWNLOAD=1 "$bin/sentrux" plugin add-standard
+          for lang in "$HOME"/.sentrux/plugins/*/; do
+            test -f "$lang/plugin.toml"
+            test -f "$lang/queries/tags.scm"
+          done
           tar -xzf "$RUNNER_TEMP/ratchet" -C "$bin" --strip-components=1 --wildcards 'ratchet-v*/ratchet'
           chmod +x "$bin/ratchet"
           echo "$bin" >> "$GITHUB_PATH"
