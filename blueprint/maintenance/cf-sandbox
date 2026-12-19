@@ -12,7 +12,8 @@
 #     removed on exit. The live sockets sit in the real HOME and the real runtime directory,
 #     and neither is mounted.
 #   - Read-only /usr, /etc, /opt, /sys and the system library links; /run and /var/tmp are empty.
-#     On a Nix host also the read-only /nix/store and /.host-etc and the /run/current-system link.
+#     On a Nix host also the read-only /nix/store, /nix/var/nix/profiles and /.host-etc and the
+#     /run/current-system link.
 #   - The checkout read-write. For a git worktree, the shared git directory is read-only
 #     and the worktree's own git directory is read-write.
 #   - Read-only toolchains from the real HOME (see TOOLCHAINS below) and read-write package caches.
@@ -76,10 +77,12 @@ EOF
 args=(--die-with-parent --new-session --unshare-pid --unshare-ipc --unshare-uts "${net[@]}"
   --proc /proc --dev /dev --tmpfs /dev/shm --ro-bind /usr /usr --ro-bind-try /etc /etc --ro-bind-try /opt /opt
   --ro-bind-try /sys /sys --ro-bind-try /var /var --tmpfs /run --tmpfs /var/tmp)
-# On a Nix host, /usr/bin, /etc/static and /run/current-system point into /nix/store. Mount the store
-# only: /nix/var holds the nix-daemon socket. A Nix FHS environment (buildFHSEnv, as appimage-run uses)
-# mounts the host /etc at /.host-etc and links /etc entries such as ssl/certs and zoneinfo into it.
-args+=(--ro-bind-try /nix/store /nix/store --ro-bind-try /.host-etc /.host-etc)
+# On a Nix host, /usr/bin, /etc/static and /run/current-system point into /nix/store, and profile
+# tools such as /usr/local/bin/uv link through /nix/var/nix/profiles. Mount the store and its profiles
+# only: /nix/var/nix/daemon-socket holds the nix-daemon socket. A Nix FHS environment (buildFHSEnv,
+# as appimage-run uses) mounts the host /etc at /.host-etc and links /etc entries such as ssl/certs
+# and zoneinfo into it.
+args+=(--ro-bind-try /nix/store /nix/store --ro-bind-try /nix/var/nix/profiles /nix/var/nix/profiles --ro-bind-try /.host-etc /.host-etc)
 [[ -L /run/current-system ]] && args+=(--symlink "$(readlink /run/current-system)" /run/current-system)
 for d in bin sbin lib lib32 lib64 libx32; do
   if [[ -L /$d ]]; then args+=(--symlink "$(readlink "/$d")" "/$d")
@@ -94,7 +97,7 @@ args+=(--bind "$scratch/tmp" /tmp --bind "$scratch/home" "$home" --bind "$scratc
 # TOOLCHAINS: read-only, from the real HOME, when present. Package caches are read-write.
 # The cargo caches are symlinks inside the read-only .cargo, so they are mounted at their target;
 # the other caches are mounted at their name in the private HOME.
-for d in .cargo .rustup .local/bin .local/share/uv .local/share/code-factory .omp/puppeteer .bun .nvm .pyenv .volta .deno go; do
+for d in .nix-profile .cargo .rustup .local/bin .local/share/uv .local/share/code-factory .omp/puppeteer .bun .nvm .pyenv .volta .deno go; do
   [[ -e $home/$d ]] && args+=(--ro-bind "$(realpath "$home/$d")" "$home/$d")
 done
 # The bun package cache is a symlink inside the read-only .bun; the omp native addon lives at its target.

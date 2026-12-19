@@ -19,6 +19,7 @@ from uuid import UUID
 from zoneinfo import ZoneInfo
 
 import pytest
+from usage_mount import usage_mount
 
 ROOT = Path(__file__).resolve().parents[1]
 SPEC = importlib.util.spec_from_file_location("usage", ROOT / "scripts/usage.py")
@@ -223,15 +224,26 @@ def test_missing_mount_fails_before_creating_a_directory(tmp_path):
     assert not missing.exists()
 
 
+def test_usage_mount_is_on_the_checkout_filesystem_or_dev_shm():
+    mount, base = usage_mount()
+    assert mount is not None
+    if mount == Path("/dev/shm"):
+        assert base == Path("/dev/shm")
+    else:
+        assert base == ROOT
+        assert ROOT.is_relative_to(mount)
+        assert mount.stat().st_dev == ROOT.stat().st_dev
+
+
 @pytest.mark.parametrize("existing", [False, True])
 @pytest.mark.parametrize("mode", [0o555, 0o666])
 def test_usage_check_requires_directory_write_and_search_access_without_creating_state(existing, mode):
     if os.geteuid() == 0:
         pytest.skip("directory permissions require an unprivileged account")
-    mount = next((path for path in ROOT.parents if path.is_mount() and path != Path("/")), None)
+    mount, base = usage_mount()
     if mount is None:
-        pytest.skip("needs a separate mounted worktree")
-    with tempfile.TemporaryDirectory(prefix=".usage-access-", dir=ROOT) as temporary:
+        pytest.skip("needs a separate mounted directory")
+    with tempfile.TemporaryDirectory(prefix=".usage-access-", dir=base) as temporary:
         scratch = Path(temporary)
         scratch.chmod(0o755)
         parent = scratch / "data"
@@ -953,11 +965,11 @@ def test_spool_writers_wait_for_a_long_transaction_instead_of_failing_busy(tmp_p
 
 @pytest.mark.parametrize("failure", ["missing", "full", "expired", "unregistered", "locked"])
 def test_refused_shutdown_leaves_no_records_or_retry_files(failure, monkeypatch):
-    mount = next((path for path in ROOT.parents if path.is_mount() and path != Path("/")), None)
+    mount, base = usage_mount()
     if mount is None:
-        pytest.skip("needs a separate mounted worktree")
+        pytest.skip("needs a separate mounted directory")
     now = datetime.now(UTC)
-    with tempfile.TemporaryDirectory(prefix=".usage-shutdown-", dir=ROOT) as temporary:
+    with tempfile.TemporaryDirectory(prefix=".usage-shutdown-", dir=base) as temporary:
         data = Path(temporary) / "usage"
         arguments = ["--data-dir", str(data), "--mount", str(mount), "--store", "spool",
                      "shutdown"]
@@ -995,13 +1007,13 @@ def test_refused_shutdown_leaves_no_records_or_retry_files(failure, monkeypatch)
 
 @pytest.mark.parametrize("store_type", [usage.Spool, usage.Ledger])
 def test_shutdown_marks_unknown_without_replaying_an_old_registration(store_type, monkeypatch):
-    mount = next((path for path in ROOT.parents if path.is_mount() and path != Path("/")), None)
+    mount, base = usage_mount()
     if mount is None:
-        pytest.skip("needs a separate mounted worktree")
+        pytest.skip("needs a separate mounted directory")
     now = datetime.now(UTC)
     old = now - timedelta(days=40)
     store = "spool" if store_type is usage.Spool else "ledger"
-    with tempfile.TemporaryDirectory(prefix=".usage-shutdown-", dir=ROOT) as temporary:
+    with tempfile.TemporaryDirectory(prefix=".usage-shutdown-", dir=base) as temporary:
         data = Path(temporary)
         database = data / ("spool.sqlite" if store == "spool" else "usage.sqlite")
         with store_type(database) as ledger:
@@ -1024,10 +1036,10 @@ def test_shutdown_marks_unknown_without_replaying_an_old_registration(store_type
 
 
 def test_spool_cli_keeps_no_history_and_never_opens_the_ledger():
-    mount = next((path for path in ROOT.parents if path.is_mount() and path != Path("/")), None)
+    mount, base = usage_mount()
     if mount is None:
-        pytest.skip("needs a separate mounted worktree")
-    with tempfile.TemporaryDirectory(prefix=".usage-spool-", dir=ROOT) as temporary:
+        pytest.skip("needs a separate mounted directory")
+    with tempfile.TemporaryDirectory(prefix=".usage-spool-", dir=base) as temporary:
         data = Path(temporary) / "usage"
 
         def cli(*command, stdin=""):
