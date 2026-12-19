@@ -43,8 +43,8 @@ in
     # infinitary.yml (the Infinitary update right) stays a rendered file task: nix/system/base.nix reads its sudoers
     # file from the rendered tree.
     crewship.tasks = [ "infinitary.yml" ];
+    # rex.yml is listed with the other ported files in nix/system/host.nix.
     crewship.ported = [
-      "rex.yml"
       "chat.yml"
       "agents.yml"
       "usage.yml"

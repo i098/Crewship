@@ -426,8 +426,8 @@ def test_ported_agent_area_files_are_skipped_by_renderer_and_kept_for_ansible(
     for sub in ("blueprint", "apps", "tools", "scripts", "docs"):
         (unported_repo / sub).symlink_to(ROOT / sub)
     agents_nix = unported_repo / "nix/system/agents.nix"
-    agents_nix.write_text(agents_nix.read_text().replace('"rex.yml"\n', ""))
+    agents_nix.write_text(agents_nix.read_text().replace('"chat.yml"\n', ""))
 
     reverted = _render_golden(unported_repo, "agent", tmp_path / "reverted-agent")
-    assert "unported rex.yml: task file not in crewship.tasks" in reverted
-    assert "unported rex.yml: Install the Rex user socket and server" in reverted
+    assert "unported chat.yml: task file not in crewship.tasks" in reverted
+    assert "unported chat.yml: Seed the chat client configs that are absent" in reverted

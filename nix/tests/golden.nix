@@ -364,14 +364,9 @@ let
     inherit pkgs;
     modules = [ ../home/crew.nix (host { start_services = false; }) ];
   };
+  # manageUserUnits (nix/home/crew.nix) starts rex.socket from its sockets.target.wants link when services are on and
+  # makes no systemd call with start_services false; tests/test_nix_agent_area_rules.py runs it. The files stay staged.
   rexActivationCheck =
-    let
-      withServices = homeConfigurations.agent.config.home.activation.startUserTimers.data;
-      withoutServices = noServicesHome.config.home.activation.startUserTimers.data;
-      assertCheck = cond: msg: if cond then true else throw "rex activation check failed: ${msg}";
-    in
-    assert assertCheck (lib.hasInfix "start rex.socket" withServices) "start_services=true does not start rex.socket";
-    assert assertCheck (!(lib.hasInfix "start rex.socket" withoutServices)) "start_services=false starts rex.socket";
     pkgs.runCommand "crewship-rex-activation-check" { } ''
       test -e ${noServicesHome.config.home-files}/.config/systemd/user/rex.socket
       test -e ${noServicesHome.config.home-files}/.config/systemd/user/rex.service

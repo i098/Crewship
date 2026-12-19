@@ -52,12 +52,12 @@ let
         base_dir = units_dir(gen_path)
         if not base_dir.is_dir():
             return {}
-        enabled = {e.name for w in ("default.target.wants", "timers.target.wants") if (base_dir / w).is_dir()
+        enabled = {e.name for w in ("default.target.wants", "timers.target.wants", "sockets.target.wants") if (base_dir / w).is_dir()
                    for e in (base_dir / w).iterdir()}
         units = {}
         for entry in sorted(base_dir.iterdir()):
             name = entry.name
-            if "@" in name or not (name.endswith(".service") or name.endswith(".timer")):
+            if "@" in name or not name.endswith((".service", ".timer", ".socket")):
                 continue
             target = entry.resolve()
             if not target.is_file():
@@ -148,6 +148,10 @@ let
         if need and (not active(name) or any(u in current and changed(u) for u in need)):
             if subprocess.run([systemctl, "--user", "restart", *need], check=False).returncode != 0:
                 continue
+        run_ctl("start", name)
+
+    # A socket (rex.socket, which crewship-verify expects active) starts its service on the first connection.
+    for name in sorted(n for n in is_on if n.endswith(".socket")):
         run_ctl("start", name)
 
     # Batch oneshot units so systemd honors After=/Wants= ordering across them;

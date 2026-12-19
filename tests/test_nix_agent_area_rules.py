@@ -733,6 +733,28 @@ def test_manage_user_units_stops_units_staged_offline_after_a_user_manager_resta
     assert "--user restart vnc.service" in calls
 
 
+REX_SOCKET = "[Socket]\nListenStream=%t/rex/server.sock\n[Install]\nWantedBy=sockets.target\n"
+REX_SERVICE = "[Service]\nType=notify\nExecStart=/nix/store/rex/bin/rex server run\n"
+
+
+def test_manage_user_units_starts_rex_socket_and_leaves_its_service_to_the_socket(tmp_path: Path) -> None:
+    """Main's Rex fix: crewship-verify expects rex.socket active after a switch on a fresh host. The socket starts the
+    server on the first connection, so a switch starts only the socket; offline, start_services false makes no call."""
+    sw = _UserUnitSwitch(tmp_path)
+    rex = {"rex.socket": (REX_SOCKET, "sockets.target.wants"), "rex.service": (REX_SERVICE, None)}
+    assert sw.switch(rex, args=("--record-only",)) == (0, [])
+
+    code, calls = sw.switch(rex)
+    assert code == 0
+    assert "--user start rex.socket" in calls
+    assert not any("rex.service" in c for c in calls)
+
+    # Removing the socket from the generation stops it.
+    code, calls = sw.switch({})
+    assert code == 0
+    assert "--user stop rex.socket" in calls
+
+
 def test_manage_user_units_fails_a_service_start_that_fails_after_queueing(tmp_path: Path) -> None:
     """Review finding: a start that hits the start limit fails the switch; systemctl --no-block would report it queued."""
     sw = _UserUnitSwitch(tmp_path)

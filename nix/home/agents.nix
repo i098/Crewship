@@ -437,9 +437,43 @@ let
     fi
   '') firstmateConfigFiles);
 
-  rexSetupScript = pkgs.writeShellScript "crewship-rex-setup" ''
-    set -euo pipefail
-    exec ${localPkgs.rex}/bin/rex server install --user --json
+  rexSocket = ''
+    # Crewship managed (Nix)
+    [Unit]
+    Description=Rex Personal Server Socket
+    Documentation=https://superlogical.com
+
+    [Socket]
+    ListenStream=%t/rex/server.sock
+    SocketMode=0600
+    DirectoryMode=0700
+    RemoveOnStop=yes
+
+    [Install]
+    WantedBy=sockets.target
+  '';
+  rexService = ''
+    # Crewship managed (Nix)
+    [Unit]
+    Description=Rex Personal Server
+    Documentation=https://superlogical.com
+
+    [Service]
+    Type=notify
+    NotifyAccess=main
+    Environment=GODEBUG=
+    ExecStart=${localPkgs.rex}/bin/rex server run --log-format text
+    Restart=on-failure
+    RestartSec=5s
+    KillMode=mixed
+    OOMPolicy=continue
+    OOMScoreAdjust=0
+    Delegate=yes
+    DelegateSubgroup=server
+    Environment=REX_CGROUP_DELEGATED=1
+
+    [Install]
+    WantedBy=default.target
   '';
 
   ghRepliesRegisterScript = pkgs.writeShellScript "crewship-gh-replies-register" ''
@@ -586,6 +620,11 @@ in
         source = "${localPkgs.rex}/bin/rex";
         force = true;
       };
+      # rex.socket is always in the expected user units; nix/home/crew.nix starts it when services are on.
+      ".config/systemd/user/rex.socket".text = rexSocket;
+      ".config/systemd/user/rex.service".text = rexService;
+      ".config/systemd/user/sockets.target.wants/rex.socket".source =
+        cs.mkLink "rex-socket" "${home}/.config/systemd/user/rex.socket";
     }
     # chat.yml: headless discord script
     // lib.optionalAttrs chatOn {
@@ -712,21 +751,7 @@ in
     };
 
   systemd.user.services =
-    # rex.yml: re-runs whenever the pinned rex package changes so user socket/service stay current.
-    {
-      crewship-rex-setup = {
-        Unit = {
-          Description = "Install or update Rex user socket and server (Crewship managed)";
-          X-Restart-Triggers = [ "${localPkgs.rex}" ];
-        };
-        Service = {
-          Type = "oneshot";
-          RemainAfterExit = true;
-          ExecStart = "${rexSetupScript}";
-        };
-        Install.WantedBy = [ "default.target" ];
-      };
-    }
+    { }
     # chat.yml: one-time config seeds
     // lib.optionalAttrs chatOn {
       crewship-seed-chat-concord = mkSeedUnit {
