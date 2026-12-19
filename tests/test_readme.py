@@ -42,6 +42,7 @@ FEATURES = {
     "crewship.board.github_sink": "docs/board.md#copy-messages-to-github",
     "crewship.runner_up": "docs/runner-up.md",
     "crewship.signal": "apps/signal/README.md",
+    "crewship.infinitary": "docs/configuration.md#infinitary-update-right",
 }
 EXCLUDED = {
     # Base installs, listed under "Profiles on" in Default config.

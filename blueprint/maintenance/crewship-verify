@@ -200,13 +200,30 @@ def _check_shell_env(root: Path, cfg: dict, failures: list[str]) -> None:
             failures.append(f"shell environment under {cfg['home']} has no default export for {key}")
 
 
+def _account_home(root: Path, account: str, fallback: str) -> str:
+    if root == Path("/"):
+        try:
+            return pwd.getpwnam(account).pw_dir
+        except KeyError:
+            return fallback
+    passwd_file = root / "etc/passwd"
+    if passwd_file.is_file():
+        for line in passwd_file.read_text(encoding="utf-8").splitlines():
+            parts = line.split(":")
+            if len(parts) >= 6 and parts[0] == account:
+                return parts[5]
+    return fallback
+
+
 def _run_as_user(
     cfg: dict,
     cmd: list[str],
     extra_env: dict[str, str] | None = None,
+    user: str | None = None,
+    home: str | None = None,
 ) -> tuple[int, str, str]:
-    user = cfg["user"]
-    home = cfg["home"]
+    user = user or cfg["user"]
+    home = home or cfg["home"]
     base_path = os.environ.get("PATH", "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin")
     user_env = {
         "HOME": home,
@@ -237,6 +254,27 @@ def _check_pruner_and_agents(root: Path, cfg: dict, failures: list[str]) -> None
         rc, _, stderr = _run_as_user(cfg, [str(omp_as_pi), "--omp-as-pi-check"])
         if rc != 0:
             failures.append(f"omp-as-pi preflight failed (rc={rc}): {stderr.strip()}")
+
+
+def _check_update_rights(root: Path, cfg: dict, failures: list[str]) -> None:
+    if not (cfg.get("profiles") or {}).get("agents"):
+        return
+    account = cfg.get("infinitary_account") or cfg["user"]
+    script = cfg.get("update_rights_script") or str(
+        Path(__file__).resolve().parent / "update-rights" / "check.sh"
+    )
+    if not Path(script).is_file():
+        failures.append(f"missing update-rights/check.sh at {script}")
+        return
+    fallback_home = cfg["home"] if account == cfg["user"] else f"/home/{account}"
+    home = _account_home(root, account, fallback_home)
+    rc, stdout, stderr = _run_as_user(cfg, ["sh", script], user=account, home=home)
+    lines = [line.strip() for line in stdout.splitlines() if line.strip()]
+    if rc != 0 or not lines or not (lines[0] == "ok" or lines[0].startswith("ok ")):
+        detail = (lines[0] if lines else "") or stderr.strip() or stdout.strip() or "no output"
+        failures.append(
+            f"update-rights/check.sh as {account} did not print ok (rc={rc}): {detail}"
+        )
 
 
 def _check_firstmate(root: Path, cfg: dict, failures: list[str]) -> None:
@@ -364,6 +402,7 @@ def main(argv: list[str] | None = None) -> int:
     _check_expected_paths(root, cfg, failures)
     _check_shell_env(root, cfg, failures)
     _check_pruner_and_agents(root, cfg, failures)
+    _check_update_rights(root, cfg, failures)
     _check_firstmate(root, cfg, failures)
     _check_units(cfg, failures)
     _check_desktop_loopback(cfg, failures)

@@ -503,6 +503,56 @@
         quiet: true
       when: crewship_manage_services | bool
 
+    # --- Infinitary keeps its install and update right -----------------------
+
+    - name: Read the Infinitary account entry
+      ansible.builtin.command:
+        argv: [getent, passwd, "{{ crewship_infinitary_account }}"]
+      register: crewship_verify_infinitary_passwd
+      changed_when: false
+      failed_when: false
+      check_mode: false
+      when: crewship_cfg.profiles.agents | bool
+
+    - name: Run update-rights/check.sh as the Infinitary account
+      ansible.builtin.command:
+        argv:
+          - runuser
+          - -u
+          - "{{ crewship_infinitary_account }}"
+          - --
+          - env
+          - "HOME={{ (crewship_verify_infinitary_passwd.stdout.split(':')[5] if crewship_verify_infinitary_passwd.rc == 0 else crewship_cfg.home) }}"
+          - "USER={{ crewship_infinitary_account }}"
+          - "LOGNAME={{ crewship_infinitary_account }}"
+          - PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+          - sh
+          - -s
+        stdin: "{{ lookup('ansible.builtin.file', crewship_blueprint ~ '/maintenance/update-rights/check.sh') }}"
+      become: true
+      # site.yml imports this file with become_user set to the Crewship account;
+      # runuser refuses to switch accounts for a non-root caller, so run as root first.
+      become_user: root
+      register: crewship_verify_update_rights
+      changed_when: false
+      failed_when: false
+      check_mode: false
+      when: crewship_cfg.profiles.agents | bool
+
+    - name: Assert the Infinitary account can install and update Infinitary
+      ansible.builtin.assert:
+        that:
+          - crewship_verify_infinitary_passwd.rc == 0
+          - crewship_verify_update_rights.rc == 0
+          - (crewship_verify_update_rights.stdout_lines | default([]) | first | default('')) is match('^ok( |$)')
+        fail_msg: >-
+          update-rights/check.sh as {{ crewship_infinitary_account }} did not print ok
+          (passwd rc={{ crewship_verify_infinitary_passwd.rc }}, check rc={{ crewship_verify_update_rights.rc }}):
+          {{ (crewship_verify_update_rights.stdout_lines | default([]) | first | default(''))
+             or (crewship_verify_update_rights.stderr | default('')) | trim }}
+        quiet: true
+      when: crewship_cfg.profiles.agents | bool
+
     # After the handlers ran, so a restarted tunnel reports its new URL.
     - name: Read the public URL of the password gateway
       ansible.builtin.command:
