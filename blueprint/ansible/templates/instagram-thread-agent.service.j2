@@ -18,10 +18,9 @@ Environment="MEMORY_DIR={{ crewship_instagram_agent_state }}/memory"
 Environment="INSTAGRAM_AGENT_MODEL={{ crewship_instagram_agent_model }}"
 Environment="INSTAGRAM_AGENT_QUIET_MS={{ crewship_instagram_agent_quiet_ms }}"
 Environment="INSTAGRAM_AGENT_REEL_QUIET_MS={{ crewship_instagram_agent_reel_quiet_ms }}"
-Environment="INSTAGRAM_AGENT_NOTIFY={{ crewship_firstmate_dir }}/bin/fm-ig-agent note"
+Environment="INSTAGRAM_AGENT_NOTIFY="
 Environment="FM_INSTA_REPLY_CMD={{ crewship_instagram_dm_reply }}"
-Environment="INSTAGRAM_AGENT_MODEL_CMD={{ crewship_local_bin }}/omp --no-tools --no-extensions --no-skills --no-rules --no-session --model {{ crewship_instagram_agent_model }}"
-EnvironmentFile=-{{ crewship_instagram_dm_session | dirname }}/dm.env
+Environment="INSTAGRAM_AGENT_MODEL_CMD={{ crewship_local_bin }}/omp -p --no-tools --no-extensions --no-skills --no-rules --no-session --model {{ crewship_instagram_agent_model }}"
 StateDirectory=instagram-agent
 StateDirectoryMode=0700
 UMask=0077

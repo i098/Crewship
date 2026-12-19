@@ -1,3 +1,3 @@
 #!/usr/bin/env bash
 # The independent Instagram thread agent mailbox.
-exec {{ crewship_local_bin }}/bun {{ crewship_instagram_desk_dir }}/fm-ig-agent.ts "$@"
+exec env INSTAGRAM_AGENT_STATE={{ crewship_instagram_agent_state | quote }} {{ crewship_local_bin }}/bun {{ crewship_instagram_desk_dir }}/fm-ig-agent.ts "$@"

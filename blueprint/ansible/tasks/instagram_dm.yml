@@ -295,15 +295,6 @@
     - not (crewship_instagram_agent_enabled | bool)
     - crewship_manage_services | bool
 
-- name: Statically enable the Instagram front desk when the thread agent is disabled
-  ansible.builtin.file:
-    src: "{{ crewship_user_units }}/instagram-desk.service"
-    dest: "{{ crewship_user_units }}/default.target.wants/instagram-desk.service"
-    state: link
-    force: true
-    follow: false
-  when: not (crewship_instagram_agent_enabled | bool)
-
 - name: Remove the disabled Instagram thread agent unit
   ansible.builtin.file:
     path: "{{ crewship_user_units }}/{{ item }}"
