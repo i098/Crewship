@@ -675,6 +675,9 @@ PY
       && lib.hasInfix " --record-only" offlineAgentHome.config.home.activation.manageUserUnits.data)
       "with start_services true the home switch must manage user units, and with false only keep its record of them")
     (assertTrue (offlineAgentHome.config.home.activation.reloadSystemd.data == "") "with start_services false the home switch must make no systemd reload")
+    # Found by the offline-switch live scenario: edge.nix stopped the gateway units on a start_services false switch.
+    (assertTrue (homeConfigurations.agent.config.home.activation ? crewshipGatewayStop && !(offlineAgentHome.config.home.activation ? crewshipGatewayStop))
+      "with start_services false the home switch must not stop the gateway units")
     # Ordering & semantics on setup units
     (assertTrue (lib.elem "crewship-seed-no-mistakes-config.service" allHome.systemd.user.services.crewship-no-mistakes-agent-setup.Unit.Wants) "no-mistakes-agent-setup must Want seed unit")
     (assertTrue (lib.elem "crewship-firstmate-checkout.service" allHome.systemd.user.services.crewship-gh-replies-register.Unit.Wants) "gh-replies-register must Want firstmate-checkout")

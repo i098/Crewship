@@ -131,8 +131,9 @@ in
         fi
       '';
     }
-    // lib.optionalAttrs (!gatewayOn) {
-      # Turning profiles.gateway off must stop any running tunnel and gateway immediately (docs/gateway.md).
+    // lib.optionalAttrs (!gatewayOn && cs.doc.start_services) {
+      # Turning profiles.gateway off must stop any running tunnel and gateway immediately (docs/gateway.md);
+      # start_services false allows no systemd call (CONTRIBUTING.md).
       crewshipGatewayStop = lib.hm.dag.entryAfter [ "linkGeneration" ] ''
         xdg_runtime="''${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
         if [ -z "''${DRY_RUN:-}" ] && [ -S "$xdg_runtime/bus" ]; then
