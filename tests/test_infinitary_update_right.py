@@ -136,6 +136,16 @@ def test_verify_runs_update_rights_as_the_infinitary_account_from_root(
     become_log = tmp_path / "become.log"
     runuser_log = tmp_path / "runuser.log"
     _write_exe(
+        stub_bin / "getent",
+        """#!/bin/sh
+if [ "$1" = passwd ] && [ "$2" = crew ]; then
+  printf 'crew:x:1001:1001::/home/crew:/bin/bash\\n'
+  exit 0
+fi
+exit 2
+""",
+    )
+    _write_exe(
         stub_bin / "sudo",
         """#!/bin/sh
 printf 'SUDO %s\n' "$*" >> "$BECOME_LOG"
@@ -237,4 +247,6 @@ exec "$@"
     assert result.returncode == 0, result.stdout + result.stderr
     assert "AS root" in become_log.read_text(encoding="utf-8")
     runuser_call = runuser_log.read_text(encoding="utf-8")
-    assert "-u crew -- env HOME=" in runuser_call, runuser_call
+    assert (
+        "-u crew -- env HOME=/home/crew USER=crew LOGNAME=crew" in runuser_call
+    ), runuser_call
