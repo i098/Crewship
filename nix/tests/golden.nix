@@ -1077,6 +1077,40 @@ EOF
     grep -q -- 'HOME=/srv/agent/work/.agent-home' "${agentSessionPkg}/bin/crewship-agent-session"
     grep -q -- 'ReadOnlyPaths=/srv/agent/.npmrc' "${agentSessionPkg}/bin/crewship-agent-session"
     grep -q -- 'ReadOnlyPaths=/srv/agent/.config/uv/uv.toml' "${agentSessionPkg}/bin/crewship-agent-session"
+    # Exercise the launcher branches with stub id, sudo and systemd-run: a command already running as
+    # the agent account execs directly without sudo, and a crew call asks systemd-run for the agent
+    # sandbox with no IP address filter (the host proxy redirects this uid's traffic).
+    mkdir -p "$TMPDIR/stubs"
+    cat > "$TMPDIR/stubs/id" <<'SH'
+    #!/bin/sh
+    if [ "$1" = -u ] && [ "$2" = agent ]; then echo "''${LAUNCHER_AGENT_UID:-4242}"; else echo "''${LAUNCHER_SELF_UID:-1111}"; fi
+    SH
+    cat > "$TMPDIR/stubs/sudo" <<'SH'
+    #!/bin/sh
+    shift
+    case "$1" in *crewship-agent-seed) exit 0 ;; esac
+    exec "$@"
+    SH
+    cat > "$TMPDIR/stubs/systemd-run" <<'SH'
+    #!/bin/sh
+    printf '%s\n' "$@" > "$LAUNCHER_ARGS"
+    SH
+    chmod +x "$TMPDIR/stubs/id" "$TMPDIR/stubs/sudo" "$TMPDIR/stubs/systemd-run"
+    PATH="$TMPDIR/stubs:$PATH" LAUNCHER_SELF_UID=4242 LAUNCHER_AGENT_UID=4242 \
+      "${agentSessionPkg}/bin/crewship-agent-session" ${pkgs.bash}/bin/bash -c 'echo launcher-direct' > "$TMPDIR/direct.out"
+    [ "$(cat "$TMPDIR/direct.out")" = launcher-direct ]
+    PATH="$TMPDIR/stubs:$PATH" LAUNCHER_SELF_UID=1111 LAUNCHER_AGENT_UID=4242 LAUNCHER_ARGS="$TMPDIR/systemd-run.args" \
+      "${agentSessionPkg}/bin/crewship-agent-session" ${pkgs.bash}/bin/bash -c 'true'
+    grep -Fx -- '--uid=agent' "$TMPDIR/systemd-run.args"
+    grep -Fx -- '--expand-environment=no' "$TMPDIR/systemd-run.args"
+    grep -Fx -- 'ProtectHome=tmpfs' "$TMPDIR/systemd-run.args"
+    grep -Fx -- 'NoNewPrivileges=yes' "$TMPDIR/systemd-run.args"
+    grep -Fx -- '--working-directory=/srv/agent/work' "$TMPDIR/systemd-run.args"
+    grep -Fx -- '--setenv=HOME=/srv/agent/work/.agent-home' "$TMPDIR/systemd-run.args"
+    if grep -F -- 'IPAddressDeny' "$TMPDIR/systemd-run.args"; then
+      echo "launcher must not set IPAddressDeny: the host proxy needs outbound traffic to reach the local redirect" >&2
+      exit 1
+    fi
     if grep -q -- 'install -d' "${agentSessionPkg}/bin/crewship-agent-session"; then
       echo "launcher must never run install -d as root inside workDir" >&2
       exit 1

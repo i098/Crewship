@@ -70,6 +70,32 @@ let
 
   agentStateHome = "${agentCfg.workDir}/.agent-home";
 
+  # Harness configuration the launcher copies from the crew account into the agent state folder.
+  # The sandbox hides the crew home, so omp, Claude and the managed scripts read their own
+  # agent-owned copies inside the work folder. The helper runs as root only to read the crew home,
+  # and extracts as the agent account with runuser, so root never writes or chowns inside workDir.
+  agentSeedScript = pkgs.writeShellScript "crewship-agent-seed" ''
+    set -euo pipefail
+    home=${lib.escapeShellArg home}
+    state=${lib.escapeShellArg agentStateHome}
+    agent=${lib.escapeShellArg agentUser}
+    runuser=${lib.escapeShellArg "${pkgs.util-linux}/bin/runuser"}
+    tar=${lib.escapeShellArg "${pkgs.gnutar}/bin/tar"}
+    as_agent() { "$runuser" -u "$agent" -- "$@"; }
+    as_agent mkdir -p "$state/.omp/agent" "$state/.config" "$state/.local/share" "$state/.local/state" "$state/.cache"
+    if [ -d "$home/.omp" ]; then
+      "$tar" -C "$home/.omp" \
+        --exclude='./agent/sessions' --exclude='./agent/logs' \
+        --exclude='./agent/state' --exclude='./agent/puppeteer' \
+        -cf - . | as_agent "$tar" -C "$state/.omp" -xf -
+    fi
+    for rel in .no-mistakes .claude .agents .local/share/crewship .local/bin; do
+      [ -d "$home/$rel" ] || continue
+      as_agent mkdir -p "$state/$(dirname "$rel")" "$state/$rel"
+      "$tar" -C "$home/$rel" -cf - . | as_agent "$tar" -C "$state/$rel" -xf -
+    done
+  '';
+
   agentSessionWrapper = pkgs.writeShellScriptBin "crewship-agent-session" ''
     set -euo pipefail
     if [ "$#" -eq 0 ]; then
@@ -84,10 +110,22 @@ let
         cmd="$resolved"
       fi
     fi
+    # A command already started by the launcher runs as the agent account: keep it there
+    # without asking for sudo, so tools that call the launcher again stay sandboxed.
+    if [ "$(id -u)" = "$(id -u ${agentUser} 2>/dev/null || true)" ]; then
+      export PATH=${lib.escapeShellArg "${agentSessionPath}:/usr/bin:/bin"}
+      exec "$cmd" "$@"
+    fi
     prefix=()
     if [ "$(id -u)" -ne 0 ]; then
       prefix=(sudo --)
     fi
+    # Copy the crew account's harness config into the agent-owned state folder before the sandbox
+    # starts. The crew home is mode 0700, so the source is read by root and extracted as agent.
+    "''${prefix[@]}" ${agentSeedScript}
+    # No IPAddressDeny=any on the unit: SCR-1176's nftables rules redirect this uid's port 80/443
+    # traffic to the local Squid proxy, and systemd's address filter runs before that redirect.
+    # The host firewall, not the unit, limits what the agent account can reach.
     # Create writable harness state folders as `agent` INSIDE the sandbox so root never
     # touches paths inside the agent-owned work folder (preventing symlink chown attacks).
     exec "''${prefix[@]}" systemd-run \
@@ -110,9 +148,12 @@ let
       -p BindPaths=${lib.escapeShellArg agentCfg.workDir} \
       ${lib.optionalString pkgGuard.enable "-p ReadOnlyPaths=${lib.escapeShellArg "${agentHome}/.npmrc"} -p ReadOnlyPaths=${lib.escapeShellArg "${agentHome}/.config/uv/uv.toml"}"} \
       -p PrivateTmp=yes \
-      -p IPAddressDeny=any \
-      -p IPAddressAllow=localhost \
-      -- ${pkgs.bash}/bin/bash -c 'umask 077 && mkdir -p "$HOME/.config" "$HOME/.local/share" "$HOME/.local/state" "$HOME/.cache" && exec "$@"' -- "$cmd" "$@"
+      -- ${pkgs.bash}/bin/bash -c '
+        set -euo pipefail
+        umask 077
+        mkdir -p "$HOME/.config" "$HOME/.local/share" "$HOME/.local/state" "$HOME/.cache"
+        exec "$@"
+      ' -- "$cmd" "$@"
   '';
 
   blazeCleanBin = pkgs.writeShellScript "crewship-blaze-xfs-clean" (

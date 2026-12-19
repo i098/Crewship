@@ -77,6 +77,14 @@ cd ~/Dev/firstmate
 exec omp
 ```
 
+On hosts with the locked-down agent account (`crewship.lockdown.agentUser.enable = true`), start omp sessions, including a Firstmate or Rex session, through the agent launcher instead:
+
+```bash
+crewship-agent-session omp
+```
+
+The launcher runs omp as the unprivileged `agent` account inside `/srv/agent/work`, copies your omp and Firstmate configuration into the agent state folder, and uses the local web proxy. `crewship-agent-session bash` gives an agent-owned shell in the same work folder.
+
 Firstmate runs in the first tab.
 Each secondmate gets its own session with its crewmates below it.
 Choose **All Tabs** for that order or **Activity** to group tasks by state.

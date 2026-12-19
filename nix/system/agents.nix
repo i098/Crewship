@@ -14,8 +14,9 @@ in
         description = ''
           Provision the dedicated unprivileged `agent` system account (home `/srv/agent`,
           no sudo or container groups, one writable work folder) and the `crewship-agent-session`
-          sandbox launcher. Rex and Firstmate sessions remain on the crew account until the
-          host switchover moves them.
+          sandbox launcher. Start Rex and Firstmate sessions through that launcher, which copies
+          the crew account's harness configuration into the agent state folder and runs the
+          command as `agent` inside the work folder.
         '';
       };
       workDir = mkOption {
