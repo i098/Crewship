@@ -401,6 +401,9 @@ let
     test -f ${agentEtc."ssh/sshd_config.d/00-crewship-hardening.conf".source}
     grep -q '^PasswordAuthentication no$' ${agentEtc."ssh/sshd_config.d/00-crewship-hardening.conf".source}
     grep -q '^PermitRootLogin no$' ${agentEtc."ssh/sshd_config.d/00-crewship-hardening.conf".source}
+    # On Ubuntu 24.04 ssh.socket starts before ssh.service, which is what creates /run/sshd; sshd -t fails
+    # without it, so the sshd reload unit must create it like crewship-firewall.service does.
+    grep -q '^ExecStartPre=.*/mkdir -p -m 0755 /run/sshd$' ${agentEtc."systemd/system".source}/crewship-sshd-reload.service
     test -f ${fleetEtc."default/google-chrome".source}
     test -f ${fleetEtc."systemd/journald.conf.d/50-fleet-ratelimit.conf".source}
 
