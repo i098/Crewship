@@ -559,6 +559,18 @@
       "published_at": "2026-11-25T14:54:21Z",
       "url": "https://github.com/YahiaAngelo/vphone-linux/archive/v0.6.tar.gz",
       "sha256": "d159da32806c83307c6c896f58c45835035a4f87f2ebb104425b577e59f4fde8"
+    },
+    "optmem": {
+      "kind": "github",
+      "repo": "VictorTaelin/OptMem",
+      "version": "1fb164cf",
+      "published_at": "2026-12-19T00:00:00Z",
+      "url": "https://github.com/VictorTaelin/OptMem/archive/1fb164cf39028047781f72ac3bb1e5a691c1dcb0.tar.gz",
+      "sha256": "7b4aa566c3e6811dfc870cf7b3be5902b5c6d8a3e9793232cab33cade5291eda",
+      "asset": "OptMem-*/memo",
+      "binaries": {
+        "memo": "OptMem-*/memo"
+      }
     }
   }
 }
