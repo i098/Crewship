@@ -54,6 +54,13 @@
     mode: "0755"
   when: crewship_instagram_agent_enabled | bool
 
+- name: Ensure the OptMem directory
+  ansible.builtin.file:
+    path: "{{ crewship_instagram_agent_memo | dirname }}"
+    state: directory
+    mode: "0700"
+  when: crewship_instagram_agent_enabled | bool
+
 - name: Install the pinned OptMem executable for the Instagram agent
   ansible.builtin.get_url:
     url: "https://raw.githubusercontent.com/VictorTaelin/OptMem/{{ crewship_instagram_agent_optmem_commit }}/memo"
