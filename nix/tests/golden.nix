@@ -643,6 +643,9 @@ PY
     # Rule 3 + Blaze XFS: bin/blaze-bin, restartIfChanged = false, parent tmpfiles owned by user, guarded cargo config
     (assertTrue (blazeSys.systemd.services ? blaze-pinned) "blaze-pinned.service missing")
     (assertTrue (blazeSys.systemd.services.blaze-pinned.restartIfChanged == false) "blaze-pinned must set restartIfChanged = false")
+    (assertTrue (lib.hasInfix "/bin/blaze-bin toolchain" blazeSys.systemd.services.blaze-pinned.serviceConfig.ExecStartPre) "blaze-pinned must install its toolchain in ExecStartPre")
+    (assertTrue (blazeSys.systemd.services.blaze-pinned.serviceConfig.ExecStartPre == "${lib.removeSuffix " serve --memory-gb 24" blazeSys.systemd.services.blaze-pinned.serviceConfig.ExecStart} toolchain") "blaze-pinned ExecStartPre must use the same blaze-bin")
+    (assertTrue (blazeSys.systemd.services.blaze-pinned.serviceConfig.TimeoutStartSec == 300) "blaze-pinned must set TimeoutStartSec = 300 for first-start toolchain download")
     (assertTrue (lib.hasInfix "/bin/blaze-bin serve --memory-gb 24" blazeSys.systemd.services.blaze-pinned.serviceConfig.ExecStart) "blaze-pinned must run bin/blaze-bin serve")
     (assertTrue (lib.elem "d /home/crew/.cargo 0755 crew crew -" blazeSys.systemd.tmpfiles.rules) "blaze tmpfiles must own ~/.cargo parent")
     (assertTrue (lib.elem "d /home/crew/.local/share/crewship/tools 0755 crew crew -" blazeSys.systemd.tmpfiles.rules) "blaze tmpfiles must own ~/.local/share/crewship/tools parent")
@@ -663,6 +666,9 @@ PY
       "with start_services false system-manager must keep listing blaze-pinned, or a switch from start_services true stops a running build")
     (assertTrue (offlineBlazeSys.system-manager.preActivationAssertions.crewshipBlazeXfsMount.enable)
       "the Blaze XFS mount check must still refuse a switch with start_services false")
+    (assertTrue (blazeSys.system-manager.preActivationAssertions.crewshipBlazeIoUring.enable
+      && offlineBlazeSys.system-manager.preActivationAssertions.crewshipBlazeIoUring.enable)
+      "the Blaze io_uring check must refuse incompatible kernels with start_services true or false")
     (let
       managedCall = data: lib.any (lib.hasSuffix "-crewship-manage-user-units") (lib.splitString "\n" data);
     in assertTrue (managedCall allHome.home.activation.manageUserUnits.data
@@ -714,7 +720,12 @@ PY
     (throw "crewship-agent-session missing") agentSys.environment.systemPackages;
 
   blazeExecStarts = lib.concatStringsSep "\n" (
-    lib.mapAttrsToList (_: s: s.serviceConfig.ExecStart or "") blazeSys.systemd.services
+    lib.flatten (
+      lib.mapAttrsToList (_: s: [
+        (s.serviceConfig.ExecStartPre or "")
+        (s.serviceConfig.ExecStart or "")
+      ]) blazeSys.systemd.services
+    )
   );
 
   # Build-time verification that:
@@ -803,6 +814,8 @@ PY
       exit 1
     fi
     [ "$mount_out" = "runner_up.blaze_xfs_mount must be an XFS mount (reflink); see docs/runner-up.md#blaze-on-an-xfs-image." ]
+    # Confirm the io_uring pre-activation script names its store-copied probe (not run in the sandbox, whose host kernel may be Ubuntu 6.8).
+    grep -q -- 'blaze-uring-check' ${pkgs.writeText "blaze-uring-check-unit" blazeSys.system-manager.preActivationAssertions.crewshipBlazeIoUring.script}
 
     # With start_services false /etc still gets the Blaze units as a managed host has them, with links that only a boot
     # follows: system-manager starts system-manager.target at every switch, so no Blaze link may sit there.

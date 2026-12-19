@@ -7,4 +7,5 @@ crewship_blaze_xfs_env: "{{ crewship_cfg.home }}/.config/blaze/xfs.env"
 # The pinned Blaze refuses a CARGO_HOME config that sets a rustc wrapper, so it gets its own.
 crewship_blaze_xfs_cargo_home: "{{ crewship_cfg.home }}/.local/share/crewship/tools/blaze/cargo-home"
 crewship_blaze_xfs_clean_bin: /usr/local/libexec/crewship-blaze-xfs-clean
+crewship_blaze_xfs_uring_check: "{{ crewship_blueprint }}/maintenance/blaze-uring-check"
 crewship_blaze_xfs_unit_dir: /etc/systemd/system

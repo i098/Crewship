@@ -17,11 +17,13 @@ Environment=HOME={{ crewship_cfg.home }}
 EnvironmentFile={{ crewship_blaze_xfs_env }}
 # This pin ignores the key; v0.20261127.0 and later cap the store with it.
 Environment=BLAZE_STORE_MAX_GB=12
+ExecStartPre={{ crewship_local_bin }}/blaze-bin toolchain
 ExecStart={{ crewship_local_bin }}/blaze-bin serve --memory-gb 24
 # A start can fail with "io_uring_setup failed with ENOMEM" while the host is short of memory.
 # `serve` has no setting that avoids io_uring, so the unit starts again.
 Restart=on-failure
 RestartSec=15s
+TimeoutStartSec=300
 # Writing the daemon image on stop took over 90 s.
 TimeoutStopSec=300
 

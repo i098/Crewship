@@ -1,0 +1,170 @@
+#!/usr/bin/env python3
+"""Check that the running kernel supports the io_uring provided buffer ring Blaze 0.20261105.4 needs.
+
+Probes io_uring_setup and IORING_REGISTER_PBUF_RING directly instead of matching kernel version strings,
+so fixed kernels pass automatically while Ubuntu 6.8 kernels with the inverted reserved-field check
+(which reject zeroed resv[] with EINVAL) are refused with instructions before host setup proceeds.
+"""
+
+from __future__ import annotations
+
+import ctypes
+import errno
+import mmap
+import os
+import platform
+import sys
+
+# asm-generic syscall numbers shared by x86_64 and aarch64 Linux since 5.1.
+SYS_IO_URING_SETUP = 425
+SYS_IO_URING_REGISTER = 427
+IORING_REGISTER_PBUF_RING = 22
+IORING_UNREGISTER_PBUF_RING = 23
+PBUF_RING_ENTRIES = 64
+PBUF_BGID = 0
+RING_ENTRIES = 16
+
+
+class IoUringParams(ctypes.Structure):
+    _fields_ = [("raw", ctypes.c_ubyte * 120)]
+
+
+class IoUringBufReg(ctypes.Structure):
+    _fields_ = [
+        ("ring_addr", ctypes.c_uint64),
+        ("ring_entries", ctypes.c_uint32),
+        ("bgid", ctypes.c_uint16),
+        ("flags", ctypes.c_uint16),
+        ("resv", ctypes.c_uint64 * 3),
+    ]
+
+
+def _errno_name(code: int) -> str:
+    return errno.errorcode.get(code, f"errno {code}")
+
+
+def _call_errno(ret: int, get_errno) -> int:
+    return 0 if ret >= 0 else get_errno()
+
+
+def _detect_inverted_resv(syscall, get_errno, fd: int) -> bool:
+    """Detect Ubuntu 6.8's inverted io_uring/kbuf.c reserved-field check via unregister probing."""
+    zero = IoUringBufReg(ring_addr=0, ring_entries=0, bgid=PBUF_BGID, flags=0, resv=(0, 0, 0))
+    one = IoUringBufReg(ring_addr=0, ring_entries=0, bgid=PBUF_BGID, flags=0, resv=(1, 0, 0))
+    zero_err = _call_errno(
+        syscall(SYS_IO_URING_REGISTER, fd, IORING_UNREGISTER_PBUF_RING, ctypes.byref(zero), 1),
+        get_errno,
+    )
+    one_err = _call_errno(
+        syscall(SYS_IO_URING_REGISTER, fd, IORING_UNREGISTER_PBUF_RING, ctypes.byref(one), 1),
+        get_errno,
+    )
+    return zero_err == errno.EINVAL and one_err == errno.ENOENT
+
+
+def _setup_failure(err: int, kernel: str) -> tuple[int, str]:
+    if err == errno.ENOMEM:
+        return (
+            0,
+            f"blaze-uring-check: warning: io_uring_setup returned ENOMEM on Linux {kernel}; "
+            "allowing setup because blaze-pinned.service retries transient memory shortages.",
+        )
+    if err == errno.EPERM:
+        return (
+            1,
+            f"blaze-pinned.service cannot start on Linux {kernel}: io_uring_setup returned EPERM. "
+            "Set kernel.io_uring_disabled=0 and retry.",
+        )
+    if err in (errno.ENOSYS, errno.EOPNOTSUPP):
+        return (
+            1,
+            f"blaze-pinned.service cannot start on Linux {kernel}: io_uring is unavailable "
+            f"(io_uring_setup returned {_errno_name(err)}).",
+        )
+    return (
+        1,
+        f"blaze-pinned.service cannot start on Linux {kernel}: io_uring_setup failed with "
+        f"{_errno_name(err)} (errno {err}).",
+    )
+
+
+def _register_failure(err: int, kernel: str, syscall, get_errno, fd: int) -> tuple[int, str]:
+    if err == errno.ENOMEM:
+        return (
+            0,
+            f"blaze-uring-check: warning: IORING_REGISTER_PBUF_RING returned ENOMEM on Linux {kernel}; "
+            "allowing setup because blaze-pinned.service retries transient memory shortages.",
+        )
+    if err == errno.EINVAL:
+        if _detect_inverted_resv(syscall, get_errno, fd):
+            return (
+                1,
+                f"blaze-pinned.service cannot start on Linux {kernel}: IORING_REGISTER_PBUF_RING "
+                "returned EINVAL because this kernel rejects zeroed reserved fields "
+                "(resv=[0,0,0] -> EINVAL, resv=[1,0,0] -> ENOENT; Ubuntu 6.8 io_uring/kbuf.c regression). "
+                "On Ubuntu 24.04, install linux-image-generic-hwe-24.04 and reboot, or upgrade to a "
+                "kernel without this regression, then retry.",
+            )
+        return (
+            1,
+            f"blaze-pinned.service cannot start on Linux {kernel}: IORING_REGISTER_PBUF_RING "
+            "returned EINVAL. On Ubuntu 24.04, install linux-image-generic-hwe-24.04 and reboot, "
+            "or upgrade to a kernel supporting io_uring provided buffer rings, then retry.",
+        )
+    return (
+        1,
+        f"blaze-pinned.service cannot start on Linux {kernel}: IORING_REGISTER_PBUF_RING failed "
+        f"with {_errno_name(err)} (errno {err}).",
+    )
+
+
+def check_io_uring(
+    syscall=None,
+    get_errno=None,
+    close_fd=os.close,
+    release: str | None = None,
+) -> tuple[int, str]:
+    """Return (exit_code, message). Transient ENOMEM warns and exits 0."""
+    if syscall is None or get_errno is None:
+        libc = ctypes.CDLL(None, use_errno=True)
+        syscall = libc.syscall
+        get_errno = ctypes.get_errno
+    kernel = release if release is not None else platform.release()
+
+    params = IoUringParams()
+    fd = syscall(SYS_IO_URING_SETUP, RING_ENTRIES, ctypes.byref(params))
+    if fd < 0:
+        return _setup_failure(get_errno(), kernel)
+
+    page_size = max(4096, mmap.PAGESIZE)
+    buf = mmap.mmap(-1, page_size, mmap.MAP_PRIVATE | mmap.MAP_ANONYMOUS, mmap.PROT_READ | mmap.PROT_WRITE)
+    # Keep the ctypes view alive across the syscall, then drop it before closing the mmap.
+    char_buf = ctypes.c_char.from_buffer(buf)
+    try:
+        reg = IoUringBufReg(
+            ring_addr=ctypes.addressof(char_buf),
+            ring_entries=PBUF_RING_ENTRIES,
+            bgid=PBUF_BGID,
+            flags=0,
+            resv=(0, 0, 0),
+        )
+        reg_err = _call_errno(
+            syscall(SYS_IO_URING_REGISTER, fd, IORING_REGISTER_PBUF_RING, ctypes.byref(reg), 1),
+            get_errno,
+        )
+        return (0, "") if reg_err == 0 else _register_failure(reg_err, kernel, syscall, get_errno, fd)
+    finally:
+        close_fd(fd)
+        del char_buf
+        buf.close()
+
+
+def main() -> int:
+    code, message = check_io_uring()
+    if message:
+        print(message, file=sys.stderr)
+    return code
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
