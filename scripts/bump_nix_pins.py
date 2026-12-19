@@ -855,6 +855,18 @@ def _resolve_git_source(
     repo, mode, ref = GIT_SOURCES[tool]
     if mode == "branch":
         rev, pub = _mature_branch_commit(tool, repo, ref, now, min_age_hours)
+        # A reviewed pull request can pin a newer commit by hand, with its patch layer
+        # refit to that commit. The mature commit is then an ancestor of the pin: keep
+        # the pin while it is still on the branch, since moving back would drop
+        # upstream fixes and the refit layer. A pin a force push dropped still moves.
+        pinned = (existing or {}).get("rev")
+        if (
+            pinned
+            and pinned != rev
+            and _is_commit_on_branch(repo, rev, pinned, tool)
+            and _is_commit_on_branch(repo, pinned, ref, tool)
+        ):
+            return existing
         version = rev[:12]
     else:
         releases = _fetch_json(
