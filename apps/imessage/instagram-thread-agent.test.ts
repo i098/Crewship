@@ -74,6 +74,20 @@ test("reads a fake DM log, records OptMem notes, and sends one bounded reply", a
   expect(readFileSync(join(h.dir, "memo.log"), "utf8")).toContain("DM thread=T");
 });
 
+test("processes a message written during a restart with saved offsets", async () => {
+  const h = make();
+  const first = new InstagramThreadAgent({ state: h.state, messages: h.messages, sent: h.sent, stopFile: join(h.state, "stop"), memo: h.memo, reply: [h.reply], model: "fake", modelCmd: [h.model], quietMs: 5, reelQuietMs: 5 });
+  agents.push(first);
+  await first.stop();
+  appendFileSync(h.messages, JSON.stringify({ at: Date.now() / 1000 - 10, thread: "T", id: "m-restart", text: "hello after restart" }) + "\n");
+
+  const second = new InstagramThreadAgent({ state: h.state, messages: h.messages, sent: h.sent, stopFile: join(h.state, "stop"), memo: h.memo, reply: [h.reply], model: "fake", modelCmd: [h.model], quietMs: 5, reelQuietMs: 5 });
+  agents.push(second);
+  second.tick();
+  await waitFor(() => existsSync(join(h.dir, "reply.log")));
+  expect(readFileSync(join(h.dir, "reply.log"), "utf8")).toBe("agent|--thread T -- I got the reel.\n");
+});
+
 test("stop flag blocks a pending thread and mailbox directives are recorded", async () => {
   const h = make();
   writeFileSync(join(h.state, "stop"), "halted");

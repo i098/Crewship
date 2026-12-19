@@ -31,18 +31,22 @@ export class InstagramThreadAgent {
   private readonly noteProcesses = new Set<Promise<number>>();
   private noteQueue = Promise.resolve();
   private readonly startedAt = Date.now() / 1000;
+  private readonly ignoreExistingMessages: boolean;
   private readonly notify: string[];
 
   constructor(private readonly o: AgentOptions) {
     this.notify = o.notify ?? [];
     mkdirSync(o.state, { recursive: true, mode: 0o700 });
     const offsetFile = join(o.state, "offsets.json");
+    let freshOffsets = false;
     if (existsSync(offsetFile)) {
-      try { this.offsets = JSON.parse(readFileSync(offsetFile, "utf8")); } catch { this.offsets = { messages: 0, sent: 0 }; }
+      try { this.offsets = JSON.parse(readFileSync(offsetFile, "utf8")); } catch { this.offsets = { messages: 0, sent: 0 }; freshOffsets = true; }
     } else {
+      freshOffsets = true;
       this.offsets = { messages: existsSync(o.messages) ? statSync(o.messages).size : 0, sent: existsSync(o.sent) ? statSync(o.sent).size : 0 };
       save(offsetFile, this.offsets);
     }
+    this.ignoreExistingMessages = freshOffsets;
     try { this.muted = readFileSync(join(o.state, "muted"), "utf8") === "1"; } catch {}
     void this.initMemo();
   }
@@ -109,7 +113,7 @@ export class InstagramThreadAgent {
 
   private inbound(row: Row) {
     if (!row.thread || row.by === "agent") return;
-    if (row.at && row.at < this.startedAt) return;
+    if (this.ignoreExistingMessages && row.at && row.at < this.startedAt) return;
     this.note(`DM thread=${row.thread}: ${row.url ?? row.text ?? row.type ?? "message"}`);
     if (this.muted) return;
     this.pending.push(row);
