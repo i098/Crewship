@@ -98,7 +98,7 @@ nix build --max-jobs "$maxjobs" --no-link "$ref#homeConfigurations.\"$user@$host
 hjobs=$maxjobs; [ "$hjobs" != 0 ] || hjobs=1
 sudo -u "$user" -H sh -c '. "$5" && NIX_CONFIG="max-jobs = $4" exec nix run "$1#home-manager" -- switch -b crewship-bak --flake "$1#$2@$3" --max-jobs "$4"' \
   sh "$ref" "$user" "$host" "$hjobs" "$nix_daemon_sh" || rollback "the home switch failed"
-# The home switch's activation reloads the user manager and starts the enabled timers (nix/home/crew.nix).
+# The home switch's activation reloads the user manager and starts the enabled sockets and timers (nix/home/crew.nix).
 
 # Run post-switch verification; roll back both generations if crewship-verify fails.
 systemctl start crewship-verify.service || rollback "crewship-verify failed"

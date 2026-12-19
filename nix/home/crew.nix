@@ -2,8 +2,8 @@
 # scripts, configs); the render manifest lists no home entry.
 # No sd-switch: its first run stopped every active user unit while the account's login sessions closed.
 # Instead, manageUserUnits reloads the user manager and manages ONLY the unit files of the home generation (leaving
-# foreign units such as no-mistakes-daemon-* alone): it starts enabled timers and new oneshot setup units in batch so
-# After=/Wants= ordering holds, restarts changed enabled oneshots and long-running services (including
+# foreign units such as no-mistakes-daemon-* alone): it starts enabled sockets, then enabled timers and new oneshot
+# setup units in batch so After=/Wants= ordering holds, restarts changed enabled oneshots and long-running services (including
 # X-Restart-Triggers changes) except crewship-vnc and fm-imessage, which it only starts, and stops units that left the
 # generation or are no longer enabled.
 { lib, cs, config, pkgs, ... }:

@@ -112,9 +112,9 @@ Undo: as root, run `blueprint/nix/takeover.sh --flake <fleet>#<name> --user <acc
 ### What a Nix switch keeps running
 
 The home switch has no `sd-switch`: its first run stopped every active user unit while the account's login sessions closed.
-Instead, each home activation manages only the unit files of the home generation (`nix/home/crew.nix`); its own `default.target.wants` and `timers.target.wants` folders say which units it enables.
+Instead, each home activation manages only the unit files of the home generation (`nix/home/crew.nix`); its own `default.target.wants`, `timers.target.wants` and `sockets.target.wants` folders say which units it enables.
 It first stops managed units that left the generation or are no longer enabled, and only then reloads the user manager (`systemctl --user daemon-reload`), because a reload first makes systemd fail a removed timer instead of stopping it.
-Then it starts enabled timers and new oneshot setup units together (so `After=`/`Wants=` ordering holds), and restarts enabled oneshot and long-running services whose unit text or `X-Restart-Triggers` changed.
+Then it starts enabled sockets (`rex.socket`), whose service starts on the first connection, and then starts enabled timers and new oneshot setup units together (so `After=`/`Wants=` ordering holds), and restarts enabled oneshot and long-running services whose unit text or `X-Restart-Triggers` changed.
 It never restarts `crewship-vnc.service`, which would end the review desktop session, or `fm-imessage.service`: after the units step, it rolls out the iMessage bridge with `imessage-deploy.ts` when a staged build differs.
 A stopped timer stops before its service, so a running usage export or token report, also one started by hand, ends and does not start again.
 Before it starts a timer that requires a check unit (the token suggestions receipt check), it runs the check again when the timer is stopped or the check changed; a refused check keeps the timer stopped and does not fail the switch.
