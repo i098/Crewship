@@ -26,6 +26,14 @@ const make = () => {
   return { dir, state, messages, sent, memo, model, reply };
 };
 
+afterEach(() => { for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true }); });
+
+const waitFor = async (condition: () => boolean) => {
+  const deadline = Date.now() + 1_000;
+  while (!condition() && Date.now() < deadline) await Bun.sleep(5);
+  expect(condition()).toBe(true);
+};
+
 async function assertAskAndDmOrder(order: string[]) {
   const h = make();
   const agent = new InstagramThreadAgent({ state: h.state, messages: h.messages, sent: h.sent, stopFile: join(h.state, "stop"), memo: h.memo, reply: [h.reply], model: "fake", modelCmd: [h.model], quietMs: 5, reelQuietMs: 5 });
@@ -34,8 +42,8 @@ async function assertAskAndDmOrder(order: string[]) {
     else appendFileSync(h.messages, JSON.stringify({ at: Date.now() / 1000, thread: "T", id: `m-${kind}`, text: "hello" }) + "\n");
     agent.tick();
   }
-  await Bun.sleep(60);
-  const replies = existsSync(join(h.dir, "reply.log")) ? readFileSync(join(h.dir, "reply.log"), "utf8") : "";
+  await waitFor(() => existsSync(join(h.dir, "reply.log")) && existsSync(join(h.state, "outbox.jsonl")) && readFileSync(join(h.state, "outbox.jsonl"), "utf8").includes('"command":"reply"'));
+  const replies = readFileSync(join(h.dir, "reply.log"), "utf8");
   expect(replies).toContain("agent|--thread T -- I got the reel.");
   const outbox = readFileSync(join(h.state, "outbox.jsonl"), "utf8");
   expect(outbox).toContain('"command":"answer"');
@@ -54,7 +62,7 @@ test("reads a fake DM log, records OptMem notes, and sends one bounded reply", a
   const agent = new InstagramThreadAgent({ state: h.state, messages: h.messages, sent: h.sent, stopFile: join(h.state, "stop"), memo: h.memo, reply: [h.reply], model: "fake", modelCmd: [h.model], quietMs: 5, reelQuietMs: 5 });
   appendFileSync(h.messages, JSON.stringify({ at: Date.now() / 1000, thread: "T", id: "m1", url: "https://instagram.com/reel/X/" }) + "\n");
   agent.tick();
-  await Bun.sleep(30);
+  await waitFor(() => existsSync(join(h.dir, "reply.log")));
   const replies = readFileSync(join(h.dir, "reply.log"), "utf8");
   expect(replies).toContain("agent|--thread T -- I got the reel.");
   expect(readFileSync(join(h.dir, "memo.log"), "utf8")).toContain("DM thread=T");
@@ -67,7 +75,6 @@ test("stop flag blocks a pending thread and mailbox directives are recorded", as
   const agent = new InstagramThreadAgent({ state: h.state, messages: h.messages, sent: h.sent, stopFile: join(h.state, "stop"), memo: h.memo, reply: [h.reply], model: "fake", modelCmd: [h.model], quietMs: 5, reelQuietMs: 5 });
   appendFileSync(h.messages, JSON.stringify({ at: Date.now() / 1000, thread: "T", id: "m1", text: "hello" }) + "\n");
   agent.tick();
-  await Bun.sleep(20);
   expect(existsSync(join(h.dir, "reply.log")) ? readFileSync(join(h.dir, "reply.log"), "utf8") : "").toBe("");
   expect(readFileSync(join(h.state, "outbox.jsonl"), "utf8")).toContain("received");
 });
