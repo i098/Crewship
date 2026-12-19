@@ -128,6 +128,8 @@ The account has lingering on, so its user units run without a login.
    `NIX_CONFIG` reaches that `nix-env`, which reads `max-jobs = 0` from `nix.conf` otherwise.
    A changed `/etc/nix/nix.conf` restarts `nix-daemon`.
 4. After `CREWSHIP_PULL_SETTLE` seconds (default 20), check `system-manager.target`, its units, and `systemctl start crewship-verify.service` (which fails if any expected unit, disk, or firewall check fails, including a refused firewall ruleset). Any failed unit or verification check rolls back both generations.
+   Before the verification, it restarts `crewship-sysctl` to load the declared sysctl files again.
+   A hand-run `ufw enable` loads `/etc/ufw/sysctl.conf`, which sets `log_martians` to 0, and without this every later pull rolls back until a reboot.
 
 Hosts only read the fleet repository; its workflows are the only writers.
 Set the fleet with `CREWSHIP_PULL_FLEET` and `CREWSHIP_PULL_HOST`, and the deploy key with `GIT_SSH_COMMAND`.
