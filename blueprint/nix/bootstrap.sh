@@ -38,6 +38,24 @@ if [ ! -d "$nix_store" ]; then
     --extra-conf "experimental-features = nix-command flakes" \
     --extra-conf "extra-substituters = https://pub-e320d05b07bb4ef7a14eb2b68889e382.r2.dev" \
     --extra-conf "extra-trusted-public-keys = crewship-nix-cache-1:ouFNR1IKQcR4oZ4UeI32Xc52pjdikveKCm5hiVNaJvw= crewship-nix-cache-2:nTks//ri3Ztbj2SOOSTmuknZLAekDhu22RSkPcozDVM="
+else
+  # A host that already has a Nix store from older tooling (the agents box) has no fleet cache
+  # settings; the first max-jobs 0 fetch needs them before the switch writes its own nix.conf.
+  conf=/etc/nix/nix.conf
+  mkdir -p /etc/nix
+  [ -e "$conf" ] || : > "$conf"
+  changed=0
+  if ! grep -q '^experimental-features.*nix-command' "$conf"; then
+    printf '%s\n' 'experimental-features = nix-command flakes' >> "$conf"
+    changed=1
+  fi
+  if ! grep -q 'crewship-nix-cache-2:' "$conf"; then
+    printf '%s\n' \
+      'extra-substituters = https://pub-e320d05b07bb4ef7a14eb2b68889e382.r2.dev' \
+      'extra-trusted-public-keys = crewship-nix-cache-1:ouFNR1IKQcR4oZ4UeI32Xc52pjdikveKCm5hiVNaJvw= crewship-nix-cache-2:nTks//ri3Ztbj2SOOSTmuknZLAekDhu22RSkPcozDVM=' >> "$conf"
+    changed=1
+  fi
+  [ "$changed" = 0 ] || systemctl restart nix-daemon 2>/dev/null || true
 fi
 . "$nix_daemon_sh"
 [ -z "$nixonly" ] || exit 0
