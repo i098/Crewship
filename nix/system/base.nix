@@ -9,6 +9,11 @@ let
   startServices = cs.doc.start_services;
   enableLinger = cs.doc.enable_linger;
   crewshipVerify = pkgs.callPackage ../pkgs/crewship-verify.nix { };
+  infinitaryAccount =
+    let configured = cs.doc.infinitary.account or "";
+    in if configured == "" then user else configured;
+  infinitarySudoers = "sudoers.d/91-${infinitaryAccount}-infinitary-update";
+  updateRightsScript = "${crewshipVerify}/libexec/update-rights/check.sh";
   pkgSets = import ../pkgs/lib/pkg-sets.nix pkgs;
   caBundle = pkgs.callPackage ../pkgs/ca-bundle.nix { };
   caFile = "${caBundle}/etc/ssl/certs/ca-bundle.crt";
@@ -228,6 +233,8 @@ let
     };
     firstmate_dir = firstmateDir;
     firstmate_url = cs.doc.firstmate.url or "";
+    infinitary_account = infinitaryAccount;
+    update_rights_script = updateRightsScript;
     desktop_novnc_port = cs.doc.desktop.novnc_port or 6080;
     desktop_vnc_rfb_port = 5900 + (cs.doc.desktop.display or 1);
     bulk_env_keys = bulkEnvKeys;
@@ -335,6 +342,15 @@ in
         esac
         export NODE_OPTIONS
       '';
+    }
+    // lib.optionalAttrs (cs.on "agents") {
+      # Sudo ignores a sudoers file that is group- or world-writable, and an
+      # earlier hand-added file can exist at this path, so own the mode and replace it.
+      ${infinitarySudoers} = {
+        source = "${files}/etc/${infinitarySudoers}";
+        mode = "0440";
+        replaceExisting = true;
+      };
     }
     // lib.optionalAttrs startServices {
       "sysctl.d/60-agent-host.conf".source = agentSysctlFile;

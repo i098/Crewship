@@ -49,6 +49,8 @@ crewship_allow_unsupported_os: false
 
 # --- Derived paths ----------------------------------------------------------
 crewship_local_bin: "{{ crewship_cfg.home }}/.local/bin"
+# The account Infinitary signs in with (tasks/infinitary.yml); empty uses the Crewship account.
+crewship_infinitary_account: "{{ (crewship_cfg.infinitary | default({}, true)).account | default('', true) or crewship_cfg.user }}"
 crewship_share_dir: "{{ crewship_cfg.home }}/.local/share/crewship"
 crewship_tools_root: "{{ crewship_share_dir }}/tools"
 crewship_omp_root: "{{ crewship_share_dir }}/omp/{{ crewship_omp_version }}"

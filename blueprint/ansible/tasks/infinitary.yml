@@ -1,0 +1,20 @@
+---
+# The Infinitary app installs and updates itself as its own account. Its
+# Ubuntu package path first runs `sudo -n true`, then its stage script through
+# `sudo -n -- /bin/sh -c`. No narrower sudoers command matches the multi-line
+# stage argument, so the rule grants only true and sh, without a password.
+# Nix renders this file, and nix/system/base.nix also owns the same /etc entry
+# with replaceExisting, so a Nix switch keeps the rule.
+
+- name: Allow the Infinitary account to install and update Infinitary without a password
+  ansible.builtin.copy:
+    dest: "/etc/sudoers.d/91-{{ crewship_infinitary_account }}-infinitary-update"
+    content: |
+      # Crewship managed: Infinitary runs `sudo -n true` and
+      # `sudo -n -- /bin/sh -c <stage script>` as {{ crewship_infinitary_account }}.
+      {{ crewship_infinitary_account }} ALL=(root) NOPASSWD: /usr/bin/true, /bin/true, /usr/bin/sh, /bin/sh
+    owner: root
+    group: root
+    mode: "0440"
+    validate: /usr/sbin/visudo -cf %s
+  become: true
