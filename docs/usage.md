@@ -82,6 +82,7 @@ Remote endpoints require HTTPS; loopback HTTP supports isolated fixtures.
 The configured mount must exist and differ from the root filesystem.
 An empty `state_dir` uses `crewship.data_dir/usage`.
 The installer checks the mount and target-account write and search access without creating state, including in check mode.
+A Nix home switch runs the same check before it changes any file, and stops when the check refuses.
 Prepare `state_dir` with mode `0700` and target-account ownership when the parent does not permit directory creation.
 Apply the same preparation to `crewship.data_dir/usage` when `state_dir` is empty.
 If the directory does not exist, its nearest existing parent must permit the target account to create it.
@@ -567,12 +568,25 @@ A changed `fm_home`, `ledger`, `snapshots`, or `omp_sessions` value requires a s
 A failed latest cycle also blocks activation until a successful cycle completes.
 Reports from older reader versions lack this receipt and also need one new manual cycle.
 The activation check reads the receipt without opening metadata sources or writing files.
+On a Nix host the timer requires `crewship-token-suggestions-check.service`, which also checks the receipt each time the user's systemd starts, such as after a restart.
+A failed latest cycle then leaves the timer stopped.
+To resume the schedule, run the service manually and, once it succeeds, start the timer:
+
+```sh
+systemctl --user start crewship-token-suggestions.service
+systemctl --user start crewship-token-suggestions.timer
+```
+
 Apply stops the timer and any active report, and removes the timer activation link, before replacing changed report inputs.
 With service management off, it rejects changed inputs while a timer activation link exists.
+A Nix home switch stops the timer and any active report before it links changed inputs, and before it removes them when `token_suggestions` leaves the configuration.
+With service management off it rejects both while the timer is enabled, or while the timer can still run from an earlier switch.
+When a Nix home switch starts the timer, it runs the check first, and a refused check leaves the timer stopped.
 
 Setting `enabled: false` stops the timer before checking and stopping an active report when service management is on.
 It also removes any timer activation link.
 With `start_services: false`, apply changes files only; it makes no runtime systemd calls.
 Removing `token_suggestions` removes the managed reader, configuration, and units.
+With service management on, a Nix home switch also stops an active report, also one started by hand.
 Existing metadata, authentication files, and private reports remain untouched.
 Deleting reports requires a separate explicit request.

@@ -1,10 +1,17 @@
-# Golden roles: the system and home configs of two example hosts, and a check that their unit list,
-# /etc tree, and unported steps (nix/tests/golden.py) equal nix/tests/golden/<role>. The container proof runs the same
-# listing with --live on a switched host. These roles are test fixtures with fake release pins and facts:
-# never a host's config, and never pushed to the cache.
+# Golden roles: the system and home configs of two example hosts, and checks that:
+# - the remaining rendered unit list, /etc tree, and unported steps (nix/tests/golden.py) equal nix/tests/golden/<role>
+# - each role's home generation, and the one with every agent-area profile, builds
+# - native Nix agent-area units, every ExecStart/ExecStartPre store binary, the store paths each user unit names (all in
+#   its own home's closure), moved unit text, private-skills setup, lockdown toggles, and Blaze XFS settings build and pass
+#   verification in `agent-area`
+# - a home switch that removes token suggestions stops their schedule first, or refuses with service management off
+# - a home rollback to a generation without the unit step stops what the failed switch started
+# The container proof runs the same listing with --live on a switched host. These roles are test fixtures with fake
+# release pins and facts: never a host's config, and never pushed to the cache.
 { pkgs, system-manager, home-manager }:
 let
   lib = pkgs.lib;
+  localPkgs = import ../pkgs/lib/local-pkgs.nix pkgs;
   # Pinned releases stand in for the run-time `crewship_latest` lookup.
   latest = {
     rex.version = "1.0.1";
@@ -357,14 +364,9 @@ let
     inherit pkgs;
     modules = [ ../home/crew.nix (host { start_services = false; }) ];
   };
+  # manageUserUnits (nix/home/crew.nix) starts rex.socket from its sockets.target.wants link when services are on and
+  # makes no systemd call with start_services false; tests/test_nix_agent_area_rules.py runs it. The files stay staged.
   rexActivationCheck =
-    let
-      withServices = homeConfigurations.agent.config.home.activation.startUserTimers.data;
-      withoutServices = noServicesHome.config.home.activation.startUserTimers.data;
-      assertCheck = cond: msg: if cond then true else throw "rex activation check failed: ${msg}";
-    in
-    assert assertCheck (lib.hasInfix "start rex.socket" withServices) "start_services=true does not start rex.socket";
-    assert assertCheck (!(lib.hasInfix "start rex.socket" withoutServices)) "start_services=false starts rex.socket";
     pkgs.runCommand "crewship-rex-activation-check" { } ''
       test -e ${noServicesHome.config.home-files}/.config/systemd/user/rex.socket
       test -e ${noServicesHome.config.home-files}/.config/systemd/user/rex.service
@@ -501,6 +503,527 @@ PY
         '') (lib.attrNames roles)}
         touch $out
       '';
+
+  # Fixtures for lockdown toggle grid, Blaze XFS, and all optional agent-area features.
+  mkSystem = doc: extra: system-manager.lib.makeSystemConfig {
+    modules = [ ../system/base.nix (host doc) extra ];
+  };
+  lockdownOffSystem = mkSystem { } {
+    crewship.lockdown.agentUser.enable = false;
+    crewship.lockdown.packageGuards.enable = false;
+  };
+  # runner_up needs the docker profile and a repository (nix/system/ci-lib.nix).
+  blazeDoc = {
+    profiles.docker = true;
+    runner_up = {
+      build_gate = true;
+      blaze_xfs_mount = "/mnt/blaze-xfs";
+      repos = [ { repo = "i098/crewship"; slots = 1; labels = [ "crewship" ]; } ];
+    };
+  };
+  blazeXfsSystem = mkSystem blazeDoc { };
+  blazeCleanUnitNames = [ "crewship-blaze-xfs-clean.service" "crewship-blaze-xfs-clean.timer" ];
+  blazeUnitNames = [ "blaze-pinned.service" ] ++ blazeCleanUnitNames;
+  # With start_services false a switch starts nothing (CONTRIBUTING.md); system-manager starts what system-manager.target
+  # wants, restarts every changed unit it lists unless the unit opts out and stops every unit it no longer lists.
+  offlineBlazeSystem = mkSystem (blazeDoc // { start_services = false; }) { };
+  offlineAgentHome = home-manager.lib.homeManagerConfiguration {
+    inherit pkgs;
+    modules = [ ../home/crew.nix (host { start_services = false; }) ];
+  };
+
+  # Sampled check grid for Rule 2 (4 evaluated Nix host configs: agent account never in privileged groups).
+  agentPrivilegeGrid = [
+    (mkSystem { } { crewship.lockdown.agentUser.enable = true; crewship.lockdown.packageGuards.enable = true; }).config
+    (mkSystem { } { crewship.lockdown.agentUser.enable = true; crewship.lockdown.packageGuards.enable = false; }).config
+    (mkSystem { profiles.docker = true; } { crewship.lockdown.agentUser.enable = true; crewship.lockdown.packageGuards.enable = true; }).config
+    (mkSystem { profiles.docker = true; profiles.desktop = true; profiles.fleet_guards = true; } { crewship.lockdown.agentUser.enable = true; }).config
+  ];
+
+  allAgentHome = home-manager.lib.homeManagerConfiguration {
+    inherit pkgs;
+    modules = [
+      ../home/crew.nix
+      (host {
+        data_dir = "/srv/data";
+        profiles = {
+          agents = true;
+          firstmate = true;
+          development = true;
+          chat = true;
+          project_databases = true;
+          public_skills = true;
+          agent_instructions = true;
+          docker = true;
+        };
+        skills = {
+          private_source = "/tmp/crewship-private-skills-fixture";
+        };
+        usage = {
+          endpoint = "https://usage.example.invalid/v1/traces";
+          mount = "/srv/data";
+        };
+        token_suggestions = {
+          enabled = true;
+          fm_home = "/home/crew/Dev/firstmate";
+        };
+        gh_replies = {
+          account = "octocat";
+        };
+        github_board = {
+          repo = "i098/crewship";
+          project = 42;
+        };
+        board = {
+          github_sink = {
+            repo = "i098/board";
+            issue = 7;
+          };
+        };
+        inherit (blazeDoc) runner_up;
+      })
+    ];
+  };
+
+  # Fixture with public_skills enabled and no private_source: home.file holds no public skill, and
+  # crewship-skills-setup runs with the public set only.
+  publicSkillsHome = home-manager.lib.homeManagerConfiguration {
+    inherit pkgs;
+    modules = [
+      ../home/crew.nix
+      (host {
+        profiles = {
+          agents = true;
+          public_skills = true;
+        };
+      })
+    ];
+  };
+
+  agentSys = systemConfigs.agent.config;
+  offSys = lockdownOffSystem.config;
+  blazeSys = blazeXfsSystem.config;
+  offlineBlazeSys = offlineBlazeSystem.config;
+  agentHome = homeConfigurations.agent.config;
+  fleetHome = homeConfigurations.fleet.config;
+  allHome = allAgentHome.config;
+  pubSkillsHome = publicSkillsHome.config;
+
+  privilegedGroups = [ "sudo" "admin" "wheel" "docker" "lxd" ];
+  assertTrue = cond: msg: if cond then true else throw "agent-area-check failed: ${msg}";
+
+  # Rule 2 check across every evaluated system config in the option grid: neither users.users.agent.extraGroups
+  # nor any users.groups.<privileged>.members grants root/container privilege to `agent`.
+  agentUnprivilegedChecks = map (sys:
+    let
+      uGroups = sys.users.users.agent.extraGroups or [ ];
+      gMembers = lib.flatten (map (g: (sys.users.groups.${g}.members or [ ])) privilegedGroups);
+    in
+    assertTrue (lib.all (g: !(lib.elem g privilegedGroups)) uGroups && !(lib.elem "agent" gMembers))
+      "agent account must never be in any privileged group (sudo, admin, wheel, docker, lxd)"
+  ) agentPrivilegeGrid;
+
+  agentAreaAssertions = agentUnprivilegedChecks ++ [
+    # Isolated agent user: home /srv/agent, 0700 work dir, sandbox wrapper
+    (assertTrue (agentSys.users.users ? agent) "agent user missing")
+    (assertTrue (agentSys.users.users.agent.home == "/srv/agent") "agent home must be /srv/agent")
+    (assertTrue (lib.elem "d /srv/agent/work 0700 agent agent -" agentSys.systemd.tmpfiles.rules) "agent work dir tmpfile missing")
+    (assertTrue (lib.any (p: (p.name or "") == "crewship-agent-session") agentSys.environment.systemPackages) "crewship-agent-session wrapper missing")
+    # Agent-scoped package guards: no host-wide /etc/uv/uv.toml; agent-only npmrc and uv.toml
+    (assertTrue (!(agentSys.environment.etc ? "uv/uv.toml")) "uv.toml must not be host-wide in /etc/uv/uv.toml")
+    (assertTrue (lib.hasInfix ''exclude-newer = "3 days"'' agentSys.environment.etc."crewship/agent-uv.toml".text) "agent-uv.toml missing exclude-newer")
+    (assertTrue (lib.hasInfix "ignore-scripts=true" agentSys.environment.etc."crewship/agent-npmrc".text) "agent-npmrc missing ignore-scripts=true")
+    (assertTrue (lib.hasInfix "min-release-age=3" agentSys.environment.etc."crewship/agent-npmrc".text) "agent-npmrc missing min-release-age=3")
+    (assertTrue (lib.elem "L+ /srv/agent/.npmrc - agent agent - /etc/crewship/agent-npmrc" agentSys.systemd.tmpfiles.rules) "/srv/agent/.npmrc tmpfile link missing")
+    (assertTrue (lib.elem "L+ /srv/agent/.config/uv/uv.toml - agent agent - /etc/crewship/agent-uv.toml" agentSys.systemd.tmpfiles.rules) "/srv/agent/.config/uv/uv.toml tmpfile link missing")
+    # Lockdown toggles off: omitted cleanly
+    (assertTrue (!(offSys.users.users ? agent)) "agent user must be omitted when lockdown.agentUser.enable = false")
+    (assertTrue (!(offSys.environment.etc ? "crewship/agent-uv.toml")) "agent-uv.toml must be omitted when lockdown.packageGuards.enable = false")
+    (assertTrue (!(offSys.environment.etc ? "crewship/agent-npmrc")) "agent-npmrc must be omitted when lockdown.packageGuards.enable = false")
+    # Rule 3 + Blaze XFS: bin/blaze-bin, restartIfChanged = false, parent tmpfiles owned by user, guarded cargo config
+    (assertTrue (blazeSys.systemd.services ? blaze-pinned) "blaze-pinned.service missing")
+    (assertTrue (blazeSys.systemd.services.blaze-pinned.restartIfChanged == false) "blaze-pinned must set restartIfChanged = false")
+    (assertTrue (lib.hasInfix "/bin/blaze-bin serve --memory-gb 24" blazeSys.systemd.services.blaze-pinned.serviceConfig.ExecStart) "blaze-pinned must run bin/blaze-bin serve")
+    (assertTrue (lib.elem "d /home/crew/.cargo 0755 crew crew -" blazeSys.systemd.tmpfiles.rules) "blaze tmpfiles must own ~/.cargo parent")
+    (assertTrue (lib.elem "d /home/crew/.local/share/crewship/tools 0755 crew crew -" blazeSys.systemd.tmpfiles.rules) "blaze tmpfiles must own ~/.local/share/crewship/tools parent")
+    # systemd-tmpfiles keeps the first line for a path and drops the rest, so a Blaze line for a home folder would
+    # replace base.nix's line that keeps the person's mode.
+    (let
+      typeAndPath = map (rule: lib.concatStringsSep " " (lib.take 2 (lib.splitString " " rule))) blazeSys.systemd.tmpfiles.rules;
+      repeated = lib.filter (key: lib.count (k: k == key) typeAndPath > 1) (lib.unique typeAndPath);
+    in assertTrue (repeated == [ ]) "a tmpfiles path has two lines of the same type: ${toString repeated}")
+    (assertTrue (!(blazeSys.systemd.services ? crewship-blaze-xfs-cargo-config)) "duplicate system-level blaze cargo unit must not exist")
+    (assertTrue (allHome.systemd.user.services.crewship-blaze-xfs-cargo-config.Unit.ConditionPathExists == [ "/home/crew/.cargo/config.toml" "!/home/crew/.local/share/crewship/tools/blaze/cargo-home/config.toml" ]) "blaze user cargo ConditionPathExists must require source and absent dest")
+    (assertTrue (lib.elem "seedCargoConfig" allHome.home.activation.manageUserUnits.after) "manageUserUnits must run after seedCargoConfig, or a fresh Blaze host gets no cargo config")
+    (assertTrue (blazeSys.systemd.timers ? crewship-blaze-xfs-clean) "crewship-blaze-xfs-clean.timer missing")
+    (assertTrue (lib.all (n: blazeSys.build.services ? ${n}) blazeUnitNames
+      && lib.all (n: !(offlineBlazeSys.build.services ? ${n})) blazeCleanUnitNames)
+      "with start_services false system-manager must list no Blaze clean-up unit, or a switch starts or restarts it")
+    (assertTrue (offlineBlazeSys.build.services ? "blaze-pinned.service")
+      "with start_services false system-manager must keep listing blaze-pinned, or a switch from start_services true stops a running build")
+    (assertTrue (offlineBlazeSys.system-manager.preActivationAssertions.crewshipBlazeXfsMount.enable)
+      "the Blaze XFS mount check must still refuse a switch with start_services false")
+    (let
+      managedCall = data: lib.any (lib.hasSuffix "-crewship-manage-user-units") (lib.splitString "\n" data);
+    in assertTrue (managedCall allHome.home.activation.manageUserUnits.data
+      && !(managedCall offlineAgentHome.config.home.activation.manageUserUnits.data)
+      && lib.hasInfix " --record-only" offlineAgentHome.config.home.activation.manageUserUnits.data)
+      "with start_services true the home switch must manage user units, and with false only keep its record of them")
+    (assertTrue (offlineAgentHome.config.home.activation.reloadSystemd.data == "") "with start_services false the home switch must make no systemd reload")
+    # Found by the offline-switch live scenario: edge.nix stopped the gateway units on a start_services false switch.
+    (assertTrue (homeConfigurations.agent.config.home.activation ? crewshipGatewayStop && !(offlineAgentHome.config.home.activation ? crewshipGatewayStop))
+      "with start_services false the home switch must not stop the gateway units")
+    (let
+      offlineFleet = home-manager.lib.homeManagerConfiguration {
+        inherit pkgs;
+        modules = [ ../home/crew.nix (host (roles.fleet // { start_services = false; })) ];
+      };
+    in assertTrue (homeConfigurations.fleet.config.home.activation ? stopLegacyCiUserUnits
+      && !(offlineFleet.config.home.activation ? stopLegacyCiUserUnits))
+      "with start_services false the home switch must not stop the legacy CI user units")
+    # Ordering & semantics on setup units
+    (assertTrue (lib.elem "crewship-seed-no-mistakes-config.service" allHome.systemd.user.services.crewship-no-mistakes-agent-setup.Unit.Wants) "no-mistakes-agent-setup must Want seed unit")
+    (assertTrue (lib.elem "crewship-firstmate-checkout.service" allHome.systemd.user.services.crewship-gh-replies-register.Unit.Wants) "gh-replies-register must Want firstmate-checkout")
+    (assertTrue (lib.elem "crewship-firstmate-checkout.service" allHome.systemd.user.services.crewship-firstmate-config-setup.Unit.Wants) "firstmate-config-setup must Want firstmate-checkout")
+    # The first manual report runs before any completed cycle exists, so only the schedule waits on --check-cycle.
+    (let
+      report = allHome.systemd.user.services.crewship-token-suggestions;
+      check = allHome.systemd.user.services.crewship-token-suggestions-check;
+      timer = allHome.systemd.user.timers.crewship-token-suggestions;
+    in assertTrue (
+      !(report.Service ? ExecStartPre)
+      && check.Service.ExecStart == map (cmd: "${cmd} --check-cycle") report.Service.ExecStart
+      && check.Service.RemainAfterExit
+      && check.Install.WantedBy == [ "default.target" ]
+      && lib.elem ''{"fm_home":"/home/crew/Dev/firstmate","snapshots":[]}'' check.Unit.X-Restart-Triggers
+      && (timer.Unit.Requires or [ ]) == [ "crewship-token-suggestions-check.service" ]
+      && (timer.Unit.After or [ ]) == [ "crewship-token-suggestions-check.service" ]
+    ) "token-suggestions: the report must run ungated, and the timer must require a --check-cycle unit that reruns on new inputs")
+    (assertTrue ((allHome.systemd.user.services.crewship-token-suggestions-check.Unit.DefaultDependencies or true) == false)
+      "token-suggestions-check must set DefaultDependencies=false, or it forms an ordering cycle with its timer")
+    (assertTrue (!(allHome.systemd.user.services.crewship-skills-setup.Service ? RemainAfterExit)) "skills-setup must not set RemainAfterExit so every switch refreshes skills")
+    (assertTrue (!(allHome.home.file ? ".omp/agent/skills/break-it")) "public skills must not be in home.file (skills.py owns them uniformly)")
+    (assertTrue (!(pubSkillsHome.home.file ? ".omp/agent/skills/break-it")) "public skills must not be in home.file even without private_source")
+    (assertTrue (allHome.home.file.".local/bin/rex".force == true) ".local/bin/rex must set force = true to replace Ansible symlinks")
+    (assertTrue (allHome.home.file.".local/share/crewship/compact-adviser/current".force == true) "compact-adviser/current must set force = true to replace Ansible symlinks")
+    # #1738: no firstmate/state/* symlink in home.file
+    (assertTrue (!(lib.any (k: lib.hasInfix "firstmate/state/" k) (lib.attrNames allHome.home.file))) "firstmate/state/* must not be in home.file")
+  ];
+
+  agentSessionPkg = lib.findFirst (p: (p.name or "") == "crewship-agent-session")
+    (throw "crewship-agent-session missing") agentSys.environment.systemPackages;
+
+  blazeExecStarts = lib.concatStringsSep "\n" (
+    lib.mapAttrsToList (_: s: s.serviceConfig.ExecStart or "") blazeSys.systemd.services
+  );
+
+  # Build-time verification that:
+  # 1. Every ExecStart/ExecStartPre /nix/store binary across all built user and Blaze system services exists and is executable,
+  #    and every store path a user unit's command or script names is in its own home generation's closure.
+  # 2. Moved units exist in home-files with expected key/value lines.
+  # 3. Built crewship-skills-setup runs against a local fixture without touching /nix.
+  # One list per home: a host gets one home, so another home's closure must not cover its gaps.
+  closureOf = h: "${pkgs.closureInfo { rootPaths = [ h.activationPackage ]; }}/store-paths";
+  agentAreaCheck = pkgs.runCommand "crewship-agent-area-check" { nativeBuildInputs = [ pkgs.python3 ]; } ''
+    set -euo pipefail
+    echo "Evaluated ${toString (builtins.length agentAreaAssertions)} agent-area assertions: ${toString (lib.all (x: x) agentAreaAssertions)}"
+    # The home generation with every agent-area profile builds: home.packages merge into one buildEnv,
+    # which fails when two packages carry the same path with different contents.
+    test -x ${allAgentHome.activationPackage}/activate
+
+    # 1. Parse every ExecStart and ExecStartPre from every built .service unit and verify its executable.
+    python3 - "${agentSessionPkg}/bin/crewship-agent-session" \
+              "${agentHome.home-files}/.config/systemd/user" "${closureOf homeConfigurations.agent}" \
+              "${fleetHome.home-files}/.config/systemd/user" "${closureOf homeConfigurations.fleet}" \
+              "${allHome.home-files}/.config/systemd/user" "${closureOf allAgentHome}" <<'PY'
+    import os, pathlib, re, shlex, sys
+
+    # A path a script names by a plain string, such as a file in the flake source, is not in the closure, so a
+    # host that fetched the generation from a cache lacks it.
+    store_ref = re.compile(r"/nix/store/[0-9a-z]{32}-[0-9A-Za-z+._?=-]+")
+
+    def outside_closure(text, closure):
+        return sorted(ref for ref in set(store_ref.findall(text)) if ref not in closure)
+
+    checked = set()
+    homes = list(zip(sys.argv[2::2], sys.argv[3::2]))
+    assert len(homes) == 3, f"expected 3 homes with their closures, got {homes}"
+    for d, closure_file in homes:
+        closure = set(pathlib.Path(closure_file).read_text().split())
+        root = pathlib.Path(d)
+        assert root.is_dir(), f"missing unit dir {root}"
+        for unit in sorted(root.glob("*.service")):
+            for line in unit.read_text(encoding="utf-8").splitlines():
+                if not (line.startswith("ExecStart=") or line.startswith("ExecStartPre=")):
+                    continue
+                cmd = line.split("=", 1)[1].strip().lstrip("-+@!:")
+                prog = shlex.split(cmd)[0]
+                missing = outside_closure(cmd, closure)
+                if prog.startswith("/nix/store/"):
+                    assert os.path.isfile(prog) and os.access(prog, os.X_OK), (
+                        f"unit {unit.name}: ExecStart program not executable: {prog}"
+                    )
+                    checked.add(prog)
+                    missing += outside_closure(pathlib.Path(prog).read_bytes().decode("utf-8", "replace"), closure)
+                assert not missing, f"unit {unit.name}: names store paths outside the home closure: {missing}"
+
+    blaze_execs = ${builtins.toJSON blazeExecStarts}
+    for cmd in blaze_execs.splitlines():
+        cmd = cmd.strip()
+        if not cmd:
+            continue
+        prog = shlex.split(cmd)[0]
+        assert os.path.isfile(prog) and os.access(prog, os.X_OK), (
+            f"blaze system service program not executable: {prog}"
+        )
+        checked.add(prog)
+
+    launcher = sys.argv[1]
+    assert os.path.isfile(launcher) and os.access(launcher, os.X_OK), f"launcher not executable: {launcher}"
+    checked.add(launcher)
+    assert len(checked) >= 15, f"expected >=15 distinct verified Executables, got {len(checked)}"
+    print(f"Verified {len(checked)} distinct ExecStart/ExecStartPre store executables.")
+    PY
+
+    # 2. Verify launcher flags, read-only guard paths, --expand-environment=no, and that root never chowns inside workDir.
+    grep -q -- 'sudo --' "${agentSessionPkg}/bin/crewship-agent-session"
+    grep -q -- '--expand-environment=no' "${agentSessionPkg}/bin/crewship-agent-session"
+    grep -q -- '--working-directory=/srv/agent/work' "${agentSessionPkg}/bin/crewship-agent-session"
+    grep -q -- 'HOME=/srv/agent/work/.agent-home' "${agentSessionPkg}/bin/crewship-agent-session"
+    grep -q -- 'ReadOnlyPaths=/srv/agent/.npmrc' "${agentSessionPkg}/bin/crewship-agent-session"
+    grep -q -- 'ReadOnlyPaths=/srv/agent/.config/uv/uv.toml' "${agentSessionPkg}/bin/crewship-agent-session"
+    if grep -q -- 'install -d' "${agentSessionPkg}/bin/crewship-agent-session"; then
+      echo "launcher must never run install -d as root inside workDir" >&2
+      exit 1
+    fi
+
+    # The Blaze mount check as built refuses a folder that is not an XFS mount (the build sandbox has none there).
+    if mount_out="$(${pkgs.bash}/bin/bash ${pkgs.writeText "blaze-xfs-mount-check" blazeSys.system-manager.preActivationAssertions.crewshipBlazeXfsMount.script} 2>&1)"; then
+      echo "the Blaze XFS mount check accepted a folder that is not an XFS mount" >&2
+      exit 1
+    fi
+    [ "$mount_out" = "runner_up.blaze_xfs_mount must be an XFS mount (reflink); see docs/runner-up.md#blaze-on-an-xfs-image." ]
+
+    # With start_services false /etc still gets the Blaze units as a managed host has them, with links that only a boot
+    # follows: system-manager starts system-manager.target at every switch, so no Blaze link may sit there.
+    staged=${offlineBlazeSys.build.etc.staticEnv}/systemd/system
+    for unit in ${toString blazeCleanUnitNames}; do
+      cmp "$staged/$unit" "${blazeSys.build.etc.staticEnv}/systemd/system/$unit"
+    done
+    sed 's/^WantedBy=default.target$/WantedBy=multi-user.target/' "$staged/blaze-pinned.service" \
+      | cmp - "${blazeSys.build.etc.staticEnv}/systemd/system/blaze-pinned.service"
+    test -e "$staged/default.target.wants/blaze-pinned.service"
+    test -e "$staged/timers.target.wants/crewship-blaze-xfs-clean.timer"
+    if ls "$staged"/system-manager.target.wants/ 2>/dev/null | grep -q blaze; then
+      echo "with start_services false a Blaze unit is wanted by system-manager.target, which every switch starts" >&2
+      exit 1
+    fi
+
+    # 3. Verify moved units exist in golden home-files with expected content.
+    grep -q -- 'chrome-autoprune-python' "${agentHome.home-files}/.config/systemd/user/chrome-autoprune.service"
+    grep -q -- 'OnUnitActiveSec=300s' "${agentHome.home-files}/.config/systemd/user/chrome-autoprune.timer"
+    grep -q -- 'FM_HOME=/home/crew/Dev/firstmate' "${agentHome.home-files}/.config/systemd/user/fm-main-dead-man-switch.service"
+    grep -q -- 'OnUnitActiveSec=1min' "${agentHome.home-files}/.config/systemd/user/fm-main-dead-man-switch.timer"
+    grep -q -- 'PI_CONFIG_FILES=/home/crew/.no-mistakes/omp-config.yml' "${agentHome.home-files}/.config/systemd/user/no-mistakes-daemon-.service.d/crewship.conf"
+    grep -q -- 'crewboard serve --socket %t/crewboard.sock' "${fleetHome.home-files}/.config/systemd/user/crewboard.service"
+    grep -q -- 'crewboard github-sink --repo i098/board --issue 7' "${fleetHome.home-files}/.config/systemd/user/crewboard-github-sink.service"
+
+    # Run the token-suggestions report and then the timer's --check-cycle unit as built. The scripts keep the
+    # generation's links (Python finds the sibling modules beside the resolved script), and config.json is a link,
+    # as home-manager installs it. Both print the same refusal for any error, so each must succeed.
+    ts_dir="$TMPDIR/token-suggestions"
+    mkdir -p "$ts_dir" "$TMPDIR/ts-home"
+    cp -P '${allHome.home-files}/.local/share/crewship/token-suggestions/'*.py "$ts_dir/"
+    cat > "$TMPDIR/ts-saved-report.json" <<'JSON'
+    {"schema": "caveman.learn.v1", "basis": "inferred", "window": {"from": "2026-10-19T07:00:00+00:00", "to": "2026-10-20T07:00:00+00:00"}, "caveats": [], "sinks": []}
+    JSON
+    printf '{"fm_home": "%s", "snapshots": ["%s"]}\n' "$TMPDIR/ts-home" "$TMPDIR/ts-saved-report.json" > "$TMPDIR/ts-config.json"
+    ln -s "$TMPDIR/ts-config.json" "$ts_dir/config.json"
+    ts_line() {
+      sed -n '/^ExecStart=/{s|^ExecStart=||;s|/home/crew/.local/share/crewship/token-suggestions|'"$ts_dir"'|g;p}' \
+        "${allHome.home-files}/.config/systemd/user/$1"
+    }
+    # The cutoff selects the Pacific day 2026-10-19 (07:00 to 07:00 UTC), which the saved report's window covers.
+    ts_out="$(eval "$(ts_line crewship-token-suggestions.service) --cutoff 2026-10-20T16:00:00+00:00" 2>&1)" || true
+    if [ "$ts_out" != "Token suggestions published." ]; then
+      printf 'token-suggestions report did not publish:\n%s\n' "$ts_out" >&2
+      exit 1
+    fi
+    ts_out="$(eval "$(ts_line crewship-token-suggestions-check.service)" 2>&1)" || true
+    if [ "$ts_out" != "Completed report cycle verified." ]; then
+      printf 'token-suggestions --check-cycle refused a completed cycle:\n%s\n' "$ts_out" >&2
+      exit 1
+    fi
+
+    # 4. Run the built crewship-skills-setup script starting from an Ansible-seeded home with a hand-placed
+    # private skill (`mine`) and rule (`mine.md`), plus a private source override + executable public script + grouped skills,
+    # then run the public-only crewship-skills-setup (simulating private_source removal) and verify private_source items are
+    # cleaned up while hand-placed private items survive and public break-it is restored.
+    fixture="$TMPDIR/private-skills-fixture"
+    fake_home="$TMPDIR/fake-home"
+    mkdir -p "$fixture/demo-priv" "$fixture/break-it" "$fixture/rules" \
+      "$fake_home/.omp/agent/skills/mine" "$fake_home/.claude/skills/mine" \
+      "$fake_home/.omp/agent/skills/priv-grp/alpha" "$fake_home/.omp/agent/skills/priv-grp/beta" \
+      "$fake_home/.claude/skills/priv-grp/alpha" "$fake_home/.claude/skills/priv-grp/beta" \
+      "$fake_home/.omp/agent/rules" "$fake_home/.local/share/crewship"
+    printf '# Hand-placed private skill\n' > "$fake_home/.omp/agent/skills/mine/SKILL.md"
+    printf '# Hand-placed private skill\n' > "$fake_home/.claude/skills/mine/SKILL.md"
+    printf '# Grouped private alpha\n' > "$fake_home/.omp/agent/skills/priv-grp/alpha/SKILL.md"
+    printf '# Grouped private beta\n' > "$fake_home/.omp/agent/skills/priv-grp/beta/SKILL.md"
+    printf '# Grouped private alpha\n' > "$fake_home/.claude/skills/priv-grp/alpha/SKILL.md"
+    printf '# Grouped private beta\n' > "$fake_home/.claude/skills/priv-grp/beta/SKILL.md"
+    ln -s priv-grp/alpha "$fake_home/.omp/agent/skills/alpha"
+    ln -s priv-grp/beta "$fake_home/.omp/agent/skills/beta"
+    ln -s priv-grp/alpha "$fake_home/.claude/skills/alpha"
+    ln -s priv-grp/beta "$fake_home/.claude/skills/beta"
+    printf '# Hand-placed private rule\n' > "$fake_home/.omp/agent/rules/mine.md"
+    # An Ansible manifest can list a pinned skill, which home.file links (here a folder stands in for the link).
+    mkdir -p "$fake_home/.claude/skills/vision"
+    printf '# Pinned vision skill\n' > "$fake_home/.claude/skills/vision/SKILL.md"
+    printf '{"skills/private":[],"rules/private":[],".omp/agent/skills":["alpha","beta","mine","priv-grp"],".claude/skills":["alpha","beta","mine","priv-grp","vision"],".omp/agent/rules":["mine.md"]}\n' \
+      > "$fake_home/.local/share/crewship/skills.json"
+    printf '# Demo private skill\n' > "$fixture/demo-priv/SKILL.md"
+    printf '# Private override of break-it\n' > "$fixture/break-it/SKILL.md"
+    printf '# Demo private rule\n' > "$fixture/rules/demo-priv.md"
+    priv_script="$(sed -n 's/^ExecStart=//p' "${allHome.home-files}/.config/systemd/user/crewship-skills-setup.service")"
+    test -x "$priv_script"
+    sed "s|/tmp/crewship-private-skills-fixture|$fixture|g" "$priv_script" > "$TMPDIR/run-priv.sh"
+    chmod +x "$TMPDIR/run-priv.sh"
+    HOME="$fake_home" "$TMPDIR/run-priv.sh"
+    test -f "$fake_home/.claude/skills/vision/SKILL.md"
+    test "$(${pkgs.jq}/bin/jq -c '.[".claude/skills"] | index("vision")' "$fake_home/.local/share/crewship/skills.json")" = null
+    test -f "$fake_home/.omp/agent/skills/mine/SKILL.md"
+    test -f "$fake_home/.claude/skills/mine/SKILL.md"
+    test -f "$fake_home/.omp/agent/skills/alpha/SKILL.md"
+    test -f "$fake_home/.omp/agent/skills/beta/SKILL.md"
+    test -L "$fake_home/.omp/agent/skills/alpha"
+    test -f "$fake_home/.omp/agent/rules/mine.md"
+    test -f "$fake_home/.omp/agent/skills/demo-priv/SKILL.md"
+    test -f "$fake_home/.claude/skills/demo-priv/SKILL.md"
+    test -f "$fake_home/.omp/agent/rules/demo-priv.md"
+    test -f "$fake_home/.omp/agent/skills/app-dashboard/SKILL.md"
+    test -f "$fake_home/.claude/skills/landing-marketing/SKILL.md"
+    test -x "$fake_home/.omp/agent/skills/pr-preview/pr_preview.py"
+    grep -q 'Private override of break-it' "$fake_home/.omp/agent/skills/break-it/SKILL.md"
+    grep -q 'Private override of break-it' "$fake_home/.claude/skills/break-it/SKILL.md"
+
+    pub_script="$(sed -n 's/^ExecStart=//p' "${pubSkillsHome.home-files}/.config/systemd/user/crewship-skills-setup.service")"
+    test -x "$pub_script"
+    HOME="$fake_home" "$pub_script"
+    test -f "$fake_home/.omp/agent/skills/mine/SKILL.md"
+    test -f "$fake_home/.omp/agent/rules/mine.md"
+    test ! -e "$fake_home/.omp/agent/skills/demo-priv"
+    test ! -e "$fake_home/.claude/skills/demo-priv"
+    test ! -e "$fake_home/.omp/agent/rules/demo-priv.md"
+    test -f "$fake_home/.omp/agent/skills/break-it/SKILL.md"
+    if grep -q 'Private override of break-it' "$fake_home/.omp/agent/skills/break-it/SKILL.md"; then
+      echo "removing private_source must restore public break-it skill" >&2
+      exit 1
+    fi
+    test -f "$fake_home/.omp/agent/skills/app-dashboard/SKILL.md"
+    test -x "$fake_home/.omp/agent/skills/pr-preview/pr_preview.py"
+
+    touch $out
+  '';
+  # Review finding: an offline switch that removed token_suggestions deleted config.json while the timer could still
+  # run, and a later install with new inputs then found no file to compare. Run the real step of two homes without
+  # token suggestions in a home whose last generation linked config.json: managed, it stops the timer and then the
+  # report; offline, it refuses while the timer is linked or the record says it may run.
+  loggingSystemctl = pkgs.writeShellScript "logging-systemctl" "printf '%s\\n' \"$*\" >> \"$SCTL_LOG\"";
+  tsRemovalStep = h: pkgs.writeText "stop-token-schedule"
+    (builtins.replaceStrings [ h.systemd.user.systemctlPath ] [ "${loggingSystemctl}" ] h.home.activation.stopTokenScheduleForNewInputs.data);
+  tsRemovalCheck = pkgs.runCommand "crewship-token-suggestions-removal-stops-or-refuses" { } ''
+    set -euo pipefail
+    export HOME=$TMPDIR/home SCTL_LOG=$TMPDIR/sctl.log XDG_RUNTIME_DIR=$TMPDIR/xdg
+    ts=$HOME/.local/share/crewship/token-suggestions
+    wants=$HOME/.config/systemd/user/timers.target.wants
+    record=$HOME/.local/state/crewship/managed-user-units.json
+    mkdir -p "$ts" "$wants" "$(dirname "$record")" "$XDG_RUNTIME_DIR"
+    ${pkgs.python3}/bin/python3 -c 'import socket, sys; socket.socket(socket.AF_UNIX).bind(sys.argv[1])' "$XDG_RUNTIME_DIR/bus"
+    sed "s|/home/crew/|$HOME/|g" ${tsRemovalStep agentHome} > managed.sh
+    sed "s|/home/crew/|$HOME/|g" ${tsRemovalStep offlineAgentHome.config} > offline.sh
+    # Home Manager's activation defines run; it differs only in a dry run.
+    switch() { ${pkgs.bash}/bin/bash -euo pipefail -c 'run() { "$@"; }; . "$1"' step "$1"; }
+    ln -s /nix/store/00000000000000000000000000000000-config.json "$ts/config.json"
+    ln -s ../crewship-token-suggestions.timer "$wants/crewship-token-suggestions.timer"
+
+    switch managed.sh
+    printf -- '--user stop crewship-token-suggestions.timer\n--user stop crewship-token-suggestions.service\n' | cmp - "$SCTL_LOG"
+    if switch offline.sh 2> err; then echo "offline removal went ahead while the timer was linked" >&2; exit 1; fi
+    grep -qF "Enable service management" err
+    rm "$wants/crewship-token-suggestions.timer"
+    echo '{"crewship-token-suggestions.timer": {"wanted": true}}' > "$record"
+    if switch offline.sh 2> err; then echo "offline removal went ahead while the record said the timer may run" >&2; exit 1; fi
+    echo '{"crewship-token-suggestions.timer": {"wanted": false}}' > "$record"
+    switch offline.sh
+    # A config.json that no generation linked, as Ansible wrote it, is the takeover's to move.
+    rm "$ts/config.json" "$SCTL_LOG"
+    echo '{}' > "$ts/config.json"
+    switch managed.sh
+    test ! -e "$SCTL_LOG"
+    touch $out
+  '';
+  # Review finding: a rollback to main's home generation left a crew board the failed switch had started running, since
+  # that generation's activation only starts timers. Run the rollback script of the failed generation the way
+  # crewship-pull and bootstrap.sh do, against a stand-in for main's generation whose activate records current-home.
+  rollbackCheck = let
+    managed = "${homeConfigurations.agent.activationPackage}/crewship-home-rollback";
+    offline = "${offlineAgentHome.activationPackage}/crewship-home-rollback";
+    imessageStep = pkgs.writeText "units-step" homeConfigurations.agent.config.home.activation.manageUserUnits.data;
+  in pkgs.runCommand "crewship-home-rollback-stops-what-the-failed-switch-started" { } ''
+    set -euo pipefail
+    export HOME=$TMPDIR/home SCTL_LOG=$TMPDIR/sctl.log XDG_RUNTIME_DIR=$TMPDIR/xdg CREWSHIP_SYSTEMCTL=${loggingSystemctl}
+    record=$HOME/.local/state/crewship/managed-user-units.json
+    mkdir -p "$XDG_RUNTIME_DIR"
+    ${pkgs.python3}/bin/python3 -c 'import socket, sys; socket.socket(socket.AF_UNIX).bind(sys.argv[1])' "$XDG_RUNTIME_DIR/bus"
+    unit() { mkdir -p "$1/home-files/.config/systemd/user/default.target.wants"; printf "$3" > "$1/home-files/.config/systemd/user/$2"
+      ln -s "../$2" "$1/home-files/.config/systemd/user/default.target.wants/$2"; }
+    unit main vnc.service '[Service]\nType=simple\nExecStart=/nix/store/00000000000000000000000000000000-vnc-1/bin/vnc\n'
+    unit failed vnc.service '[Service]\nType=simple\nExecStart=/nix/store/11111111111111111111111111111111-vnc-2/bin/vnc\n'
+    unit failed crewboard.service '[Service]\nType=simple\nExecStart=/nix/store/22222222222222222222222222222222-crewboard/bin/crewboard\n'
+    printf '#!/bin/sh\nreadlink "$HOME/.local/state/home-manager/gcroots/current-home" > "$TMPDIR/current-home"\n' > main/activate
+    chmod +x main/activate
+    # The switch from main's generation passes and starts the crew board; then crewship-verify fails.
+    CREWSHIP_OLD_GEN_PATH=$PWD/main CREWSHIP_NEW_GEN_PATH=$PWD/failed $(grep -o '/nix/store/[^ ]*-crewship-manage-user-units' ${managed} | head -n 1)
+    grep -qx -- '--user start crewboard.service' "$SCTL_LOG"
+    cp "$record" record-after-switch
+    rm "$SCTL_LOG"
+
+    ${managed} "$PWD/failed" "$PWD/main"
+    test "$(cat "$TMPDIR/current-home")" = "$PWD/failed"
+    grep -qx -- '--user stop crewboard.service' "$SCTL_LOG"
+    grep -qx -- '--user restart vnc.service' "$SCTL_LOG"
+    if grep -q crewboard "$record"; then echo "the record still names the stopped crew board" >&2; exit 1; fi
+
+    # With start_services false the rollback makes no systemd call, and the record keeps the board for a managed switch.
+    rm "$SCTL_LOG"
+    cp record-after-switch "$record"
+    ${offline} "$PWD/failed" "$PWD/main"
+    test ! -e "$SCTL_LOG"
+    grep -q crewboard "$record"
+
+    # A generation from this module on manages its units when activated, so the script adds no second pass.
+    touch main/crewship-home-rollback
+    ${managed} "$PWD/failed" "$PWD/main"
+    test ! -e "$SCTL_LOG"
+
+    # Review finding: as imessage.yml, an imessage-deploy.ts needed result other than 0 or 3 fails the units step, so a
+    # broken check never lets a switch pass without the staged bridge. The stand-in bun runs the script with sh.
+    mkdir -p "$HOME/.local/bin" "$HOME/.local/share/crewship/imessage/stage"
+    printf '#!/bin/sh\n[ "$1" = needed ] && exit "$NEEDED_RC"\necho deployed > "$TMPDIR/deployed"\n' > "$HOME/.local/bin/imessage-deploy.ts"
+    chmod +x "$HOME/.local/bin/imessage-deploy.ts"
+    # The activation's own units step, as a switch runs it with set -e.
+    units_step() { NEEDED_RC=$1 oldGenPath=$PWD/failed newGenPath=$PWD/failed \
+      sh -ec "$(sed -e 's|[^" ]*/bin/bun"|sh"|' ${imessageStep})"; }
+    units_step 0
+    test ! -e "$TMPDIR/deployed"
+    units_step 3
+    test -e "$TMPDIR/deployed"
+    rm "$TMPDIR/deployed"
+    if units_step 1; then echo "a failed imessage-deploy.ts needed check passed the units step" >&2; exit 1; fi
+    test ! -e "$TMPDIR/deployed"
+    touch $out
+  '';
 in
 {
   inherit systemConfigs homeConfigurations;
@@ -513,6 +1036,9 @@ in
     infinitary-update-right = infinitaryUpdateRightCheck;
     render-manifest-check = renderManifestCheck;
     rex-activation-check = rexActivationCheck;
+    agent-area = agentAreaCheck;
+    token-suggestions-removal = tsRemovalCheck;
+    home-rollback = rollbackCheck;
   } // lib.mapAttrs' (role: _: lib.nameValuePair "golden-${role}" (pkgs.runCommand "golden-${role}" { } ''
     ${pkgs.python3}/bin/python3 ${./golden.py} ${systemConfigs.${role}.config.crewship.rendered} \
       ${homeConfigurations.${role}.config.crewship.rendered} > listing
@@ -521,6 +1047,9 @@ in
     find ${homeConfigurations.${role}.config.crewship.rendered} -name '*.json' -exec ${pkgs.jq}/bin/jq empty {} +
     # No firstmate/state file is a home.file link: the Firstmate watcher refuses a symlink check (#1738).
     [ -z "$(find ${homeConfigurations.${role}.config.home-files} -path '*/firstmate/state/*')" ]
+    # The home generation a switch activates builds (its home.packages buildEnv fails when two packages carry the
+    # same path with different contents).
+    test -x ${homeConfigurations.${role}.activationPackage}/activate
     touch $out
   '')) roles;
 }

@@ -44,7 +44,9 @@ SOURCE_ERRORS = (OSError, ValueError, KeyError, TypeError, RecursionError, sqlit
 
 
 def settings(path):
-    config = read_json(path)
+    # The Nix home installs config.json as a link to a store file. Only this one path is resolved; every
+    # configured source still refuses a link.
+    config = read_json(path.resolve())
     if not isinstance(config, dict) or set(config) - {"fm_home", "ledger", "snapshots", "omp_sessions"}:
         raise ValueError("invalid report config")
     paths = config.get("snapshots", [])

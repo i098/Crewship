@@ -90,8 +90,9 @@ def snapshot_fixture(bounds):
                                            "confounders": [CANARY]}}]}
 
 
+@pytest.mark.parametrize("linked_config", [False, True])
 @pytest.mark.parametrize("direct", [False, True])
-def test_full_cli_cycle_is_private_read_only_and_deduplicated(tmp_path, report, direct):
+def test_full_cli_cycle_is_private_read_only_and_deduplicated(tmp_path, report, direct, linked_config):
     bounds = report.windows(CUTOFF)
     ledger = tmp_path / "usage.sqlite"
     ledger_fixture(ledger, bounds, duplicate=True)
@@ -110,6 +111,10 @@ def test_full_cli_cycle_is_private_read_only_and_deduplicated(tmp_path, report, 
         shutil.copy2(ROOT / "scripts" / name, assets / name)
     reader = assets / "token_suggestions.py"
     reader.chmod(0o755)
+    if linked_config:
+        # The Nix home installs config.json as a link to a store file.
+        (assets / "config.json").symlink_to(config)
+        config = assets / "config.json"
     before_assets = {path.name: path.read_bytes() for path in assets.iterdir()}
     environment = {key: value for key, value in os.environ.items()
                    if key not in ("PYTHONDONTWRITEBYTECODE", "PYTHONPYCACHEPREFIX")}

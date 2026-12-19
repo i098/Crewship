@@ -95,6 +95,7 @@ shift 3
 exec "$@"
 """,
     )
+
     update_rights_script = tmp_path / "update-rights/check.sh"
     _write_exe(update_rights_script, "#!/bin/sh\nprintf 'ok package 0.8.20~alpha.220\\n'\n")
 
@@ -591,6 +592,11 @@ echo 'rollback:system' >> {log_file}
 """
 
 
+def _home_rollback(home_new: Path, log_file: Path) -> None:
+    """The failed generation's crewship-home-rollback (nix/home/crew.nix), which logs the generations it gets."""
+    _write_exe(home_new / "crewship-home-rollback", f'#!/bin/sh\necho "home-rollback:$1 $2" >> {log_file}\n')
+
+
 def test_crewship_verify_runs_update_rights_as_the_infinitary_account(tmp_path: Path) -> None:
     root, cfg_path, stub_bin = _setup_valid_root(tmp_path)
     cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
@@ -682,11 +688,11 @@ def _setup_pull_env(
     old_env_in_store: bool = True,
 ) -> tuple[dict[str, str], Path, Path, Path]:
     """A host with the fleet nix.conf, one pull from the old generations to the new ones.
+
     fail_at names the step that fails: system (after its new generation), home-before-links,
     home-after-links, home-after-install or health; verify_rc fails crewship-verify. old_env_in_store
     False is a store that no longer has the old home's user-environment, so the rollback builds it again.
     """
-
     stub_bin = tmp_path / "bin"
     state = tmp_path / "state"
     state.mkdir()
@@ -909,6 +915,18 @@ def test_crewship_pull_rolls_back_and_does_not_retry_when_verify_fails(tmp_path:
     assert log_file.read_text(encoding="utf-8") == before
 
 
+def test_crewship_pull_rolls_back_the_home_through_the_failed_generation(tmp_path: Path) -> None:
+    """Review finding: the old home can be main's generation, whose activation leaves a unit the failed switch started
+    running, so the rollback runs the failed generation's crewship-home-rollback with both generations."""
+    env, _, _, log_file = _setup_pull_env(tmp_path, verify_rc=1, new_firewall=True)
+    _home_rollback(tmp_path / "home-gen-2", log_file)
+    res = subprocess.run(["bash", str(PULL_BIN)], env=env, capture_output=True, text=True, check=False)
+    assert res.returncode == 1
+    events = log_file.read_text(encoding="utf-8").splitlines()
+    assert f"home-rollback:{(tmp_path / 'home-gen-2').resolve()} {(tmp_path / 'home-gen-1').resolve()}" in events
+    assert "activate:home-old" not in events
+
+
 def test_crewship_pull_rollback_takes_back_the_links_of_a_failed_home(tmp_path: Path) -> None:
     """A home switch that fails after its links leaves current-home on the old home, which home-manager moves
     only after a good activation. The rollback still puts the old node_modules folder and the old home profile
@@ -1017,7 +1035,11 @@ exit 0
 
 
 def _setup_bootstrap_env(
-    tmp_path: Path, verify_rc: int, new_firewall: bool, old_env_in_store: bool = True
+    tmp_path: Path,
+    verify_rc: int,
+    new_firewall: bool,
+    old_env_in_store: bool = True,
+    home_rc: int = 0,
 ) -> tuple[dict[str, str], Path, Path, Path]:
     stub_bin = tmp_path / "bin"
     log_file = tmp_path / "bootstrap.log"
@@ -1090,7 +1112,7 @@ case "$*" in
     ln -sfn {home_new} {home_profile}
     nix-env -i {home_new} || exit 1
     echo 'switch:home' >> {log_file}
-    exit 0
+    exit {home_rc}
     ;;
 esac
 exit 0
@@ -1203,3 +1225,43 @@ def test_restore_pre_nix_paths_replaces_nix_home_link_only_on_undo(tmp_path: Pat
         else:
             assert os.readlink(dest) == store_link
             assert (backed_up / "spectrum-ts/package.json").is_file()
+
+
+def test_bootstrap_rolls_back_when_the_home_switch_fails(tmp_path: Path) -> None:
+    """Review finding: a home switch that fails during activation leaves its profile on the failed generation, so
+    bootstrap returns both the system and the home to the generations from before the run."""
+    env, sys_profile, home_profile, log_file = _setup_bootstrap_env(tmp_path, verify_rc=0, new_firewall=True, home_rc=1)
+    res = subprocess.run(
+        ["sh", str(BOOTSTRAP_BIN), "--flake", "path:/tmp/fake#test-host", "--user", "crew"],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res.returncode == 1
+    assert sys_profile.resolve().name == "sys-gen-1"
+    events = log_file.read_text(encoding="utf-8").splitlines()
+    assert "switch:home" in events
+    assert "rollback:system" in events
+    assert "activate:sys-old" in events
+    assert "activate:home-old" in events
+    assert not any(e.startswith("verify:") for e in events)
+
+
+def test_bootstrap_rolls_back_the_home_through_the_failed_generation(tmp_path: Path) -> None:
+    """Review finding: bootstrap.sh goes back to main's home on a first upgrade, so it runs the failed generation's
+    crewship-home-rollback, which stops what the failed switch started."""
+    env, _, _, log_file = _setup_bootstrap_env(tmp_path, verify_rc=0, new_firewall=True, home_rc=1)
+    _home_rollback(tmp_path / "home-gen-2", log_file)
+    res = subprocess.run(
+        ["sh", str(BOOTSTRAP_BIN), "--flake", "path:/tmp/fake#test-host", "--user", "crew"],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res.returncode == 1
+    events = log_file.read_text(encoding="utf-8").splitlines()
+    assert f"home-rollback:{(tmp_path / 'home-gen-2').resolve()} {(tmp_path / 'home-gen-1').resolve()}" in events
+    assert "activate:home-old" not in events
+

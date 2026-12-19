@@ -147,6 +147,25 @@ def sync(wanted, base, mine, skipped, keep=()):
     return changed
 
 
+def seed_private(blueprint, home, owned, publics):
+    """Fill each missing private folder from the installed items no other set claims, so sync keeps them."""
+    for kind, (_, _, roots) in KINDS.items():
+        private = blueprint / kind / "private"
+        if not private.is_dir():  # a Nix stage starts empty; a repo checkout has this folder (Docker omits it)
+            seed = private.with_name("private.new")  # renamed when whole, so a stopped copy restarts
+            remove(seed)
+            seed.mkdir(parents=True)
+            for name in owned[roots[0]] - owned[f"{kind}/private"] - publics[kind].keys() - UPSTREAM.keys():
+                old = home / roots[0] / name
+                if old.is_symlink():  # a skill in a group is a link into the group
+                    (seed / name).symlink_to(old.readlink())
+                elif old.is_dir():
+                    shutil.copytree(old, seed / name, symlinks=True)
+                elif old.is_file():
+                    shutil.copy(old, seed / name)
+            seed.rename(private)
+
+
 def install(home, repo=REPO, private_source=None, private_ref="HEAD", skip_rules=(), public="yes", upstream=None):
     record = home / MANIFEST
     blueprint = repo / "blueprint"
@@ -155,6 +174,7 @@ def install(home, repo=REPO, private_source=None, private_ref="HEAD", skip_rules
     owned = {key: set(owned.get(key, [])) for key in keys}
     before = json.dumps({r: sorted(n) for r, n in owned.items()}, sort_keys=True) + "\n"
     publics = {kind: find(blueprint / kind / "public") for kind, (find, _, _) in KINDS.items()}
+    seed_private(blueprint, home, owned, publics)
     if public == "auto":  # a host that has public items keeps them current
         has = any(owned[root] & publics[kind].keys() for kind, (_, _, roots) in KINDS.items() for root in roots)
         public = "yes" if has else "no"
