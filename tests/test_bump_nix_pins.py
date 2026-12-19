@@ -75,7 +75,19 @@ def test_pins_manifest_covers_every_expected_tool() -> None:
             assert entry.get("signature_url", "").startswith("https://")
 
 
-def test_npm_locks_match_pins_json() -> None:
+def test_optmem_git_pin_keeps_archive_asset_and_binary_mapping() -> None:
+    """OptMem bumps must retain the archive asset and memo binary mapping."""
+    now = dt.datetime(2026, 12, 20, tzinfo=UTC)
+    published = now - dt.timedelta(hours=100)
+    with mock.patch.object(bmp, "_mature_branch_commit", return_value=("a" * 40, published)), mock.patch.object(
+        bmp.provisions, "fetch", return_value=b"optmem archive"
+    ):
+        entry = bmp._resolve_git_source("optmem", now, 72.0, None)
+    assert entry["asset"] == "OptMem-*.tar.gz"
+    assert entry["binaries"] == {"memo": "OptMem-*/memo"}
+
+
+
     """Every pinned npm tool has a committed full-dependency lockfile matching pins.json."""
     tools = json.loads(PINS_PATH.read_text(encoding="utf-8"))["tools"]
     for name, entry in tools.items():

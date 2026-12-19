@@ -38,7 +38,7 @@ let
   igSessionDir = "${home}/.config/crewship/instagram";
   igState = "${firstmateDir}/state/.instagram-dms";
   igLog = "${firstmateDir}/state/instagram-dms.jsonl";
-  igNotify = "${firstmateDir}/bin/fm-inbox.sh note";
+  igNotify = if igAgentOn then "" else "${firstmateDir}/bin/fm-inbox.sh note";
   igCuratorSession = "${home}/.config/crewship/instagram/curator-session.json";
   igCuratorState = "${home}/.local/state/crewship/instagram/curator-dm";
   igCuratorConfig = "${home}/.config/crewship/instagram/curator.json";

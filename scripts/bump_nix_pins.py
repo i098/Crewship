@@ -900,6 +900,9 @@ def _resolve_git_source(
         "url": tarball_url,
         "sha256": sha256,
     }
+    if tool == "optmem":
+        entry["asset"] = "OptMem-*.tar.gz"
+        entry["binaries"] = {"memo": "OptMem-*/memo"}
     if tool == "sgrep":
         entry["tslp_bundle"] = _resolve_sgrep_tslp_bundle(
             data, now, min_age_hours, (existing or {}).get("tslp_bundle")
