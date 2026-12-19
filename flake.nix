@@ -57,6 +57,33 @@
           [ "$result" = ok ]
           touch $out
         '';
+        # A shipped sentrux grammar without plugin.toml and queries/tags.scm is
+        # invisible to sentrux. Check every grammar carries its plugin files and
+        # that the real gate loads them and counts import and call edges.
+        sentrux-plugins = let p = pkgsFor pkgs; in pkgs.runCommand "crewship-sentrux-plugins" { nativeBuildInputs = [ pkgs.git ]; } ''
+          export HOME=$TMPDIR/home
+          mkdir -p "$HOME/.sentrux"
+          ln -s ${p.sentrux}/share/sentrux/grammars "$HOME/.sentrux/plugins"
+          touch "$HOME/.sentrux/telemetry_opt_out"
+          for grammar in ${p.sentrux}/share/sentrux/grammars/*/grammars/*.so; do
+            plugin=$(dirname "$(dirname "$grammar")")
+            test -f "$plugin/plugin.toml"
+            test -f "$plugin/queries/tags.scm"
+          done
+          SENTRUX_SKIP_GRAMMAR_DOWNLOAD=1 DO_NOT_TRACK=1 ${p.sentrux}/bin/sentrux plugin list > "$TMPDIR/plugins.txt" 2>&1
+          grep -q '^  python ' "$TMPDIR/plugins.txt"
+          mkdir -p "$TMPDIR/repo"
+          cd "$TMPDIR/repo"
+          printf 'from b import value\n\ndef run():\n    return value()\n' > a.py
+          printf 'def value():\n    return 1\n' > b.py
+          git init -q
+          git add a.py b.py
+          SENTRUX_SKIP_GRAMMAR_DOWNLOAD=1 DO_NOT_TRACK=1 ${p.sentrux}/bin/sentrux gate --save . > "$TMPDIR/save.txt" 2>&1
+          SENTRUX_SKIP_GRAMMAR_DOWNLOAD=1 DO_NOT_TRACK=1 ${p.sentrux}/bin/sentrux gate . > "$TMPDIR/gate.txt" 2>&1
+          ! grep -q 'No language plugins loaded' "$TMPDIR/gate.txt"
+          grep -Eq '[1-9][0-9]* import, [1-9][0-9]* call' "$TMPDIR/gate.txt"
+          touch $out
+        '';
       });
       inherit (golden) homeConfigurations;
       systemConfigs = {
