@@ -1,6 +1,8 @@
 # Daily check that the carried Firstmate patch layer still fits live upstream
 # main. Fails the run when it does not, naming the first failing patch, and
 # files or updates a bug issue in i098/Crewship through scripts/new-issue.
+# When a later run passes, it comments the passing run link on that issue and
+# closes it.
 #
 # Actions are pinned to the commit SHA of their latest release, with the tag
 # in a trailing comment (verified 2026-10-01 via the GitHub REST API).
@@ -71,3 +73,17 @@ jobs:
               --field steps="Run \`bash scripts/firstmate-patch-layer.sh check <clone> origin/main blueprint/patches/firstmate/\` on a fresh clone of upstream; it exits nonzero and names the patch above." \
               --field version="$(git rev-parse --short HEAD)"
           fi
+
+      - name: Close the drift issue when the layer fits
+        if: steps.check.outcome == 'success'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          title="Firstmate patch layer no longer fits upstream main"
+          run_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          printf '%b\n' "The Firstmate patch layer fits live upstream main again.\n\nPassing workflow run: $run_url" > "$RUNNER_TEMP/issue-close-comment.md"
+          open=$(gh api "repos/i098/Crewship/issues?state=open&per_page=100" --jq ".[] | select(.title == \"$title\") | .number")
+          for number in $open; do
+            gh api -X POST "repos/i098/Crewship/issues/$number/comments" -F body=@"$RUNNER_TEMP/issue-close-comment.md"
+            gh api -X PATCH "repos/i098/Crewship/issues/$number" -f state=closed -f state_reason=completed
+          done
