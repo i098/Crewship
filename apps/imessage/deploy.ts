@@ -10,7 +10,7 @@
 // Env: FM_IMESSAGE_DIR (required), STATE_DIRECTORY, FM_IMESSAGE_PORT (8765), FM_IMESSAGE_NEXT_PORT (8766),
 // FM_DEPLOY_SYSTEMCTL (systemctl; a program with optional leading arguments, split on whitespace, then --user is added), FM_DEPLOY_CGROUP_FILE (/proc/self/cgroup),
 // FM_DEPLOY_SOURCE_DIR (git worktree of the staged build; default: the dir of this file).
-import { appendFileSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, cpSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { holdLock, readActive, setActive } from "./ownership.ts";
 
 const env = process.env;
@@ -63,17 +63,31 @@ async function until(ms: number, check: () => Promise<{ ok: boolean; body: strin
   return last;
 }
 
+// Copied Nix store directories arrive read-only; open owner write bits recursively so later installs and rmSync succeed.
+function makeWritable(root: string) {
+  const st = lstatSync(root);
+  if (st.isSymbolicLink()) return;
+  if (st.isDirectory()) {
+    chmodSync(root, st.mode | 0o700);
+    for (const e of readdirSync(root)) makeWritable(`${root}/${e}`);
+  } else {
+    chmodSync(root, st.mode | 0o200);
+  }
+}
+
 function install(slot: string) {
   const stage = `${DIR}/stage`;
   if (!existsSync(`${stage}/bridge.ts`)) throw new Error(`no staged build in ${stage}`);
   rmSync(`${DIR}/${slot}`, { recursive: true, force: true });
-  cpSync(stage, `${DIR}/${slot}`, { recursive: true });
+  cpSync(stage, `${DIR}/${slot}`, { recursive: true, dereference: true });
+  makeWritable(`${DIR}/${slot}`);
   copyModules(`${DIR}/${slot}`);
 }
 
 // Each slot owns its node_modules, so an SDK upgrade in <dir> reaches only the slot installed after it and a rollback keeps the old SDK.
 function copyModules(slotDir: string) {
-  cpSync(`${DIR}/node_modules`, `${slotDir}/node_modules`, { recursive: true, verbatimSymlinks: true });
+  cpSync(`${DIR}/node_modules`, `${slotDir}/node_modules`, { recursive: true, dereference: true });
+  makeWritable(`${slotDir}/node_modules`);
 }
 
 // The files from before slots live in <dir> itself; keep a copy as the rollback target of the first rolling install.
@@ -82,9 +96,10 @@ function snapshotLegacy() {
   rmSync(`${DIR}/legacy.tmp`, { recursive: true, force: true });
   mkdirSync(`${DIR}/legacy.tmp`, { recursive: true });
   for (const e of readdirSync(DIR, { withFileTypes: true })) {
-    if (e.isFile() && /\.(ts|yml)$/.test(e.name)) cpSync(`${DIR}/${e.name}`, `${DIR}/legacy.tmp/${e.name}`);
-    if (e.isDirectory() && e.name === "ste-vale") cpSync(`${DIR}/${e.name}`, `${DIR}/legacy.tmp/${e.name}`, { recursive: true });
+    if (e.isFile() && /\.(ts|yml)$/.test(e.name)) cpSync(`${DIR}/${e.name}`, `${DIR}/legacy.tmp/${e.name}`, { dereference: true });
+    if (e.isDirectory() && e.name === "ste-vale") cpSync(`${DIR}/${e.name}`, `${DIR}/legacy.tmp/${e.name}`, { recursive: true, dereference: true });
   }
+  makeWritable(`${DIR}/legacy.tmp`);
   copyModules(`${DIR}/legacy.tmp`);
   rmSync(`${DIR}/legacy`, { recursive: true, force: true });
   renameSync(`${DIR}/legacy.tmp`, `${DIR}/legacy`);
@@ -202,8 +217,10 @@ async function buildHash() {
   const hash = new Bun.CryptoHasher("sha256");
   const add = (dir: string, prefix = "") => {
     for (const e of readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
-      if (e.isDirectory()) add(`${dir}/${e.name}`, `${prefix}${e.name}/`);
-      else if (e.isFile()) hash.update(`${prefix}${e.name}\0`).update(readFileSync(`${dir}/${e.name}`));
+      const p = `${dir}/${e.name}`;
+      const st = statSync(p);
+      if (st.isDirectory()) add(p, `${prefix}${e.name}/`);
+      else if (st.isFile()) hash.update(`${prefix}${e.name}\0`).update(readFileSync(p));
     }
   };
   add(`${DIR}/stage`);

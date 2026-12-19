@@ -1,0 +1,26 @@
+#!/usr/bin/env bash
+# Restart journald so it reads the fleet rate-limit drop-in whose store path is $1.
+# journald reads drop-ins only when it starts, and a restart while boot units start loses their log lines.
+# So while the system is starting, it restarts only when the stamp names another drop-in (a first install,
+# or a switch made before boot finished). After boot, a switch starts this unit only when it installs or
+# changes the drop-in, and then it always restarts.
+set -euo pipefail
+
+dropin="$1"
+stamp="${CREWSHIP_JOURNALD_STAMP:-/var/lib/crewship/journald-ratelimit.applied}"
+systemctl_bin="${CREWSHIP_SYSTEMCTL_BIN:-systemctl}"
+
+case "$("$systemctl_bin" is-system-running 2>/dev/null || true)" in
+  initializing|starting)
+    if [ "$(cat "$stamp" 2>/dev/null || true)" = "$dropin" ]; then
+      echo "crewship-journald-ratelimit: journald read $dropin when it started at this boot; not restarting it"
+      exit 0
+    fi
+    ;;
+esac
+
+# A failed restart leaves the switch going and no stamp, so the next boot restarts journald once.
+if "$systemctl_bin" restart systemd-journald.service; then
+  mkdir -p "$(dirname "$stamp")"
+  printf '%s\n' "$dropin" > "$stamp"
+fi

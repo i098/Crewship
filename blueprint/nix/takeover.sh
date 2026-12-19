@@ -7,7 +7,8 @@
 # 2. Stop and disable each Ansible unit that the system config replaces (a slice is only disabled).
 # 3. Move each Ansible file the configs replace (/etc and the home) to /var/lib/crewship/ansible-backup/.
 # 4. Switch system and home with bootstrap.sh (max-jobs 0).
-# --undo: system-manager deactivate, then each backed-up file goes back to its path (directories keep their owner);
+# --undo: system-manager deactivate, the account's pre-nix-backup paths replace the Nix home's links, then each
+# backed-up file goes back to its path (directories keep their owner);
 # run `./ship.sh launch` after it to enable the Ansible units again.
 set -eu
 flake='' user='' dry='' undo=''
@@ -28,7 +29,15 @@ home=$(getent passwd "$user" | cut -d: -f6)
 backup=/var/lib/crewship/ansible-backup
 if [ -n "$undo" ]; then
   . /nix/var/nix/profiles/default/etc/profile.d/nix-daemon.sh
+  # deactivate takes nftables off the system profile, so the release after it uses the nft from before.
+  if [ -e /run/system-manager/sw/bin/nft ]; then
+    CREWSHIP_NFT_BIN=$(readlink -f /run/system-manager/sw/bin/nft)
+    export CREWSHIP_NFT_BIN
+  fi
   nix run "$ref#system-manager" -- deactivate
+  sh "$here/../maintenance/crewship-firewall-release" --if-unmanaged
+  # First, so the loop below fills the old folders, not the Nix home's links into the store.
+  runuser -u "$user" -- sh -s "$home" undo < "$here/../maintenance/crewship-restore-pre-nix-paths"
   (cd "$backup" && find . ! -type d) | while read -r p; do
     case $p in ./home/*) to=$home/${p#./home/} ;; *) to=/etc/${p#./etc/} ;; esac
     mkdir -p "$(dirname "$to")" && mv -f "$backup/$p" "$to"
