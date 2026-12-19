@@ -530,6 +530,9 @@
           - -s
         stdin: "{{ lookup('ansible.builtin.file', crewship_blueprint ~ '/maintenance/update-rights/check.sh') }}"
       become: true
+      # site.yml imports this file with become_user set to the Crewship account;
+      # runuser refuses to switch accounts for a non-root caller, so run as root first.
+      become_user: root
       register: crewship_verify_update_rights
       changed_when: false
       failed_when: false

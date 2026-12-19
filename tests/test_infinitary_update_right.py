@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -120,3 +121,120 @@ def test_default_config_accepts_empty_or_named_infinitary_account() -> None:
     bad["crewship"]["infinitary"]["account"] = "Bad Name"
     with pytest.raises(jsonschema.ValidationError):
         validator.validate(bad)
+
+
+def _write_exe(path: Path, content: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(content, encoding="utf-8")
+    path.chmod(0o755)
+
+
+def test_verify_runs_update_rights_as_the_infinitary_account_from_root(
+    tmp_path: Path,
+) -> None:
+    stub_bin = tmp_path / "bin"
+    become_log = tmp_path / "become.log"
+    runuser_log = tmp_path / "runuser.log"
+    _write_exe(
+        stub_bin / "sudo",
+        """#!/bin/sh
+printf 'SUDO %s\n' "$*" >> "$BECOME_LOG"
+user=root
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -u) user=$2; shift 2 ;;
+    -H|-S|-n) shift ;;
+    -p) shift 2 ;;
+    --) shift; break ;;
+    *) break ;;
+  esac
+done
+printf 'AS %s\n' "$user" >> "$BECOME_LOG"
+if printf '%s' "$*" | grep -q 'id -u'; then
+  [ "$user" = root ] && { printf '0\n'; exit 0; }
+fi
+SUDO_TARGET_USER="$user" exec "$@"
+""",
+    )
+    _write_exe(
+        stub_bin / "runuser",
+        """#!/bin/sh
+printf 'RUNUSER %s\n' "$*" >> "$RUNUSER_LOG"
+if [ "${SUDO_TARGET_USER:-}" != root ]; then
+  printf 'runuser: may not be used by non-root users\n' >&2
+  exit 1
+fi
+shift 3
+exec "$@"
+""",
+    )
+    env = {
+        **os.environ,
+        "PATH": f"{stub_bin}:{os.environ['PATH']}",
+        "BECOME_LOG": str(become_log),
+        "RUNUSER_LOG": str(runuser_log),
+    }
+    variables = {
+        "crewship_repo": str(ROOT),
+        "crewship_blueprint": str(ROOT / "blueprint"),
+        "crewship_account_ready": True,
+        "crewship_become_target": False,
+        "crewship_user_env": {},
+        "crewship_manage_services": False,
+        "crewship_infinitary_account": "crew",
+        "crewship_cfg": {
+            "user": "coder",
+            "home": "/home/coder",
+            "profiles": {
+                "agents": True,
+                "firstmate": False,
+                "docker": False,
+                "tailscale": False,
+                "desktop": False,
+                "gateway": False,
+            },
+        },
+    }
+    playbook = tmp_path / "verify.yml"
+    playbook.write_text(
+        yaml.safe_dump(
+            [
+                {
+                    "hosts": "localhost",
+                    "connection": "local",
+                    "gather_facts": False,
+                    "tasks": [
+                        {
+                            "name": "Verify provisioning outputs",
+                            "ansible.builtin.import_tasks": str(
+                                ROOT / "blueprint/ansible/tasks/verify.yml"
+                            ),
+                            "become": "{{ crewship_become_target | bool }}",
+                            "become_user": "{{ crewship_cfg.user }}",
+                        }
+                    ],
+                }
+            ]
+        )
+    )
+    result = subprocess.run(
+        [
+            Path(sys.executable).parent / "ansible-playbook",
+            "-i",
+            "localhost,",
+            str(playbook),
+            "--start-at-task",
+            "Read the Infinitary account entry",
+            "--extra-vars",
+            json.dumps(variables),
+        ],
+        cwd=tmp_path,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "AS root" in become_log.read_text(encoding="utf-8")
+    runuser_call = runuser_log.read_text(encoding="utf-8")
+    assert "-u crew -- env HOME=" in runuser_call, runuser_call
