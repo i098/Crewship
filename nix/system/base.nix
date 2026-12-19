@@ -1,6 +1,6 @@
 # Every host: the crew account, linger, base and development packages, cache, lockdown options,
 # bounded syslog on data_dir, CA distrust, crewship-verify unit, and the system half of still-unported tasks.
-{ lib, pkgs, cs, ... }:
+{ config, lib, pkgs, cs, ... }:
 let
   inherit (cs.doc) user home workspace;
   group = cs.host.group;
@@ -222,6 +222,9 @@ let
     manage_profile_path = cs.host.manageProfilePath;
     lockdown_private_home = cs.lockdown.privateHomeAndTokens;
     lockdown_sysctl = cs.lockdown.sysctl;
+    lockdown_tmp_mounts = config.crewship.lockdown.tmpMounts.enable;
+    lockdown_tmp_noexec = config.crewship.lockdown.tmpMounts.tmpNoexec;
+    lockdown_var_tmp_noexec = config.crewship.lockdown.tmpMounts.varTmpNoexec;
     profiles = {
       agents = cs.on "agents";
       desktop = cs.on "desktop";
@@ -274,7 +277,7 @@ EOF
   ];
 in
 {
-  imports = [ ./host.nix ./rust-ram-disk.nix ./ci-system.nix ../cache.nix ./edge-system.nix ./desktop-system.nix ./guards-system.nix ];
+  imports = [ ./host.nix ./rust-ram-disk.nix ./tmp-hardening.nix ./ci-system.nix ../cache.nix ./edge-system.nix ./desktop-system.nix ./guards-system.nix ];
 
   nixpkgs.hostPlatform = lib.mkDefault (
     if cs.host.architecture == "aarch64" then "aarch64-linux" else "x86_64-linux"
@@ -282,6 +285,11 @@ in
   system-manager.allowAnyDistro = true;
   nix.enable = true;
   crewship.rendered = files;
+
+  # Agents bind sandbox homes from /tmp/cf-sandbox.*, and a bind mount inherits noexec, so keep /tmp
+  # executable there while still hardening /var/tmp and core dumps.
+  crewship.lockdown.tmpMounts.enable = lib.mkDefault startServices;
+  crewship.lockdown.tmpMounts.tmpNoexec = lib.mkDefault (!(cs.on "agents"));
 
   # account.yml: one account with its own group and bash, not in sudo unless explicitly requested.
   users.groups.${group} = { };

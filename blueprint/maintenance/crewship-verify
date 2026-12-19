@@ -143,6 +143,38 @@ def _check_sysctl(root: Path, cfg: dict, failures: list[str]) -> None:
             failures.append(f"sysctl {key} is {actual!r}, expected {expected!r}")
 
 
+def _check_tmp_mounts(root: Path, cfg: dict, failures: list[str]) -> None:
+    if not (cfg.get("start_services", True) and cfg.get("lockdown_tmp_mounts", False)):
+        return
+    mountinfo = root / "proc/self/mountinfo"
+    if not mountinfo.is_file():
+        failures.append(f"missing mountinfo ({mountinfo})")
+        return
+    mounts: dict[str, set[str]] = {}
+    for line in mountinfo.read_text(encoding="utf-8").splitlines():
+        parts = line.split()
+        if len(parts) >= 6:
+            mounts[parts[4]] = set(parts[5].split(","))
+    expected = [
+        (
+            "/var/tmp",
+            ["nosuid", "nodev"] + (["noexec"] if cfg.get("lockdown_var_tmp_noexec", True) else []),
+        )
+    ]
+    if cfg.get("lockdown_tmp_noexec", True):
+        expected.append(("/tmp", ["nosuid", "nodev", "noexec"]))
+    for mount_point, required in expected:
+        actual = mounts.get(mount_point)
+        if actual is None:
+            failures.append(f"{mount_point} is not a separate mount")
+            continue
+        missing = [flag for flag in required if flag not in actual]
+        if missing:
+            failures.append(
+                f"mount {mount_point} lacks {','.join(missing)} (has {','.join(sorted(actual))})"
+            )
+
+
 def _check_data_dir(root: Path, cfg: dict, failures: list[str]) -> None:
     data_dir = cfg.get("data_dir") or ""
     if not data_dir:
@@ -398,6 +430,7 @@ def main(argv: list[str] | None = None) -> int:
     _check_account_uid_gid(root, cfg, failures)
     _check_home_and_lockdown(root, cfg, failures)
     _check_sysctl(root, cfg, failures)
+    _check_tmp_mounts(root, cfg, failures)
     _check_data_dir(root, cfg, failures)
     _check_expected_paths(root, cfg, failures)
     _check_shell_env(root, cfg, failures)

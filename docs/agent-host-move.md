@@ -148,7 +148,7 @@ To leave Nix and go back to Ansible, use the undo step above.
 `nix/system/host.nix` exposes four option groups beside `crewship.config`:
 
 - `crewship.host` (`uid`, `group`, `architecture`, `distribution`, `distributionVersion`, `allowUnsupportedOs`, `dataMount`, `userSudo`, `manageProfilePath`, `sshPorts`, `tailnetAddress`, `tailnetHost`): typed host values that replace live-host Ansible probes and feed build-time assertions.
-- `crewship.lockdown` (`privateHomeAndTokens` for mode `0700` on home and token directories, `sysctl` for `fs.suid_dumpable = 0` and `log_martians = 1`, `firewall` for the boot-persisted nftables ruleset and 5-minute listener watch, and `sshd` for SCR-581 fix 11 OpenSSH hardening).
+- `crewship.lockdown` (`privateHomeAndTokens` for mode `0700` on home and token directories, `sysctl` for `fs.suid_dumpable = 0` and `log_martians = 1`, `tmpMounts` for hardened `/tmp` and `/var/tmp` mounts, `firewall` for the boot-persisted nftables ruleset and 5-minute listener watch, and `sshd` for SCR-581 fix 11 OpenSSH hardening).
 - `crewship.rustRamDisk` (`enable`, `mountPoint`, `size`, `minMemory`, `uid`): capped tmpfs mount, hourly prune timer, and conditional Cargo `target-dir` wiring for hosts with at least 240 GiB of RAM.
 - `crewship.ported`: Ansible task files already ported to native Nix; `nix/render.py` skips their own tasks while still walking unported nested imports.
 
@@ -162,3 +162,12 @@ The mount, prune service, and prune timer all carry `ConditionMemory=>=240G`, so
 When crew sessions run under a separate worker account instead of the Crewship account, set `crewship.rustRamDisk.uid` to that worker's UID in the fleet config (and remove any pre-existing hand-made `/etc/fstab` entry or `/etc/systemd/system/infinitary-rust-prune.{service,timer}` files before switching so `system-manager` owns the units).
 Home Manager manages only the Crewship account's `~/.cargo/config.toml`: it writes `target-dir = "/var/cache/infinitary-rust-build/target"` while the account can write the mounted tmpfs and removes that managed line otherwise (leaving any user-chosen `target-dir` untouched), so a separate worker account named by the `uid` override needs its own `target-dir` line.
 Set `crewship.rustRamDisk.enable = false` to opt out on a host.
+
+### Temporary directory hardening
+
+`nix/system/tmp-hardening.nix` mounts `/tmp` as tmpfs with `nosuid,nodev,noexec`, bind-mounts `/var/tmp` with `nosuid,nodev,noexec`, and sets `fs.suid_dumpable = 0` on NixOS hosts through `boot.kernel.sysctl`.
+The module is standalone, so standalone NixOS hosts can import the file directly; Crewship Nix hosts import it from `base.nix`.
+
+`crewship.lockdown.tmpMounts.tmpNoexec` defaults to `true` and is set to `false` on the `agents` profile, because the app sandbox binds its home from `/tmp/cf-sandbox.*` and a bind mount inherits `noexec`.
+With `tmpNoexec = false` the module leaves the host `/tmp` mount alone and still hardens `/var/tmp`.
+Set `crewship.lockdown.tmpMounts.enable = false` to opt out on a host.
