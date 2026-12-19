@@ -26,6 +26,9 @@ export class InstagramThreadAgent {
   private reel = false;
   private muted = false;
   private retryCount = 0;
+  private stopped = false;
+  private activeTurn?: Promise<void>;
+  private readonly noteProcesses = new Set<Promise<number>>();
   private readonly notify: string[];
 
   constructor(private readonly o: AgentOptions) {
@@ -46,6 +49,22 @@ export class InstagramThreadAgent {
     try { await this.capture([this.o.memo, "init"]); }
     catch (error) { this.log(`memo init failed: ${error instanceof Error ? error.message : String(error)}`); }
   }
+  stop = async () => {
+    this.stopped = true;
+    if (this.timer) clearTimeout(this.timer);
+    await this.activeTurn;
+    await Promise.all(this.noteProcesses);
+  };
+
+  private startTurn() {
+    if (this.stopped) return;
+    const turn = this.turn();
+    this.activeTurn = turn;
+    void turn.finally(() => {
+      if (this.activeTurn === turn) this.activeTurn = undefined;
+    }).catch(() => undefined);
+  }
+
   tick() {
     try {
       this.readMailbox();
@@ -93,12 +112,12 @@ export class InstagramThreadAgent {
     this.lastThread = row.thread;
     this.reel ||= Boolean(row.url);
     if (this.timer) clearTimeout(this.timer);
-    this.timer = setTimeout(() => void this.turn(), this.reel ? this.o.reelQuietMs : this.o.quietMs);
+    this.timer = setTimeout(() => this.startTurn(), this.reel ? this.o.reelQuietMs : this.o.quietMs);
   }
 
   private scheduleTurn() {
     if (this.timer) clearTimeout(this.timer);
-    this.timer = setTimeout(() => void this.turn(), this.o.quietMs);
+    this.timer = setTimeout(() => this.startTurn(), this.o.quietMs);
   }
 
   private writeOutbox(row: object) {
@@ -123,12 +142,14 @@ export class InstagramThreadAgent {
     const bounded = Buffer.from(flat).subarray(0, 280).toString().replace(/\uFFFD+$/, "");
     try {
       const proc = Bun.spawn([this.o.memo, "note", bounded], { env: { ...this.o.env, MEMORY_DIR: join(this.o.state, "memory") }, stdout: "ignore", stderr: "ignore" });
-      void proc.exited.then((code) => { if (code !== 0) this.log(`memo note failed exit=${code}`); });
+      const process = proc.exited;
+      this.noteProcesses.add(process);
+      void process.then((code) => { if (code !== 0) this.log(`memo note failed exit=${code}`); }).finally(() => this.noteProcesses.delete(process));
     } catch (error) { this.log(`memo note spawn failed: ${error instanceof Error ? error.message : String(error)}`); }
   }
 
   private async turn() {
-    if (this.busy || (!this.pending.length && !this.askPending.length) || this.muted || existsSync(this.o.stopFile)) {
+    if (this.stopped || this.busy || (!this.pending.length && !this.askPending.length) || this.muted || existsSync(this.o.stopFile)) {
       if (existsSync(this.o.stopFile)) this.pending = [];
       return;
     }
@@ -165,7 +186,7 @@ export class InstagramThreadAgent {
         if (isAsk) this.askPending.unshift(...rows); else this.pending.unshift(...rows);
         if (wasReel) this.reel = true;
         if (this.timer) clearTimeout(this.timer);
-        this.timer = setTimeout(() => void this.turn(), this.o.quietMs * (2 ** this.retryCount));
+        this.timer = setTimeout(() => this.startTurn(), this.o.quietMs * (2 ** this.retryCount));
       } else {
         this.writeOutbox({ command: "failure", thread, text: message.slice(0, 500) });
         this.wakeFirstmate(`Instagram agent failed: ${message.slice(0, 300)}`);
@@ -176,7 +197,7 @@ export class InstagramThreadAgent {
       if (!this.pending.length && !this.askPending.length) this.retryCount = 0;
       if (this.pending.length || this.askPending.length) {
         if (this.timer) clearTimeout(this.timer);
-        this.timer = setTimeout(() => void this.turn(), this.reel ? this.o.reelQuietMs : this.o.quietMs);
+        this.timer = setTimeout(() => this.startTurn(), this.reel ? this.o.reelQuietMs : this.o.quietMs);
       }
     }
   }
@@ -217,7 +238,8 @@ export class InstagramThreadAgent {
   }
 
   private log(line: string) {
-    appendFileSync(join(this.o.state, "agent.log"), `${new Date().toISOString()} ${line}\n`, { mode: 0o600 });
+    try { appendFileSync(join(this.o.state, "agent.log"), `${new Date().toISOString()} ${line}\n`, { mode: 0o600 }); }
+    catch { return; }
     this.o.log?.(line);
   }
 
