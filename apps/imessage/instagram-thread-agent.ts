@@ -184,7 +184,15 @@ export class InstagramThreadAgent {
       const prompt = `${wake}\n${directives}\nNew Instagram thread rows:\n${rows.map((r) => JSON.stringify(r)).join("\n")}\nReturn JSON only: {"kind":"reply","answer":"short plain text"} or {"kind":"skip"}. Never mention memory or tools.`;
       const draft = await this.capture(this.o.modelCmd, prompt);
       const answer = this.answer(draft);
-      if (!answer || this.muted || existsSync(this.o.stopFile)) return;
+      if (!answer) {
+        if (isAsk) {
+          const message = "model returned no usable answer";
+          this.writeOutbox({ command: "failure", thread, text: message });
+          this.wakeFirstmate(`Instagram agent failed: ${message}`);
+        }
+        return;
+      }
+      if (this.muted || existsSync(this.o.stopFile)) return;
       if (thread === "firstmate") {
         this.writeOutbox({ command: "answer", text: answer });
         this.wakeFirstmate(`Instagram agent answer: ${answer}`);
