@@ -1,0 +1,1 @@
+`blaze-pinned.service` now runs `blaze-bin toolchain` in `ExecStartPre` so a fresh host installs Blaze's pinned Rust toolchain automatically on first start, and host setup refuses kernels whose `IORING_REGISTER_PBUF_RING` rejects zeroed reserved fields (such as Ubuntu 24.04's GA kernel `6.8.0-155-generic`) with instructions to install `linux-image-generic-hwe-24.04`.

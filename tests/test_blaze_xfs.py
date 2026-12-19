@@ -1,6 +1,11 @@
 
+import ctypes
+import errno
 import getpass
 import hashlib
+import importlib.machinery
+import importlib.util
+import itertools
 import json
 import os
 import subprocess
@@ -12,6 +17,16 @@ import pytest
 import yaml
 
 MAINTENANCE = Path(__file__).parents[1] / "blueprint/maintenance"
+
+
+def load_uring_check():
+    path = MAINTENANCE / "blaze-uring-check"
+    loader = importlib.machinery.SourceFileLoader("blaze_uring_check", str(path))
+    spec = importlib.util.spec_from_loader(loader.name, loader)
+    assert spec is not None
+    mod = importlib.util.module_from_spec(spec)
+    loader.exec_module(mod)
+    return mod
 
 
 def stub(path, body):
@@ -135,11 +150,14 @@ def test_clean_does_nothing_when_the_image_is_not_mounted(host):
 
 
 def apply(tmp, home, mount, *flags):
-    """Run tasks/blaze_xfs.yml against a throwaway home: a stub findmnt, no root, no systemd."""
+    """Run tasks/blaze_xfs.yml against a throwaway home: stub findmnt and io_uring probe, no root, no systemd."""
     root = Path(__file__).parents[1]
     (tmp / "templates").mkdir(exist_ok=True)
     for template in (root / "blueprint/ansible/templates").glob("*blaze*.j2"):
         (tmp / "templates" / template.name).write_text(template.read_text())
+    uring_stub = tmp / "bin/blaze-uring-check"
+    if not uring_stub.exists():
+        stub(uring_stub, "exit 0")
     playbook = tmp / "play.yml"
     playbook.write_text(
         yaml.safe_dump(
@@ -162,6 +180,7 @@ def apply(tmp, home, mount, *flags):
         "crewship_group": subprocess.run(["id", "-gn"], capture_output=True, text=True).stdout.strip(),
         "crewship_blaze_xfs_unit_dir": str(tmp / "units"),
         "crewship_blaze_xfs_clean_bin": str(tmp / "libexec/crewship-blaze-xfs-clean"),
+        "crewship_blaze_xfs_uring_check": str(uring_stub),
         "crewship": {
             "user": getpass.getuser(),
             "home": str(home),
@@ -204,6 +223,8 @@ def test_apply_writes_the_settings_cargo_home_and_units_and_a_second_run_changes
         assert (mount / directory).is_dir()
     service = (tmp / "units/blaze-pinned.service").read_text()
     assert f"RequiresMountsFor={mount}" in service
+    assert "ExecStartPre=" in service and "/blaze-bin toolchain" in service
+    assert "TimeoutStartSec=300" in service
     assert "Restart=on-failure" in service
     assert (tmp / "libexec/crewship-blaze-xfs-clean").stat().st_mode & 0o111
     assert apply(tmp, home, mount) == 0
@@ -214,3 +235,94 @@ def test_apply_refuses_a_mount_that_is_not_xfs(host):
     stub(tmp / "bin/findmnt", "echo ext4")
     with pytest.raises(AssertionError, match="must be an XFS mount"):
         apply(tmp, tmp / "home", mount)
+
+
+def test_apply_refuses_an_incompatible_io_uring_kernel(host):
+    tmp, mount, _ = host
+    stub(tmp / "bin/findmnt", "echo xfs")
+    stub(tmp / "bin/blaze-uring-check", "echo 'linux-image-generic-hwe-24.04' >&2; exit 1")
+    with pytest.raises(AssertionError, match="linux-image-generic-hwe-24.04"):
+        apply(tmp, tmp / "home", mount)
+
+
+def _assert_setup_error(mod, setup_err: int, kernel: str) -> None:
+    last_errno = 0
+    closed = []
+
+    def fake_syscall(nr, *args):
+        nonlocal last_errno
+        assert nr == mod.SYS_IO_URING_SETUP
+        last_errno = setup_err
+        return -1
+
+    code, msg = mod.check_io_uring(
+        syscall=fake_syscall,
+        get_errno=lambda: last_errno,
+        close_fd=closed.append,
+        release=kernel,
+    )
+    assert closed == [] and kernel in msg
+    if setup_err == errno.ENOMEM:
+        assert code == 0 and "warning" in msg
+        return
+    assert code == 1
+    expected = {errno.EPERM: "kernel.io_uring_disabled=0", errno.ENOSYS: "io_uring is unavailable", errno.EOPNOTSUPP: "io_uring is unavailable"}
+    if setup_err in expected:
+        assert expected[setup_err] in msg
+
+
+def _register_syscall(mod, reg_err: int, zero_err: int, one_err: int, state: dict):
+    def fake_syscall(nr, *args):
+        if nr == mod.SYS_IO_URING_SETUP:
+            return 7
+        fd, opcode, reg_ref, nr_args = args
+        assert nr == mod.SYS_IO_URING_REGISTER and fd == 7 and nr_args == 1
+        reg = ctypes.cast(reg_ref, ctypes.POINTER(mod.IoUringBufReg)).contents
+        if opcode == mod.IORING_REGISTER_PBUF_RING:
+            assert reg.ring_addr != 0 and reg.ring_addr % 4096 == 0
+            assert reg.ring_entries == mod.PBUF_RING_ENTRIES and reg.bgid == mod.PBUF_BGID
+            assert reg.flags == 0 and tuple(reg.resv) == (0, 0, 0)
+            state["errno"] = reg_err
+            return 0 if reg_err == 0 else -1
+        assert opcode == mod.IORING_UNREGISTER_PBUF_RING
+        resv = tuple(reg.resv)
+        state["unreg"].append(resv)
+        state["errno"] = zero_err if resv == (0, 0, 0) else one_err
+        return 0 if state["errno"] == 0 else -1
+
+    return fake_syscall
+
+
+def _assert_register_outcome(mod, reg_err: int, zero_err: int, one_err: int, kernel: str) -> None:
+    state = {"errno": 0, "unreg": []}
+    closed = []
+    code, msg = mod.check_io_uring(
+        syscall=_register_syscall(mod, reg_err, zero_err, one_err, state),
+        get_errno=lambda: state["errno"],
+        close_fd=closed.append,
+        release=kernel,
+    )
+    assert closed == [7]
+    if reg_err == 0:
+        assert code == 0 and msg == "" and state["unreg"] == []
+    elif reg_err == errno.ENOMEM:
+        assert code == 0 and "warning" in msg and kernel in msg and state["unreg"] == []
+    elif reg_err == errno.EINVAL:
+        inverted = zero_err == errno.EINVAL and one_err == errno.ENOENT
+        assert code == 1 and kernel in msg and "linux-image-generic-hwe-24.04" in msg
+        assert state["unreg"] == [(0, 0, 0), (1, 0, 0)]
+        assert ("rejects zeroed reserved fields" in msg) == inverted
+    else:
+        assert code == 1 and kernel in msg and state["unreg"] == []
+
+
+def test_blaze_uring_check_rule_accepts_only_ok_or_transient_enomem():
+    """Bounded check: blaze-uring-check exits 0 iff IORING_REGISTER_PBUF_RING succeeds or returns ENOMEM."""
+    mod = load_uring_check()
+    kernel = "6.8.0-155-generic"
+    for setup_err in (errno.ENOMEM, errno.EPERM, errno.ENOSYS, errno.EOPNOTSUPP, errno.EINVAL, errno.EACCES):
+        _assert_setup_error(mod, setup_err, kernel)
+    reg_errors = (0, errno.ENOMEM, errno.EINVAL, errno.EFAULT, errno.EEXIST)
+    unreg_errors = (0, errno.ENOENT, errno.EINVAL, errno.EPERM)
+    for reg_err, zero_err, one_err in itertools.product(reg_errors, unreg_errors, unreg_errors):
+        _assert_register_outcome(mod, reg_err, zero_err, one_err, kernel)
