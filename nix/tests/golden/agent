@@ -1,7 +1,198 @@
 etc sudoers.d/91-crew-infinitary-update d5a514bdc530c2c31f60e14a1590acb4f34cca88a76b5f5564b8b9e08d46a428
+unit user chrome-autoprune.service
+unit user chrome-autoprune.timer
+unit user fm-main-dead-man-switch.service
+unit user fm-main-dead-man-switch.timer
+unit user no-mistakes-daemon-.service.d/crewship.conf
+unit user timers.target.wants/chrome-autoprune.timer
+unit user timers.target.wants/fm-main-dead-man-switch.timer
+unported agents.yml: Check for existing harness preference files
+unported agents.yml: Check the pi adapter of the no-mistakes release this run installs
+unported agents.yml: Find firstmate omp sessions without the stranded-wake load marker
+unported agents.yml: Inspect the UniiChat memory module directory
+unported agents.yml: Inspect the harness preference directories
+unported agents.yml: Inspect the omp extensions directory
+unported agents.yml: Install the Crewship skills for omp and Claude Code, and its omp rules
+unported agents.yml: Install the compact-adviser omp extension
+unported agents.yml: Install the global agent instructions
+unported agents.yml: Install the kun skill at the latest default-branch commit
+unported agents.yml: Read the acpx config for the default agent
+unported agents.yml: Read the no-mistakes config for the pipeline agent
+unported agents.yml: Read the omp config for the status row keys
+unported agents.yml: Report harness preferences left untouched
+unported agents.yml: Report the global agent instructions backed up or left alone
+unported agents.yml: Report why the no-mistakes pipeline agent stays acp:omp
+unported agents.yml: Set up api-anything for the agents
+unported agents.yml: Warn that a running main lacks the stranded-wake extension
+unported agents.yml: Warn that the no-mistakes pi adapter could not be verified
+unported agents.yml: Wire the rtk command-rewrite hook for Claude Code and omp
+unported agents.yml: Write harness preferences that are absent
+unported blaze_xfs.yml: Check that the mount is XFS
+unported blaze_xfs.yml: Enable the daemon and the clean-up timer, and start them when they stop
+unported blaze_xfs.yml: Load the units before they start
+unported blaze_xfs.yml: Read the cargo config of the account
+unported blaze_xfs.yml: Require the XFS image to be mounted
+unported board.yml: Build the crew board
+unported board.yml: Checksum the crew board source
+unported board.yml: Enable and start the crew board
+unported board.yml: Enable and start the crew board GitHub sink
+unported board.yml: Look for an installed crew board GitHub sink unit
+unported board.yml: Look for an installed crew board unit
+unported board.yml: Read the checksum of the last crew board build
+unported board.yml: Report the crew board build that check mode cannot perform
+unported board.yml: Stop the crew board
+unported board.yml: Stop the crew board GitHub sink
+unported browser.yml: Configure the Google Chrome apt repository
+unported browser.yml: Install Google Chrome
+unported browser.yml: Install the Google Linux signing key
+unported browser.yml: Refresh the apt cache for the Chrome repository
+unported browser_prune.yml: Assert the runtime psutil is the resolved release
+unported browser_prune.yml: Assert uv is available for the pruner runtime
+unported browser_prune.yml: Check for the installed Chrome pruner timer
+unported browser_prune.yml: Confirm the runtime provides the resolved psutil
+unported browser_prune.yml: Create the private pruner virtualenv
+unported browser_prune.yml: Decide whether the runtime already matches the resolved psutil
+unported browser_prune.yml: Enable and start the Chrome pruner timer
+unported browser_prune.yml: Install the hash-verified pruner requirements
+unported browser_prune.yml: Read the psutil release already installed in the runtime
+unported browser_prune.yml: Read the runtime stamp of a previous apply
+unported browser_prune.yml: Record the runtime stamp
+unported browser_prune.yml: Report the pruner runtime that check mode cannot build
+unported browser_prune.yml: Secure Python packages present in the pruner runtime
+unported browser_prune.yml: Stat the managed uv the runtime is built with
+unported browser_prune.yml: Write the resolved pruner requirements
+unported chat.yml: Seed the chat client configs that are absent
 unported data_dir.yml: Look for a legacy worktree pool under the home
 unported data_dir.yml: Read the data disk recorded by an earlier apply
 unported data_dir.yml: Require the recorded data disk to stay mounted
+unported dead_man_switch.yml: Check for the installed dead-man switch timer
+unported dead_man_switch.yml: Enable and start the dead-man switch timer
+unported desktop.yml: Check for an installed Chrome binary
+unported desktop.yml: Enable and start the desktop user units
+unported desktop.yml: Inspect the operator-created VNC credential without reading its value
+unported desktop.yml: Install the desktop packages
+unported desktop.yml: Report a desktop without a browser
+unported desktop.yml: Report how to reach the desktop
+unported desktop.yml: Require a private VNC password before enabling the desktop
+unported dia_cookies.yml: Check for the installed dia-cookies timer
+unported dia_cookies.yml: Start the dia-cookies timer
+unported firewall.yml: Allow SSH through ufw before enabling the firewall
+unported firewall.yml: Allow Tailscale direct WireGuard UDP port before enabling the firewall
+unported firewall.yml: Allow tailnet traffic on tailscale0 before enabling the firewall
+unported firewall.yml: Assert at least one valid SSH port will be allowed
+unported firewall.yml: Assert every SSH port allow rule is recorded before enabling the firewall
+unported firewall.yml: Assert tailscale0 allow rule is recorded before enabling the firewall
+unported firewall.yml: Check whether ufw is installed
+unported firewall.yml: Detect SSH ports from sshd configuration
+unported firewall.yml: Enable ufw
+unported firewall.yml: Install ufw
+unported firewall.yml: Read configured ufw rules before enabling the firewall
+unported firewall.yml: Read current ufw status
+unported firewall.yml: Report the firewall plan in check mode
+unported firewall.yml: Set ufw default incoming policy to deny
+unported firewall.yml: Set ufw default outgoing policy to allow
+unported firstmate.yml: Assert the verified revision exists in the Firstmate clone
+unported firstmate.yml: Check for an existing Firstmate checkout
+unported firstmate.yml: Check the Firstmate patch layer against the live target
+unported firstmate.yml: Clone Firstmate on its default branch
+unported firstmate.yml: Ensure the Firstmate config directory
+unported firstmate.yml: Fetch origin so origin/main is current
+unported firstmate.yml: Put the Firstmate patch layer on the target revision
+unported firstmate.yml: Put the fresh clone on branch main at origin/main
+unported firstmate.yml: Read the verified revision the layer was built against
+unported firstmate.yml: Read the working tree status
+unported firstmate.yml: Refuse to touch a dirty checkout
+unported firstmate.yml: Report the Firstmate clone that check mode cannot preview
+unported firstmate.yml: Report the Firstmate patch layer
+unported firstmate.yml: Report the patch that no longer applies when the fallback cannot proceed
+unported firstmate.yml: Report the target revision this run installs
+unported firstmate.yml: Resolve the target revision from origin/main
+unported firstmate.yml: Seed the backend only for a new Firstmate checkout
+unported firstmate.yml: Stat the Firstmate config destinations
+unported firstmate.yml: Stat the Firstmate config sources
+unported firstmate.yml: Track origin/main from the fresh clone
+unported firstmate.yml: Warn about the drift and the verified-revision fallback
+unported firstmate.yml: Write the Firstmate brief include
+unported firstmate.yml: Write the Firstmate dispatch settings
+unported fleet-browser-serve.yml: Ask tailscale serve to publish voxl
+unported fleet-browser-serve.yml: Confirm that the tailnet serves voxl
+unported fleet-browser-serve.yml: Read the Tailscale state for voxl
+unported fleet-browser-serve.yml: Read the tailscale serve configuration
+unported fleet-browser-serve.yml: Refuse a tailnet port that serves something else
+unported fleet-browsers.yml: Build voxl
+unported fleet-browsers.yml: Confirm voxl serves before the noVNC tier is retired
+unported fleet-browsers.yml: Enable and start fleet browser units
+unported fleet-browsers.yml: Extract obscura binaries
+unported fleet-browsers.yml: Extract the voxl crate
+unported fleet-browsers.yml: Fetch the obscura tarball
+unported fleet-browsers.yml: Fetch the voxl crate
+unported fleet-browsers.yml: Inject the shared-browser env into shell profiles
+unported fleet-browsers.yml: Install the voxl tier packages
+unported fleet-browsers.yml: Look for the retired noVNC tier unit
+unported fleet-browsers.yml: Report the Obscura installation that check mode cannot perform
+unported fleet-browsers.yml: Report the deferred fleet browser start
+unported fleet-browsers.yml: Report the voxl build that check mode cannot perform
+unported fleet-browsers.yml: Seed an empty shared cookie jar for the voxl service
+unported fleet-browsers.yml: Stat the resolved Obscura release
+unported fleet-browsers.yml: Stat the resolved voxl release
+unported fleet-browsers.yml: Stop the retired noVNC tier
+unported fleet_guards.yml: Inspect the configured storage guard data directory
+unported fleet_guards.yml: Inspect the root filesystem for storage guard state
+unported fleet_guards.yml: Inspect the storage guard data filesystem
+unported fleet_guards.yml: Require a mounted non-root data filesystem for storage guard state
+unported fleet_units.yml: Enable and start the fleet units
+unported fleet_units.yml: Find the retired flotilla units
+unported fleet_units.yml: Reload user systemd after deleting the retired units
+unported fleet_units.yml: Report the deferred fleet start
+unported fleet_units.yml: Stop the other retired flotilla units
+unported fleet_units.yml: Stop the retired flotilla timers and paths
+unported gateway.yml: Enable and start the gateway and tunnel
+unported gateway.yml: Look for installed gateway units
+unported gateway.yml: Set the gateway password when none is set
+unported gateway.yml: Stop the tunnel, then the gateway
+unported gh_replies.yml: Register the GitHub reply check with Firstmate
+unported gh_webhook.yml: Build the webhook receiver
+unported gh_webhook.yml: Checksum the webhook receiver source
+unported gh_webhook.yml: Read the checksum of the last webhook receiver build
+unported gh_webhook.yml: Start the webhook receiver
+unported github_board.yml: Enable and start the GitHub board timer
+unported github_board.yml: Look for an installed GitHub board timer
+unported github_board.yml: Stop the GitHub board timer
+unported imessage.yml: Check whether the staged iMessage bridge is deployed
+unported imessage.yml: Enable and start the card tunnel
+unported imessage.yml: Enable and start the iMessage bridge
+unported imessage.yml: Install the latest spectrum-ts and tz-lookup
+unported imessage.yml: Read the installed spectrum-ts version
+unported imessage.yml: Read the installed tz-lookup version
+unported imessage.yml: Report the spectrum-ts install that check mode cannot perform
+unported instagram_dm.yml: Check for an installed Instagram reel curator timer
+unported instagram_dm.yml: Check for an installed Instagram thread agent unit
+unported instagram_dm.yml: Disable the Instagram front desk while the thread agent runs
+unported instagram_dm.yml: Enable and start the Instagram API token refresh timer
+unported instagram_dm.yml: Enable and start the Instagram DM listener and poll timer
+unported instagram_dm.yml: Enable and start the Instagram front desk when the thread agent is disabled
+unported instagram_dm.yml: Enable and start the Instagram reel curator timer
+unported instagram_dm.yml: Enable and start the Instagram thread agent
+unported instagram_dm.yml: Install the pinned OptMem executable for the Instagram agent
+unported instagram_dm.yml: Stop and disable the Instagram reel curator timer
+unported instagram_dm.yml: Stop the Instagram thread agent when it is disabled
+unported koncreet.yml: Extract koncreet
+unported koncreet.yml: Fetch the koncreet tarball
+unported koncreet.yml: Hash the Ubuntu 26.04 koncreet patch
+unported koncreet.yml: Layer the Ubuntu 26.04 patch on the release
+unported koncreet.yml: Render the fleet koncreet configuration once
+unported koncreet.yml: Report the koncreet release and patch outcome
+unported koncreet.yml: Skip koncreet
+unported koncreet.yml: Stat the installed koncreet release
+unported mac_ssh.yml: Generate the Mac SSH key only when it is absent
+unported mac_ssh.yml: Read the Mac SSH public key
+unported mac_ssh.yml: Read this host's tailnet address
+unported mac_ssh.yml: Report the Mac SSH key that check mode cannot preview
+unported mac_ssh.yml: Report the line to add on the Mac
+unported mac_ssh.yml: Write the managed Host mac entry
+unported project_databases.yml: Check explicit target-account Docker access
+unported project_databases.yml: Record the projects directory for the project database seeder
+unported project_databases.yml: Start the project database seeder timer
 unported rename.yml: Check for the SSH directory
 unported rename.yml: Check for the user unit directory
 unported rename.yml: Delete the pre-rename units and their enablement links
@@ -25,6 +216,9 @@ unported rename.yml: Rewrite the pre-rename paths in user unit files
 unported rename.yml: Stop the chrome-devtools-axi bridges that run from the pre-rename directory
 unported rename.yml: Stop the units that use the pre-rename paths
 unported rename.yml: Stop when a pre-rename path and its new name both exist
+unported rex.yml: Install the Rex user socket and server
+unported rex.yml: Verify the Rex server accepts local connections
+unported signal.yml: Enable and start the Signal bridge
 unported site.yml: Apply pending unit reloads and restarts before verification
 unported site.yml: Archive managed Herdr files and switch idle Firstmate homes to Rex
 unported site.yml: Check retired system links
@@ -40,6 +234,7 @@ unported site.yml: Restart the Chrome autoprune timer
 unported site.yml: Restart the Cloudflare tunnel
 unported site.yml: Restart the Docker daemon after a configuration merge
 unported site.yml: Restart the Instagram front desk
+unported site.yml: Restart the Instagram thread agent
 unported site.yml: Restart the Signal bridge
 unported site.yml: Restart the crew board
 unported site.yml: Restart the crew board GitHub sink
@@ -48,3 +243,30 @@ unported site.yml: Restart the iMessage card tunnel
 unported site.yml: Restart the noVNC bridge
 unported site.yml: Restart the password gateway
 unported site.yml: Roll out the iMessage bridge
+unported tailscale.yml: Configure the Tailscale apt repository
+unported tailscale.yml: Install Tailscale
+unported tailscale.yml: Install the Tailscale repository signing key
+unported tailscale.yml: Refresh the apt cache for the Tailscale repository
+unported tailscale.yml: Report the manual Tailscale prerequisites
+unported token_accel.yml: Build the token acceleration watcher
+unported token_accel.yml: Start the token acceleration watcher
+unported token_suggestions.yml: Detect token suggestion units changed during an offline apply
+unported token_suggestions.yml: Inspect offline timer activation before changing inputs
+unported token_suggestions.yml: Load token suggestion units before scheduling
+unported token_suggestions.yml: Read the loaded token suggestion report state
+unported token_suggestions.yml: Read the loaded token suggestion timer state
+unported token_suggestions.yml: Require a completed cycle for these exact inputs
+unported token_suggestions.yml: Require an explicit owning home for private reports
+unported token_suggestions.yml: Require runtime management to replace scheduled inputs
+unported token_suggestions.yml: Start the proven token suggestion timer
+unported token_suggestions.yml: Stop any active token suggestion report
+unported token_suggestions.yml: Stop the timer before reading the report state
+unported usage.yml: Check the usage data mount without creating storage
+unported usage.yml: Detect usage units changed while runtime management was off
+unported usage.yml: Load changed usage units before starting the timer
+unported usage.yml: Read the loaded usage exporter state
+unported usage.yml: Read the loaded usage timer state
+unported usage.yml: Require the usage data mount and state path
+unported usage.yml: Start the usage timer
+unported usage.yml: Stop any current usage export
+unported usage.yml: Stop the usage timer before inspecting the export
