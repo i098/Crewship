@@ -30,6 +30,7 @@ export class InstagramThreadAgent {
   private activeTurn?: Promise<void>;
   private readonly noteProcesses = new Set<Promise<number>>();
   private noteQueue = Promise.resolve();
+  private memoReady: Promise<void>;
   private readonly startedAt = Date.now() / 1000;
   private readonly ignoreExistingMessages: boolean;
   private readonly notify: string[];
@@ -48,7 +49,7 @@ export class InstagramThreadAgent {
     }
     this.ignoreExistingMessages = freshOffsets;
     try { this.muted = readFileSync(join(o.state, "muted"), "utf8") === "1"; } catch {}
-    void this.initMemo();
+    this.memoReady = this.initMemo();
   }
 
   private async initMemo() {
@@ -149,6 +150,7 @@ export class InstagramThreadAgent {
     const flat = text.replace(/\s+/g, " ").trim();
     const bounded = Buffer.from(flat).subarray(0, 280).toString().replace(/\uFFFD+$/, "");
     this.noteQueue = this.noteQueue.then(async () => {
+      await this.memoReady;
       try {
         const proc = Bun.spawn([this.o.memo, "note", bounded], { env: { ...this.o.env, MEMORY_DIR: join(this.o.state, "memory") }, stdout: "ignore", stderr: "ignore" });
         const process = proc.exited;

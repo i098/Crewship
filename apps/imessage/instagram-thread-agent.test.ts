@@ -62,6 +62,34 @@ test("keeps first-mate asks separate when the ask arrives first", async () => {
 test("keeps first-mate asks separate when the DM arrives first", async () => {
   await assertAskAndDmOrder(["dm", "ask"]);
 });
+test("chains OptMem notes after startup initialization", async () => {
+  const h = make();
+  writeFileSync(h.memo, `#!/bin/sh
+log=${JSON.stringify(join(h.dir, "memo.log"))}
+if [ "$1" = init ]; then
+  printf '%s\\n' init >> "$log"
+  : > ${JSON.stringify(join(h.dir, "init-started"))}
+  while [ ! -f ${JSON.stringify(join(h.dir, "release"))} ]; do sleep 0.01; done
+  printf '%s\\n' init-done >> "$log"
+else
+  printf '%s\\n' "$1" >> "$log"
+fi
+`);
+  chmodSync(h.memo, 0o755);
+  const agent = new InstagramThreadAgent({ state: h.state, messages: h.messages, sent: h.sent, stopFile: join(h.state, "stop"), memo: h.memo, reply: [h.reply], model: "fake", modelCmd: [h.model], quietMs: 5, reelQuietMs: 5 });
+  agents.push(agent);
+  await waitFor(() => existsSync(join(h.dir, "init-started")));
+  appendFileSync(h.messages, JSON.stringify({ at: Date.now() / 1000, thread: "T", id: "startup-race", text: "hello" }) + "\n");
+  agent.tick();
+  writeFileSync(join(h.dir, "release"), "ok");
+  await waitFor(() => readFileSync(join(h.dir, "memo.log"), "utf8").includes("note"));
+  await agent.stop();
+  const memoCalls = readFileSync(join(h.dir, "memo.log"), "utf8").split("\n").filter(Boolean);
+  expect(memoCalls).toEqual(expect.arrayContaining(["init", "init-done", "note"]));
+  expect(memoCalls.indexOf("note")).toBeGreaterThan(memoCalls.indexOf("init-done"));
+});
+
+
 test("reads a fake DM log, records OptMem notes, and sends one bounded reply", async () => {
   const h = make();
   const agent = new InstagramThreadAgent({ state: h.state, messages: h.messages, sent: h.sent, stopFile: join(h.state, "stop"), memo: h.memo, reply: [h.reply], model: "fake", modelCmd: [h.model], quietMs: 5, reelQuietMs: 5 });
