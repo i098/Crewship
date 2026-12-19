@@ -47,8 +47,9 @@
           [ "$(z3 guard.smt2 | tr '\n' ' ')" = "unsat unsat sat " ]
           touch $out
         '';
-        # #1829: the iMessage bridge finds omp's pinned packages from the omp program's folder,
-        # checked with the bridge's own pi-natives lookup (apps/imessage/selfheal.ts).
+        # #1829 and #1853: the iMessage bridge finds omp's pinned packages from the omp program's folder,
+        # checked with the start check's natives check (apps/imessage/selfheal.ts), which also needs no
+        # ~/.omp/natives for this omp built from npm packages.
         # The build sandbox has no network, so Bun cannot download a stand-in: "ok" means the pinned copy loaded.
         omp-desk-lookup = let p = pkgsFor pkgs; in pkgs.runCommand "crewship-omp-desk-lookup" { } ''
           cd ${nixpkgs.lib.fileset.toSource {
@@ -56,8 +57,8 @@
             fileset = nixpkgs.lib.fileset.unions [ ./apps/imessage/selfheal.ts ./apps/imessage/ownership.ts ];
           }}
           result=$(HOME=$TMPDIR ${p.bun}/bin/bun -e '
-            const { bridgeNatives } = await import("./selfheal.ts");
-            console.log(await bridgeNatives({ PATH: "${p.omp}/bin" }));
+            const { natives } = await import("./selfheal.ts");
+            console.log(await natives({ PATH: "${p.omp}/bin" }));
           ')
           [ "$result" = ok ]
           touch $out
