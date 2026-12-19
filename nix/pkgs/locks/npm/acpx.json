@@ -147,63 +147,68 @@
     },
     {
       "path": "node_modules/@openclaw/fs-safe",
-      "url": "https://registry.npmjs.org/@openclaw/fs-safe/-/fs-safe-0.28.2.tgz",
-      "hash": "sha512-E427wECKcxzy57PdDCaK4jAextCkmgq5RL8SF4osJZuSRSad/re2ES+t4toyWDpt652FsrGL/cGLmMOOmkPreg=="
+      "url": "https://registry.npmjs.org/@openclaw/fs-safe/-/fs-safe-0.29.0.tgz",
+      "hash": "sha512-l6kJlgQMUTfXUg99330CO6oJhtYsUE7UDmM0DdP4VsCwl8zD0yiChx26hrrp1eXsyw8Sht0/zO1dl3X7M1WBsQ=="
+    },
+    {
+      "path": "node_modules/@openclaw/fs-safe-android-arm64",
+      "url": "https://registry.npmjs.org/@openclaw/fs-safe-android-arm64/-/fs-safe-android-arm64-0.29.0.tgz",
+      "hash": "sha512-5vIs/YhGnTGBLWE6JRRdz3v+rqa2URIDSBjAy89zFNi6Vt9AD6TgLJokfPANRjIY5JH0UnHhvqwEutdaDm0eUA=="
     },
     {
       "path": "node_modules/@openclaw/fs-safe-darwin-arm64",
-      "url": "https://registry.npmjs.org/@openclaw/fs-safe-darwin-arm64/-/fs-safe-darwin-arm64-0.28.2.tgz",
-      "hash": "sha512-cixGTQu9nZkX1AdnII4MZzoywINyH7/BG9Pix0AJoE22U7lak3VVEeGKrJ7G9/8Os3SYSvtzk6eipVqNcX087Q=="
+      "url": "https://registry.npmjs.org/@openclaw/fs-safe-darwin-arm64/-/fs-safe-darwin-arm64-0.29.0.tgz",
+      "hash": "sha512-7oCfq+n9VO9BB8FO/jXp+kczhSt8n6KcSbH4BPKXDeNmPlu38g8x+Z9Tbe6YZILWqA9Jsjg+90YBo9V04WKLiA=="
     },
     {
       "path": "node_modules/@openclaw/fs-safe-darwin-x64",
-      "url": "https://registry.npmjs.org/@openclaw/fs-safe-darwin-x64/-/fs-safe-darwin-x64-0.28.2.tgz",
-      "hash": "sha512-+eGmrPB0xysts7HrPDi62Fu6gi69uNLNhJLYOXl/iJQxE2U9ubZWixSaY5bjlXjVSTGQii3qUU7+iDaKPIARVw=="
+      "url": "https://registry.npmjs.org/@openclaw/fs-safe-darwin-x64/-/fs-safe-darwin-x64-0.29.0.tgz",
+      "hash": "sha512-U+bJkcIL42nNog+FGlBPt72rya2TgRkvfE4s+Pty60Gh4tTOu+J/i9wjt9dOupAhXsIkMAOGkLEQkWOAjzShIw=="
     },
     {
       "path": "node_modules/@openclaw/fs-safe-freebsd-arm64",
-      "url": "https://registry.npmjs.org/@openclaw/fs-safe-freebsd-arm64/-/fs-safe-freebsd-arm64-0.28.2.tgz",
-      "hash": "sha512-Vts3VaLyIUhq4YQ7VjeezDCzGeUfRbMU7l5o6uyztTsRbO4upRTF7QJQWguEJBr9eNK+azvaKtPEz3vYO20lJw=="
+      "url": "https://registry.npmjs.org/@openclaw/fs-safe-freebsd-arm64/-/fs-safe-freebsd-arm64-0.29.0.tgz",
+      "hash": "sha512-D3fsyVIaBxIEeKrCVnL3nHL7KOwNXyUu9AtHSVO9TrTqKPjROSujXh9LopR0RTy9da0gPlVSG+/fQNXr9tha+A=="
     },
     {
       "path": "node_modules/@openclaw/fs-safe-freebsd-x64",
-      "url": "https://registry.npmjs.org/@openclaw/fs-safe-freebsd-x64/-/fs-safe-freebsd-x64-0.28.2.tgz",
-      "hash": "sha512-Yqe+wPsb/SmWkV+ALg2hC8gcInkHOZKWuSnI4wjXmP6dzT0qoBIspbZMiw9lCw9NO1JKCk94P2ULd3VoErSltA=="
+      "url": "https://registry.npmjs.org/@openclaw/fs-safe-freebsd-x64/-/fs-safe-freebsd-x64-0.29.0.tgz",
+      "hash": "sha512-hDAshfIoy8EjkXAZmqQ4UYy1xpQ59pROuN++iso6svhHjk510fco5b090pRsabCYfVRMpHJ6PzKyQRN8+wRUZA=="
     },
     {
       "path": "node_modules/@openclaw/fs-safe-linux-arm64-gnu",
-      "url": "https://registry.npmjs.org/@openclaw/fs-safe-linux-arm64-gnu/-/fs-safe-linux-arm64-gnu-0.28.2.tgz",
-      "hash": "sha512-KFWJSV3uaDGzQEBAr0vIxlEn+V86CqgUkh0TQZV56m8WvIFJqWDqx8gY1RBnkr2aJCU+oIxRPn21ueq5Yr2NdA=="
+      "url": "https://registry.npmjs.org/@openclaw/fs-safe-linux-arm64-gnu/-/fs-safe-linux-arm64-gnu-0.29.0.tgz",
+      "hash": "sha512-zVh5xUWo1twDug9In89gNtfQ+FV3Vp7OmjTk1C5NiUxjRt1kA/jkHZ6YP6573xv4LUhztucO31LFvW7vQZDwQQ=="
     },
     {
       "path": "node_modules/@openclaw/fs-safe-linux-arm64-musl",
-      "url": "https://registry.npmjs.org/@openclaw/fs-safe-linux-arm64-musl/-/fs-safe-linux-arm64-musl-0.28.2.tgz",
-      "hash": "sha512-hF7PNHgmAfrcLAeeVp9OJrQ/llkc4FJl/JtmcepETEye8Hf31uVtAjI/NiYs1HnqEdPhrrI7DZYyremC9rFs7w=="
+      "url": "https://registry.npmjs.org/@openclaw/fs-safe-linux-arm64-musl/-/fs-safe-linux-arm64-musl-0.29.0.tgz",
+      "hash": "sha512-n10BEbaNNSovaH4dYRlptVgf9AuWvk3haPAKke/cZRaCRSqz5QAYnCcAwFmWkPOLAAKNenSIrEIn+XFeqig2wA=="
     },
     {
       "path": "node_modules/@openclaw/fs-safe-linux-x64-gnu",
-      "url": "https://registry.npmjs.org/@openclaw/fs-safe-linux-x64-gnu/-/fs-safe-linux-x64-gnu-0.28.2.tgz",
-      "hash": "sha512-Pm2++pjV82WeRtE32gbkwW2kJeyB3a60nkv4XziP5aOy0Hqfwvx+w+2AwsRjLAeSNb9ryRr+q5rc776AerJiEA=="
+      "url": "https://registry.npmjs.org/@openclaw/fs-safe-linux-x64-gnu/-/fs-safe-linux-x64-gnu-0.29.0.tgz",
+      "hash": "sha512-taqUWTPlAdPq5gh9cXeItqHRxtwOWN8D+q8dbu87O//5ZZVi0j365xceaX/dmON+JOgvqKKqzTgbQR8crhFI5Q=="
     },
     {
       "path": "node_modules/@openclaw/fs-safe-linux-x64-musl",
-      "url": "https://registry.npmjs.org/@openclaw/fs-safe-linux-x64-musl/-/fs-safe-linux-x64-musl-0.28.2.tgz",
-      "hash": "sha512-1n/i5QVvSG3jTH25BFWDO3hpKIbky9tlK4LFbKa3V41ylMYN9CsJm1ZYOejMDjnxzBxHNjeuLls0JsqEcD+IAA=="
+      "url": "https://registry.npmjs.org/@openclaw/fs-safe-linux-x64-musl/-/fs-safe-linux-x64-musl-0.29.0.tgz",
+      "hash": "sha512-Enchev0xwWLnSuP/VzMhUBmyFDWN5vibvK6QzqDi82qmyXTzg/KU5B2nDI0kZfeDIMQKBMEwrBQXD+Z3R+AJ1A=="
     },
     {
       "path": "node_modules/@openclaw/fs-safe-win32-arm64-msvc",
-      "url": "https://registry.npmjs.org/@openclaw/fs-safe-win32-arm64-msvc/-/fs-safe-win32-arm64-msvc-0.28.2.tgz",
-      "hash": "sha512-4CVsOI3/IuC+KTLD5hCvcvXxO/41CELyJAH4UE6NtPXpJnrED1yPLLd2UTBt93aU7oBi379y3KsbBtH5dSRKJA=="
+      "url": "https://registry.npmjs.org/@openclaw/fs-safe-win32-arm64-msvc/-/fs-safe-win32-arm64-msvc-0.29.0.tgz",
+      "hash": "sha512-YFsTQJPJIi7TxHv89pduVomMVQm9MftzgN7+3c2cugrX5nWAPI9K59bLzjrOa67lWu6nyXEQZaMpWexVDp30qQ=="
     },
     {
       "path": "node_modules/@openclaw/fs-safe-win32-x64-msvc",
-      "url": "https://registry.npmjs.org/@openclaw/fs-safe-win32-x64-msvc/-/fs-safe-win32-x64-msvc-0.28.2.tgz",
-      "hash": "sha512-h8H9VVfgPptVBXS/xyyINtab8aDbT0eSQND5s8zJImve37IQsjVKhEnsK1Z69/UetsbtLjzUKLZghhQBW4ZP2Q=="
+      "url": "https://registry.npmjs.org/@openclaw/fs-safe-win32-x64-msvc/-/fs-safe-win32-x64-msvc-0.29.0.tgz",
+      "hash": "sha512-VYWPQOpIduLhr893o3o38eu6F5Ga7Yi8BIfKzTxkqgJW32Frtn9KzJCNnNlZRJIIm8Mh3aBMMrBoMneTNHYjgA=="
     },
     {
       "path": "node_modules/acpx",
-      "url": "https://registry.npmjs.org/acpx/-/acpx-0.24.0.tgz",
-      "hash": "sha512-kHKVKi9kfY2IpUt+VlLPS2Bqu0u3q3UNsHHbzzRs7zDpgbaTfzfU4OKi7FaJy/NQYolaU6EhTmgJc1T3SqK0oA=="
+      "url": "https://registry.npmjs.org/acpx/-/acpx-0.26.0.tgz",
+      "hash": "sha512-fLZBX0OFlHiDYPrzLV41OMyr266hFyTNWzdfp2iBd+QqLSgsBLhI68KKR3fRDZQXGgGVIDipRINa4EQ4M2yJgA=="
     },
     {
       "path": "node_modules/b4a",

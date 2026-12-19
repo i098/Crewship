@@ -17,13 +17,13 @@
     },
     {
       "path": "node_modules/quota-axi",
-      "url": "https://registry.npmjs.org/quota-axi/-/quota-axi-0.1.73.tgz",
-      "hash": "sha512-HysG5vfnerzkJYlzXfRbT7gaPZOSD6CnnEPlvZuzC14Dihx8VzgCr6y/XvMo06VzEQrWMARm6SBvPmC1XaqU8Q=="
+      "url": "https://registry.npmjs.org/quota-axi/-/quota-axi-0.1.74.tgz",
+      "hash": "sha512-8LdgMhBuVZUKLd3Kr1Sm5b45Y2zp1N+gGGilfhls9kUzcKDqPmaGywGVYCPAE9GIyDq0BTQ+OpxgxBOlJ8YH/g=="
     },
     {
       "path": "node_modules/undici",
-      "url": "https://registry.npmjs.org/undici/-/undici-6.29.1.tgz",
-      "hash": "sha512-EvRlUt/QqAEvXdQeRMYUfwOQsfzpDztykrG2owGEE/rBOBoYv9uF39ZzsNDh4lTFHhTr2XOZjKkYgueD12ZmGA=="
+      "url": "https://registry.npmjs.org/undici/-/undici-6.29.2.tgz",
+      "hash": "sha512-C+UmjyhIX6k9Mtr3VtxoPU6FmxV44MSEX/y/TSJG67OkAAYdrCUyBf9V9WGGejinKm/x3vj9CYCTmF5NV0cq2w=="
     }
   ],
   "bins": {
