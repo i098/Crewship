@@ -204,3 +204,32 @@ def test_host_system_tools_and_data_resolve_in_the_sandbox(live):
     result = sandbox(checkout, env, "sh", "-c", 'for p; do [ -r "$p" ] || echo "unreadable $p"; done',
                      "sh", *paths)
     assert (result.returncode, result.stdout) == (0, ""), result.stderr
+
+
+def test_nix_profile_tools_resolve_in_the_sandbox(live):
+    """Nix profile links resolve in the sandbox, and /nix/var/nix/daemon-socket stays out."""
+    if not Path("/nix/var/nix/profiles").is_dir():
+        pytest.skip("the host has no Nix profiles")
+    checkout, env, _ = live
+    home = Path(env["HOME"])
+    real_home = Path(os.environ["HOME"])
+    tools = []
+    if (real_home / ".nix-profile/bin").is_dir():
+        (home / ".nix-profile").symlink_to(real_home / ".nix-profile")
+        profile_tool = next(
+            (entry for entry in (real_home / ".nix-profile/bin").iterdir()
+             if os.access(entry, os.X_OK)), None)
+        assert profile_tool is not None
+        tools.append(str(home / ".nix-profile/bin" / profile_tool.name))
+    for entry in Path("/usr/local/bin").glob("*"):
+        if entry.is_symlink() and os.readlink(entry).startswith("/nix/var/nix/profiles/"):
+            tools.append(str(entry))
+            break
+    if not tools:
+        pytest.skip("the host has no Nix profile tool to check")
+    result = sandbox(checkout, env, "sh", "-c",
+                     'for p; do [ -x "$p" ] || echo "missing $p"; done', "sh", *tools)
+    assert (result.returncode, result.stdout) == (0, ""), result.stderr
+    if Path("/nix/var/nix/daemon-socket").exists():
+        result = sandbox(checkout, env, "sh", "-c", "test ! -e /nix/var/nix/daemon-socket")
+        assert result.returncode == 0, result.stderr
