@@ -87,7 +87,7 @@ def test_optmem_git_pin_keeps_archive_asset_and_binary_mapping() -> None:
     assert entry["binaries"] == {"memo": "OptMem-*/memo"}
 
 
-
+def test_npm_locks_match_pins_json() -> None:
     """Every pinned npm tool has a committed full-dependency lockfile matching pins.json."""
     tools = json.loads(PINS_PATH.read_text(encoding="utf-8"))["tools"]
     for name, entry in tools.items():

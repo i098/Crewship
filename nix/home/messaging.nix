@@ -319,7 +319,7 @@ let
     Environment="INSTAGRAM_AGENT_MODEL=${igAgentModel}"
     Environment="INSTAGRAM_AGENT_QUIET_MS=${toString igAgentQuietMs}"
     Environment="INSTAGRAM_AGENT_REEL_QUIET_MS=${toString igAgentReelQuietMs}"
-    Environment="INSTAGRAM_AGENT_NOTIFY=${igNotify}"
+    Environment="INSTAGRAM_AGENT_NOTIFY=${firstmateDir}/bin/fm-inbox.sh note"
     Environment="FM_INSTA_REPLY_CMD=${localBin}/fm-insta-reply"
     Environment="INSTAGRAM_AGENT_MODEL_CMD=${localBin}/omp -p --no-tools --no-extensions --no-skills --no-rules --no-session --model ${igAgentModel}"
     StateDirectory=instagram-agent
