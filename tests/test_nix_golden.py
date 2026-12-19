@@ -270,20 +270,7 @@ def _render_manifest(repo: Path, doc: dict, root: str, out_dir: Path) -> dict:
 
 def _manifest_conditions(doc: dict) -> dict[str, bool]:
     profiles = {**PROFILE_DEFAULTS, **(doc.get("profiles") or {})}
-    usage = doc.get("usage") or {}
-    runner_up = doc.get("runner_up") or {}
-    return {
-        "agents": profiles.get("agents", False),
-        "firstmate": profiles.get("firstmate", False),
-        "chat": profiles.get("chat", False),
-        "project_databases": profiles.get("project_databases", False),
-        "token_suggestions": "token_suggestions" in doc,
-        "board": "board" in doc,
-        "github_board": "github_board" in doc,
-        "usage": bool(usage.get("endpoint") or "") and bool(usage.get("enabled", True)),
-        "blaze_xfs": bool(runner_up.get("build_gate", False))
-        and bool(runner_up.get("blaze_xfs_mount") or ""),
-    }
+    return {"agents": profiles.get("agents", False)}
 
 
 def _expected_manifest_entries(entries: list[dict], doc: dict) -> list[str]:
@@ -346,17 +333,7 @@ SYSTEM_MANIFEST_CASES = {
 
 def test_checked_in_render_manifest_matches_rendered_home_entries(tmp_path: Path) -> None:
     manifest = json.loads((ROOT / "nix/render-manifest.json").read_text())
-    condition_names = {
-        "agents",
-        "firstmate",
-        "chat",
-        "project_databases",
-        "token_suggestions",
-        "board",
-        "github_board",
-        "usage",
-        "blaze_xfs",
-    }
+    condition_names = {"agents"}
     assert {
         name for entry in manifest["home"]["entries"] + manifest["system"]["etc"] for name in entry["when"]
     } == condition_names
