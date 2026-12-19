@@ -90,6 +90,17 @@ fi
 });
 
 
+test("writes first-mate note commands to OptMem", async () => {
+  const h = make();
+  const agent = new InstagramThreadAgent({ state: h.state, messages: h.messages, sent: h.sent, stopFile: join(h.state, "stop"), memo: h.memo, reply: [h.reply], model: "fake", modelCmd: [h.model], quietMs: 5, reelQuietMs: 5 });
+  agents.push(agent);
+  appendFileSync(join(h.state, "inbox.jsonl"), JSON.stringify({ command: "note", text: "remember this" }) + "\n");
+  agent.tick();
+  await agent.stop();
+  expect(readFileSync(join(h.dir, "memo.log"), "utf8")).toContain("firstmate note: remember this");
+});
+
+
 test("reads a fake DM log, records OptMem notes, and sends one bounded reply", async () => {
   const h = make();
   const agent = new InstagramThreadAgent({ state: h.state, messages: h.messages, sent: h.sent, stopFile: join(h.state, "stop"), memo: h.memo, reply: [h.reply], model: "fake", modelCmd: [h.model], quietMs: 5, reelQuietMs: 5 });

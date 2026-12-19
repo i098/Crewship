@@ -101,6 +101,7 @@ export class InstagramThreadAgent {
       const command = (row as Row & { command?: string }).command;
       const text = row.text ?? "";
       if (command === "mute") { this.muted = true; writeFileSync(join(this.o.state, "muted"), "1", { mode: 0o600 }); this.note(`firstmate muted Instagram agent: ${text}`); }
+      else if (command === "note") this.note(`firstmate note: ${text}`);
       else if (command === "ask" || command === "say") {
         this.muted = false; writeFileSync(join(this.o.state, "muted"), "0", { mode: 0o600 });
         this.note(`firstmate directive: ${text}`);
