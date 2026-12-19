@@ -204,6 +204,14 @@ in
     '';
   };
 
+  # Probe IORING_REGISTER_PBUF_RING directly so kernels like Ubuntu 24.04 GA 6.8.0-155 (inverted resv check) fail clearly.
+  system-manager.preActivationAssertions.crewshipBlazeIoUring = lib.mkIf blazeXfsEnabled {
+    enable = true;
+    script = ''
+      exec ${pkgs.python3}/bin/python3 ${../../blueprint/maintenance/blaze-uring-check}
+    '';
+  };
+
   systemd.packages = lib.optional blazeStaged blazeStagedUnits;
 
   systemd.services = lib.mkIf blazeXfsEnabled {
@@ -227,9 +235,11 @@ in
           "BLAZE_STORE_MAX_GB=12"
         ];
         EnvironmentFile = "/etc/crewship/blaze-xfs.env";
+        ExecStartPre = "${localPkgs.blaze}/bin/blaze-bin toolchain";
         ExecStart = "${localPkgs.blaze}/bin/blaze-bin serve --memory-gb 24";
         Restart = "on-failure";
         RestartSec = "15s";
+        TimeoutStartSec = 300;
         TimeoutStopSec = 300;
       };
     };

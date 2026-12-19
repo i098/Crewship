@@ -18,6 +18,12 @@
     that: crewship_blaze_xfs_fstype.stdout == 'xfs'
     fail_msg: "runner_up.blaze_xfs_mount must be an XFS mount (reflink); see docs/runner-up.md#blaze-on-an-xfs-image."
 
+- name: Check that the kernel supports Blaze's io_uring provided buffer ring
+  ansible.builtin.command:
+    argv: ["{{ crewship_blaze_xfs_uring_check }}"]
+  changed_when: false
+  check_mode: false
+
 - name: Read the cargo config of the account
   ansible.builtin.slurp:
     src: "{{ crewship_cfg.home }}/.cargo/config.toml"
