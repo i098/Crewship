@@ -52,6 +52,11 @@ crewship:
       stopped_hours: 24
   browsers:
     idle_timeout_min: 30
+  # The account Infinitary runs as for its own install and update rights. An empty value uses `user`.
+  # With the agents profile on, Crewship writes the narrow sudoers rule that lets this account run
+  # the app's update path without a password (docs/configuration.md#infinitary-update-right).
+  infinitary:
+    account: ""
   firstmate:
     # Upstream Firstmate's main, fetched on every apply and kept as origin/main
     # plus the patch layer in blueprint/patches/firstmate/, so a host stays current - which

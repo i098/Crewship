@@ -89,6 +89,8 @@ shift 3
 exec "$@"
 """,
     )
+    update_rights_script = tmp_path / "update-rights/check.sh"
+    _write_exe(update_rights_script, "#!/bin/sh\nprintf 'ok package 0.8.20~alpha.220\\n'\n")
 
     cfg_path = tmp_path / "verify.json"
     cfg = {
@@ -114,6 +116,8 @@ exec "$@"
         "bulk_env_keys": ["BLAZE_CACHE_MAX"],
         "expected_user_units": ["rex.socket"],
         "expected_paths": ["/home/crew/.local/bin/btop"],
+        "infinitary_account": "crew",
+        "update_rights_script": str(update_rights_script),
     }
     cfg_path.write_text(json.dumps(cfg), encoding="utf-8")
     return root, cfg_path, stub_bin
@@ -124,10 +128,11 @@ def _run_verify(
     cfg_path: Path,
     stub_bin: Path,
     extra_env: dict[str, str] | None = None,
+    verify_bin: Path = VERIFY_BIN,
 ) -> subprocess.CompletedProcess[str]:
     env = {**os.environ, "PATH": f"{stub_bin}:{os.environ['PATH']}", **(extra_env or {})}
     return subprocess.run(
-        [sys.executable, str(VERIFY_BIN), "--config", str(cfg_path), "--root", str(root)],
+        [sys.executable, str(verify_bin), "--config", str(cfg_path), "--root", str(root)],
         env=env,
         capture_output=True,
         text=True,
@@ -538,6 +543,89 @@ echo 'rollback:system' >> {log_file}
 """
 
 
+def test_crewship_verify_runs_update_rights_as_the_infinitary_account(tmp_path: Path) -> None:
+    root, cfg_path, stub_bin = _setup_valid_root(tmp_path)
+    cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
+    cfg["infinitary_account"] = "infworker"
+    cfg_path.write_text(json.dumps(cfg), encoding="utf-8")
+    with (root / "etc/passwd").open("a", encoding="utf-8") as passwd:
+        passwd.write("infworker:x:1002:1002::/var/lib/infinitary-worker:/usr/sbin/nologin\n")
+    runuser_log = tmp_path / "runuser.log"
+    _write_exe(
+        stub_bin / "runuser",
+        f"""#!/bin/sh
+echo "$*" >> {runuser_log}
+shift 3
+exec "$@"
+""",
+    )
+
+    ok = _run_verify(root, cfg_path, stub_bin, extra_env={"CREWSHIP_VERIFY_FORCE_RUNUSER": "1"})
+    assert ok.returncode == 0, ok.stderr
+    log = runuser_log.read_text(encoding="utf-8")
+    assert (
+        "-u infworker -- env HOME=/var/lib/infinitary-worker USER=infworker" in log
+    ), log
+    assert str(Path(cfg["update_rights_script"])) in log
+
+    lost = tmp_path / "update-rights/check.sh"
+    _write_exe(lost, "#!/bin/sh\nprintf 'LOST: sudo -n true: no\\n'\nexit 1\n")
+    bad = _run_verify(root, cfg_path, stub_bin, extra_env={"CREWSHIP_VERIFY_FORCE_RUNUSER": "1"})
+    assert bad.returncode == 1
+    assert (
+        "update-rights/check.sh as infworker did not print ok (rc=1): LOST: sudo -n true: no"
+        in bad.stderr
+    )
+
+    _write_exe(lost, "#!/bin/sh\nprintf 'not ok\\n'\n")
+    bad_text = _run_verify(
+        root, cfg_path, stub_bin, extra_env={"CREWSHIP_VERIFY_FORCE_RUNUSER": "1"}
+    )
+    assert bad_text.returncode == 1
+    assert "did not print ok (rc=0): not ok" in bad_text.stderr
+
+    _write_exe(lost, "#!/bin/sh\nprintf 'ok package 0.8.20~alpha.220\\n'\nexit 1\n")
+    bad_rc = _run_verify(
+        root, cfg_path, stub_bin, extra_env={"CREWSHIP_VERIFY_FORCE_RUNUSER": "1"}
+    )
+    assert bad_rc.returncode == 1
+    assert "did not print ok (rc=1): ok package" in bad_rc.stderr
+
+    _write_exe(lost, "#!/bin/sh\nexit 1\n")
+    cfg["profiles"]["agents"] = False
+    cfg_path.write_text(json.dumps(cfg), encoding="utf-8")
+    skipped = _run_verify(
+        root, cfg_path, stub_bin, extra_env={"CREWSHIP_VERIFY_FORCE_RUNUSER": "1"}
+    )
+    assert skipped.returncode == 0, skipped.stderr
+
+
+def test_crewship_verify_finds_the_default_update_rights_script_beside_itself(
+    tmp_path: Path,
+) -> None:
+    root, cfg_path, stub_bin = _setup_valid_root(tmp_path)
+    cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
+    del cfg["update_rights_script"]
+    cfg_path.write_text(json.dumps(cfg), encoding="utf-8")
+    copied = tmp_path / "maintenance/crewship-verify"
+    _write_exe(copied, VERIFY_BIN.read_text(encoding="utf-8"))
+    _write_exe(
+        tmp_path / "maintenance/update-rights/check.sh",
+        "#!/bin/sh\nprintf 'ok package 0.8.20~alpha.220\\n'\n",
+    )
+
+    ok = _run_verify(root, cfg_path, stub_bin, verify_bin=copied)
+    assert ok.returncode == 0, ok.stderr
+
+    _write_exe(
+        tmp_path / "maintenance/update-rights/check.sh",
+        "#!/bin/sh\nprintf 'LOST: sudo -n true: refused\\n'\nexit 1\n",
+    )
+    bad = _run_verify(root, cfg_path, stub_bin, verify_bin=copied)
+    assert bad.returncode == 1
+    assert "update-rights/check.sh as crew did not print ok" in bad.stderr
+
+
 def _setup_pull_env(
     tmp_path: Path,
     verify_rc: int,
@@ -546,11 +634,11 @@ def _setup_pull_env(
     old_env_in_store: bool = True,
 ) -> tuple[dict[str, str], Path, Path, Path]:
     """A host with the fleet nix.conf, one pull from the old generations to the new ones.
-
     fail_at names the step that fails: system (after its new generation), home-before-links,
     home-after-links, home-after-install or health; verify_rc fails crewship-verify. old_env_in_store
     False is a store that no longer has the old home's user-environment, so the rollback builds it again.
     """
+
     stub_bin = tmp_path / "bin"
     state = tmp_path / "state"
     state.mkdir()
