@@ -372,6 +372,38 @@ PY
     grep -Eq '^PartOf=(.* )?apport\.service( |$)' "$sysctl_unit"
     touch $out
   '';
+  # The checked-in manifest (nix/render-manifest.json) feeds Nix evaluation so it never builds
+  # the renderer (no IFD). This check verifies the rendered trees produce exactly those entries.
+  missingManifestEntries = lib.concatMap (role:
+    let
+      linked = homeConfigurations.${role}.config.home.file;
+      etc = systemConfigs.${role}.config.environment.etc;
+      expectedHome = lib.filter (e: !(linked ? ${e}))
+        homeConfigurations.${role}.config.crewship.renderedHomeEntries;
+      expectedEtc = lib.filter (p: !(etc ? ${p}))
+        systemConfigs.${role}.config.crewship.renderedSystemEtc;
+    in map (e: "${role}: home ${e}") expectedHome ++ map (p: "${role}: etc ${p}") expectedEtc
+  ) (lib.attrNames roles);
+  renderManifestCheck =
+    if missingManifestEntries != [ ] then
+      throw "render manifest entries are not linked by Nix: ${lib.concatStringsSep ", " missingManifestEntries}"
+    else
+      pkgs.runCommand "crewship-render-manifest-check" { } ''
+        set -eu
+        ${lib.concatMapStringsSep "\n" (role: ''
+          home_manifest=$(dirname ${homeConfigurations.${role}.config.crewship.rendered})/manifest.json
+          ${pkgs.jq}/bin/jq -e --argjson expected '${builtins.toJSON homeConfigurations.${role}.config.crewship.renderedHomeEntries}' '.entries == $expected' "$home_manifest"
+          (cd ${homeConfigurations.${role}.config.crewship.rendered} && find . -mindepth 1 -maxdepth 1 -printf '%f\n' | LC_ALL=C sort) > actual-home-entries
+          ${pkgs.jq}/bin/jq -r '.entries[]' "$home_manifest" | LC_ALL=C sort > manifest-home-entries
+          diff -u actual-home-entries manifest-home-entries
+          sys_manifest=$(dirname ${systemConfigs.${role}.config.crewship.rendered})/manifest.json
+          ${pkgs.jq}/bin/jq -e --argjson expected '${builtins.toJSON systemConfigs.${role}.config.crewship.renderedSystemEtc}' '.etc == $expected' "$sys_manifest"
+          (if [ -d ${systemConfigs.${role}.config.crewship.rendered}/etc ]; then cd ${systemConfigs.${role}.config.crewship.rendered}/etc && find . -type f -printf '%P\n' | grep -v '^systemd/system/' || true; fi) | LC_ALL=C sort > actual-system-etc
+          ${pkgs.jq}/bin/jq -r '.etc[]' "$sys_manifest" | LC_ALL=C sort > manifest-system-etc
+          diff -u actual-system-etc manifest-system-etc
+        '') (lib.attrNames roles)}
+        touch $out
+      '';
 in
 {
   inherit systemConfigs homeConfigurations;
@@ -381,6 +413,7 @@ in
     firewall-bounded-check = firewallBoundedCheck;
     native-units-check = nativeUnitsCheck;
     infinitary-update-right = infinitaryUpdateRightCheck;
+    render-manifest-check = renderManifestCheck;
   } // lib.mapAttrs' (role: _: lib.nameValuePair "golden-${role}" (pkgs.runCommand "golden-${role}" { } ''
     ${pkgs.python3}/bin/python3 ${./golden.py} ${systemConfigs.${role}.config.crewship.rendered} \
       ${homeConfigurations.${role}.config.crewship.rendered} > listing

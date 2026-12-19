@@ -19,9 +19,7 @@ let
   caFile = "${caBundle}/etc/ssl/certs/ca-bundle.crt";
   files = "${cs.render "system" "/" home}/files";
   # The rendered /etc files outside /etc/systemd/system, which system-manager owns as one directory.
-  etcFiles = lib.filter (p: !lib.hasPrefix "systemd/system/" p)
-    (map (p: builtins.unsafeDiscardStringContext (lib.removePrefix "${files}/etc/" (toString p)))
-      (lib.optionals (builtins.pathExists "${files}/etc") (lib.filesystem.listFilesRecursive "${files}/etc")));
+  etcFiles = cs.renderedSystemEtc;
 
   agentSysctlFile = pkgs.writeText "60-agent-host.conf" ''
     # Managed by Crewship (docs/capacity.md).

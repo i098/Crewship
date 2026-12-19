@@ -9,6 +9,8 @@ Usage: render.py <repo> <spec.json> <out>. Only the site.yml imports named in th
 Every non-file task reachable from site.yml (regardless of conditions, including direct site.yml tasks
 and handlers), any seed (`force: false`), any site.yml task file not in `crewship.tasks`, and any
 file task that needs a run-time result is listed in <out>/unported, so the golden files show it.
+<out>/manifest.json lists the top-level entries under <out>/files and the non-systemd /etc files,
+so the checked-in Nix manifest can be verified against the rendered tree.
 """
 
 import ast
@@ -359,6 +361,19 @@ def main():
     run.links()
     unported = run.unported + static_unported(repo, plays, wanted, ported)
     (out / "unported").write_text("".join(f"{line}\n" for line in unported))
+    files = out / "files"
+    etc_root = files / "etc"
+    etc = sorted(
+        p.relative_to(etc_root).as_posix()
+        for p in etc_root.rglob("*")
+        if p.is_file()
+        and not p.relative_to(etc_root).as_posix().startswith("systemd/system/")
+    ) if etc_root.is_dir() else []
+    rendered = {
+        "entries": sorted(p.name for p in files.iterdir()) if files.is_dir() else [],
+        "etc": etc,
+    }
+    (out / "manifest.json").write_text(json.dumps(rendered, indent=2, sort_keys=True) + "\n")
 
 
 if __name__ == "__main__":
