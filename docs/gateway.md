@@ -75,7 +75,7 @@ Other addresses can still sign in.
 - The gateway is off by default, so a new host opens no tunnel. To turn it on, set `profiles.gateway: true` in `.local/host.yml` and run `./ship.sh launch`.
 - A host config that already sets `profiles.gateway: true` keeps it. An update never opens or closes a tunnel on its own.
 - To turn it off, set `profiles.gateway: false` in `.local/host.yml` and run `./ship.sh launch`. The apply stops and removes both services.
-- On Nix-managed hosts (`nix/home/edge.nix`), set `profiles.gateway = true` and switch to install the gateway, run `crewship-gateway password --if-missing` (printing the `initial-password` file path on first activation), and start both services; set `profiles.gateway = false` and switch to remove the units and stop both services immediately.
+- On Nix-managed hosts (`nix/home/edge.nix`), set `profiles.gateway = true` and switch to install the gateway, run `crewship-gateway password --if-missing` (printing the `initial-password` file path on first activation), and start both services; set `profiles.gateway = false` and switch to remove the units and stop both services immediately. With `start_services: false` the switch removes the units and makes no systemd call, so running services keep running until the account's user manager restarts.
 
 ## How it works
 

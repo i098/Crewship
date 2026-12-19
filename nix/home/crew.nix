@@ -1,9 +1,11 @@
-# The crew account: home-manager links the home half of the rendered tasks (user units, scripts, configs).
+# The crew account: home-manager links the home files that the native modules imported below write (user units,
+# scripts, configs); the render manifest lists no home entry.
 # No sd-switch: its first run stopped every active user unit while the account's login sessions closed.
 # Instead, manageUserUnits reloads the user manager and manages ONLY the unit files of the home generation (leaving
 # foreign units such as no-mistakes-daemon-* alone): it starts enabled timers and new oneshot setup units in batch so
 # After=/Wants= ordering holds, restarts changed enabled oneshots and long-running services (including
-# X-Restart-Triggers changes), and stops units that left the generation or are no longer enabled.
+# X-Restart-Triggers changes) except crewship-vnc and fm-imessage, which it only starts, and stops units that left the
+# generation or are no longer enabled.
 { lib, cs, config, pkgs, ... }:
 let
   inherit (cs.doc) user home;
@@ -196,8 +198,12 @@ let
           bun_bin="${cs.callPkg ../pkgs/bun.nix { }}/bin/bun"
           rc=0
           "$bun_bin" "$HOME/.local/bin/imessage-deploy.ts" needed || rc=$?
+          # As imessage.yml: 3 means a staged bridge waits, 0 means none; any other code fails the switch.
           if [ "$rc" -eq 3 ]; then
             "$bun_bin" "$HOME/.local/bin/imessage-deploy.ts"
+          elif [ "$rc" -ne 0 ]; then
+            echo "crewship: imessage-deploy.ts needed failed with exit code $rc" >&2
+            exit "$rc"
           fi
         )
       fi

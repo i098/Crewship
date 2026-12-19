@@ -969,6 +969,7 @@ PY
   rollbackCheck = let
     managed = "${homeConfigurations.agent.activationPackage}/crewship-home-rollback";
     offline = "${offlineAgentHome.activationPackage}/crewship-home-rollback";
+    imessageStep = pkgs.writeText "units-step" homeConfigurations.agent.config.home.activation.manageUserUnits.data;
   in pkgs.runCommand "crewship-home-rollback-stops-what-the-failed-switch-started" { } ''
     set -euo pipefail
     export HOME=$TMPDIR/home SCTL_LOG=$TMPDIR/sctl.log XDG_RUNTIME_DIR=$TMPDIR/xdg CREWSHIP_SYSTEMCTL=${loggingSystemctl}
@@ -1005,6 +1006,22 @@ PY
     touch main/crewship-home-rollback
     ${managed} "$PWD/failed" "$PWD/main"
     test ! -e "$SCTL_LOG"
+
+    # Review finding: as imessage.yml, an imessage-deploy.ts needed result other than 0 or 3 fails the units step, so a
+    # broken check never lets a switch pass without the staged bridge. The stand-in bun runs the script with sh.
+    mkdir -p "$HOME/.local/bin" "$HOME/.local/share/crewship/imessage/stage"
+    printf '#!/bin/sh\n[ "$1" = needed ] && exit "$NEEDED_RC"\necho deployed > "$TMPDIR/deployed"\n' > "$HOME/.local/bin/imessage-deploy.ts"
+    chmod +x "$HOME/.local/bin/imessage-deploy.ts"
+    # The activation's own units step, as a switch runs it with set -e.
+    units_step() { NEEDED_RC=$1 oldGenPath=$PWD/failed newGenPath=$PWD/failed \
+      sh -ec "$(sed -e 's|[^" ]*/bin/bun"|sh"|' ${imessageStep})"; }
+    units_step 0
+    test ! -e "$TMPDIR/deployed"
+    units_step 3
+    test -e "$TMPDIR/deployed"
+    rm "$TMPDIR/deployed"
+    if units_step 1; then echo "a failed imessage-deploy.ts needed check passed the units step" >&2; exit 1; fi
+    test ! -e "$TMPDIR/deployed"
     touch $out
   '';
 in
