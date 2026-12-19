@@ -1,14 +1,13 @@
 import { expect, test } from "bun:test";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { bridgeNatives, hasNative, loadState, markHealthy, nativesDir, onStart, Turns } from "./selfheal.ts";
+import { bridgeNatives, hasNative, loadState, markHealthy, natives, nativesDir, onStart, Turns } from "./selfheal.ts";
 
-// A fake omp that prints a version but unpacks no natives, so every start fails its natives check.
+// Bun itself in omp's place: a compiled program that prints a version but unpacks no natives, so every start fails its natives check.
 const withHome = async (run: (env: Record<string, string>, dir: string) => Promise<void>) => {
   const dir = mkdtempSync(join(process.env.TMPDIR || "/tmp", "selfheal-"));
-  writeFileSync(`${dir}/omp`, "#!/bin/sh\necho omp/0.0.1\n");
-  chmodSync(`${dir}/omp`, 0o755);
+  symlinkSync(process.execPath, `${dir}/omp`);
   const env = { PATH: process.env.PATH ?? "", HOME: dir, TMPDIR: dir, STATE_DIRECTORY: `${dir}/state`, FM_IMESSAGE_OMP: `${dir}/omp`,
     FM_IMESSAGE_SEND: "false", FM_IMESSAGE_PORT: "1", FM_IMESSAGE_ALERT_STATUS: `${dir}/alerts.status` };
   try { await run(env, dir); } finally { rmSync(dir, { recursive: true, force: true }); }
@@ -63,7 +62,8 @@ test("a healthy bridge gets no alert and its failure count is cleared", () => wi
   } finally { server.stop(true); }
 }));
 
-// A fake omp install whose pi-natives throws on import until native/a.node exists; the platform package holds a.node.
+// omp as the bun install and the Nix package lay it out: a script with its own @oh-my-pi packages beside it, and no ~/.omp/natives.
+// Its pi-natives throws on import until native/a.node exists; the platform package holds a.node.
 const withInstall = async (platformHasNode: boolean, run: (env: Record<string, string>, native: string) => Promise<void>) => {
   const dir = mkdtempSync(join(process.env.TMPDIR || "/tmp", "selfheal-bridge-"));
   const pkg = `${dir}/node_modules/@oh-my-pi/pi-natives`;
@@ -73,10 +73,22 @@ const withInstall = async (platformHasNode: boolean, run: (env: Record<string, s
   writeFileSync(`${pkg}/package.json`, JSON.stringify({ name: "@oh-my-pi/pi-natives", type: "module", main: "./native/index.js" }));
   writeFileSync(`${pkg}/native/index.js`, `import { accessSync } from "node:fs";\naccessSync(new URL("./a.node", import.meta.url));\n`);
   if (platformHasNode) writeFileSync(`${platform}/a.node`, "x");
-  writeFileSync(`${dir}/omp`, "#!/bin/sh\n");
+  writeFileSync(`${dir}/omp`, "#!/bin/sh\necho omp/19.5.1\n");
   chmodSync(`${dir}/omp`, 0o755);
-  try { await run({ PATH: process.env.PATH ?? "", FM_IMESSAGE_OMP: `${dir}/omp` }, `${pkg}/native`); } finally { rmSync(dir, { recursive: true, force: true }); }
+  const env = { PATH: process.env.PATH ?? "", HOME: dir, TMPDIR: dir, STATE_DIRECTORY: `${dir}/state`, FM_IMESSAGE_OMP: `${dir}/omp` };
+  try { await run(env, `${pkg}/native`); } finally { rmSync(dir, { recursive: true, force: true }); }
 };
+
+// #1853: only a compiled omp unpacks its natives into ~/.omp/natives; an omp built from npm packages loads its own.
+test("a compiled omp whose natives do not unpack into ~/.omp/natives fails the natives check", () => withHome(async (env) => {
+  await expect(natives(env)).rejects.toThrow(/did not unpack natives that load/);
+}));
+
+test("an omp built from npm packages passes the start check, though it never writes ~/.omp/natives", () => withInstall(true, async (env, native) => {
+  writeFileSync(`${native}/a.node`, "x");
+  await onStart(env);
+  expect(loadState(env)).toEqual({ pending: true, fails: 0, alerted: false });
+}));
 
 test("a pi-natives install with its .node missing is repaired from the platform package and then loads", () => withInstall(true, async (env, native) => {
   expect(existsSync(`${native}/a.node`)).toBe(false);
