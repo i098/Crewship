@@ -185,10 +185,10 @@ def test_golden_roles_match_and_catch_new_runtime_ansible_step(tmp_path: Path) -
     for sub in ("nix", "apps", "tools", "scripts", "docs"):
         (dirty_repo / sub).symlink_to(ROOT / sub)
 
-    # 1. Gated still-unported file (project_databases.yml is off in both golden roles)
-    project_databases_yml = dirty_repo / "blueprint/ansible/tasks/project_databases.yml"
-    project_databases_yml.write_text(
-        project_databases_yml.read_text()
+    # 1. Gated still-unported file (rename.yml runs only `when: crewship_user_exists`)
+    rename_yml = dirty_repo / "blueprint/ansible/tasks/rename.yml"
+    rename_yml.write_text(
+        rename_yml.read_text()
         + "\n- name: Synthetic gated runtime step\n  ansible.builtin.command: /bin/true\n"
     )
 
@@ -217,7 +217,7 @@ def test_golden_roles_match_and_catch_new_runtime_ansible_step(tmp_path: Path) -
     dirty_actual = _render_golden(dirty_repo, "agent", tmp_path / "dirty-agent")
     clean_expected = (ROOT / "nix/tests/golden/agent").read_text()
     assert dirty_actual != clean_expected
-    assert "unported project_databases.yml: Synthetic gated runtime step" in dirty_actual
+    assert "unported rename.yml: Synthetic gated runtime step" in dirty_actual
     assert "unported unlisted_synthetic.yml: task file not in crewship.tasks" in dirty_actual
     assert "unported unlisted_synthetic.yml: Synthetic unlisted task" in dirty_actual
     assert "unported data_dir.yml: Synthetic nested unported step" in dirty_actual
@@ -270,20 +270,7 @@ def _render_manifest(repo: Path, doc: dict, root: str, out_dir: Path) -> dict:
 
 def _manifest_conditions(doc: dict) -> dict[str, bool]:
     profiles = {**PROFILE_DEFAULTS, **(doc.get("profiles") or {})}
-    usage = doc.get("usage") or {}
-    runner_up = doc.get("runner_up") or {}
-    return {
-        "agents": profiles.get("agents", False),
-        "firstmate": profiles.get("firstmate", False),
-        "chat": profiles.get("chat", False),
-        "project_databases": profiles.get("project_databases", False),
-        "token_suggestions": "token_suggestions" in doc,
-        "board": "board" in doc,
-        "github_board": "github_board" in doc,
-        "usage": bool(usage.get("endpoint") or "") and bool(usage.get("enabled", True)),
-        "blaze_xfs": bool(runner_up.get("build_gate", False))
-        and bool(runner_up.get("blaze_xfs_mount") or ""),
-    }
+    return {"agents": profiles.get("agents", False)}
 
 
 def _expected_manifest_entries(entries: list[dict], doc: dict) -> list[str]:
@@ -346,17 +333,7 @@ SYSTEM_MANIFEST_CASES = {
 
 def test_checked_in_render_manifest_matches_rendered_home_entries(tmp_path: Path) -> None:
     manifest = json.loads((ROOT / "nix/render-manifest.json").read_text())
-    condition_names = {
-        "agents",
-        "firstmate",
-        "chat",
-        "project_databases",
-        "token_suggestions",
-        "board",
-        "github_board",
-        "usage",
-        "blaze_xfs",
-    }
+    condition_names = {"agents"}
     assert {
         name for entry in manifest["home"]["entries"] + manifest["system"]["etc"] for name in entry["when"]
     } == condition_names
@@ -398,3 +375,59 @@ def test_checked_in_render_manifest_matches_rendered_home_entries(tmp_path: Path
         "sudoers.d/91-crew-infinitary-update",
         "sudoers.d/91-infinitary-user-infinitary-update",
     }
+
+
+def test_ported_agent_area_files_are_skipped_by_renderer_and_kept_for_ansible(
+    tmp_path: Path,
+) -> None:
+    """Renderer skips the 15 ported agent-area task files (+ omp_models.yml) while Ansible keeps them."""
+    expected_ported = {
+        "rex.yml",
+        "chat.yml",
+        "agents.yml",
+        "omp_models.yml",
+        "usage.yml",
+        "token_suggestions.yml",
+        "browser_prune.yml",
+        "firstmate.yml",
+        "dead_man_switch.yml",
+        "gh_webhook.yml",
+        "token_accel.yml",
+        "gh_replies.yml",
+        "github_board.yml",
+        "board.yml",
+        "project_databases.yml",
+        "blaze_xfs.yml",
+    }
+    ported = set(_collect_list(ROOT, "ported"))
+    tasks = set(_collect_list(ROOT, "tasks"))
+    assert expected_ported <= ported
+    assert expected_ported.isdisjoint(tasks)
+
+    # Every legacy Ansible task file stays in place for ship.sh launch.
+    for name in expected_ported:
+        assert (ROOT / "blueprint/ansible/tasks" / name).is_file(), f"missing Ansible file {name}"
+
+    # Running the renderer live produces no unported entries for any ported agent-area file.
+    rendered_agent = _render_golden(ROOT, "agent", tmp_path / "clean-agent")
+    for name in expected_ported:
+        assert f"unported {name}:" not in rendered_agent
+
+    # Neither golden listing contains any unported entry from the ported agent-area files.
+    for role in ("agent", "fleet"):
+        listing = (ROOT / "nix/tests/golden" / role).read_text()
+        for name in expected_ported:
+            assert f"unported {name}:" not in listing
+
+    # Removing a ported file from crewship.ported makes render.py flag its steps as unported again.
+    unported_repo = tmp_path / "unported-repo"
+    unported_repo.mkdir()
+    shutil.copytree(ROOT / "nix", unported_repo / "nix", symlinks=True)
+    for sub in ("blueprint", "apps", "tools", "scripts", "docs"):
+        (unported_repo / sub).symlink_to(ROOT / sub)
+    agents_nix = unported_repo / "nix/system/agents.nix"
+    agents_nix.write_text(agents_nix.read_text().replace('"chat.yml"\n', ""))
+
+    reverted = _render_golden(unported_repo, "agent", tmp_path / "reverted-agent")
+    assert "unported chat.yml: task file not in crewship.tasks" in reverted
+    assert "unported chat.yml: Seed the chat client configs that are absent" in reverted

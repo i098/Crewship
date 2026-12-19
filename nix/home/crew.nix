@@ -1,7 +1,11 @@
-# The crew account: home-manager links the home half of the rendered tasks (user units, scripts, configs).
-# No sd-switch: its first run stopped every active user unit while the account's login sessions closed (the cause is inferred from the journal).
-# The activation entry below reloads the user manager and starts the enabled timers and rex.socket when services
-# are on; running services keep running.
+# The crew account: home-manager links the home files that the native modules imported below write (user units,
+# scripts, configs); the render manifest lists no home entry.
+# No sd-switch: its first run stopped every active user unit while the account's login sessions closed.
+# Instead, manageUserUnits reloads the user manager and manages ONLY the unit files of the home generation (leaving
+# foreign units such as no-mistakes-daemon-* alone): it starts enabled sockets, then enabled timers and new oneshot
+# setup units in batch so After=/Wants= ordering holds, restarts changed enabled oneshots and long-running services (including
+# X-Restart-Triggers changes) except crewship-vnc and fm-imessage, which it only starts, and stops units that left the
+# generation or are no longer enabled.
 { lib, cs, config, pkgs, ... }:
 let
   inherit (cs.doc) user home;
@@ -19,6 +23,215 @@ let
     cd ${rendered}
     find . ${stateFiles} -exec cp --parents {} $out \;
   '';
+
+  manageUserUnitsScript = pkgs.writeScript "crewship-manage-user-units" ''
+    #!${pkgs.python3}/bin/python3
+    import hashlib
+    import json
+    import os
+    import pathlib
+    import subprocess
+    import sys
+
+    home_dir = pathlib.Path(os.environ["HOME"])
+    systemctl = os.environ.get("CREWSHIP_SYSTEMCTL", ${builtins.toJSON config.systemd.user.systemctlPath})
+    unit_dir = home_dir / ".config/systemd/user"
+    state_file = home_dir / ".local/state/crewship/managed-user-units.json"
+    old_gen = os.environ.get("CREWSHIP_OLD_GEN_PATH", "").strip()
+    failed = []
+
+    def run_ctl(*args, allow=(0,)):
+        if subprocess.run([systemctl, "--user", *args], check=False).returncode not in allow:
+            failed.append(" ".join(args))
+
+    def units_dir(gen_path):
+        return pathlib.Path(gen_path) / "home-files/.config/systemd/user"
+
+    def collect(gen_path):
+        # Every unit file of a generation is Crewship's, and its own wants folders say which ones it enables; a unit
+        # another tool linked into /nix/store is in no generation. Rendered wants links point into the live home, so
+        # read the unit file kept in the generation.
+        base_dir = units_dir(gen_path)
+        if not base_dir.is_dir():
+            return {}
+        enabled = {e.name for w in ("default.target.wants", "timers.target.wants", "sockets.target.wants") if (base_dir / w).is_dir()
+                   for e in (base_dir / w).iterdir()}
+        units = {}
+        for entry in sorted(base_dir.iterdir()):
+            name = entry.name
+            if "@" in name or not name.endswith((".service", ".timer", ".socket")):
+                continue
+            target = entry.resolve()
+            if not target.is_file():
+                continue
+            raw = target.read_bytes()
+            lines = [line.strip() for line in raw.decode("utf-8", errors="replace").splitlines()]
+            units[name] = {
+                "sha256": hashlib.sha256(raw).hexdigest(),
+                "oneshot": "Type=oneshot" in lines,
+                "requires": [u for line in lines if line.startswith("Requires=") for u in line[9:].split()],
+                "wanted": name in enabled,
+            }
+        return units
+
+    def write_record(units):
+        state_file.parent.mkdir(parents=True, exist_ok=True)
+        tmp = state_file.with_suffix(".tmp")
+        tmp.write_text(json.dumps(units, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+        tmp.replace(state_file)
+
+    prev = {}
+    if state_file.is_file():
+        try:
+            prev = json.loads(state_file.read_text(encoding="utf-8"))
+        except Exception:
+            prev = {}
+    elif old_gen:
+        # No record yet, as on the first switch after main's crew.nix: the old generation's units are the ones that run.
+        prev = collect(old_gen)
+
+    new_dir = units_dir(os.environ["CREWSHIP_NEW_GEN_PATH"])
+    current = collect(os.environ["CREWSHIP_NEW_GEN_PATH"])
+
+    if sys.argv[1:] == ["--record-only"]:
+        # start_services false allows no systemd call (CONTRIBUTING.md). The units that run now keep running, and a user
+        # manager restart starts the staged ones, so the record holds both: the next managed switch then stops what left
+        # either. A changed unit may then run either text, so its hash becomes one that matches no unit text: the next
+        # managed switch restarts it also when it brings back the text that ran before.
+        staged = {**current, **prev}
+        for name in set(prev) & set(current):
+            old = prev[name] if isinstance(prev[name], dict) else {"sha256": prev[name]}
+            staged[name] = {**old, "wanted": old.get("wanted", True) or current[name]["wanted"]}
+            if old.get("sha256") != current[name]["sha256"]:
+                staged[name]["sha256"] = "staged"
+        if staged:
+            write_record(staged)
+        sys.exit(0)
+
+    new_files = {p.name for p in new_dir.iterdir()} if new_dir.is_dir() else set()
+
+    def changed(name):
+        old_meta = prev.get(name)
+        old_hash = old_meta["sha256"] if isinstance(old_meta, dict) else old_meta
+        return old_hash is not None and old_hash != current[name]["sha256"]
+
+    def ours(name):
+        # linkGeneration has removed the files of units that left the generation; a file still at such a path is a
+        # unit someone else installed under the same name.
+        path = unit_dir / name
+        return name in new_files or not (path.exists() or path.is_symlink())
+
+    def active(name):
+        return subprocess.run([systemctl, "--user", "is-active", "--quiet", name], check=False).returncode == 0
+
+    # Stop managed units that left the generation or are no longer enabled. A timer stops first, then its service, which
+    # ends a run in progress (usage export, manual or timed token report) without the timer starting another.
+    was_on = {n for n, meta in prev.items() if not isinstance(meta, dict) or meta.get("wanted", True)}
+    is_on = {n for n, meta in current.items() if meta["wanted"]}
+    gone = sorted((set(prev) - set(current)) | (was_on - is_on))
+    timers_gone = [n for n in gone if n.endswith(".timer")]
+    for name in dict.fromkeys(timers_gone + [n[: -len(".timer")] + ".service" for n in timers_gone] + gone):
+        if ours(name):
+            # 5: the unit is no longer loaded because it was already stopped, as after a rollback.
+            run_ctl("stop", name, allow=(0, 5))
+
+    # Reload only after the stops: a reload drops a removed timer's link to its service, and systemd then fails the
+    # running timer ("Unit to trigger vanished") instead of stopping it.
+    run_ctl("daemon-reload")
+
+    # A timer that requires a check unit (the token suggestions receipt check) rearms only on a fresh pass of that
+    # check, never on a RemainAfterExit pass from before: when the timer is stopped or the check changed, the check runs
+    # again first. Its refusal (no completed cycle for these inputs) keeps the timer stopped by design, so it is the one
+    # result that does not fail the switch. A running timer with an unchanged check is left as it is.
+    gates = set()
+    for name in sorted(n for n in is_on if n.endswith(".timer")):
+        need = current[name]["requires"]
+        gates.update(need)
+        if need and (not active(name) or any(u in current and changed(u) for u in need)):
+            if subprocess.run([systemctl, "--user", "restart", *need], check=False).returncode != 0:
+                continue
+        run_ctl("start", name)
+
+    # A socket (rex.socket, which crewship-verify expects active) starts its service on the first connection.
+    for name in sorted(n for n in is_on if n.endswith(".socket")):
+        run_ctl("start", name)
+
+    # Batch oneshot units so systemd honors After=/Wants= ordering across them;
+    # restart oneshots whose recorded unit text or X-Restart-Triggers changed so RemainAfterExit units re-run.
+    oneshot_start = []
+    oneshot_restart = []
+    for name in sorted(n for n in is_on - gates if n.endswith(".service") and current[n]["oneshot"]):
+        (oneshot_restart if changed(name) else oneshot_start).append(name)
+    if oneshot_start:
+        run_ctl("start", *oneshot_start)
+    if oneshot_restart:
+        run_ctl("restart", *oneshot_restart)
+
+    # Start new long-running services and restart ones whose unit text or X-Restart-Triggers changed. Each call waits
+    # for its job, so a start that fails (such as at the start limit) fails the switch. A restart would end the review
+    # desktop's session, and the iMessage bridge upgrades only through imessage-deploy (docs/imessage.md), so a switch
+    # only starts those two.
+    for name in sorted(n for n in is_on if n.endswith(".service") and not current[n]["oneshot"]):
+        keep = name in ("crewship-vnc.service", "fm-imessage.service")
+        run_ctl("restart" if changed(name) and not keep else "start", name)
+
+    if failed:
+        # A failed setup (such as a refused Firstmate pin) fails the switch. The record then also holds what this switch
+        # may have started, so a retry runs the failed units again and a rollback stops the new ones and restarts the
+        # changed ones.
+        write_record({**prev, **current})
+        sys.exit("crewship: these user unit actions failed, so the switch fails: " + "; ".join(failed))
+    write_record(current)
+  '';
+  # The units step of a switch, also run by the rollback below. With start_services false, or with no user manager to
+  # reach, it makes no systemd call (CONTRIBUTING.md) and adds the staged units to the record, so the next managed
+  # switch catches up on what changed meanwhile.
+  runManageUserUnits = if cs.doc.start_services then ''
+    xdg_runtime="''${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+    if [ -S "$xdg_runtime/bus" ]; then
+      export XDG_RUNTIME_DIR="$xdg_runtime"
+      ${manageUserUnitsScript}
+      if [ -x "$HOME/.local/bin/imessage-deploy.ts" ] && [ -d "$HOME/.local/share/crewship/imessage/stage" ]; then
+        (
+          # The activation PATH holds only home-manager's own tools, and the deploy tool runs flock and systemctl.
+          export FM_DEPLOY_SYSTEMCTL=${config.systemd.user.systemctlPath} FM_IMESSAGE_DIR="$HOME/.local/share/crewship/imessage" PATH="${pkgs.util-linux}/bin:$PATH"
+          bun_bin="${cs.callPkg ../pkgs/bun.nix { }}/bin/bun"
+          rc=0
+          "$bun_bin" "$HOME/.local/bin/imessage-deploy.ts" needed || rc=$?
+          # As imessage.yml: 3 means a staged bridge waits, 0 means none; any other code fails the switch.
+          if [ "$rc" -eq 3 ]; then
+            "$bun_bin" "$HOME/.local/bin/imessage-deploy.ts"
+          elif [ "$rc" -ne 0 ]; then
+            echo "crewship: imessage-deploy.ts needed failed with exit code $rc" >&2
+            exit "$rc"
+          fi
+        )
+      fi
+    else
+      ${manageUserUnitsScript} --record-only
+    fi
+  '' else ''
+    ${manageUserUnitsScript} --record-only
+  '';
+  # crewship-pull and bootstrap.sh run this from the failed generation, because the generation they go back to can be
+  # main's crew.nix: its activation only starts timers, so it would leave a unit the failed switch added running.
+  homeRollback = pkgs.writeShellScript "crewship-home-rollback" ''
+    set -eu
+    failed=$1 restore=$2
+    # Home Manager compares a generation with current-home, which a switch that failed during activation never moved.
+    # Naming the failed generation makes the restored one's writeBoundary set the profile back and its linkGeneration
+    # remove the failed generation's links, such as the unit file of a service it added.
+    gcroots="''${XDG_STATE_HOME:-$HOME/.local/state}/home-manager/gcroots"
+    mkdir -p "$gcroots"
+    ln -sfn "$failed" "$gcroots/current-home"
+    "$restore/activate"
+    if [ ! -e "$restore/crewship-home-rollback" ]; then
+      # The record says what runs, including what the failed switch started; with no record the failed switch never
+      # reached its units step, so what runs is the restored generation's.
+      export CREWSHIP_OLD_GEN_PATH="$restore" CREWSHIP_NEW_GEN_PATH="$restore"
+      ${runManageUserUnits}
+    fi
+  '';
 in
 {
   imports = [ ../system/host.nix ./base.nix ./agents.nix ./ci.nix ./edge.nix ./messaging.nix ./desktop.nix ./guards.nix ];
@@ -30,6 +243,9 @@ in
   };
   crewship.rendered = rendered;
   systemd.user.startServices = false;
+  # Home Manager's own reload step runs `systemctl --user daemon-reload` even with startServices false. It stays empty:
+  # manageUserUnits reloads when service management is on, and start_services false allows no reload (CONTRIBUTING.md).
+  home.activation.reloadSystemd = lib.mkForce (lib.hm.dag.entryAfter [ "linkGeneration" ] "");
   home.activation.retireDispatcher = lib.hm.dag.entryBetween [ "linkGeneration" ] [ "writeBoundary" ] ''
     run ${pkgs.runtimeShell} ${../../blueprint/maintenance/retire-dispatcher.sh} offline ${config.systemd.user.systemctlPath}
   '';
@@ -57,61 +273,15 @@ in
       done
     fi
   '';
-  home.activation.startUserTimers = lib.hm.dag.entryAfter [ "linkGeneration" ] ''
-    xdg_runtime="''${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
-    if [ -z "''${DRY_RUN:-}" ] && [ -S "$xdg_runtime/bus" ]; then
-      export XDG_RUNTIME_DIR="$xdg_runtime"
-      sctl=${config.systemd.user.systemctlPath}
-      "$sctl" --user daemon-reload || true
-      ${lib.optionalString (cs.doc.start_services or true) ''
-        # The socket is not a timer, so start it with them; verify expects rex.socket active after a switch.
-        "$sctl" --user start rex.socket || true
-      ''}
-      "$sctl" --user list-unit-files --type=timer --state=enabled --no-legend | cut -d" " -f1 | grep -v "@" | xargs -r "$sctl" --user start --no-block || true
-      # Converge only the services owned by the four ported areas (never herdr or unrelated units).
-      # On a first switch with no saved hash, record the hash without restarting already-running services.
-      stamp_dir="$HOME/.local/state/crewship/unit-hashes"
-      mkdir -p "$stamp_dir"
-      for svc in \
-        crewship-gateway.service \
-        crewship-tunnel.service \
-        crewship-novnc.service \
-        fleet-browser-obscura.service \
-        fleet-browser-voxl.service \
-        fm-cards-tunnel.service \
-        fm-signal.service \
-        instagram-desk.service \
-        instagram-dm-listen.service; do
-        wants_link="$HOME/.config/systemd/user/default.target.wants/$svc"
-        unit_file="$HOME/.config/systemd/user/$svc"
-        [ -L "$wants_link" ] || [ -e "$wants_link" ] || continue
-        new_hash=$([ -r "$unit_file" ] && ${pkgs.coreutils}/bin/sha256sum "$unit_file" | cut -d" " -f1 || true)
-        old_hash=$([ -r "$stamp_dir/$svc" ] && cat "$stamp_dir/$svc" || true)
-        if ! "$sctl" --user is-active --quiet "$svc"; then
-          if [ -z "$old_hash" ]; then
-            "$sctl" --user start --no-block "$svc" || true
-          fi
-        elif [ -n "$old_hash" ] && [ -n "$new_hash" ] && [ "$new_hash" != "$old_hash" ]; then
-          "$sctl" --user restart --no-block "$svc" || true
-        fi
-        if [ -n "$new_hash" ]; then
-          printf '%s\n' "$new_hash" > "$stamp_dir/$svc"
-        fi
-      done
-      if [ -x "$HOME/.local/bin/imessage-deploy.ts" ] && [ -d "$HOME/.local/share/crewship/imessage/stage" ]; then
-        bun_bin="${(cs.callPkg ../pkgs/bun.nix { })}/bin/bun"
-        (
-          # The activation PATH holds only home-manager's own tools, and the deploy tool runs flock and systemctl.
-          export FM_DEPLOY_SYSTEMCTL="$sctl" FM_IMESSAGE_DIR="$HOME/.local/share/crewship/imessage" PATH="${pkgs.util-linux}/bin:$PATH"
-          rc=0
-          "$bun_bin" "$HOME/.local/bin/imessage-deploy.ts" needed || rc=$?
-          if [ "$rc" -eq 3 ]; then
-            "$bun_bin" "$HOME/.local/bin/imessage-deploy.ts"
-          fi
-        )
-      fi
+  # After seedCargoConfig: the Blaze cargo unit copies ~/.cargo/config.toml and is skipped while it is absent.
+  home.activation.manageUserUnits = lib.hm.dag.entryAfter [ "linkGeneration" "seedCargoConfig" ] ''
+    if [ -z "''${DRY_RUN:-}" ]; then
+      export CREWSHIP_OLD_GEN_PATH="''${oldGenPath:-}"
+      export CREWSHIP_NEW_GEN_PATH="$newGenPath"
+      ${runManageUserUnits}
     fi
   '';
+  home.extraBuilderCommands = "ln -s ${homeRollback} $out/crewship-home-rollback";
   home.activation.installChecks = lib.hm.dag.entryAfter [ "writeBoundary" ] ''
     cd ${checks}
     find . ${stateFiles} | while read -r f; do

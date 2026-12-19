@@ -1,0 +1,1 @@
+Port the 15 agent-area Ansible task files to native Nix modules with pinned packages, `ConditionPathExists`-guarded one-time setup units, and Nix options for the isolated `agent` user and npm/uv package install guards.

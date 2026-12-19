@@ -117,7 +117,8 @@ CREWSHIP_BUILD_GATE
 
   # Stop legacy user-level CI units AFTER Home Manager's link-collision check (writeBoundary)
   # and BEFORE linkGeneration removes their unit files, reporting any unit that stays active.
-  home.activation.stopLegacyCiUserUnits = lib.mkIf (stopLegacyUnits != [ ]) (
+  # start_services false allows no systemd call (CONTRIBUTING.md).
+  home.activation.stopLegacyCiUserUnits = lib.mkIf (stopLegacyUnits != [ ] && doc.start_services) (
     lib.hm.dag.entryBetween [ "linkGeneration" ] [ "writeBoundary" ] ''
       xdg_runtime="''${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
       if [ -z "''${DRY_RUN:-}" ] && [ -S "$xdg_runtime/bus" ]; then

@@ -1,31 +1,6 @@
 {
   "home": {
-    "entries": [
-      {
-        "name": ".acpx",
-        "when": ["agents"]
-      },
-      {
-        "name": ".cargo",
-        "when": ["blaze_xfs"]
-      },
-      {
-        "name": ".config",
-        "when": ["agents", "firstmate", "chat", "project_databases", "token_suggestions", "board", "github_board", "usage", "blaze_xfs"]
-      },
-      {
-        "name": ".local",
-        "when": ["agents", "firstmate", "chat", "project_databases", "token_suggestions", "board", "github_board", "usage", "blaze_xfs"]
-      },
-      {
-        "name": ".no-mistakes",
-        "when": ["agents"]
-      },
-      {
-        "name": ".omp",
-        "when": ["agents"]
-      }
-    ]
+    "entries": []
   },
   "system": {
     "etc": [

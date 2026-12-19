@@ -6,18 +6,9 @@
 let
   manifest = builtins.fromJSON (builtins.readFile ../render-manifest.json);
   on = name: doc.profiles.${name} or false;
-  usage = let u = doc.usage or { }; in if lib.isAttrs u then u else { };
-  runnerUp = let r = doc.runner_up or { }; in if lib.isAttrs r then r else { };
+  # Every home file the renderer made is native Nix now (nix/home/agents.nix), so only the agents /etc entry is left.
   conditions = {
     agents = on "agents";
-    firstmate = on "firstmate";
-    chat = on "chat";
-    project_databases = on "project_databases";
-    token_suggestions = doc ? token_suggestions;
-    board = doc ? board;
-    github_board = doc ? github_board;
-    usage = (usage.endpoint or "") != "" && (usage.enabled or true);
-    blaze_xfs = (runnerUp.build_gate or false) && ((runnerUp.blaze_xfs_mount or "") != "");
   };
   entryEnabled = entry: lib.any (name: conditions.${name} or false) entry.when;
   infinitary = let i = doc.infinitary or { }; in if lib.isAttrs i then i else { };

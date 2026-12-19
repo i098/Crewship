@@ -84,6 +84,7 @@ The vendored [LazyVim starter](https://github.com/LazyVim/starter) lives in `blu
 ## Agent skills
 
 - `nix/pkgs/kun-skill.nix` pins [kunchenguid/kun](https://github.com/kunchenguid/kun) by commit SHA and archive hash in `nix/pkgs/pins.json`, writing `.crewship-sha` at build time.
+- `nix/pkgs/vision-skill.nix` and `nix/pkgs/security-audit-skill.nix` pin [kunchenguid/vision](https://github.com/kunchenguid/vision) and [cloudflare/security-audit-skill](https://github.com/cloudflare/security-audit-skill) the same way, writing `.crewship-source`.
 - `nix/pkgs/crewship-skills.nix` packages `blueprint/skills/public`, `blueprint/rules/public`, `blueprint/config/AGENTS.md`, `blueprint/config/api-anything-skill.md`, and `blueprint/config/omp-compact-adviser.ts`.
 - `nix/pkgs/api-anything.nix` installs the `api-anything` skill merged with `blueprint/config/api-anything-skill.md`.
 

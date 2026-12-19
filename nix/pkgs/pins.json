@@ -396,6 +396,15 @@
         "sccache": "sccache-v*/sccache"
       }
     },
+    "security-audit": {
+      "kind": "git",
+      "repo": "cloudflare/security-audit-skill",
+      "version": "f60d4b1b46ad",
+      "rev": "f60d4b1b46ad661385abc48e0a15b6052090501e",
+      "published_at": "2026-12-10T09:27:44Z",
+      "url": "https://github.com/cloudflare/security-audit-skill/archive/f60d4b1b46ad661385abc48e0a15b6052090501e.tar.gz",
+      "sha256": "57deded384e7c514712eb878b6ff805a2f17091c6c6c992dee3230485cbb9ee3"
+    },
     "sentrux": {
       "kind": "github",
       "repo": "sentrux/sentrux",
@@ -522,6 +531,15 @@
         "uv": "uv-*/uv",
         "uvx": "uv-*/uvx"
       }
+    },
+    "vision": {
+      "kind": "git",
+      "repo": "kunchenguid/vision",
+      "version": "acf4d656188e",
+      "rev": "acf4d656188e55ce9633774e4d0c848e9ae49a02",
+      "published_at": "2026-11-23T01:27:41Z",
+      "url": "https://github.com/kunchenguid/vision/archive/acf4d656188e55ce9633774e4d0c848e9ae49a02.tar.gz",
+      "sha256": "e4ea7409bd1697640fd627c41b238c6efbf4846d1e3a007246f31232950204e3"
     },
     "voxl": {
       "kind": "github",

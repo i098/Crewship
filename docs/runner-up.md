@@ -110,12 +110,16 @@ ext4 cannot (`ext2/3/4 cannot share blocks: Operation not supported`).
 On a host whose disks are ext4, keep them on an XFS image file.
 
 Set `blaze_xfs_mount` under `runner_up` (with `build_gate: true`) to the mount of the image.
-Apply asserts that the mount is XFS, then:
+Apply asserts that the mount is XFS (a Nix system switch refuses a mount that is not XFS before it changes anything), then:
 
 - writes `~/.config/blaze/xfs.env` (`BLAZE_XFS_MOUNT`, `BLAZE_HOME`, `XDG_CACHE_HOME`, `CARGO_HOME`), which the blaze shim and the daemon unit both read;
-- gives Blaze its own `CARGO_HOME` (`~/.local/share/crewship/tools/blaze/cargo-home`): the account's `~/.cargo/config.toml` without `rustc-workspace-wrapper` and `rustc-wrapper` (the pinned Blaze fails on a rustc wrapper), with `registry` and `git` linked to the account's caches;
+- gives Blaze its own `CARGO_HOME` (`~/.local/share/crewship/tools/blaze/cargo-home`): the account's `~/.cargo/config.toml` without `rustc-workspace-wrapper` and `rustc-wrapper` (the pinned Blaze fails on a rustc wrapper) and, on a Nix host, without the [Rust RAM disk](agent-host-move.md#rust-ram-disk) `target-dir` line, because this copy is written once and would keep that line after the RAM disk is gone; with `registry` and `git` linked to the account's caches;
 - installs `/etc/systemd/system/blaze-pinned.service`, the one daemon (`blaze-bin serve --memory-gb 24`, `MemoryMax=32G`, `LimitMEMLOCK=64M`). It starts again every 15 s, up to 30 times in 15 minutes, because `serve` can fail with `io_uring_setup failed with ENOMEM` while the host is short of memory. Apply starts it when it is not running and never restarts it: a restart ends the builds that run;
 - installs `crewship-blaze-xfs-clean.timer` (daily, root): it removes `<mount>/targets/<hash>` when the directory in its `source` file is gone and untouched for a day, then runs `fstrim` on the mount.
+
+With `start_services: false`, a Nix system switch writes these units and their boot links and starts and restarts none of them; the next boot starts them.
+A Nix switch from `start_services: true` to `false` keeps a running daemon and its builds.
+That switch stops the clean-up timer and a clean-up that runs, because system-manager stops each unit that it no longer manages.
 
 With the settings file, the shim gives each `build`, `test`, `check`, `run` and `bench` its own `CARGO_TARGET_DIR=<mount>/targets/<hash of the real working directory>` and writes the directory into `source`.
 It overrides a `CARGO_TARGET_DIR` that the caller exported, and it fails when the mount is missing.
