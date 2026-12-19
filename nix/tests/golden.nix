@@ -678,6 +678,14 @@ PY
     # Found by the offline-switch live scenario: edge.nix stopped the gateway units on a start_services false switch.
     (assertTrue (homeConfigurations.agent.config.home.activation ? crewshipGatewayStop && !(offlineAgentHome.config.home.activation ? crewshipGatewayStop))
       "with start_services false the home switch must not stop the gateway units")
+    (let
+      offlineFleet = home-manager.lib.homeManagerConfiguration {
+        inherit pkgs;
+        modules = [ ../home/crew.nix (host (roles.fleet // { start_services = false; })) ];
+      };
+    in assertTrue (homeConfigurations.fleet.config.home.activation ? stopLegacyCiUserUnits
+      && !(offlineFleet.config.home.activation ? stopLegacyCiUserUnits))
+      "with start_services false the home switch must not stop the legacy CI user units")
     # Ordering & semantics on setup units
     (assertTrue (lib.elem "crewship-seed-no-mistakes-config.service" allHome.systemd.user.services.crewship-no-mistakes-agent-setup.Unit.Wants) "no-mistakes-agent-setup must Want seed unit")
     (assertTrue (lib.elem "crewship-firstmate-checkout.service" allHome.systemd.user.services.crewship-gh-replies-register.Unit.Wants) "gh-replies-register must Want firstmate-checkout")
