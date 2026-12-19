@@ -20,6 +20,10 @@ let
   igDeskSupervisorModel = cs.vars.crewship_instagram_desk_supervisor_model or "";
   igDeskQuietMs = cs.vars.crewship_instagram_desk_quiet_ms or 8000;
   igDeskReelQuietMs = cs.vars.crewship_instagram_desk_reel_quiet_ms or 60000;
+  igAgentOn = igOn && (cs.vars.crewship_instagram_agent_enabled or false);
+  igAgentModel = cs.vars.crewship_instagram_agent_model or "claude-haiku-5-5";
+  igAgentQuietMs = cs.vars.crewship_instagram_agent_quiet_ms or 8000;
+  igAgentReelQuietMs = cs.vars.crewship_instagram_agent_reel_quiet_ms or 60000;
 
   localBin = "${home}/.local/bin";
   shareDir = "${home}/.local/share/crewship";
@@ -45,6 +49,7 @@ let
   cloudflaredPkg = cs.callPkg ../pkgs/cloudflared.nix { };
   signalCliPkg = cs.callPkg ../pkgs/signal-cli.nix { };
   imessageDepsPkg = cs.callPkg ../pkgs/imessage-deps.nix { };
+  optmemPkg = cs.callPkg ../pkgs/optmem.nix { };
 
   imessageStageFiles = [
     "bridge.ts" "bluebubbles.ts" "cards.ts" "clean.ts" "commute.ts" "desk.ts" "direct-send.ts"
@@ -61,7 +66,7 @@ let
   # Include every relative sibling imported by instagram-desk.ts and desk.ts.
   igDeskFiles = [
     "instagram-desk.ts" "desk.ts" "desk-deadline.ts" "memory.ts" "ste.ts" "zoom.ts" "instagram-graph.ts"
-    "tokenlog.ts" "desk-sandbox.ts" "transcribe.ts" "heic.ts"
+    "tokenlog.ts" "desk-sandbox.ts" "transcribe.ts" "heic.ts" "instagram-thread-agent.ts" "fm-ig-agent.ts"
   ];
 
   # Build each multi-file module tree as ONE store directory so Bun/Python relative imports
@@ -268,6 +273,7 @@ let
     [Unit]
     Description=Instagram front desk (Crewship managed)
     After=network-online.target
+    Conflicts=instagram-thread-agent.service
 
     [Service]
     WorkingDirectory=${igDeskDir}
@@ -293,6 +299,44 @@ let
     WantedBy=default.target
   '';
 
+  igAgentService = ''
+    # Crewship managed (Nix)
+    [Unit]
+    Description=Independent Instagram thread agent (Crewship managed)
+    After=network-online.target instagram-dm-listen.service
+    Conflicts=instagram-desk.service
+
+    [Service]
+    WorkingDirectory=${igDeskDir}
+    Environment=PATH=%h/.local/bin:%h/.bun/bin:${optmemPkg}/bin:/run/current-system/sw/bin:/usr/local/bin:/usr/bin:/bin
+    Environment="FM_HOME=${firstmateDir}"
+    Environment="INSTAGRAM_DM_DIR=${igState}"
+    Environment="INSTAGRAM_DM_LOG=${igLog}"
+    Environment="INSTAGRAM_DM_SENT=${igState}/sent.jsonl"
+    Environment="INSTAGRAM_AGENT_STATE=${home}/.local/state/instagram-agent"
+    Environment="INSTAGRAM_AGENT_MEMO=${optmemPkg}/bin/memo"
+    Environment="MEMORY_DIR=${home}/.local/state/instagram-agent/memory"
+    Environment="INSTAGRAM_AGENT_MODEL=${igAgentModel}"
+    Environment="INSTAGRAM_AGENT_QUIET_MS=${toString igAgentQuietMs}"
+    Environment="INSTAGRAM_AGENT_REEL_QUIET_MS=${toString igAgentReelQuietMs}"
+    Environment="INSTAGRAM_AGENT_NOTIFY=${igNotify}"
+    Environment="FM_INSTA_REPLY_CMD=${localBin}/fm-insta-reply"
+    Environment="INSTAGRAM_AGENT_MODEL_CMD=${localBin}/omp -p --no-tools --no-extensions --no-skills --no-rules --no-session --model ${igAgentModel}"
+    StateDirectory=instagram-agent
+    StateDirectoryMode=0700
+    UMask=0077
+    ExecStart=${bunPkg}/bin/bun ${igDeskDir}/instagram-thread-agent.ts
+    Restart=always
+    RestartSec=15
+
+    [Install]
+    WantedBy=default.target
+  '';
+
+  fmIgAgentScript = ''
+    #!/usr/bin/env bash
+    exec env INSTAGRAM_AGENT_STATE=${lib.escapeShellArg "${home}/.local/state/instagram-agent"} ${bunPkg}/bin/bun ${lib.escapeShellArg "${igDeskDir}/fm-ig-agent.ts"} "$@"
+  '';
   igListenService = ''
     # Crewship managed (Nix)
     [Unit]
@@ -478,12 +522,20 @@ in
       ".config/systemd/user/instagram-dm-listen.service".text = igListenService;
       ".config/systemd/user/instagram-dm-poll.service".text = igPollService;
       ".config/systemd/user/instagram-dm-poll.timer".text = igPollTimer;
-      ".config/systemd/user/default.target.wants/instagram-desk.service".source =
-        cs.mkLink "instagram-desk" "${userUnits}/instagram-desk.service";
       ".config/systemd/user/default.target.wants/instagram-dm-listen.service".source =
         cs.mkLink "instagram-dm-listen" "${userUnits}/instagram-dm-listen.service";
       ".config/systemd/user/timers.target.wants/instagram-dm-poll.timer".source =
         cs.mkLink "instagram-dm-poll" "${userUnits}/instagram-dm-poll.timer";
+    }
+    // lib.optionalAttrs (!igAgentOn) {
+      ".config/systemd/user/default.target.wants/instagram-desk.service".source =
+        cs.mkLink "instagram-desk" "${userUnits}/instagram-desk.service";
+    }
+    // lib.optionalAttrs igAgentOn {
+      ".config/systemd/user/instagram-thread-agent.service".text = igAgentService;
+      ".local/bin/fm-ig-agent" = { text = fmIgAgentScript; executable = true; };
+      ".config/systemd/user/default.target.wants/instagram-thread-agent.service".source =
+        cs.mkLink "instagram-thread-agent" "${userUnits}/instagram-thread-agent.service";
     }
     // lib.optionalAttrs (igOn && igBackend == "graph") {
       ".config/systemd/user/instagram-graph-refresh.service".text = igGraphRefreshService;

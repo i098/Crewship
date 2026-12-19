@@ -26,8 +26,29 @@ const make = () => {
   return { dir, state, messages, sent, memo, model, reply };
 };
 
-afterEach(() => { for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true }); });
+async function assertAskAndDmOrder(order: string[]) {
+  const h = make();
+  const agent = new InstagramThreadAgent({ state: h.state, messages: h.messages, sent: h.sent, stopFile: join(h.state, "stop"), memo: h.memo, reply: [h.reply], model: "fake", modelCmd: [h.model], quietMs: 5, reelQuietMs: 5 });
+  for (const kind of order) {
+    if (kind === "ask") appendFileSync(join(h.state, "inbox.jsonl"), JSON.stringify({ command: "ask", text: "summarize the thread" }) + "\n");
+    else appendFileSync(h.messages, JSON.stringify({ at: Date.now() / 1000, thread: "T", id: `m-${kind}`, text: "hello" }) + "\n");
+    agent.tick();
+  }
+  await Bun.sleep(60);
+  const replies = existsSync(join(h.dir, "reply.log")) ? readFileSync(join(h.dir, "reply.log"), "utf8") : "";
+  expect(replies).toContain("agent|--thread T -- I got the reel.");
+  const outbox = readFileSync(join(h.state, "outbox.jsonl"), "utf8");
+  expect(outbox).toContain('"command":"answer"');
+  expect(outbox).not.toContain('"command":"reply","thread":"firstmate"');
+}
 
+test("keeps first-mate asks separate when the ask arrives first", async () => {
+  await assertAskAndDmOrder(["ask", "dm"]);
+});
+
+test("keeps first-mate asks separate when the DM arrives first", async () => {
+  await assertAskAndDmOrder(["dm", "ask"]);
+});
 test("reads a fake DM log, records OptMem notes, and sends one bounded reply", async () => {
   const h = make();
   const agent = new InstagramThreadAgent({ state: h.state, messages: h.messages, sent: h.sent, stopFile: join(h.state, "stop"), memo: h.memo, reply: [h.reply], model: "fake", modelCmd: [h.model], quietMs: 5, reelQuietMs: 5 });
