@@ -45,7 +45,9 @@
     mode: "0644"
     remote_src: true
   loop: [instagram-desk.ts, desk.ts, memory.ts, ste.ts, zoom.ts, instagram-graph.ts, instagram-thread-agent.ts, fm-ig-agent.ts]
-  notify: restart instagram-desk
+  notify:
+    - restart instagram-desk
+    - restart instagram-thread-agent
 
 - name: Install the independent Instagram agent mailbox
   ansible.builtin.template:
@@ -73,7 +75,9 @@
     src: instagram-thread-agent.service.j2
     dest: "{{ crewship_user_units }}/instagram-thread-agent.service"
     mode: "0644"
-  notify: reload user systemd
+  notify:
+    - reload user systemd
+    - restart instagram-thread-agent
   when: crewship_instagram_agent_enabled | bool
 
 - name: Render the Instagram DM listener, poll unit and timer
@@ -262,6 +266,12 @@
     - crewship_instagram_agent_enabled | bool
     - crewship_manage_services | bool
 
+- name: Check for an installed Instagram thread agent unit
+  ansible.builtin.stat:
+    path: "{{ crewship_user_units }}/instagram-thread-agent.service"
+  register: crewship_instagram_agent_installed
+  when: not (crewship_instagram_agent_enabled | bool)
+
 - name: Stop the Instagram thread agent when it is disabled
   ansible.builtin.systemd_service:
     scope: user
@@ -271,6 +281,7 @@
   environment: "{{ crewship_user_systemd_env }}"
   when:
     - not (crewship_instagram_agent_enabled | bool)
+    - crewship_instagram_agent_installed.stat.exists
     - crewship_manage_services | bool
 
 - name: Enable and start the Instagram front desk when the thread agent is disabled

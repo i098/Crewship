@@ -2,7 +2,7 @@
 import { appendFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
 import { dirname } from "node:path";
 
-type Command = "ask" | "say" | "status" | "mute";
+type Command = "ask" | "say" | "status" | "mute" | "note";
 const e = process.env;
 const dir = e.INSTAGRAM_AGENT_STATE || `${e.HOME ?? ""}/.local/state/instagram-agent`;
 const inbox = `${dir}/inbox.jsonl`;
@@ -10,8 +10,8 @@ const outbox = `${dir}/outbox.jsonl`;
 mkdirSync(dirname(inbox), { recursive: true, mode: 0o700 });
 const command = process.argv[2] as Command | undefined;
 const text = process.argv.slice(3).join(" ").trim();
-if (!command || !["ask", "say", "status", "mute"].includes(command)) {
-  console.error("usage: fm-ig-agent ask|say|status|mute [text]");
+if (!command || !["ask", "say", "status", "mute", "note"].includes(command)) {
+  console.error("usage: fm-ig-agent ask|say|status|mute|note [text]");
   process.exit(2);
 }
 if (command === "status") {

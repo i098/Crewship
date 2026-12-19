@@ -528,8 +528,23 @@
       become: "{{ crewship_become_target | bool }}"
       become_user: "{{ crewship_cfg.user }}"
       environment: "{{ crewship_user_systemd_env }}"
-      when: crewship_manage_services | bool
+      when:
+        - crewship_manage_services | bool
+        - not (crewship_instagram_agent_enabled | bool)
       listen: restart instagram-desk
+
+    - name: Restart the Instagram thread agent
+      ansible.builtin.systemd_service:
+        scope: user
+        name: instagram-thread-agent.service
+        state: restarted
+      become: "{{ crewship_become_target | bool }}"
+      become_user: "{{ crewship_cfg.user }}"
+      environment: "{{ crewship_user_systemd_env }}"
+      when:
+        - crewship_manage_services | bool
+        - crewship_instagram_agent_enabled | bool
+      listen: restart instagram-thread-agent
 
     - name: Restart the Signal bridge
       ansible.builtin.systemd_service:

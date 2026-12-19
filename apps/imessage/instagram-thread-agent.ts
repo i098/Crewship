@@ -5,20 +5,9 @@ import { dirname, join } from "node:path";
 
 export type Row = { at: number; thread: string; id?: string; sender?: string; type?: string; text?: string; url?: string; kind?: string; by?: string };
 export type AgentOptions = {
-  state: string;
-  messages: string;
-  sent: string;
-  stopFile: string;
-  memo: string;
-  reply: string[];
-  model: string;
-  modelCmd: string[];
-  quietMs: number;
-  reelQuietMs: number;
-  notify?: string[];
-  env?: Record<string, string | undefined>;
-  now?: () => number;
-  log?: (line: string) => void;
+  state: string; messages: string; sent: string; stopFile: string; memo: string; reply: string[]; model: string;
+  modelCmd: string[]; quietMs: number; reelQuietMs: number; notify?: string[]; env?: Record<string, string | undefined>;
+  now?: () => number; log?: (line: string) => void;
 };
 
 const readNew = (file: string, from: number): { rows: Row[]; next: number } => {
@@ -46,6 +35,7 @@ export class InstagramThreadAgent {
   private busy = false;
   private lastThread = "";
   private reel = false;
+  private muted = false;
   private readonly now: () => number;
 
   constructor(private readonly o: AgentOptions) {
@@ -61,17 +51,20 @@ export class InstagramThreadAgent {
   }
 
   tick() {
-    this.readMailbox();
-    const messages = readNew(this.o.messages, this.offsets.messages);
-    const sent = readNew(this.o.sent, this.offsets.sent);
-    for (const row of messages.rows) this.inbound(row);
-    for (const row of sent.rows) this.outbound(row);
-    if (messages.next !== this.offsets.messages || sent.next !== this.offsets.sent) {
-      this.offsets = { messages: messages.next, sent: sent.next };
-      save(join(this.o.state, "offsets.json"), this.offsets);
+    try {
+      this.readMailbox();
+      const messages = readNew(this.o.messages, this.offsets.messages);
+      const sent = readNew(this.o.sent, this.offsets.sent);
+      for (const row of messages.rows) this.inbound(row);
+      for (const row of sent.rows) this.outbound(row);
+      if (messages.next !== this.offsets.messages || sent.next !== this.offsets.sent) {
+        this.offsets = { messages: messages.next, sent: sent.next };
+        save(join(this.o.state, "offsets.json"), this.offsets);
+      }
+    } catch (error) {
+      this.log(`tick failed: ${error instanceof Error ? error.message : String(error)}`);
     }
   }
-
   private readMailbox() {
     const file = join(this.o.state, "inbox.jsonl");
     const offsetFile = join(this.o.state, "mailbox-offset.json");
@@ -83,8 +76,8 @@ export class InstagramThreadAgent {
     for (const row of input.rows) {
       const command = (row as Row & { command?: string }).command;
       const text = row.text ?? "";
-      if (command === "mute") this.note(`firstmate muted Instagram agent: ${text}`);
-      else if (command === "ask" || command === "say") this.note(`firstmate directive: ${text}`);
+      if (command === "mute") { this.muted = true; this.note(`firstmate muted Instagram agent: ${text}`); }
+      else if (command === "ask" || command === "say") { this.muted = false; this.note(`firstmate directive: ${text}`); }
       appendFileSync(join(this.o.state, "outbox.jsonl"), `${JSON.stringify({ at: new Date().toISOString(), command, text, status: "received" })}\n`, { mode: 0o600 });
     }
     if (input.next !== offset) save(offsetFile, { offset: input.next });
@@ -92,10 +85,11 @@ export class InstagramThreadAgent {
 
   private inbound(row: Row) {
     if (!row.thread || row.by === "agent") return;
+    if (this.muted) return;
     this.note(`DM thread=${row.thread}: ${row.url ?? row.text ?? row.type ?? "message"}`);
     const notify = this.o.notify;
     if (notify) {
-      const proc = Bun.spawn([...notify, "--request-id", `ig-agent-${row.id ?? row.at}`, "--", "Instagram thread agent received a new DM and is processing it."], { env: this.o.env, stdout: "ignore", stderr: "ignore" });
+      const proc = Bun.spawn([...notify, "Instagram thread agent received a new DM and is processing it."], { env: this.o.env, stdout: "ignore", stderr: "ignore" });
       void proc.exited;
     }
     this.pending.push(row);
@@ -116,7 +110,7 @@ export class InstagramThreadAgent {
   }
 
   private async turn() {
-    if (this.busy || !this.pending.length || existsSync(this.o.stopFile)) {
+    if (this.busy || !this.pending.length || this.muted || existsSync(this.o.stopFile)) {
       if (existsSync(this.o.stopFile)) this.pending = [];
       return;
     }
@@ -139,12 +133,23 @@ export class InstagramThreadAgent {
       else appendFileSync(join(this.o.state, "outbox.jsonl"), `${JSON.stringify({ at: new Date().toISOString(), command: "reply", thread, text: answer })}\n`, { mode: 0o600 });
     } finally {
       this.busy = false;
+      if (this.pending.length) {
+        if (this.timer) clearTimeout(this.timer);
+        this.timer = setTimeout(() => void this.turn(), this.reel ? this.o.reelQuietMs : this.o.quietMs);
+      }
     }
   }
 
   private async capture(argv: string[], input?: string): Promise<string> {
-    const proc = Bun.spawn(argv, { env: this.o.env, stdin: input === undefined ? "ignore" : new Blob([input]), stdout: "pipe", stderr: "ignore" });
-    return (await new Response(proc.stdout).text()).trim();
+    let proc: Bun.Subprocess;
+    try { proc = Bun.spawn(argv, { env: this.o.env, stdin: input === undefined ? "ignore" : new Blob([input]), stdout: "pipe", stderr: "ignore" }); }
+    catch (error) { throw new Error(`spawn ${argv[0]} failed: ${error instanceof Error ? error.message : String(error)}`); }
+    const output = await Promise.race([
+      new Response(proc.stdout).text(),
+      new Promise<string>((_, reject) => setTimeout(() => { proc.kill(); reject(new Error(`timeout running ${argv[0]}`)); }, 45_000)),
+    ]);
+    if ((await proc.exited) !== 0) throw new Error(`${argv[0]} exited unsuccessfully`);
+    return output.trim();
   }
 
   private answer(draft: string): string | undefined {
@@ -183,7 +188,7 @@ if (import.meta.main) {
     modelCmd: (e.INSTAGRAM_AGENT_MODEL_CMD || "omp --no-tools --no-session --model claude-haiku-5-5").split(/\s+/),
     quietMs: Number(e.INSTAGRAM_AGENT_QUIET_MS || 8000),
     reelQuietMs: Number(e.INSTAGRAM_AGENT_REEL_QUIET_MS || 60000),
-    notify: (e.INSTAGRAM_AGENT_NOTIFY || "").split(/\\s+/).filter(Boolean),
+    notify: (e.INSTAGRAM_AGENT_NOTIFY || "").split(/\s+/).filter(Boolean),
     env: e,
     log: (line) => console.error(`instagram-thread-agent: ${line}`),
   });
