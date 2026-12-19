@@ -1,0 +1,1 @@
+The Nix home installs the pinned Rex server with its `rex.socket` and `rex.service` user units and starts the socket on switch, so `crewship-verify` passes on a fresh host without a manual Rex install.
