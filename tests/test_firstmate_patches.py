@@ -931,6 +931,33 @@ def test_spawn_quota_gate_suite_passes_on_the_patched_tree(tmp_path):
     assert result.stdout.count("ok - ") >= 10
 
 
+@pytest.mark.parametrize(
+    "revision",
+    [
+        # The pin bump checks a candidate past the pin on its archive (#1525).
+        (ROOT / "blueprint/patches/firstmate/verified-revision").read_text().strip(),
+        # nix/pkgs/firstmate.nix applies the layer to the pinned archive.
+        json.loads((ROOT / "nix/pkgs/pins.json").read_text())["tools"]["firstmate"]["rev"],
+    ],
+    ids=["verified-revision", "nix-pin"],
+)
+def test_layer_fits_an_archive_with_no_history(revision):
+    """An archive is one commit, so a three-way apply finds no base and each patch must fit as written."""
+    source = os.environ.get("FIRSTMATE_TEST_SOURCE")
+    if not source:
+        pytest.skip("Set FIRSTMATE_TEST_SOURCE to an upstream Firstmate source tree")
+    prefix = f"--prefix=firstmate-{revision}/"
+    archive = subprocess.run(
+        ["git", "-C", source, "archive", "--format=tar.gz", prefix, revision],
+        check=True,
+        capture_output=True,
+    ).stdout
+    sys.path.insert(0, str(ROOT / "scripts"))
+    import bump_nix_pins
+
+    bump_nix_pins._check_firstmate_patch_layer(archive, revision)
+
+
 def test_main_home_directory_keeps_the_applied_patches_first():
     """A --local re-run replays the directory in glob order, so the five commits already on the main home must stay first and keep their names."""
     home = sorted((ROOT / "blueprint/patches/firstmate-main-home").glob("*.patch"))

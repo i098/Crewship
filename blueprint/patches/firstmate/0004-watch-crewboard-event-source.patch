@@ -216,28 +216,22 @@ index 44319105..d3e00894 100755
  ordinary_wake_line
  printf '\n'
 diff --git a/bin/fm-task-inbox-lib.sh b/bin/fm-task-inbox-lib.sh
-index e82c3fa3..02947c97 100644
+index c82b8647..2ad11823 100644
 --- a/bin/fm-task-inbox-lib.sh
 +++ b/bin/fm-task-inbox-lib.sh
-@@ -404,12 +404,17 @@ fm_task_inbox_doorbell_line() {  # <record-path>
- # a lost first Enter gets one confirmed retry. "Busy" there needs a native busy
- # verdict that the recorded task's shared classifier does not overrule
+@@ -407,2 +407,6 @@ fm_task_inbox_doorbell_line() {  # <record-path>
  # (fm_task_inbox_ring_busy).
 +# FM_TASK_INBOX_DOORBELL_LINE, when set, replaces the steering-inbox line for
 +# one call (the crew board bridge, bin/fm-board-bridge.sh); the checks above
 +# and below apply to it unchanged, and <record-path> then names no record, so
 +# fm_task_inbox_ring_busy sees no task metadata.
  fm_task_inbox_ring() {  # <backend> <target> <record-path> [expected-label]
-   local backend=$1 target=$2 rec=$3 label=${4:-} line cstate verdict
-   case "$(fm_backend_agent_state "$backend" "$target" 2>/dev/null || true)" in
-     dead|missing) return 3 ;;
+@@ -412,3 +416,4 @@ fm_task_inbox_ring() {  # <backend> <target> <record-path> [expected-label]
    esac
 -  if ! line=$(fm_task_inbox_doorbell_line "$rec"); then
 +  line=${FM_TASK_INBOX_DOORBELL_LINE:-}
 +  if [ -z "$line" ] && ! line=$(fm_task_inbox_doorbell_line "$rec"); then
      return 2
-   fi
-   cstate=$(fm_backend_composer_state "$backend" "$target" "$label" 2>/dev/null) || cstate=unknown
 diff --git a/bin/fm-watch.sh b/bin/fm-watch.sh
 index d7761de4..b603172a 100755
 --- a/bin/fm-watch.sh
