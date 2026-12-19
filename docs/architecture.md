@@ -68,6 +68,10 @@ A halt writes a flag file, `state/.instagram-dms/stop`, with its reason. `poll`,
 
 See [Instagram front desk](imessage.md#instagram-front-desk) for the `instagram-desk.service` reply contract.
 
+When `crewship_instagram_agent_enabled` is true, `instagram-thread-agent.service` replaces the front desk. It follows the same message and sent logs, waits for the same quiet periods, and calls `fm-insta-reply` with `INSTAGRAM_DM_ACTOR=agent`. The agent is one service, not a crewmate or task. It checks the stop flag before each model turn and send, and drops pending work after a halt. The playbook disables and stops `instagram-desk.service` while this service runs. The Nix messaging module installs the pinned `memo` executable. The agent stores thread memory in `MEMORY_DIR` under `~/.local/state/instagram-agent`.
+
+`fm-ig-agent ask TEXT`, `say TEXT`, and `mute TEXT` send first-mate directives to the mailbox. `mute` persists across restarts and stops new sends until `say` or `ask` clears it. `ask` sends the question to the agent and writes its answer to the outbox. The agent wakes the first mate for an answer or a failure. `fm-ig-agent status` prints recent agent log lines. The mailbox has no Instagram access and stores no credentials.
+
 #### Official Instagram API
 
 `crewship_instagram_dm_backend: graph` moves the line to Meta's official Instagram API with Instagram Login (no Facebook Page, Standard Access). The default, `instagrapi`, keeps everything above; the instagrapi units are not changed by the switch. With `graph`:

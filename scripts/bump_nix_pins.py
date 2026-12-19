@@ -62,6 +62,7 @@ EXTRA_NPM_PACKAGES = {
 GIT_SOURCES = {
     "firstmate": ("kunchenguid/firstmate", "branch", "main"),
     "kun": ("kunchenguid/kun", "branch", "main"),
+    "optmem": ("VictorTaelin/OptMem", "branch", "main"),
     "security-audit": ("cloudflare/security-audit-skill", "branch", "main"),
     "sgrep": ("context-dot-dev/sgrep", "branch", "main"),
     "vision": ("kunchenguid/vision", "branch", "main"),
@@ -899,6 +900,9 @@ def _resolve_git_source(
         "url": tarball_url,
         "sha256": sha256,
     }
+    if tool == "optmem":
+        entry["asset"] = "OptMem-*.tar.gz"
+        entry["binaries"] = {"memo": "OptMem-*/memo"}
     if tool == "sgrep":
         entry["tslp_bundle"] = _resolve_sgrep_tslp_bundle(
             data, now, min_age_hours, (existing or {}).get("tslp_bundle")
