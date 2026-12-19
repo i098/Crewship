@@ -7,7 +7,7 @@ After=network-online.target instagram-dm-listen.service
 
 [Service]
 WorkingDirectory={{ crewship_instagram_desk_dir }}
-Environment="PATH=%h/.local/bin:%h/.bun/bin:/usr/local/bin:/usr/bin:/bin"
+Environment="PATH=%h/.local/bin:%h/.bun/bin:/run/current-system/sw/bin:/usr/local/bin:/usr/bin:/bin"
 Environment="FM_HOME={{ crewship_firstmate_dir }}"
 Environment="INSTAGRAM_DM_DIR={{ crewship_instagram_dm_state }}"
 Environment="INSTAGRAM_DM_LOG={{ crewship_instagram_dm_log }}"

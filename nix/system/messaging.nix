@@ -1,6 +1,8 @@
-# Messaging area: the iMessage bridge slots (`fm-imessage@<slot>`, heal unit, cards tunnel), Signal and Instagram DMs.
-{ pkgs, ... }:
-{
-  environment.systemPackages = [ (pkgs.callPackage ../pkgs/optmem.nix { }) ];
+{ lib, pkgs, ... }:
+let
+  caBundle = pkgs.callPackage ../pkgs/ca-bundle.nix { };
+  callCrewPkg = lib.callPackageWith (pkgs // { "ca-bundle" = caBundle; callPackage = callCrewPkg; });
+in {
+  environment.systemPackages = [ (callCrewPkg ../pkgs/optmem.nix { }) ];
   crewship.tasks = [ "imessage.yml" "signal.yml" "instagram_dm.yml" ];
 }

@@ -19,6 +19,7 @@ const save = (file: string, value: unknown) => {
 export class InstagramThreadAgent {
   private offsets = { messages: 0, sent: 0 };
   private pending: Row[] = [];
+  private askPending: Row[] = [];
   private timer?: ReturnType<typeof setTimeout>;
   private busy = false;
   private lastThread = "";
@@ -76,7 +77,7 @@ export class InstagramThreadAgent {
       else if (command === "ask" || command === "say") {
         this.muted = false; writeFileSync(join(this.o.state, "muted"), "0", { mode: 0o600 });
         this.note(`firstmate directive: ${text}`);
-        if (command === "ask") { this.pending.push({ at: Date.now(), thread: "firstmate", text: `Firstmate asks: ${text}` }); this.lastThread = "firstmate"; this.scheduleTurn(); }
+        if (command === "ask") { this.askPending.push({ at: Date.now(), thread: "firstmate", text: `Firstmate asks: ${text}` }); this.scheduleTurn(); }
         else if (this.pending.length) this.scheduleTurn();
       }
       appendFileSync(join(this.o.state, "outbox.jsonl"), `${JSON.stringify({ at: new Date().toISOString(), command, text, status: "received" })}\n`, { mode: 0o600 });
@@ -127,13 +128,14 @@ export class InstagramThreadAgent {
   }
 
   private async turn() {
-    if (this.busy || !this.pending.length || this.muted || existsSync(this.o.stopFile)) {
+    if (this.busy || (!this.pending.length && !this.askPending.length) || this.muted || existsSync(this.o.stopFile)) {
       if (existsSync(this.o.stopFile)) this.pending = [];
       return;
     }
     this.busy = true;
-    const rows = this.pending.splice(0);
-    const thread = this.lastThread;
+    const rows = this.askPending.length ? this.askPending.splice(0) : this.pending.splice(0);
+    const thread = rows[0].thread;
+    const isAsk = thread === "firstmate";
     const wasReel = this.reel;
     this.reel = false;
     try {
@@ -160,7 +162,7 @@ export class InstagramThreadAgent {
       this.log(`turn failed: ${message}`);
       if (this.retryCount < 3) {
         this.retryCount += 1;
-        this.pending.unshift(...rows);
+        if (isAsk) this.askPending.unshift(...rows); else this.pending.unshift(...rows);
         if (wasReel) this.reel = true;
         if (this.timer) clearTimeout(this.timer);
         this.timer = setTimeout(() => void this.turn(), this.o.quietMs * (2 ** this.retryCount));
@@ -171,8 +173,8 @@ export class InstagramThreadAgent {
       }
     } finally {
       this.busy = false;
-      if (!this.pending.length) this.retryCount = 0;
-      if (this.pending.length) {
+      if (!this.pending.length && !this.askPending.length) this.retryCount = 0;
+      if (this.pending.length || this.askPending.length) {
         if (this.timer) clearTimeout(this.timer);
         this.timer = setTimeout(() => void this.turn(), this.reel ? this.o.reelQuietMs : this.o.quietMs);
       }

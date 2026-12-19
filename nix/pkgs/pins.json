@@ -294,7 +294,7 @@
       "published_at": "2026-07-31T02:19:57Z",
       "url": "https://github.com/VictorTaelin/OptMem/archive/1fb164cf39028047781f72ac3bb1e5a691c1dcb0.tar.gz",
       "sha256": "7b4aa566c3e6811dfc870cf7b3be5902b5c6d8a3e9793232cab33cade5291eda",
-      "asset": "OptMem-*/memo",
+      "asset": "OptMem-*.tar.gz",
       "binaries": {
         "memo": "OptMem-*/memo"
       }
