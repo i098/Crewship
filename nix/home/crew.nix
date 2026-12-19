@@ -116,6 +116,6 @@ in
       run mv -f "$dest.new" "$dest"
     done
   '';
-  home.file = lib.mapAttrs (name: _: { source = "${files}/${name}"; recursive = true; })
-    (builtins.readDir rendered);
+  home.file = lib.genAttrs cs.renderedHomeEntries
+    (name: { source = "${files}/${name}"; recursive = true; });
 }
