@@ -177,6 +177,8 @@ crewship:
     # max_trees: 32      # Treehouse worktree cap; default scales with the host, see Worktree cap
     docker_guard:
       stopped_hours: 24 # Remove a stopped container this long after it exits
+  infinitary:
+    account: "" # The account Infinitary runs as for install and update; empty uses `user`
   firstmate:
     url: https://github.com/kunchenguid/firstmate.git
     backend: rex # New Firstmate checkouts only
@@ -593,6 +595,19 @@ Except for the RAM-backed Cargo `target-dir` set on Nix-managed hosts with at le
 Existing `target/` directories, explicit `CARGO_TARGET_DIR`, a user-configured `target-dir`, and the crew board's explicit build directory remain unchanged.
 This change does not provide a general per-project Rust output wrapper.
 Running processes keep their inherited paths until a new process receives new settings.
+
+## Infinitary update right
+
+With `profiles.agents` on, Crewship writes `/etc/sudoers.d/91-<account>-infinitary-update` (mode `0440`, root-owned, validated with `visudo`).
+The account is `infinitary.account`, or `user` when `infinitary.account` is empty.
+The rule lets that account run `/usr/bin/true`, `/bin/true`, `/usr/bin/sh` and `/bin/sh` as root without a password.
+That is the narrowest rule that matches Infinitary's update path: `sudo -n true` for the install look and `sudo -n -- /bin/sh -c <stage script>` for the install step.
+On Nix hosts, Crewship owns the `/etc` entry with `replaceExisting`, so a switch replaces a hand-added file at the same path.
+
+Verification runs `blueprint/maintenance/update-rights/check.sh` as the Infinitary account.
+The script runs the same `sudo -n` checks on Ubuntu 24.04 and 26.04, or the AppImage cache and work-folder checks on other Linux systems.
+Verification fails when the script does not print `ok`.
+The check runs from `crewship-verify` on Nix hosts and from `tasks/verify.yml` on Ansible runs.
 
 ## Nix CI and lockdown options
 
