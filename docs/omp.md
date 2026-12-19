@@ -279,7 +279,7 @@ sentrux gate --save .
 git add .sentrux/baseline.json
 ```
 
-On code pull requests, Crewship’s `quality gate` job verifies the SHA-256 of each guard and the sentrux grammars against [the Nix pins](../nix/pkgs/pins.json).
+On code pull requests, Crewship’s `quality gate` job verifies the SHA-256 of each guard and the sentrux grammars against [the Nix pins](../nix/pkgs/pins.json), then installs sentrux's standard `plugin.toml` and `queries/tags.scm` beside each extracted grammar with `sentrux plugin add-standard` while grammar downloads stay off.
 The [pin update workflow](../.github/workflows/bump-nix-pins.yml) updates these versions after a 72-hour wait.
 
 - `fallow audit --base "origin/$BASE_REF"` blocks new web code findings that fail the audit, including excessive complexity.
