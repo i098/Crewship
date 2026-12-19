@@ -202,7 +202,7 @@ Carried patches never change a test file Firstmate owns unless the change itself
 Patch 0008 changes only `bin/fm-spawn.sh`, so its coverage lives in this repository: `tests/test_firstmate_patches.py` drives it through `tests/fm-spawn-quota-check.test.sh` against a clone of upstream.
 
 The layer is verified against one upstream revision per release; its full sha is in `blueprint/patches/firstmate/verified-revision`.
-A scheduled workflow (`.github/workflows/firstmate-patch-drift.yml`) checks daily that the layer still fits live `origin/main` and files a bug issue when it stops.
+A scheduled workflow (`.github/workflows/firstmate-patch-drift.yml`) checks daily that the layer still fits live `origin/main`. It files or updates a bug issue when it stops, and when a run passes again it comments the passing run link on that open issue and closes it.
 
 How apply handles each case:
 
