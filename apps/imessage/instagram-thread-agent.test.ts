@@ -88,6 +88,28 @@ test("processes a message written during a restart with saved offsets", async ()
   expect(readFileSync(join(h.dir, "reply.log"), "utf8")).toBe("agent|--thread T -- I got the reel.\n");
 });
 
+test("recovers OptMem handover paths before the model turn", async () => {
+  const h = make();
+  writeFileSync(h.memo, `#!/bin/sh
+printf '%s|%s\\n' "$1" "$*" >> ${JSON.stringify(join(h.dir, "memo.log"))}
+if [ "$1" = wake ]; then
+  printf '%s\\n' 'memory #9: old context' 'You are awake.' 'Compress memories #0-1' 'old fact only' 'Run: /nix/store/optmem/bin/memo nap 0-1'
+fi
+`);
+  const modelInput = join(h.dir, "model-input.log");
+  writeFileSync(h.model, `#!/bin/sh
+input=$(cat); printf '%s\\n' "$input" >> ${JSON.stringify(modelInput)}
+case "$input" in *Summarize*) printf '%s\\n' 'lasting fact';; *) printf '%s\\n' '{"kind":"reply","answer":"I got the reel."}';; esac
+`);
+  for (const file of [h.memo, h.model]) chmodSync(file, 0o755);
+  const agent = new InstagramThreadAgent({ state: h.state, messages: h.messages, sent: h.sent, stopFile: join(h.state, "stop"), memo: h.memo, reply: [h.reply], model: "fake", modelCmd: [h.model], quietMs: 5, reelQuietMs: 5 });
+  agents.push(agent);
+  appendFileSync(h.messages, JSON.stringify({ at: Date.now() / 1000, thread: "T", id: "nap", text: "hello" }) + "\n");
+  agent.tick();
+  await waitFor(() => existsSync(join(h.dir, "reply.log")));
+  expect(readFileSync(join(h.dir, "memo.log"), "utf8")).toContain("nap|nap 0-1 lasting fact");
+  expect(readFileSync(modelInput, "utf8")).not.toContain("Run: /nix/store/optmem/bin/memo nap");
+});
 test("stop flag blocks a pending thread and mailbox directives are recorded", async () => {
   const h = make();
   writeFileSync(join(h.state, "stop"), "halted");

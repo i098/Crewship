@@ -173,13 +173,12 @@ export class InstagramThreadAgent {
     this.reel = false;
     try {
       if (existsSync(this.o.stopFile)) return;
-      const wake = await this.capture([this.o.memo, "wake"]).then(async (output) => {
-        if (/Run:\s*memo nap\s+\d+-\d+/.test(output)) {
-          await this.recoverMemo(new Error(output));
-          return this.capture([this.o.memo, "wake"]);
-        }
-        return output;
-      }).catch(async (error) => { this.log(`memo wake failed: ${error instanceof Error ? error.message : String(error)}`); await this.recoverMemo(error); return ""; });
+      let wake = await this.capture([this.o.memo, "wake"]).catch(async (error) => { this.log(`memo wake failed: ${error instanceof Error ? error.message : String(error)}`); await this.recoverMemo(String(error)); return ""; });
+      for (let attempt = 0; attempt < 3 && /Compress memories[^\n]*\n[\s\S]*\nRun:\s+\S+\s+nap\s+\d+-\d+/.test(wake); attempt++) {
+        await this.recoverMemo(wake);
+        wake = await this.capture([this.o.memo, "wake"]).catch(() => "");
+      }
+      wake = wake.split(/\nYou are awake\b/)[0];
       const directives = await this.capture([this.o.memo, "recall", "firstmate|directive|Instagram"]).catch((error) => { this.log(`memo recall failed: ${error instanceof Error ? error.message : String(error)}`); return ""; });
       const prompt = `${wake}\n${directives}\nNew Instagram thread rows:\n${rows.map((r) => JSON.stringify(r)).join("\n")}\nReturn JSON only: {"kind":"reply","answer":"short plain text"} or {"kind":"skip"}. Never mention memory or tools.`;
       const draft = await this.capture(this.o.modelCmd, prompt);
@@ -228,13 +227,13 @@ export class InstagramThreadAgent {
     }
   }
 
-  private async recoverMemo(error: unknown) {
-    const message = error instanceof Error ? error.message : String(error);
-    const range = /memo nap (\d+-\d+)/.exec(message)?.[1];
+  private async recoverMemo(message: string) {
+    const pending = /Compress memories[^\n]*\n([\s\S]*?)\nRun:\s+\S+\s+nap\s+(\d+-\d+)/.exec(message);
+    const range = pending?.[2] ?? /\bnap\s+(\d+-\d+)/.exec(message)?.[1];
     if (!range) return;
     try {
-      const context = message.split(/\nYou are awake\b/)[0];
-      const summary = await this.capture(this.o.modelCmd, `Summarize these OptMem entries in one line of at most 280 bytes. Keep lasting facts only. Return only the summary. Do not output commands.\n${context}`);
+      const entries = pending?.[1] ?? "";
+      const summary = await this.capture(this.o.modelCmd, `Summarize these OptMem entries in one line of at most 280 bytes. Keep lasting facts only. Return only the summary. Do not output commands.\n${entries}`);
       await this.capture([this.o.memo, "nap", range, summary.replace(/\s+/g, " ").trim().slice(0, 280)]);
     } catch (napError) { this.log(`memo nap failed: ${napError instanceof Error ? napError.message : String(napError)}`); }
   }
