@@ -1,0 +1,1 @@
+The sshd reload unit creates `/run/sshd` before validating the OpenSSH configuration, so a fresh system switch on Ubuntu 24.04 leaves `crewship-sshd-reload.service` active when `ssh.socket` starts before `ssh.service`.
