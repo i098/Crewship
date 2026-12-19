@@ -233,6 +233,66 @@ let
       test ! -e '${disabledUnits}/infinitary-rust-prune.timer'
       touch $out
     '';
+  tmpHardeningCheck =
+    let
+      agentUnits = systemConfigs.agent.config.environment.etc."systemd/system".source;
+      agentVerify = systemConfigs.agent.config.environment.etc."crewship/verify.json".source;
+      noAgentsCfg = system-manager.lib.makeSystemConfig {
+        modules = [
+          ../system/base.nix
+          (host { profiles.agents = false; })
+        ];
+      };
+      noAgentsUnits = noAgentsCfg.config.environment.etc."systemd/system".source;
+      noAgentsVerify = noAgentsCfg.config.environment.etc."crewship/verify.json".source;
+      disabledCfg = system-manager.lib.makeSystemConfig {
+        modules = [
+          ../system/base.nix
+          (host { profiles.agents = false; })
+          { crewship.lockdown.tmpMounts.enable = false; }
+        ];
+      };
+      assertCheck = cond: msg: if cond then true else throw "tmp-hardening check failed: ${msg}";
+      evalOk =
+        assertCheck (systemConfigs.agent.config.crewship.lockdown.tmpMounts.tmpNoexec == false) "agents profile must keep /tmp executable"
+        && assertCheck (!(systemConfigs.agent.config.systemd.units ? "tmp.mount")) "agents profile must not emit tmp.mount"
+        && assertCheck (systemConfigs.agent.config.systemd.units ? "var-tmp.mount") "agents profile missing var-tmp.mount"
+        && assertCheck (noAgentsCfg.config.crewship.lockdown.tmpMounts.tmpNoexec == true) "non-agents profile must set tmpNoexec"
+        && assertCheck (noAgentsCfg.config.systemd.units ? "tmp.mount") "non-agents profile missing tmp.mount"
+        && assertCheck (noAgentsCfg.config.systemd.units ? "var-tmp.mount") "non-agents profile missing var-tmp.mount"
+        && assertCheck (noAgentsCfg.config.boot.kernel.sysctl."fs.suid_dumpable" == 0) "fs.suid_dumpable must be 0"
+        && assertCheck (!(disabledCfg.config.systemd.units ? "tmp.mount")) "disabled config still emits tmp.mount"
+        && assertCheck (!(disabledCfg.config.systemd.units ? "var-tmp.mount")) "disabled config still emits var-tmp.mount";
+    in
+    assert evalOk;
+    pkgs.runCommand "crewship-tmp-hardening-check" { } ''
+      # Agents: /tmp left alone (no tmp.mount) and /var/tmp hardened.
+      test ! -e '${agentUnits}/tmp.mount'
+      var_tmp='${agentUnits}/var-tmp.mount'
+      test -e "$var_tmp"
+      grep -q 'What=/var/tmp' "$var_tmp"
+      grep -q 'Where=/var/tmp' "$var_tmp"
+      grep -q 'Type=none' "$var_tmp"
+      grep -q 'Options=bind,nosuid,nodev,noexec' "$var_tmp"
+      test -L '${agentUnits}/local-fs.target.wants/var-tmp.mount'
+      test -L '${agentUnits}/system-manager.target.wants/var-tmp.mount'
+      ${pkgs.jq}/bin/jq -e '.lockdown_tmp_mounts == true and .lockdown_tmp_noexec == false and .lockdown_var_tmp_noexec == true' '${agentVerify}'
+
+      # Non-agents: both /tmp and /var/tmp hardened.
+      tmp='${noAgentsUnits}/tmp.mount'
+      test -e "$tmp"
+      grep -q 'What=tmpfs' "$tmp"
+      grep -q 'Where=/tmp' "$tmp"
+      grep -q 'Type=tmpfs' "$tmp"
+      grep -q 'Options=mode=1777,strictatime,nosuid,nodev,noexec,size=50%%,nr_inodes=1m,x-systemd.graceful-option=usrquota' "$tmp"
+      grep -q 'ConditionPathIsSymbolicLink=!/tmp' "$tmp"
+      grep -q 'DefaultDependencies=false' "$tmp"
+      test -L '${noAgentsUnits}/local-fs.target.wants/tmp.mount'
+      test -L '${noAgentsUnits}/system-manager.target.wants/tmp.mount'
+      grep -q 'Options=bind,nosuid,nodev,noexec' '${noAgentsUnits}/var-tmp.mount'
+      ${pkgs.jq}/bin/jq -e '.lockdown_tmp_mounts == true and .lockdown_tmp_noexec == true and .lockdown_var_tmp_noexec == true' '${noAgentsVerify}'
+      touch $out
+    '';
   badEdgeConfigs = {
     empty-ssh-ports = { mod = { crewship.host.sshPorts = [ ]; }; expect = "crewship.host.sshPorts"; };
     tailnet-only-without-ts = {
@@ -447,6 +507,7 @@ in
   checks = {
     bad-host-assertions = badHostCheck;
     rust-ram-disk = rustRamDiskCheck;
+    tmp-hardening = tmpHardeningCheck;
     firewall-bounded-check = firewallBoundedCheck;
     native-units-check = nativeUnitsCheck;
     infinitary-update-right = infinitaryUpdateRightCheck;

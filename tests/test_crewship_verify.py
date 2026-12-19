@@ -65,6 +65,12 @@ def _setup_valid_root(tmp_path: Path) -> tuple[Path, Path, Path]:
         ("proc/sys/fs/suid_dumpable", "0\n"),
         ("proc/sys/net/ipv4/conf/all/log_martians", "1\n"),
         ("proc/sys/net/ipv4/conf/default/log_martians", "1\n"),
+        (
+            "proc/self/mountinfo",
+            "36 1 0:35 / / rw,relatime - ext4 /dev/root rw\n"
+            "37 1 0:36 / /tmp rw,nosuid,nodev,relatime - tmpfs tmpfs rw\n"
+            "38 1 0:35 /var/tmp /var/tmp rw,nosuid,nodev,noexec,relatime - ext4 /dev/root rw\n",
+        ),
     ):
         p = root / rel
         p.parent.mkdir(parents=True, exist_ok=True)
@@ -104,6 +110,9 @@ exec "$@"
         "manage_profile_path": True,
         "lockdown_private_home": True,
         "lockdown_sysctl": True,
+        "lockdown_tmp_mounts": True,
+        "lockdown_tmp_noexec": False,
+        "lockdown_var_tmp_noexec": True,
         "profiles": {
             "agents": True,
             "desktop": True,
@@ -147,6 +156,45 @@ def test_crewship_verify_help_exits_zero() -> None:
     )
     assert res.returncode == 0
     assert "crewship-verify" in res.stdout
+
+
+def test_crewship_verify_checks_tmp_mount_flags(tmp_path: Path) -> None:
+    root, cfg_path, stub_bin = _setup_valid_root(tmp_path)
+    ok = _run_verify(root, cfg_path, stub_bin)
+    assert ok.returncode == 0, ok.stderr
+
+    mountinfo = root / "proc/self/mountinfo"
+    base = "36 1 0:35 / / rw,relatime - ext4 /dev/root rw\n"
+    good_var = "38 1 0:35 /var/tmp /var/tmp rw,nosuid,nodev,noexec,relatime - ext4 /dev/root rw\n"
+    good_tmp = "37 1 0:36 / /tmp rw,nosuid,nodev,noexec,relatime - tmpfs tmpfs rw\n"
+
+    mountinfo.write_text(
+        base
+        + "37 1 0:36 / /tmp rw,nosuid,nodev,relatime - tmpfs tmpfs rw\n"
+        + "38 1 0:35 /var/tmp /var/tmp rw,relatime - ext4 /dev/root rw\n",
+        encoding="utf-8",
+    )
+    bad_var = _run_verify(root, cfg_path, stub_bin)
+    assert bad_var.returncode == 1
+    assert "mount /var/tmp lacks nosuid,nodev,noexec" in bad_var.stderr
+
+    mountinfo.write_text(base + "37 1 0:36 / /tmp rw,nosuid,nodev,relatime - tmpfs tmpfs rw\n" + good_var, encoding="utf-8")
+    cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
+    cfg["lockdown_tmp_noexec"] = True
+    cfg_path.write_text(json.dumps(cfg), encoding="utf-8")
+    bad_tmp = _run_verify(root, cfg_path, stub_bin)
+    assert bad_tmp.returncode == 1
+    assert "mount /tmp lacks noexec" in bad_tmp.stderr
+
+    mountinfo.write_text(base + good_tmp + good_var, encoding="utf-8")
+    ok_tmp = _run_verify(root, cfg_path, stub_bin)
+    assert ok_tmp.returncode == 0, ok_tmp.stderr
+
+    cfg["lockdown_tmp_mounts"] = False
+    cfg_path.write_text(json.dumps(cfg), encoding="utf-8")
+    mountinfo.write_text(base, encoding="utf-8")
+    skipped = _run_verify(root, cfg_path, stub_bin)
+    assert skipped.returncode == 0, skipped.stderr
 
 
 def test_crewship_verify_passes_on_valid_host_and_catches_faults(tmp_path: Path) -> None:
