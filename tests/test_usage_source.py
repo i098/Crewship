@@ -13,6 +13,7 @@ from pathlib import Path
 import pytest
 import yaml
 from retired_probe import GROUP_VARS, PROBE
+from usage_mount import usage_mount
 
 ROOT = Path(__file__).resolve().parents[1]
 ADAPTER = ROOT / "blueprint/config/omp-usage.ts"
@@ -27,10 +28,10 @@ def native_source():
     source = installed / "pi-ai"
     if not (source / "src/stream.ts").is_file():
         pytest.skip("native OMP does not expose its source package here")
-    mount = next((path for path in ROOT.parents if path.is_mount() and path != Path("/")), None)
+    mount, base = usage_mount()
     if mount is None:
-        pytest.skip("the native collector fixture requires a separate mounted worktree")
-    with tempfile.TemporaryDirectory(prefix=".usage-native-", dir=ROOT) as temporary:
+        pytest.skip("the native collector fixture requires a separate mounted directory")
+    with tempfile.TemporaryDirectory(prefix=".usage-native-", dir=base) as temporary:
         directory = Path(temporary)
         packages = directory / "node_modules"
         packages.mkdir()
@@ -625,12 +626,7 @@ await waitForUsage(rows => rows.some(row => row.kind === "complete"));
 
 @pytest.fixture
 def usage_installation():
-    # usage.py refuses a root-backed data mount, so a checkout on the root disk, as in CI,
-    # installs in /dev/shm instead of skipping.
-    mount = next((path for path in ROOT.parents if path.is_mount() and path != Path("/")), None)
-    base = ROOT
-    if mount is None and os.path.ismount("/dev/shm") and os.access("/dev/shm", os.W_OK):
-        mount = base = Path("/dev/shm")
+    mount, base = usage_mount()
     if mount is None or not shutil.which("ansible-playbook"):
         pytest.skip("needs Ansible and a separate mounted directory")
     with tempfile.TemporaryDirectory(prefix=".usage-install-", dir=base) as temporary:
