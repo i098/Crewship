@@ -1,0 +1,1 @@
+Crewship's agents setup now writes the narrow sudoers rule that lets Infinitary install and update itself without a password, and verification runs the app's update-right check as the Infinitary account.

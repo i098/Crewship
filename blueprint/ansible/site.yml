@@ -119,6 +119,12 @@
         - crewship_cfg.profiles.chat | bool
       tags: [chat]
 
+    - name: Infinitary update right
+      ansible.builtin.import_tasks: tasks/infinitary.yml
+      when:
+        - crewship_cfg.profiles.agents | bool
+      tags: [agents]
+
     - name: Agent harness preferences
       ansible.builtin.import_tasks: tasks/agents.yml
       become: "{{ crewship_become_target | bool }}"

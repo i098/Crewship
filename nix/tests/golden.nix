@@ -100,6 +100,7 @@ let
     bad-uid = { mod = { crewship.host.uid = 0; }; expect = "crewship.host.uid"; };
     bad-rust-ram-mount = { mod = { crewship.rustRamDisk.mountPoint = "/"; }; expect = "crewship.rustRamDisk.mountPoint"; };
     bad-rust-ram-uid = { mod = { crewship.rustRamDisk.uid = 0; }; expect = "crewship.rustRamDisk.uid"; };
+    bad-infinitary-account = { mod = { crewship.config.infinitary.account = "Bad Name"; }; expect = "crewship.config.infinitary.account"; };
   };
   badHostCheck = pkgs.runCommand "crewship-bad-host-assertions" { } (
     lib.concatStringsSep "\n" (lib.mapAttrsToList (name: spec:
@@ -121,6 +122,43 @@ let
         "echo 'ok: golden ${role} assertions passed'"
     ) roles) + "\ntouch $out\n"
   );
+  infinitaryUpdateRightCheck =
+    let
+      etc = systemConfigs.agent.config.environment.etc;
+      rule = etc."sudoers.d/91-crew-infinitary-update";
+      customCfg = system-manager.lib.makeSystemConfig {
+        modules = [
+          ../system/base.nix
+          (host { infinitary.account = "infworker"; })
+        ];
+      };
+      customRule = customCfg.config.environment.etc."sudoers.d/91-infworker-infinitary-update";
+      agentsOffCfg = system-manager.lib.makeSystemConfig {
+        modules = [
+          ../system/base.nix
+          (host { profiles.agents = false; })
+        ];
+      };
+      assertRule = cond: msg: if cond then true else throw "infinitary update right check failed: ${msg}";
+      evalOk =
+        assertRule (rule.mode == "0440") "default rule mode must be 0440"
+        && assertRule (rule.replaceExisting == true) "default rule must replace an existing file"
+        && assertRule (customRule.mode == "0440") "custom account rule missing"
+        && assertRule (
+          !(agentsOffCfg.config.environment.etc ? "sudoers.d/91-crew-infinitary-update")
+        ) "agents off still emits the update right";
+    in
+    assert evalOk;
+    pkgs.runCommand "crewship-infinitary-update-right-check" { } ''
+      rule='${rule.source}'
+      custom_rule='${customRule.source}'
+      grep -q '^crew ALL=(root) NOPASSWD: /usr/bin/true, /bin/true, /usr/bin/sh, /bin/sh$' "$rule"
+      grep -q '^infworker ALL=(root) NOPASSWD: /usr/bin/true, /bin/true, /usr/bin/sh, /bin/sh$' "$custom_rule"
+      grep -q '^# Crewship managed: Infinitary' "$rule"
+      ${pkgs.jq}/bin/jq -e '.infinitary_account == "crew"' '${etc."crewship/verify.json".source}'
+      ${pkgs.jq}/bin/jq -e '.update_rights_script | endswith("/libexec/update-rights/check.sh")' '${etc."crewship/verify.json".source}'
+      touch $out
+    '';
   rustRamDiskCheck =
     let
       defaultUnits = systemConfigs.agent.config.environment.etc."systemd/system".source;
@@ -342,6 +380,7 @@ in
     rust-ram-disk = rustRamDiskCheck;
     firewall-bounded-check = firewallBoundedCheck;
     native-units-check = nativeUnitsCheck;
+    infinitary-update-right = infinitaryUpdateRightCheck;
   } // lib.mapAttrs' (role: _: lib.nameValuePair "golden-${role}" (pkgs.runCommand "golden-${role}" { } ''
     ${pkgs.python3}/bin/python3 ${./golden.py} ${systemConfigs.${role}.config.crewship.rendered} \
       ${homeConfigurations.${role}.config.crewship.rendered} > listing

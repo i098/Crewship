@@ -24,12 +24,14 @@ let
     browser_prune = { enabled = true; idle_seconds = 7200; poll_seconds = 300; max_gap_seconds = 900; };
     firstmate = { url = "https://github.com/kunchenguid/firstmate.git"; backend = "rex"; };
     desktop = { display = 1; novnc_port = 6080; geometry = "1440x900"; };
+    infinitary = { account = ""; };
   };
   doc = docDefaults // cfg.config // {
     profiles = profileDefaults // (cfg.config.profiles or { });
     browser_prune = docDefaults.browser_prune // (cfg.config.browser_prune or { });
     firstmate = docDefaults.firstmate // (cfg.config.firstmate or { });
     desktop = docDefaults.desktop // (cfg.config.desktop or { });
+    infinitary = docDefaults.infinitary // (cfg.config.infinitary or { });
   };
   on = name: (doc.profiles.${name} or false);
   startServices = doc.start_services or true;
@@ -70,6 +72,17 @@ let
     {
       assertion = builtins.isAttrs (cfg.config.desktop or { });
       message = "crewship.config.desktop must be an attribute set";
+    }
+    {
+      assertion = builtins.isAttrs (cfg.config.infinitary or { });
+      message = "crewship.config.infinitary must be an attribute set";
+    }
+    {
+      assertion =
+        let account = doc.infinitary.account or ""; in
+        builtins.isString account
+        && (account == "" || builtins.match "^[a-z_][a-z0-9_-]{0,31}$" account != null);
+      message = "crewship.config.infinitary.account must be empty or a valid account name";
     }
     {
       assertion = doc.data_dir != "auto";
