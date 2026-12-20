@@ -7,6 +7,11 @@
 # messages are logged, and replies go only to him. The session file comes from
 # `instagram_dm.py login` (see the skill).
 crewship_instagram_dm_operator: ""
+# Keep the independent thread agent opt-in with the operator id. It replaces the front desk when enabled.
+crewship_instagram_agent_enabled: false
+crewship_instagram_agent_model: claude-haiku-5-5
+crewship_instagram_agent_quiet_ms: 8000
+crewship_instagram_agent_reel_quiet_ms: 60000
 # Seconds between backstop polls, and the base of the backoff after a failure.
 crewship_instagram_dm_interval: 300
 crewship_instagram_dm_script: "{{ crewship_local_bin }}/instagram_dm.py"

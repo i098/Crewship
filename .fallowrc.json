@@ -2,7 +2,7 @@
   "entry": [
     "blueprint/**/*.{ts,mjs,js}",
     "apps/imessage/*.test.ts",
-    "apps/imessage/{bridge,deploy,image,zoom,cards,dispatch-policy,inception-desk,instagram-desk,instagram-graph,instagram-webhook}.ts",
+    "apps/imessage/{bridge,deploy,image,zoom,cards,dispatch-policy,fm-ig-agent,inception-desk,instagram-desk,instagram-graph,instagram-webhook}.ts",
     "site/*.mjs",
     "tests/*.{ts,mjs}",
     "tools/*/*.ts"
