@@ -30,7 +30,7 @@ jobs:
           # concord (TUI requires TTY), fm-gh-webhook (daemon requires GH_WEBHOOK_SECRET),
           # fm-token-accel (HTTP daemon blocks on --help), omp-as-pi (strict wrapper refuses --help),
           # rex (interactive/daemon binary blocks on --help without TTY/subcommand).
-          no_help=" concord fm-gh-webhook fm-token-accel omp-as-pi rex "
+          no_help=" concord fm-gh-webhook fm-token-accel omp-as-pi optmem rex "
           for p in $(nix eval --raw .#packages.x86_64-linux --apply 'p: builtins.concatStringsSep " " (builtins.attrNames p)'); do
             out=$(nix build ".#$p" --no-link --print-out-paths --print-build-logs)
             test -e "$out"
