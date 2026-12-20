@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
-"""Fill the pull request template for a batch of several changes.
+"""Fill the pull request template for an Infinitary batch.
 
-scripts/batch_pr_body.py < DESCRIPTION         print the batch description with the template filled
-scripts/batch_pr_body.py --section BODY_FILE   print the lines one change's story gives for that
+scripts/batch_pr_body.py < DESCRIPTION        print the batch description with the template filled
+scripts/batch_pr_body.py --section BODY_FILE  print the lines one change's story gives for that
 """
 
 import argparse
 import json
+import os
 import re
 import sys
 from html import unescape
@@ -18,10 +19,12 @@ from check_pr_body import (
     TEMPLATE,
     check_body,
     check_issue_reference,
+    has_content,
     sections,
     view_evidence,
 )
 
+BATCH_OPENING = "This pull request carries "
 SECTION = "Pull request checklist"
 # Each is true of one change at a time, never of a batch.
 PER_CHANGE = ("One concern in this PR.", "The title uses the commit format")
@@ -70,8 +73,9 @@ def template_body(references, summary, changes, items, pictures=()):
     for title, story in changes:
         nested = re.sub(r"^(#+ )", r"##\1", story.strip(), flags=re.M)
         changed, _, checked = nested.partition("#### Checked\n")
-        what += [f"### {title}", changed.strip()]
-        evidence += [f"### {title}", checked.strip()]
+        heading = [f"### {title}"] if title else []
+        what += [*heading, changed.strip()]
+        evidence += [*heading, checked.strip()]
     return "\n\n".join([
         *references,
         "## Summary", summary,
@@ -82,7 +86,82 @@ def template_body(references, summary, changes, items, pictures=()):
     ]) + "\n"
 
 
-def fill(description, template):
+def story_summary(story):
+    """The opening prose of a change's story, or its first reason, for ## Summary."""
+    heading = re.search(r"^## ", story, flags=re.M)
+    preamble = story[: heading.start()].strip() if heading else story.strip()
+    rest = story[heading.start() :] if heading else ""
+    if has_content([(line, "") for line in preamble.splitlines()]):
+        return preamble, rest
+    for paragraph in re.split(r"\n[ \t]*\n", story):
+        text = paragraph.strip()
+        if (
+            text
+            and not text.startswith("#")
+            and has_content([(line, "") for line in text.splitlines()])
+        ):
+            return text, story
+    return "", story
+
+
+def pull_number():
+    return os.environ.get("PULL", "").rsplit("/", 1)[-1]
+
+
+def fallback_reference(title, pull):
+    words = plain(title).split(": ", 1)[-1].strip().split()
+    reason = (
+        " ".join(words)
+        if len(words) >= 3
+        else "single change batch without a stated issue reference"
+    )
+    number = pull or "1"
+    return f"Refs #{number}: {reason}"
+
+
+def missing_checklist(template, title):
+    template_items = dict(sections(template))["Checklist"]
+    labels = [item[2] for item in checklist(line for line, _ in template_items)]
+    title_ok = bool(re.match(
+        r"^(?:build|chore|ci|docs|feat|fix|perf|refactor|revert|style|test)(?:\([^)]+\))?!?: \S",
+        plain(title).strip(),
+    ))
+    items = []
+    for label in labels:
+        if label.startswith("One concern"):
+            items.append(f"- [x] {label}")
+        elif label.startswith("The title uses") and title_ok:
+            items.append(f"- [x] {label}")
+        elif label.startswith("The title uses"):
+            items.append(
+                f"- [ ] {label} Not applicable: the pull request title is not in commit format."
+            )
+        else:
+            items.append(
+                f'- [ ] {label} Not applicable: the change story has no "{SECTION}" section.'
+            )
+    return items
+
+
+def fill_single(story, template, title="", pull=""):
+    label = plain(title).strip() or "This change"
+    lines = stated_lines(story)
+    summary, body = story_summary(story)
+    if lines:
+        references, items = lines[:1], lines[1:]
+    else:
+        references = [fallback_reference(title, pull or pull_number())]
+        items = missing_checklist(template, title)
+    alone = template_body(references, summary, [(title, body)], items)
+    errors = [f"{label}: {error}" for error in check_body(alone, template)]
+    if errors:
+        return "", errors
+    return template_body(
+        references, summary, [(title, body)], items, review_evidence([story])
+    ), []
+
+
+def fill_batch(description, template):
     intro, *parts = re.split(r"^# (.+)\n", description, flags=re.M)
     # infinitary-apps#1463 puts the changes' own templates, issue reference first, between the list
     # and the stories. A shell comment in one looks like a title.
@@ -120,6 +199,14 @@ def fill(description, template):
     ), []
 
 
+def fill(description, template, title="", pull=""):
+    if description.startswith(BATCH_OPENING):
+        return fill_batch(description, template)
+    if not check_body(description, template):
+        return description, []
+    return fill_single(description, template, title, pull)
+
+
 def story_section(body, template):
     errors = check_body(body, template)
     if errors:
@@ -136,12 +223,20 @@ def main():
         "--section", metavar="BODY_FILE",
         help="check one change's filled template and print its story section lines as JSON",
     )
+    parser.add_argument(
+        "--title", default="",
+        help="pull request title, used when filling a single-change story",
+    )
+    parser.add_argument(
+        "--pull", default="",
+        help="pull request number, used when a single-change story has no issue reference",
+    )
     args = parser.parse_args()
     template = TEMPLATE.read_text()
     if args.section:
         output, errors = story_section(Path(args.section).read_text(), template)
     else:
-        output, errors = fill(sys.stdin.read(), template)
+        output, errors = fill(sys.stdin.read(), template, args.title, args.pull)
     if errors:
         print("\n".join(errors), file=sys.stderr)
         return 1

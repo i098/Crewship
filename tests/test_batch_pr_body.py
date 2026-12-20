@@ -20,6 +20,8 @@ batch_pr_body = importlib.import_module("batch_pr_body")
 BATCH = (ROOT / "tests/batch_description.md").read_text()
 # Pull request #1838 as the app described it: one change, so its template, then its story.
 ALONE = (ROOT / "tests/batch_of_one_description.md").read_text()
+# A batch of one whose change story has no projectText: Infinitary writes only the story.
+STORY_ONLY = "## Why" + ALONE.partition("\n\n\n## Why")[2]
 FIRST = "test(install): stub the package tools in every installer case"
 SECOND = "fix(firstmate): refit the patch layer to upstream main 901ede9d"
 NO_SECTION = re.compile(r"\*\*Pull request checklist\*\*\n\n.*?(?=</details>)", re.S)
@@ -91,7 +93,7 @@ def with_own_templates(description):
     return description.replace("\n# ", f"\n{OWN_TEMPLATES}# ", 1)
 
 
-def run_fill_step(description, tmp_path):
+def run_fill_step(description, tmp_path, title=""):
     """Run the workflow's own step, with a stand-in gh that keeps the description it is sent."""
     workflow = yaml.safe_load((ROOT / ".github/workflows/pr-body.yml").read_text())
     step = next(s for s in workflow["jobs"]["pr-body"]["steps"] if s.get("id") == "batch")
@@ -110,6 +112,7 @@ def run_fill_step(description, tmp_path):
             "RUNNER_TEMP": str(tmp_path),
             "GITHUB_OUTPUT": str(tmp_path / "output"),
             "DESCRIPTION": description,
+            "PR_TITLE": title,
             "PULL": "repos/i098/Crewship/pulls/1825",
         },
         text=True,
@@ -159,6 +162,61 @@ def test_a_batch_of_several_changes_gets_a_filled_template(description, tmp_path
         "or the `no changelog` label.",
         "- [x] `/no-mistakes` run on the branch, or left for a maintainer to run.",
     ]
+
+
+def test_a_single_change_story_without_its_template_gets_a_filled_template(tmp_path):
+    # Issue #1885: Infinitary writes a batch of one whose story has no projectText as the story alone.
+    assert checker.check_body(STORY_ONLY, TEMPLATE)
+    title = "chore(secrets)!: remove the fleet-secrets Worker and its scripts"
+    result = run_fill_step(STORY_ONLY, tmp_path, title)
+    assert result.returncode == 0, result.stderr
+    sent = (tmp_path / "sent").read_text()
+    assert checker.check_body(sent, TEMPLATE) == []
+    assert checker.check_body(sent, TEMPLATE, ui=True) == []
+    assert sent.startswith(
+        "Refs #594: the retired service no longer supports single-key reads or writes, "
+        "and the public About page still needs a separate correction.\n"
+    )
+    assert f"### {title}\n" in sent
+    assert "#### Why\n" in sent
+    test_evidence = sent.split("## Test evidence\n", 1)[1]
+    assert "Repository search: All four names appear only in changelog history" in test_evidence
+    for item in (line for line in ALONE.splitlines() if line.startswith("- [")):
+        assert item in sent
+
+
+def test_a_batch_of_one_with_its_own_template_is_checked_as_written(tmp_path):
+    assert batch_pr_body.fill(ALONE, TEMPLATE) == (ALONE, [])
+    result = run_fill_step(ALONE, tmp_path, "chore(secrets)!: remove the fleet-secrets Worker")
+    assert result.returncode == 0, result.stderr
+    sent = (tmp_path / "sent").read_text()
+    assert sent == ALONE
+    assert checker.check_body(sent, TEMPLATE, ui=True) == []
+
+
+def test_a_single_change_story_without_its_checklist_gets_filled_with_reasons(tmp_path):
+    # Issue #1885: an older story can have no checklist section and no issue reference line.
+    missing = NO_SECTION.sub("", STORY_ONLY)
+    assert "**Pull request checklist**" not in missing
+    title = "fix(ci): fill a single-change batch body"
+    body, errors = batch_pr_body.fill(missing, TEMPLATE, title, "1885")
+    assert errors == []
+    assert body.startswith("Refs #1885: fill a single-change batch body\n")
+    assert checker.check_body(body, TEMPLATE) == []
+    assert 'Not applicable: the change story has no "Pull request checklist" section.' in body
+    result = run_fill_step(missing, tmp_path, title)
+    assert result.returncode == 0, result.stderr
+    sent = (tmp_path / "sent").read_text()
+    assert sent.startswith("Refs #1825: fill a single-change batch body\n")
+    assert checker.check_body(sent, TEMPLATE) == []
+
+
+def test_the_fill_step_runs_for_an_infinitary_batch_branch():
+    job = yaml.safe_load((ROOT / ".github/workflows/pr-body.yml").read_text())["jobs"]["pr-body"]
+    step = next(s for s in job["steps"] if s.get("id") == "batch")
+    assert "startsWith(github.event.pull_request.body, 'This pull request carries ')" in step["if"]
+    assert "startsWith(github.event.pull_request.head.ref, 'infinitary-batch/')" in step["if"]
+    assert '--title="$PR_TITLE"' in step["run"]
 
 
 @pytest.mark.parametrize(

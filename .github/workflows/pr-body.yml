@@ -29,19 +29,21 @@ jobs:
       - name: Test the body checker
         run: python3 -m unittest discover -s tests -p test_pr_body.py
 
-      # Infinitary writes a batch's description itself and leaves each change's template out of it.
+      # Infinitary opens a batch on an infinitary-batch branch and writes its description itself.
+      # A batch of several, or a batch of one without its filled template, needs the template filled.
       # An edit made with this token starts no workflow run, so this run checks the new text.
-      - name: Fill the template for a batch of several changes
+      - name: Fill the template for an Infinitary batch
         id: batch
-        if: startsWith(github.event.pull_request.body, 'This pull request carries ')
+        if: startsWith(github.event.pull_request.body, 'This pull request carries ') || startsWith(github.event.pull_request.head.ref, 'infinitary-batch/')
         env:
           GH_TOKEN: ${{ github.token }}
           DESCRIPTION: ${{ github.event.pull_request.body }}
+          PR_TITLE: ${{ github.event.pull_request.title }}
           PULL: repos/${{ github.repository }}/pulls/${{ github.event.pull_request.number }}
         run: |
           body="$RUNNER_TEMP/batch-body.md"
           end="$(openssl rand -hex 16)"
-          printf '%s' "$DESCRIPTION" | python3 scripts/batch_pr_body.py > "$body"
+          printf '%s' "$DESCRIPTION" | python3 scripts/batch_pr_body.py --title="$PR_TITLE" > "$body"
           gh api --silent --method PATCH "$PULL" -F body=@"$body"
           { echo "body<<$end"; cat "$body"; echo "$end"; } >> "$GITHUB_OUTPUT"
 

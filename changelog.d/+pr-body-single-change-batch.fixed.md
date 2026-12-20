@@ -1,0 +1,1 @@
+An Infinitary batch pull request of one change whose story carries no filled template now passes the body check: the job fills the template from the story's `Pull request checklist` section, or from the pull request number and Not applicable reasons when an older story has no section.
