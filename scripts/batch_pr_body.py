@@ -203,7 +203,9 @@ def fill(description, template, title="", pull=""):
     if description.startswith(BATCH_OPENING):
         return fill_batch(description, template)
     if not check_body(description, template):
-        return description, []
+        # GitHub stores a pull request body without a final newline; the workflow's output block
+        # needs one to end the body value.
+        return description if description.endswith("\n") else description + "\n", []
     return fill_single(description, template, title, pull)
 
 

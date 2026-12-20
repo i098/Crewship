@@ -194,6 +194,19 @@ def test_a_batch_of_one_with_its_own_template_is_checked_as_written(tmp_path):
     assert checker.check_body(sent, TEMPLATE, ui=True) == []
 
 
+def test_a_batch_of_one_with_its_own_template_gets_a_final_newline(tmp_path):
+    # Batch #1886: GitHub stores a pull request body without a final newline, which broke the
+    # workflow's output block when the body was checked as written.
+    assert batch_pr_body.fill(ALONE.rstrip("\n"), TEMPLATE) == (ALONE, [])
+    result = run_fill_step(ALONE.rstrip("\n"), tmp_path, "chore(secrets)!: remove the Worker")
+    assert result.returncode == 0, result.stderr
+    sent = (tmp_path / "sent").read_text()
+    first, *rest, last = (tmp_path / "output").read_text().splitlines(keepends=True)
+    assert first == f"body<<{last}"
+    assert "".join(rest) == sent == ALONE
+    assert checker.check_body(sent, TEMPLATE, ui=True) == []
+
+
 def test_a_single_change_story_without_its_checklist_gets_filled_with_reasons(tmp_path):
     # Issue #1885: an older story can have no checklist section and no issue reference line.
     missing = NO_SECTION.sub("", STORY_ONLY)
