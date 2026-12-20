@@ -385,6 +385,7 @@ in
     "btop.yml"
     "omp_models.yml"
     "rex.yml"
+    "instagram_dm.yml"
   ];
 
   config.assertions = checks;

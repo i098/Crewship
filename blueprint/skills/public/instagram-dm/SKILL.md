@@ -59,7 +59,7 @@ fm-insta-reply "On it." --typing                # show typing, then send
 fm-insta-reply "text" --thread THREAD_ID        # a given thread; it must hold the operator alone
 ```
 
-Every send, tapback and typing indicator is also appended to `INSTAGRAM_DM_SENT` (`sent.jsonl` in the state directory). A front desk on the host reads it to answer a DM that main left alone for about 8 s, and stands down on any row that is not from the desk (`INSTAGRAM_DM_ACTOR=desk`): see [Instagram front desk](../../../../docs/imessage.md#instagram-front-desk).
+Every send, tapback and typing indicator is also appended to `INSTAGRAM_DM_SENT` (`sent.jsonl` in the state directory). A front desk on the host reads it to answer a DM that main left alone for about 8 s, and stands down on any row that is not from the desk (`INSTAGRAM_DM_ACTOR=desk`). When the independent agent owns the thread, use `fm-ig-agent ask TEXT`, `say TEXT`, `mute TEXT`, or `status`; the agent replaces the front desk and keeps its memory in its private state directory: see [Instagram front desk](../../../../docs/imessage.md#instagram-front-desk).
 
 `--typing` publishes a typing indicator over the realtime channel for a few seconds (longer for a longer text) before it sends. The call returns without error when the broker takes the indicator. Instagram does not report whether the other side saw it.
 
