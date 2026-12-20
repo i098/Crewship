@@ -20,6 +20,7 @@ on:
   # that cancelled the first one (see changelog.yml for the label-aware check).
   pull_request:
     types: [opened, synchronize, reopened]
+  merge_group:
   workflow_dispatch:
 
 # Read-only by default; no job requests more.
@@ -481,13 +482,13 @@ jobs:
   quality-gate:
     name: quality gate
     needs: changes
-    if: github.event_name == 'pull_request' && needs.changes.outputs.code == 'true'
+    if: (github.event_name == 'pull_request' || github.event_name == 'merge_group') && needs.changes.outputs.code == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
       contents: read
     env:
-      BASE_REF: ${{ github.base_ref }}
+      BASE_REF: ${{ github.event_name == 'pull_request' && format('origin/{0}', github.base_ref) || github.event.merge_group.base_sha }}
       DO_NOT_TRACK: "1"
       FALLOW_UPDATE_CHECK: "off"
       SENTRUX_SKIP_GRAMMAR_DOWNLOAD: "1"
@@ -554,11 +555,11 @@ jobs:
 
       - name: fallow audit
         timeout-minutes: 5
-        run: fallow audit --base "origin/$BASE_REF"
+        run: fallow audit --base "$BASE_REF"
 
       - name: Ratchet check
         timeout-minutes: 5
-        run: ratchet check --ci --base "origin/$BASE_REF"
+        run: ratchet check --ci --base "$BASE_REF"
 
   container-smoke:
     name: worker image behavior smoke
