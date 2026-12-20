@@ -190,8 +190,10 @@ The required `pull request body` job lives in `pr-body.yml` and runs on opened, 
 It uses Python's standard library, runs its focused checker tests, and validates the body against the repository template.
 It rejects a closing keyword in the body, the PR title, and the commits.
 It has no path, label, author, or release exemption.
-For a [batch of several changes](../../CONTRIBUTING.md#changes-that-merge-in-a-batch), `scripts/batch_pr_body.py` first fills the template from each change's own answers, and the job writes the result to the pull request and checks it.
-For a batch of one change, the job checks the change's template and story as the app wrote them, and reads the screenshots from the story's views.
+For an Infinitary [batch of changes](../../CONTRIBUTING.md#changes-that-merge-in-a-batch), `scripts/batch_pr_body.py` first fills the template from each change's own answers, and the job writes the result to the pull request and checks it.
+This covers a batch of several and a batch of one whose story carries no filled template.
+A batch of one from an older story with no checklist section gets the pull request number as its reference and Not applicable reasons for the answers the story left out.
+A batch of one that already holds its filled template, followed by its story, is checked as written, and the screenshot check reads the views in the story's `## Before and after` section.
 Body edits do not restart the main build workflow.
 The required `configuration and python checks` name stays unchanged.
 It succeeds only when classification, Python checks, runtime smoke, and the desk tests all pass.

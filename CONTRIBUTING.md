@@ -279,8 +279,9 @@ Use `--ui` or `--no-ui` to override UI detection for the local pre-push check on
 
 ### Changes that merge in a batch
 
-Infinitary can merge several approved changes as one batch pull request, and it writes that description itself.
-It leaves out the template text (`projectText`) that each change's story holds, so each story also states its template as a section of its own:
+Infinitary can merge approved changes as one batch pull request, and it writes that description itself.
+A batch of several leaves out the template text (`projectText`) that each change's story holds.
+A batch of one uses `projectText` when it is present and otherwise carries only the story, so every story also states its template as a section of its own:
 
 1. Fill the template in a body file, as for any PR.
 2. Print the section's lines:
@@ -291,16 +292,19 @@ It leaves out the template text (`projectText`) that each change's story holds, 
 
    The command first runs the body checker on the file, and prints nothing when the file fails.
 3. Add a section to the story with the title `Pull request checklist`, the place `how-it-was-checked`, and the printed lines as its `text`.
-   Keep the whole body file as the story's `projectText`: a batch of one change uses that, followed by the story.
+   Keep the whole body file as the story's `projectText` when the app asks for it: a batch of one uses that, followed by the story, or is filled from this section when there is no `projectText`.
 
 A batch of one cannot carry its screenshots in `projectText`, because Infinitary uploads the story's pictures only when it opens the batch.
 Keep the `## Review evidence` section with its review plan in `projectText`.
 When that section holds no screenshot, the screenshot check reads the Before and After pictures from the views in the story's `## Before and after` section.
 
-The `pull request body` check then fills the template for the batch from these sections, writes it to the pull request, and checks it like every other body.
+The `pull request body` check then fills the template for an Infinitary batch from these sections, writes it to the pull request, and checks it like every other body.
+This covers a batch of several and a batch of one whose story carries no filled template.
+A batch of one that already holds its filled template is checked as written.
 The batch ticks a checklist item when at least one change ticked it and every other change explained why it does not apply.
 The two items about one concern and the title are not applicable to a batch; each change answers them for itself.
-When a story has no such section, or leaves an answer out, the check fails and names the change.
+When a story leaves an answer out, the check fails and names the change.
+When a batch of one comes from an older story with no section, the job still fills the template: it uses the pull request number for the reference and marks each unanswered checklist item Not applicable with that reason.
 
 ## Branch rules
 
