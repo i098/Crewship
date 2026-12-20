@@ -10,14 +10,62 @@ export type AgentOptions = {
   log?: (line: string) => void;
 };
 
+type Offsets = { messages: number; sent: number };
+type TurnBatch = { rows: Row[]; thread: string; isAsk: boolean; wasReel: boolean };
+type MailboxRow = Row & { command?: string };
+
+const errorText = (error: unknown) => (error instanceof Error ? error.message : String(error));
+const flatten = (text: string, limit: number) => text.replace(/\s+/g, " ").trim().slice(0, limit);
+const NAP_BLOCK = /Compress memories[^\n]*\n([\s\S]*?)\nRun:\s+\S+\s+nap\s+(\d+-\d+)/;
+const NAP_RANGE = /\bnap\s+(\d+-\d+)/;
+
 const save = (file: string, value: unknown) => {
   mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
   writeFileSync(`${file}.tmp`, JSON.stringify(value), { mode: 0o600 });
   renameSync(`${file}.tmp`, file);
 };
 
+const fileSize = (path: string) => (existsSync(path) ? statSync(path).size : 0);
+
+const readJsonFile = <T>(path: string, fallback: T): T => {
+  if (!existsSync(path)) return fallback;
+  try { return JSON.parse(readFileSync(path, "utf8")) as T; } catch { return fallback; }
+};
+
+const readMutedFlag = (state: string) => {
+  try { return readFileSync(join(state, "muted"), "utf8") === "1"; } catch { return false; }
+};
+
+const parseReplyJson = (text: string): string | undefined => {
+  const value = JSON.parse(text) as { kind?: string; answer?: unknown };
+  if (value.kind !== "reply" || typeof value.answer !== "string") return undefined;
+  return value.answer.trim().slice(0, 500) || undefined;
+};
+
+const extractFencedJson = (draft: string) => /```(?:json)?\s*([\s\S]*?)\s*```/.exec(draft)?.[1];
+
+const extractNapTarget = (message: string): { entries: string; range?: string } => {
+  const pending = NAP_BLOCK.exec(message);
+  return { entries: pending?.[1] ?? "", range: pending?.[2] ?? NAP_RANGE.exec(message)?.[1] };
+};
+
+const inboundLabel = (row: Row) => row.url ?? row.text ?? row.type ?? "message";
+
+const shouldNoteOutbound = (row: Row) => row.by !== "agent" && Boolean(row.text || row.kind === "react");
+
+const loadInitialOffsets = (o: AgentOptions): { offsets: Offsets; fresh: boolean } => {
+  const offsetFile = join(o.state, "offsets.json");
+  if (existsSync(offsetFile)) {
+    try { return { offsets: JSON.parse(readFileSync(offsetFile, "utf8")), fresh: false }; }
+    catch { return { offsets: { messages: 0, sent: 0 }, fresh: true }; }
+  }
+  const offsets = { messages: fileSize(o.messages), sent: fileSize(o.sent) };
+  save(offsetFile, offsets);
+  return { offsets, fresh: true };
+};
+
 export class InstagramThreadAgent {
-  private offsets = { messages: 0, sent: 0 };
+  private offsets: Offsets = { messages: 0, sent: 0 };
   private pending: Row[] = [];
   private askPending: Row[] = [];
   private timer?: ReturnType<typeof setTimeout>;
@@ -38,24 +86,18 @@ export class InstagramThreadAgent {
   constructor(private readonly o: AgentOptions) {
     this.notify = o.notify ?? [];
     mkdirSync(o.state, { recursive: true, mode: 0o700 });
-    const offsetFile = join(o.state, "offsets.json");
-    let freshOffsets = false;
-    if (existsSync(offsetFile)) {
-      try { this.offsets = JSON.parse(readFileSync(offsetFile, "utf8")); } catch { this.offsets = { messages: 0, sent: 0 }; freshOffsets = true; }
-    } else {
-      freshOffsets = true;
-      this.offsets = { messages: existsSync(o.messages) ? statSync(o.messages).size : 0, sent: existsSync(o.sent) ? statSync(o.sent).size : 0 };
-      save(offsetFile, this.offsets);
-    }
-    this.ignoreExistingMessages = freshOffsets;
-    try { this.muted = readFileSync(join(o.state, "muted"), "utf8") === "1"; } catch {}
+    const initial = loadInitialOffsets(o);
+    this.offsets = initial.offsets;
+    this.ignoreExistingMessages = initial.fresh;
+    this.muted = readMutedFlag(o.state);
     this.memoReady = this.initMemo();
   }
 
   private async initMemo() {
     try { await this.capture([this.o.memo, "init"]); }
-    catch (error) { this.log(`memo init failed: ${error instanceof Error ? error.message : String(error)}`); }
+    catch (error) { this.log(`memo init failed: ${errorText(error)}`); }
   }
+
   stop = async () => {
     this.stopped = true;
     if (this.timer) clearTimeout(this.timer);
@@ -80,54 +122,72 @@ export class InstagramThreadAgent {
       const sent = readNew(this.o.sent, this.offsets.sent);
       for (const row of messages.rows) this.inbound(row);
       for (const row of sent.rows) this.outbound(row);
-      if (messages.next !== this.offsets.messages || sent.next !== this.offsets.sent) {
-        this.offsets = { messages: messages.next, sent: sent.next };
-        save(join(this.o.state, "offsets.json"), this.offsets);
-      }
+      this.saveOffsetsIfChanged(messages.next, sent.next);
     } catch (error) {
-      this.log(`tick failed: ${error instanceof Error ? error.message : String(error)}`);
+      this.log(`tick failed: ${errorText(error)}`);
     }
+  }
+
+  private saveOffsetsIfChanged(messages: number, sent: number) {
+    if (messages === this.offsets.messages && sent === this.offsets.sent) return;
+    this.offsets = { messages, sent };
+    save(join(this.o.state, "offsets.json"), this.offsets);
   }
 
   private readMailbox() {
     const file = join(this.o.state, "inbox.jsonl");
     const offsetFile = join(this.o.state, "mailbox-offset.json");
-    let offset = 0;
-    if (existsSync(offsetFile)) {
-      try { offset = JSON.parse(readFileSync(offsetFile, "utf8")).offset; } catch { offset = 0; }
-    }
+    const offset = readJsonFile(offsetFile, { offset: 0 }).offset;
     const input = readNew(file, offset);
-    for (const row of input.rows) {
-      const command = (row as Row & { command?: string }).command;
-      const text = row.text ?? "";
-      if (command === "mute") { this.muted = true; writeFileSync(join(this.o.state, "muted"), "1", { mode: 0o600 }); this.note(`firstmate muted Instagram agent: ${text}`); }
-      else if (command === "note") this.note(`firstmate note: ${text}`);
-      else if (command === "ask" || command === "say") {
-        this.muted = false; writeFileSync(join(this.o.state, "muted"), "0", { mode: 0o600 });
-        this.note(`firstmate directive: ${text}`);
-        if (command === "ask") { this.askPending.push({ at: Date.now(), thread: "firstmate", text: `Firstmate asks: ${text}` }); this.scheduleTurn(); }
-        else if (this.pending.length) this.scheduleTurn();
-      }
-      appendFileSync(join(this.o.state, "outbox.jsonl"), `${JSON.stringify({ at: new Date().toISOString(), command, text, status: "received" })}\n`, { mode: 0o600 });
-    }
+    for (const row of input.rows) this.handleMailboxRow(row as MailboxRow);
     if (input.next !== offset) save(offsetFile, { offset: input.next });
   }
 
+  private handleMailboxRow(row: MailboxRow) {
+    const command = row.command;
+    const text = row.text ?? "";
+    if (command === "mute") this.applyMute(text);
+    else if (command === "note") this.note(`firstmate note: ${text}`);
+    else if (command === "ask" || command === "say") this.applyDirective(command, text);
+    this.writeOutbox({ command, text, status: "received" });
+  }
+
+  private applyMute(text: string) {
+    this.muted = true;
+    writeFileSync(join(this.o.state, "muted"), "1", { mode: 0o600 });
+    this.note(`firstmate muted Instagram agent: ${text}`);
+  }
+
+  private applyDirective(command: "ask" | "say", text: string) {
+    this.muted = false;
+    writeFileSync(join(this.o.state, "muted"), "0", { mode: 0o600 });
+    this.note(`firstmate directive: ${text}`);
+    if (command === "ask") {
+      this.askPending.push({ at: Date.now(), thread: "firstmate", text: `Firstmate asks: ${text}` });
+      this.scheduleTurn(this.o.quietMs);
+      return;
+    }
+    if (this.pending.length) this.scheduleTurn(this.o.quietMs);
+  }
+
+  private shouldSkipInbound(row: Row) {
+    if (!row.thread || row.by === "agent") return true;
+    return Boolean(this.ignoreExistingMessages && row.at && row.at < this.startedAt);
+  }
+
   private inbound(row: Row) {
-    if (!row.thread || row.by === "agent") return;
-    if (this.ignoreExistingMessages && row.at && row.at < this.startedAt) return;
-    this.note(`DM thread=${row.thread}: ${row.url ?? row.text ?? row.type ?? "message"}`);
+    if (this.shouldSkipInbound(row)) return;
+    this.note(`DM thread=${row.thread}: ${inboundLabel(row)}`);
     if (this.muted) return;
     this.pending.push(row);
     this.lastThread = row.thread;
     this.reel ||= Boolean(row.url);
-    if (this.timer) clearTimeout(this.timer);
-    this.timer = setTimeout(() => this.startTurn(), this.reel ? this.o.reelQuietMs : this.o.quietMs);
+    this.scheduleTurn(this.reel ? this.o.reelQuietMs : this.o.quietMs);
   }
 
-  private scheduleTurn() {
+  private scheduleTurn(delayMs: number) {
     if (this.timer) clearTimeout(this.timer);
-    this.timer = setTimeout(() => this.startTurn(), this.o.quietMs);
+    this.timer = setTimeout(() => this.startTurn(), delayMs);
   }
 
   private writeOutbox(row: object) {
@@ -139,112 +199,157 @@ export class InstagramThreadAgent {
     try {
       const proc = Bun.spawn([...this.notify, "--request-id", `ig-agent-${Date.now()}`, "--", text], { env: this.o.env, stdout: "ignore", stderr: "ignore" });
       void proc.exited;
-    } catch (error) { this.log(`firstmate notification failed: ${error instanceof Error ? error.message : String(error)}`); }
+    } catch (error) { this.log(`firstmate notification failed: ${errorText(error)}`); }
   }
 
   private outbound(row: Row) {
-    if (row.by === "agent") return;
-    if (row.text || row.kind === "react") this.note(`firstmate ${row.kind ?? "text"}: ${row.text ?? ""}`);
+    if (shouldNoteOutbound(row)) this.note(`firstmate ${row.kind ?? "text"}: ${row.text ?? ""}`);
   }
 
   private note(text: string) {
     const flat = text.replace(/\s+/g, " ").trim();
     const bounded = Buffer.from(flat).subarray(0, 280).toString().replace(/\uFFFD+$/, "");
-    this.noteQueue = this.noteQueue.then(async () => {
-      await this.memoReady;
-      try {
-        const proc = Bun.spawn([this.o.memo, "note", bounded], { env: { ...this.o.env, MEMORY_DIR: join(this.o.state, "memory") }, stdout: "ignore", stderr: "ignore" });
-        const process = proc.exited;
-        this.noteProcesses.add(process);
-        const code = await process;
-        if (code !== 0) this.log(`memo note failed exit=${code}`);
-        this.noteProcesses.delete(process);
-      } catch (error) { this.log(`memo note failed: ${error instanceof Error ? error.message : String(error)}`); }
+    this.noteQueue = this.noteQueue.then(() => this.runNote(bounded));
+  }
+
+  private async runNote(bounded: string) {
+    await this.memoReady;
+    try {
+      const proc = Bun.spawn([this.o.memo, "note", bounded], { env: this.memoEnv(), stdout: "ignore", stderr: "ignore" });
+      const process = proc.exited;
+      this.noteProcesses.add(process);
+      const code = await process;
+      if (code !== 0) this.log(`memo note failed exit=${code}`);
+      this.noteProcesses.delete(process);
+    } catch (error) { this.log(`memo note failed: ${errorText(error)}`); }
+  }
+
+  private memoEnv() {
+    return { ...this.o.env, MEMORY_DIR: join(this.o.state, "memory") };
+  }
+
+  private halted() {
+    return this.muted || existsSync(this.o.stopFile);
+  }
+
+  private hasPending() {
+    return this.pending.length > 0 || this.askPending.length > 0;
+  }
+
+  private canRunTurn() {
+    if (existsSync(this.o.stopFile)) { this.pending = []; return false; }
+    return !this.stopped && !this.busy && this.hasPending() && !this.muted;
+  }
+
+  private takeBatch(): TurnBatch {
+    const rows = this.askPending.length ? this.askPending.splice(0) : this.pending.splice(0);
+    const thread = rows[0].thread;
+    const wasReel = this.reel;
+    this.reel = false;
+    return { rows, thread, isAsk: thread === "firstmate", wasReel };
+  }
+
+  private async loadContext(): Promise<string> {
+    let wake = await this.capture([this.o.memo, "wake"]).catch(async (error) => {
+      this.log(`memo wake failed: ${errorText(error)}`);
+      await this.recoverMemo(String(error));
+      return "";
     });
+    for (let attempt = 0; attempt < 3 && NAP_BLOCK.test(wake); attempt++) {
+      await this.recoverMemo(wake);
+      wake = await this.capture([this.o.memo, "wake"]).catch(() => "");
+    }
+    const cleanWake = wake.split(/\nYou are awake\b/)[0];
+    const directives = await this.capture([this.o.memo, "recall", "firstmate|directive|Instagram"]).catch((error) => {
+      this.log(`memo recall failed: ${errorText(error)}`);
+      return "";
+    });
+    return `${cleanWake}\n${directives}`;
+  }
+
+  private handleMissingAnswer(isAsk: boolean, thread: string) {
+    if (!isAsk) return;
+    const message = "model returned no usable answer";
+    this.writeOutbox({ command: "failure", thread, text: message });
+    this.wakeFirstmate(`Instagram agent failed: ${message}`);
+  }
+
+  private async deliverAnswer(thread: string, answer: string) {
+    if (thread === "firstmate") {
+      this.writeOutbox({ command: "answer", text: answer });
+      this.wakeFirstmate(`Instagram agent answer: ${answer}`);
+      return;
+    }
+    this.note(`agent reply thread=${thread}: ${answer}`);
+    const reply = Bun.spawn([...this.o.reply, "--thread", thread, "--", answer], { env: { ...this.o.env, INSTAGRAM_DM_ACTOR: "agent" }, stdout: "ignore", stderr: "pipe" });
+    const [code, err] = await Promise.all([reply.exited, new Response(reply.stderr).text()]);
+    if (code !== 0) this.log(`send failed exit=${code} ${flatten(err, 300)}`);
+    else this.writeOutbox({ command: "reply", thread, text: answer });
+  }
+
+  private handleTurnError(error: unknown, batch: TurnBatch) {
+    const message = errorText(error);
+    this.log(`turn failed: ${message}`);
+    if (this.retryCount < 3) {
+      this.retryBatch(batch);
+      return;
+    }
+    this.writeOutbox({ command: "failure", thread: batch.thread, text: message.slice(0, 500) });
+    this.wakeFirstmate(`Instagram agent failed: ${message.slice(0, 300)}`);
+    this.retryCount = 0;
+  }
+
+  private retryBatch(batch: TurnBatch) {
+    this.retryCount += 1;
+    if (batch.isAsk) this.askPending.unshift(...batch.rows);
+    else this.pending.unshift(...batch.rows);
+    if (batch.wasReel) this.reel = true;
+    this.scheduleTurn(this.o.quietMs * (2 ** this.retryCount));
+  }
+
+  private finishTurn() {
+    this.busy = false;
+    if (!this.hasPending()) { this.retryCount = 0; return; }
+    this.scheduleTurn(this.reel ? this.o.reelQuietMs : this.o.quietMs);
   }
 
   private async turn() {
-    if (this.stopped || this.busy || (!this.pending.length && !this.askPending.length) || this.muted || existsSync(this.o.stopFile)) {
-      if (existsSync(this.o.stopFile)) this.pending = [];
-      return;
-    }
+    if (!this.canRunTurn()) return;
     this.busy = true;
-    const rows = this.askPending.length ? this.askPending.splice(0) : this.pending.splice(0);
-    const thread = rows[0].thread;
-    const isAsk = thread === "firstmate";
-    const wasReel = this.reel;
-    this.reel = false;
+    const batch = this.takeBatch();
     try {
       if (existsSync(this.o.stopFile)) return;
-      let wake = await this.capture([this.o.memo, "wake"]).catch(async (error) => { this.log(`memo wake failed: ${error instanceof Error ? error.message : String(error)}`); await this.recoverMemo(String(error)); return ""; });
-      for (let attempt = 0; attempt < 3 && /Compress memories[^\n]*\n[\s\S]*\nRun:\s+\S+\s+nap\s+\d+-\d+/.test(wake); attempt++) {
-        await this.recoverMemo(wake);
-        wake = await this.capture([this.o.memo, "wake"]).catch(() => "");
-      }
-      wake = wake.split(/\nYou are awake\b/)[0];
-      const directives = await this.capture([this.o.memo, "recall", "firstmate|directive|Instagram"]).catch((error) => { this.log(`memo recall failed: ${error instanceof Error ? error.message : String(error)}`); return ""; });
-      const prompt = `${wake}\n${directives}\nNew Instagram thread rows:\n${rows.map((r) => JSON.stringify(r)).join("\n")}\nReturn JSON only: {"kind":"reply","answer":"short plain text"} or {"kind":"skip"}. Never mention memory or tools.`;
-      const draft = await this.capture(this.o.modelCmd, prompt);
-      const answer = this.answer(draft);
-      if (!answer) {
-        if (isAsk) {
-          const message = "model returned no usable answer";
-          this.writeOutbox({ command: "failure", thread, text: message });
-          this.wakeFirstmate(`Instagram agent failed: ${message}`);
-        }
-        return;
-      }
-      if (this.muted || existsSync(this.o.stopFile)) return;
-      if (thread === "firstmate") {
-        this.writeOutbox({ command: "answer", text: answer });
-        this.wakeFirstmate(`Instagram agent answer: ${answer}`);
-        return;
-      }
-      if (this.muted || existsSync(this.o.stopFile)) return;
-      this.note(`agent reply thread=${thread}: ${answer}`);
-      const reply = Bun.spawn([...this.o.reply, "--thread", thread, "--", answer], { env: { ...this.o.env, INSTAGRAM_DM_ACTOR: "agent" }, stdout: "ignore", stderr: "pipe" });
-      const [code, err] = await Promise.all([reply.exited, new Response(reply.stderr).text()]);
-      if (code !== 0) this.log(`send failed exit=${code} ${err.trim().replace(/\s+/g, " ").slice(0, 300)}`);
-      else appendFileSync(join(this.o.state, "outbox.jsonl"), `${JSON.stringify({ at: new Date().toISOString(), command: "reply", thread, text: answer })}\n`, { mode: 0o600 });
+      const context = await this.loadContext();
+      const prompt = `${context}\nNew Instagram thread rows:\n${batch.rows.map((r) => JSON.stringify(r)).join("\n")}\nReturn JSON only: {"kind":"reply","answer":"short plain text"} or {"kind":"skip"}. Never mention memory or tools.`;
+      const answer = this.answer(await this.capture(this.o.modelCmd, prompt));
+      if (!answer) { this.handleMissingAnswer(batch.isAsk, batch.thread); return; }
+      if (!this.halted()) await this.deliverAnswer(batch.thread, answer);
     } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      this.log(`turn failed: ${message}`);
-      if (this.retryCount < 3) {
-        this.retryCount += 1;
-        if (isAsk) this.askPending.unshift(...rows); else this.pending.unshift(...rows);
-        if (wasReel) this.reel = true;
-        if (this.timer) clearTimeout(this.timer);
-        this.timer = setTimeout(() => this.startTurn(), this.o.quietMs * (2 ** this.retryCount));
-      } else {
-        this.writeOutbox({ command: "failure", thread, text: message.slice(0, 500) });
-        this.wakeFirstmate(`Instagram agent failed: ${message.slice(0, 300)}`);
-        this.retryCount = 0;
-      }
+      this.handleTurnError(error, batch);
     } finally {
-      this.busy = false;
-      if (!this.pending.length && !this.askPending.length) this.retryCount = 0;
-      if (this.pending.length || this.askPending.length) {
-        if (this.timer) clearTimeout(this.timer);
-        this.timer = setTimeout(() => this.startTurn(), this.reel ? this.o.reelQuietMs : this.o.quietMs);
-      }
+      this.finishTurn();
     }
   }
 
   private async recoverMemo(message: string) {
-    const pending = /Compress memories[^\n]*\n([\s\S]*?)\nRun:\s+\S+\s+nap\s+(\d+-\d+)/.exec(message);
-    const range = pending?.[2] ?? /\bnap\s+(\d+-\d+)/.exec(message)?.[1];
-    if (!range) return;
+    const target = extractNapTarget(message);
+    if (!target.range) return;
     try {
-      const entries = pending?.[1] ?? "";
-      const summary = await this.capture(this.o.modelCmd, `Summarize these OptMem entries in one line of at most 280 bytes. Keep lasting facts only. Return only the summary. Do not output commands.\n${entries}`);
-      await this.capture([this.o.memo, "nap", range, summary.replace(/\s+/g, " ").trim().slice(0, 280)]);
-    } catch (napError) { this.log(`memo nap failed: ${napError instanceof Error ? napError.message : String(napError)}`); }
+      const summary = await this.capture(this.o.modelCmd, `Summarize these OptMem entries in one line of at most 280 bytes. Keep lasting facts only. Return only the summary. Do not output commands.\n${target.entries}`);
+      await this.capture([this.o.memo, "nap", target.range, flatten(summary, 280)]);
+    } catch (napError) { this.log(`memo nap failed: ${errorText(napError)}`); }
+  }
+
+  private spawnCaptured(argv: string[], input?: string): Bun.Subprocess {
+    try {
+      return Bun.spawn(argv, { env: this.memoEnv(), stdin: input === undefined ? "ignore" : new Blob([input]), stdout: "pipe", stderr: "ignore" });
+    } catch (error) {
+      throw new Error(`spawn ${argv[0]} failed: ${errorText(error)}`);
+    }
   }
 
   private async capture(argv: string[], input?: string): Promise<string> {
-    let proc: Bun.Subprocess;
-    try { proc = Bun.spawn(argv, { env: { ...this.o.env, MEMORY_DIR: join(this.o.state, "memory") }, stdin: input === undefined ? "ignore" : new Blob([input]), stdout: "pipe", stderr: "ignore" }); }
-    catch (error) { throw new Error(`spawn ${argv[0]} failed: ${error instanceof Error ? error.message : String(error)}`); }
+    const proc = this.spawnCaptured(argv, input);
     let timeout: ReturnType<typeof setTimeout> | undefined;
     try {
       const output = await Promise.race([
@@ -257,18 +362,11 @@ export class InstagramThreadAgent {
   }
 
   private answer(draft: string): string | undefined {
-    try {
-      const value = JSON.parse(draft) as { kind?: string; answer?: unknown };
-      return value.kind === "reply" && typeof value.answer === "string" ? value.answer.trim().slice(0, 500) || undefined : undefined;
-    } catch (error) {
-      this.log(`model returned non-JSON output: ${draft.slice(0, 300)}`);
-      const match = /```(?:json)?\s*([\s\S]*?)\s*```/.exec(draft);
-      if (!match) return undefined;
-      try {
-        const value = JSON.parse(match[1]) as { kind?: string; answer?: unknown };
-        return value.kind === "reply" && typeof value.answer === "string" ? value.answer.trim().slice(0, 500) || undefined : undefined;
-      } catch { return undefined; }
-    }
+    try { return parseReplyJson(draft); }
+    catch { this.log(`model returned non-JSON output: ${draft.slice(0, 300)}`); }
+    const fenced = extractFencedJson(draft);
+    if (!fenced) return undefined;
+    try { return parseReplyJson(fenced); } catch { return undefined; }
   }
 
   private log(line: string) {
@@ -303,5 +401,3 @@ if (import.meta.main) {
   });
   agent.start();
 }
-
-export { readNew };
