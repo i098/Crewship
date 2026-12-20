@@ -3,17 +3,20 @@ name: pr-body
 on:
   pull_request:
     types: [opened, edited, synchronize, reopened]
+  merge_group:
 
 permissions:
   contents: read
 
 concurrency:
-  group: pr-body-${{ github.event.pull_request.number }}
+  group: pr-body-${{ github.event.pull_request.number || github.sha }}
   cancel-in-progress: true
 
 jobs:
   pr-body:
     name: pull request body
+    # A merge_group run reports success without checking: the PR run already checked the body.
+    if: github.event_name == 'pull_request'
     runs-on: ubuntu-24.04
     timeout-minutes: 2
     permissions:

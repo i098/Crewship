@@ -158,7 +158,7 @@ Host sizing and every auto pruner are listed in [Capacity and pruners](../capaci
 
 ## CI
 
-GitHub Actions (`.github/workflows/ci.yml`) starts on pushes to `main`, on pull requests, and on manual dispatch.
+GitHub Actions (`.github/workflows/ci.yml`) starts on pushes to `main`, on pull requests, on merge queue groups, and on manual dispatch.
 When classification succeeds and identifies code changes, CI runs these checks:
 
 - `uv sync --locked --group dev`, then `ruff check` and `pytest -n auto --dist worksteal` (pytest-xdist).
@@ -173,7 +173,8 @@ When classification succeeds and identifies code changes, CI runs these checks:
 - `bash blueprint/config/omp-as-pi/test.sh`, the offline tests of the omp-as-pi wrapper ([no-mistakes pipeline agent](../omp.md#no-mistakes-pipeline-agent)).
 - `./ship.sh inspect` for `blueprint/config/default.yml` and `blueprint/containers/crewship.container.yml`.
 - Audits of the Dockerfile, devcontainer, and Compose definitions (the image builds from `mirror.gcr.io/library/ubuntu:latest`, Compose services are digest-pinned, no host namespaces or socket, resource caps).
-- On code PRs, the `quality gate` job checks the committed baseline and blocks structural regressions or an unavailable verdict.
+- On code PRs and merge queue groups, the `quality gate` job checks the committed baseline and blocks structural regressions or an unavailable verdict.
+  On a merge group it compares against the merge group base commit; on a pull request it compares against the base branch.
   `fallow audit` and `ratchet check` also block new web code and test hygiene violations ([Quality gate](../omp.md#quality-gate)).
 - A full worker image build and the behavior smoke in `tests/container-smoke.sh`.
 - The harbor checks in WebKit on iPhone and in desktop Chromium.
@@ -187,6 +188,7 @@ PRs limited to `site/**` and documentation also skip heavy jobs.
 Job-level conditions let skipped required checks report instead of remaining pending.
 The `changelog fragment` job lives in `changelog.yml`, so label changes re-run only that workflow; `ci.yml` ignores `labeled`/`unlabeled`. It runs on PRs unless they have the `no changelog` label.
 The required `pull request body` job lives in `pr-body.yml` and runs on opened, edited, synchronized, and reopened PRs.
+On merge queue groups the workflow starts and the job skips, so the required check reports without rechecking the body.
 It uses Python's standard library, runs its focused checker tests, and validates the body against the repository template.
 It rejects a closing keyword in the body, the PR title, and the commits.
 It has no path, label, author, or release exemption.
@@ -202,7 +204,7 @@ Failed, cancelled, and skipped validation jobs cannot produce a successful requi
 CodeQL keeps running through GitHub's default setup.
 Code PRs run all heavy jobs.
 A PR that changes only `apps/imessage/` plus documentation (`scope=imessage`) runs only the iMessage tests and the core tests (changelog, instructions, README, skills) in the Python step; every other change and every push runs the whole suite.
-Pushes to `main` and manual runs execute heavy jobs except the PR-only quality gate.
+Pushes to `main` and manual runs execute heavy jobs except the quality gate, which runs only on pull requests and merge queue groups.
 
 Every action is pinned to the commit SHA of its latest release (Dependabot moves the pins weekly), and the CI token is read-only, except that the `pull request body` job can write pull requests. uv and Bun are their latest releases, the same as `./onboard.sh` and `./ship.sh launch` install; only the desk tests use the pinned Bun of the Nix package.
 

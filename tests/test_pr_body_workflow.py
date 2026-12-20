@@ -22,11 +22,31 @@ def test_body_edits_run_the_small_workflow_without_restarting_the_build():
     pull_request = events["pull_request"]
     assert {"opened", "edited", "synchronize", "reopened"} <= set(pull_request["types"])
     assert not {"paths", "paths-ignore", "branches", "branches-ignore"} & pull_request.keys()
-    assert "if" not in workflow["jobs"]["pr-body"]
+    assert workflow["jobs"]["pr-body"]["if"] == "github.event_name == 'pull_request'"
     assert workflow["permissions"] == {"contents": "read"}
     build = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())
     build_events = build.get("on", build.get(True))
     assert "edited" not in build_events["pull_request"]["types"]
+
+
+def test_merge_group_runs_the_required_checks():
+    body_workflow = yaml.safe_load((ROOT / ".github/workflows/pr-body.yml").read_text())
+    body_events = body_workflow.get("on", body_workflow.get(True))
+    assert "merge_group" in body_events
+    assert body_workflow["jobs"]["pr-body"]["if"] == "github.event_name == 'pull_request'"
+
+    workflow = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())
+    events = workflow.get("on", workflow.get(True))
+    assert "merge_group" in events
+    gate = workflow["jobs"]["quality-gate"]
+    assert gate["if"] == (
+        "(github.event_name == 'pull_request' || github.event_name == 'merge_group')"
+        " && needs.changes.outputs.code == 'true'"
+    )
+    assert gate["env"]["BASE_REF"] == (
+        "${{ github.event_name == 'pull_request' && format('origin/{0}', github.base_ref)"
+        " || github.event.merge_group.base_sha }}"
+    )
 
 
 def test_workflow_checkout_retains_the_pr_merge_base(tmp_path):
