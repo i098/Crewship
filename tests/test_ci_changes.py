@@ -107,7 +107,7 @@ def test_imessage_only_changes_narrow_the_python_tests(tmp_path, new, scope):
     assert outputs(tmp_path)["scope"] == scope
 
 
-@pytest.mark.parametrize("event", ["push", "workflow_dispatch"])
+@pytest.mark.parametrize("event", ["push", "workflow_dispatch", "merge_group"])
 def test_non_pr_runs_without_a_checkout(tmp_path, event):
     assert classify(tmp_path, event) == (0, "code=true\nscope=all\n")
 
@@ -174,7 +174,7 @@ def test_required_check_rejects_prerequisite_failure(changes, code):
         assert (run_gate(job, context) == 0) == valid
 
 
-@pytest.mark.parametrize("event", ["pull_request", "push", "workflow_dispatch"])
+@pytest.mark.parametrize("event", ["pull_request", "merge_group", "push", "workflow_dispatch"])
 @pytest.mark.parametrize("code", ["true", "false"])
 def test_heavy_job_event_policy(event, code):
     jobs = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())["jobs"]
@@ -183,7 +183,7 @@ def test_heavy_job_event_policy(event, code):
                  "desk_tests", "crewboard", "harbor-webkit", "container-smoke"]:
         assert job_runs(jobs[name], context) == (code == "true")
     assert job_runs(jobs["quality-gate"], context) == (
-        event == "pull_request" and code == "true"
+        event in {"pull_request", "merge_group"} and code == "true"
     )
 
 
