@@ -223,6 +223,10 @@ crewship:
   # runner_up:            # Optional; one fresh container per GitHub Actions job behind caps. See runner-up.md
   #   repos:
   #     - { repo: owner/name, slots: 2, labels: [my-label] }
+  # rex:                  # Optional; bounded restarts, an optional tailnet listener and rex-fleet. See rex.md#server
+  #   channel: stable
+  #   tailnet: false
+  #   tailnet_hostname: rex
   # signal:              # Optional; save secrets sent to Signal's Note to Self. See ../apps/signal/README.md
   #   account: "+<country code><number>"   # the account signal-cli is linked to
   #   secrets_file: /home/you/super.env    # the default is ~/super.env
@@ -244,6 +248,7 @@ Keep iMessage off by omitting `imessage`; omit `imessage.cards` to keep only the
 - `imessage` needs `firstmate`, and `imessage.owner` is a phone number in E.164 form (`+` and digits). `bluebubbles` in `transports` needs the `bluebubbles` block.
 - `github_board` needs `firstmate`, `github_board.repo` is `owner/name`, and `github_board.project` is a Project number.
 - `board` needs `firstmate` and `development`.
+- `rex` accepts only `channel: stable` and a lowercase DNS label for `tailnet_hostname`.
 
 The Nix Firstmate package (`nix/pkgs/firstmate.nix`) pins upstream Firstmate to a commit SHA and archive hash in `nix/pkgs/pins.json` and applies the [Firstmate patch layer](dependencies.md#firstmate-patch-layer) at build time.
 The daily pin-bump workflow moves that commit pin once a GitHub repository activity entry (`push` or `pr_merge`) on `main` is at least 3 days (72 hours) old, is confirmed still reachable on `main` via GitHub's compare API (skipping commits removed by a later force push), and passes `scripts/firstmate-patch-layer.sh check`; if no eligible entry exists or the patch layer conflicts, the bump errors and keeps the previous pin.

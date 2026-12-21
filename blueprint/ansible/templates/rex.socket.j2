@@ -1,0 +1,15 @@
+{{ ansible_managed | comment }}
+# The socket every `rex` command looks for; the first connection starts rex.service (docs/rex.md).
+
+[Unit]
+Description=Rex Personal Server Socket (Crewship managed)
+Documentation=https://www.superlogical.com/rex/docs
+
+[Socket]
+ListenStream=%t/rex/server.sock
+SocketMode=0600
+DirectoryMode=0700
+RemoveOnStop=yes
+
+[Install]
+WantedBy=sockets.target

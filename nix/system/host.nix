@@ -79,6 +79,24 @@ let
       message = "crewship.config.infinitary must be an attribute set";
     }
     {
+      assertion = !(cfg.config ? rex) || builtins.isAttrs cfg.config.rex;
+      message = "crewship.config.rex must be an attribute set";
+    }
+    {
+      assertion =
+        let rex = if builtins.isAttrs (doc.rex or null) then doc.rex else { }; in
+        !(rex ? channel) || rex.channel == "stable";
+      message = "crewship.config.rex.channel must be stable";
+    }
+    {
+      assertion =
+        let rex = if builtins.isAttrs (doc.rex or null) then doc.rex else { }; in
+        !(rex ? tailnet_hostname)
+        || (builtins.isString rex.tailnet_hostname
+            && builtins.match "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$" rex.tailnet_hostname != null);
+      message = "crewship.config.rex.tailnet_hostname must be a lowercase DNS label";
+    }
+    {
       assertion =
         let account = doc.infinitary.account or ""; in
         builtins.isString account
