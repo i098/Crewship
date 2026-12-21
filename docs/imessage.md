@@ -624,6 +624,13 @@ Desk cancellation and restart exceptions follow the [routing recovery contract](
   After each accepted bubble, the service saves its progress.
   Delivery is at least once: a lost answer or a stop before saving progress can cause a duplicate bubble.
   If the reply target is gone, the service sends without a thread.
+- **Receipts.** Each outbox item writes one JSON line to `~/.local/state/fm-imessage/outbox-receipts.jsonl` when the queue delivers it or moves it to `outbox-dead/`.
+  The row holds `id` (the item's `guid`, else its request id, else the queue number), `image` (the photo file name when present), `hash` (the normalized text hash, the same as a `sent.jsonl` row), `destination` (the chat space), `outcome` (`delivered` or `failed-dead`) and `at` (the time in milliseconds).
+  A bare photo writes a row with the hash of the empty text.
+  A photo and its caption are one item and write one row.
+  `sent.jsonl` stays the pre-delivery key and dedupe log.
+  A keyed duplicate that is not queued writes no receipt.
+  A probe and an opt-out drop are not sends and write no receipt.
 - **Downloads.** If an attachment download fails, the note says that the attachment could not be saved yet. The service records the message id in `~/.local/state/fm-imessage/downloads/` and tries the download again with the same waits. When the download works, the service files a second note with the saved path. If the download moves to the dead-letter folder (see below), the service files a second note with the message id that says the attachment is lost, so Firstmate stops waiting for a path.
 - **Restarts.** The outbox and downloads survive a service restart on disk.
   Delivery follows the [routing recovery contract](#what-it-does), including its desk-text exception.
@@ -634,7 +641,7 @@ Permanent errors also move an item out of the queue.
 These errors include missing or expired messages and attachments (HTTP 404 or 410, gRPC `NOT_FOUND`).
 They include invalid items (HTTP 400 or 422, gRPC `INVALID_ARGUMENT`) and files that do not parse.
 The service moves the file to `~/.local/state/fm-imessage/outbox-dead/` (for a download: `downloads-dead/`).
-It writes one log line and continues with the next item.
+It writes one `failed-dead` receipt line and one log line, then continues with the next item.
 Nothing is dropped without a trace.
 Retry only unkeyed items by moving their files back to the queue directory under new sequence numbers.
 Never requeue a direct desk answer by hand; follow the [routing recovery contract](#what-it-does).
@@ -703,7 +710,7 @@ Deleting only `memory/` does not erase this history; routing recovery restores m
 For complete erasure, first finish every pending routing request, download, and outbox delivery.
 Then stop the bridge through the normal service procedure.
 Remove `memory/`, `routing.jsonl`, `thread-senders.sqlite`, `senders.json`, `desk-session/`, `desk-session.seen`, and `desk-tasks/` together.
-Also remove completed outbox receipts in `outbox-done/` and `outbox-dead/`.
+Also remove completed outbox receipts in `outbox-done/` and `outbox-dead/`, and the delivery receipt log `outbox-receipts.jsonl`.
 This also clears local routing deduplication, so retain transport seen records and do not replay old message history.
 Never erase these files while requests or uncertain sends still need recovery.
 
@@ -1005,9 +1012,9 @@ To turn it off, remove the block, then run `systemctl --user disable --now fm-im
 | `fm-imessage --reply N 'text'` | Targets the owner's Nth most recent text (1 is the latest). The first bubble always threads to the target, even when it is the last bubble in its chat. A transport that cannot thread sends plain. The command picks the target when it runs, and the queued message keeps that target's id through retries and restarts. The service keeps at most 10 texts received since it started that were the newest text at that time. A text that arrives late (see [Inbound](#choose-the-transports)) is not kept. If the Nth text is not kept, nothing is queued and the command exits non-zero. Any other value of N queues nothing and exits with code 2. |
 | `fm-imessage --reply-id ID 'text'` | Threads to the kept text with that exact message id, or the inbox request id `<line>-<id>` (for example `photon-<id>`), as `--reply N` does for position N. A newer text cannot move the target. The bridge rebuilds the kept texts (the last 10) from the routing log at start, so the id still works after a restart. `--reply` and `--reply-id` together are refused with code 2. An id that is not among the kept texts queues nothing and the command exits non-zero with the error. The routing log records the chosen id as a `replyTarget` row. |
 | `fm-imessage --no-thread 'text'` | Forces a plain send, even with `--reply N`, regardless of option order. |
-| `fm-imessage --key TOPIC 'text'` | Logs the text under a topic key. The same key with the same content on the same local day is skipped: nothing is queued and the command exits 0 with a `skipped` message. A second mate pushes a text to the owner with `FM_HOME=<mate home> fm-imessage --key TOPIC 'text'`; the sender log (`sent.jsonl` in the state directory) holds key, sender, content hash and time for every text sent by a mate, the desk or Firstmate. Unkeyed texts are logged and never skipped. A `(repost)` marker and spacing do not make a text new. With `--image`, the caption is logged and deduped; the photo is not. |
+| `fm-imessage --key TOPIC 'text'` | Logs the text under a topic key. The same key with the same content on the same local day is skipped: nothing is queued and the command exits 0 with a `skipped` message. A second mate pushes a text to the owner with `FM_HOME=<mate home> fm-imessage --key TOPIC 'text'`; the sender log (`sent.jsonl` in the state directory) holds key, sender, content hash and time when a text from a mate, the desk or Firstmate is queued, and is the dedupe key. The delivery receipt log (`outbox-receipts.jsonl` in the state directory) holds one row for each delivered or dead-lettered outbox item. Unkeyed texts are logged and never skipped. A `(repost)` marker and spacing do not make a text new. With `--image`, the caption is logged and deduped; the photo is not. A bare photo writes no `sent.jsonl` row, but it still writes a delivery receipt. |
 | `fm-imessage --image PATH ['caption']` | Queues a photo (png, jpg or webp), then the caption as text bubbles. See [Send a photo](#send-a-photo). `--reply N`, `--reply-id ID` and `--no-thread` act on the photo as they act on the first bubble of a text. |
-| `fm-imessage --outcome 'report'` | Submits a report to the front desk instead of sending it as written (`POST /outcome`, text only, up to 12000 characters). The bridge waits for the desk model, then answers `sent` (the desk sends a short text in its own voice, or the report with its source added), `held: <reason>` (the desk skipped a routine report, or the same report went out today) or `dropped: <reason>` (the report was refused or the review failed; the command exits non-zero). Each report that is not sent writes an `outcome-held` or `outcome-dropped` line with the reason in `desk.log`, and `sent.jsonl` records only a report that was sent. The route is `503` when the desk model is not one of the vetted desks. `--reply`, `--reply-id`, `--no-thread` and `--key` work as for a plain text; `--image` is refused. |
+| `fm-imessage --outcome 'report'` | Submits a report to the front desk instead of sending it as written (`POST /outcome`, text only, up to 12000 characters). The bridge waits for the desk model, then answers `sent` (the desk sends a short text in its own voice, or the report with its source added), `held: <reason>` (the desk skipped a routine report, or the same report went out today) or `dropped: <reason>` (the report was refused or the review failed; the command exits non-zero). Each report that is not sent writes an `outcome-held` or `outcome-dropped` line with the reason in `desk.log`, and `sent.jsonl` records only a report that was queued. The `outbox-receipts.jsonl` log records its delivery or `failed-dead` outcome. The route is `503` when the desk model is not one of the vetted desks. `--reply`, `--reply-id`, `--no-thread` and `--key` work as for a plain text; `--image` is refused. |
 | `fm-imessage --typing` | Shows the typing bubble on a best-effort basis. See [the typing lifecycle](#what-it-does) for expiry and cleanup. |
 | `fm-imessage --react '👍'` | Queues a tapback in the outbox, in order with the sends. The tapback goes on the text that was his latest when the command ran. |
 | `fm-imessage --card '<json>'` | Queues a card: a link to a page with options to tap, a chart, a timeline, or a table. The argument is the card JSON, `-` for stdin, or a file. See [Cards](#cards). |
@@ -1027,7 +1034,7 @@ Until the bridge is updated, `fm-location` returns HTTP 503 and the service does
 Plain Photon sends still use the public SDK.
 Explicit threaded replies can use a configured fallback because the bridge cannot check the latest bubble.
 
-`fm-imessage` exits 0 only when the message is on disk in the outbox, and prints that it is queued. It exits non-zero when it queues nothing. An unknown option queues nothing and exits with code 2.
+`fm-imessage` exits 0 only when the message is on disk in the outbox, and prints that it is queued. It exits non-zero when it queues nothing. An unknown option queues nothing and exits with code 2. Delivery proof is in `outbox-receipts.jsonl`; a queued command is not yet delivered.
 
 ## Mute
 
@@ -1058,6 +1065,7 @@ rm ~/.local/state/fm-imessage/muted
 - **Checks.** The command checks that the file is readable, that its name ends in `.png`, `.jpg`, `.jpeg` or `.webp`, and that it is 25 MB or less. The service checks the content, not the name, so a renamed GIF or a text file is refused. A refused photo queues nothing, and the command exits non-zero with the reason.
 - **Downscale.** A photo with a side over 2048 px (for example, a 4K screenshot) is downscaled to fit 2048 px, in the same format and with the same proportions. The EXIF orientation is applied. Smaller photos go out unchanged. The service uses Bun's built-in `Bun.Image`, so the bridge has no new dependency and the host needs no image tool. If the result is still over 10 MB, the photo is refused.
 - **Queue.** The photo is an outbox item like a text. The service saves the downscaled file in `~/.local/state/fm-imessage/outgoing/` (mode `0700`) and queues the item after the file is on disk. The retries, the order, the restarts, and the dead-letter folder work as in [Upstream outages](#upstream-outages). The service deletes the file after the last bubble of the item is sent. A photo that moves to `outbox-dead/` keeps its file.
+- **Delivery receipt.** A delivered photo and a dead-lettered photo each write one row in `outbox-receipts.jsonl` with the image name. A photo and its caption write one row together. A bare photo also writes a row, with the hash of the empty text.
 - **Memory.** The desk memory records the send as `[image: name]`, then the caption. The name has the extension of the real format.
 - **Transport.** Photos go over the Photon line only. The BlueBubbles code of the bridge has no attachment send. When the owner's chat is on BlueBubbles, the photo uses the Photon line's latest chat. If the Photon line is not running, the command exits non-zero with HTTP 503.
 
