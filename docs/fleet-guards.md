@@ -190,6 +190,42 @@ The guard changes nothing below the threshold, so repeated runs are safe.
 `pressure-guard.sh --dry-run` prints each step it would take and prunes, writes and alerts nothing.
 Force a low threshold to see it: `PRESSURE_PCT=1 pressure-guard.sh --dry-run`.
 
+## Memory caps
+
+One busy job inside the account's workload can throttle every agent and the dashboard with it, and full swap makes the whole host slow.
+Set `crewship.fleet.memory_caps.enabled: true` to cap that workload; it is off by default and needs no other profile.
+Apply sizes every cap from the host's `MemTotal` and `SwapTotal` and writes four drop-ins:
+
+| Drop-in | Setting | Size |
+| --- | --- | --- |
+| `/etc/systemd/system/user@<uid>.service.d/60-crewship-memory.conf` | `MemoryMax` of the account's whole user manager | RAM minus a reserve of 8% of RAM, at least 1 GiB, for system.slice, SSH sessions and kernel memory |
+| `/etc/systemd/system/system.slice.d/60-crewship-memory.conf` | `MemoryLow` of system.slice (sshd, journald, tailscaled) | 512 MiB |
+| `~/.config/systemd/user/rex.service.d/60-crewship-limits.conf` | Rex's `TasksMax`, `OOMPolicy=continue`, and at most 5 starts in 15 minutes | 8192 tasks |
+| `~/.config/systemd/user/rex.service.d/61-crewship-memory.conf` | Rex's `MemoryMax` and `MemorySwapMax` | 90% of the account cap, 90% of swap |
+
+Rex runs the terminal server and every agent in one cgroup.
+At its cap the kernel kills the largest process in it, usually one agent, and `OOMPolicy=continue` keeps Rex and the other agents running.
+No `MemoryHigh` is set: below `MemoryMax` it throttles every allocating agent instead of ending the one that grew.
+A crash loop now stops after 5 starts in 15 minutes and leaves Rex failed, where the default limit never stops it.
+
+Apply sets a changed cap on the running unit with `systemctl set-property --runtime` and reloads systemd for the rest; it restarts nothing.
+It reads each unit's memory use first and does not write a memory cap at or below it, so it does not set a cap that a running agent already passed.
+It names the unit instead, and the next apply writes the cap once the unit uses less.
+On NixOS the check fails the switch before it links the drop-in, so the next switch writes it once the unit uses less.
+The use is read once per apply, so a unit that grows in the seconds before the cap lands can still meet it.
+The restart limit and `OOMPolicy` never end a process, so they are written regardless.
+`tests/test_memory_caps.py` and the `memory-caps` check in `nix/tests/golden.nix` check the sizes for small and large hosts, the skipped cap, and a second apply that changes nothing.
+
+To see a cap act without touching a real service, run an allocation in a throwaway unit with a small cap; the kernel kills it and the journal shows `oom-kill` for that unit only:
+
+```bash
+systemd-run --user --wait -p MemoryMax=64M -p MemorySwapMax=0 -- python3 -c 'b = bytearray(256 << 20)'
+systemctl show user@$(id -u).service -p MemoryMax; systemctl --user show rex.service -p MemoryMax -p OOMPolicy
+```
+
+Rollback: set `enabled: false`, then remove the drop-ins and reload: `sudo rm /etc/systemd/system/user@$(id -u).service.d/60-crewship-memory.conf /etc/systemd/system/system.slice.d/60-crewship-memory.conf && sudo systemctl daemon-reload` and `rm ~/.config/systemd/user/rex.service.d/6[01]-crewship-*.conf && systemctl --user daemon-reload`.
+To lift the memory caps on the running units at once (until the next boot): `sudo systemctl set-property --runtime user@$(id -u).service MemoryMax=infinity`, `sudo systemctl set-property --runtime system.slice MemoryLow=0` and `systemctl --user set-property --runtime rex.service MemoryMax=infinity MemorySwapMax=infinity`.
+
 ## Docker guard
 
 Agents start containers for tests, databases and previews and seldom remove

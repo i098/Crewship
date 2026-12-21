@@ -102,6 +102,54 @@ let
   blazeXfsEnabled = (runnerUp.build_gate or false) && blazeXfsMount != "";
   blazeXfsCargoHome = "${home}/.local/share/crewship/tools/blaze/cargo-home";
 
+  # Memory caps: cap Rex (the terminal server) from the host RAM and swap (docs/fleet-guards.md#memory-caps).
+  memoryCapsLib = import ../system/memory-caps-lib.nix { inherit lib; };
+  memoryCapsOn = (((doc.fleet or { }).memory_caps or { }).enabled or false);
+  memoryCaps = memoryCapsLib.compute {
+    memtotal_mb = config.crewship.facts.memtotal_mb or null;
+    swaptotal_mb = config.crewship.facts.swaptotal_mb or null;
+  };
+  rexCapCheck = pkgs.writeShellScript "crewship-rex-memory-cap-check" ''
+    set -eu
+    sctl="''${CREWSHIP_MEMORY_CAPS_USER_SYSTEMCTL:-${config.systemd.user.systemctlPath}}"
+    xdg="''${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+    [ -S "$xdg/bus" ] || exit 0
+    export XDG_RUNTIME_DIR="$xdg"
+    current="$("$sctl" --user show -p MemoryCurrent --value rex.service 2>/dev/null || true)"
+    case "$current" in ""|infinity|"[not set]"|*[!0-9]*) exit 0 ;; esac
+    cap=$(( ${toString memoryCaps.terminalMaxMiB} * 1048576 ))
+    if [ "$current" -ge "$cap" ]; then
+      echo "crewship-memory-caps: rex.service uses $((current / 1048576)) MiB, at or above its ${toString memoryCaps.terminalMaxMiB} MiB cap; lower memory use and run the apply again" >&2
+      exit 1
+    fi
+  '';
+  rexCapApply = pkgs.writeShellScript "crewship-rex-memory-caps-apply" ''
+    set -eu
+    sctl="''${CREWSHIP_MEMORY_CAPS_USER_SYSTEMCTL:-${config.systemd.user.systemctlPath}}"
+    xdg="''${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+    [ -S "$xdg/bus" ] || exit 0
+    export XDG_RUNTIME_DIR="$xdg"
+    "$sctl" --user is-active --quiet rex.service || exit 0
+    prop() { "$sctl" --user show -p "$2" --value "$1" 2>/dev/null || true; }
+    max_bytes=$(( ${toString memoryCaps.terminalMaxMiB} * 1048576 ))
+    swap_bytes=$(( ${toString memoryCaps.terminalSwapMaxMiB} * 1048576 ))
+    current="$(prop rex.service MemoryCurrent)"
+    case "$current" in ""|infinity|"[not set]"|*[!0-9]*) current=0 ;; esac
+    if [ "$current" -lt "$max_bytes" ]; then
+      if [ "$(prop rex.service MemoryMax)" != "$max_bytes" ] \
+        || [ "$(prop rex.service MemorySwapMax)" != "$swap_bytes" ]; then
+        "$sctl" --user set-property --runtime rex.service \
+          "MemoryMax=${toString memoryCaps.terminalMaxMiB}M" \
+          "MemorySwapMax=${toString memoryCaps.terminalSwapMaxMiB}M"
+      fi
+    else
+      echo "crewship-memory-caps: rex.service uses $((current / 1048576)) MiB, at or above its ${toString memoryCaps.terminalMaxMiB} MiB cap, so the cap was not set on the running unit" >&2
+    fi
+    if [ "$(prop rex.service TasksMax)" != "${toString memoryCaps.terminalTasksMax}" ]; then
+      "$sctl" --user set-property --runtime rex.service "TasksMax=${toString memoryCaps.terminalTasksMax}"
+    fi
+  '';
+
   # Firstmate backend & rendered brief-include.md
   fmBackend =
     let raw = (doc.firstmate or { }).backend or "rex";
@@ -616,6 +664,23 @@ in
     fi
   '';
 
+  # Refuse the switch before home-manager links a memory cap below Rex's current use.
+  home.activation.checkRexMemoryCap = lib.mkIf (memoryCapsOn && doc.start_services) (
+    lib.hm.dag.entryBefore [ "writeBoundary" ] ''
+      if [ -z "''${DRY_RUN:-}" ]; then
+        ${rexCapCheck}
+      fi
+    ''
+  );
+  # Set changed Rex caps on the running unit without restarting it; manageUserUnits already reloaded systemd.
+  home.activation.applyRexMemoryCaps = lib.mkIf (memoryCapsOn && doc.start_services) (
+    lib.hm.dag.entryAfter [ "manageUserUnits" ] ''
+      if [ -z "''${DRY_RUN:-}" ]; then
+        ${rexCapApply}
+      fi
+    ''
+  );
+
   home.packages =
     [ localPkgs.rex ]
     ++ lib.optionals chatOn [ localPkgs.concord localPkgs.slk ]
@@ -643,6 +708,11 @@ in
     }
     // lib.optionalAttrs rexConfigured {
       ".local/bin/rex-fleet".source = rexFleetScript;
+    }
+    # fleet.memory_caps: Rex limits and memory drop-ins (docs/fleet-guards.md#memory-caps).
+    // lib.optionalAttrs memoryCapsOn {
+      ".config/systemd/user/rex.service.d/60-crewship-limits.conf".text = memoryCapsLib.terminalLimitsDropIn memoryCaps;
+      ".config/systemd/user/rex.service.d/61-crewship-memory.conf".text = memoryCapsLib.terminalMemoryDropIn memoryCaps;
     }
     # chat.yml: headless discord script
     // lib.optionalAttrs chatOn {
