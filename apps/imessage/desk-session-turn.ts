@@ -9,7 +9,7 @@ import { DeskSession, sessionConfig, type PromptResult, type ToolRunner } from "
 import { sandboxed } from "./desk-sandbox.ts";
 import { mateStatusLines, modelArg, secondmates, writeDeskSecrets, type Secondmate } from "./desk.ts";
 import type { Memory } from "./memory.ts";
-import { deskMayAct, type RelayRequest } from "./relay.ts";
+import { deskMayAct, mateMessageEvent, type RelayRequest } from "./relay.ts";
 import type { Proposal } from "./proposal.ts";
 
 export { ACK_GUID_PREFIX, TASK_GUID_PREFIX };
@@ -57,13 +57,14 @@ export type SessionHost<R extends TurnRequest> = {
   held(mate: Secondmate, id: string): boolean; // the mate's inbox holds the task marked with `id`
   send(target: Secondmate | "firstmate", id: string, text: string, requests: string[]): Promise<boolean>; // true when the target's inbox took a background task; requests: the owner texts it answers
   message(mate: Secondmate, text: string): Promise<boolean>; // the desk's own text to a mate; true when the mate's inbox took it
+  traced(origin: R, event: string): void; // one desk-log line for the desk's own successful message_mate text
   sent(key: string | undefined, text: string): boolean; // sender log of texts to the owner (sender-log.ts)
   record(key: string | undefined, text: string): void;
   sendPoll(title: string, choices: string[], origin: R, proposal?: Proposal): Promise<string>;
   pollResults(origin: R): Promise<string>;
   report(parts: string[], guid: string, origin: R): void; // a text queued on the chat of the request: a background task's answer, or the ack of a handoff
   decided(origin: R, reading: Reading): void; // one desk-log line per reading of the owner's text
-  notice(origin: R | undefined, mate: Secondmate, texts: readonly string[]): void; // the fixed "Sent to" line: direct chat only, never rewritten
+  notice(origin: R | undefined, mate: Secondmate, texts: readonly string[], fromDesk?: boolean): void; // the fixed "Sent to" line: direct chat only, never rewritten; fromDesk marks a message_mate line
   sendImage(bytes: Uint8Array, name: string, origin: R): Promise<void>; // queues an image on the chat of the request, owned by no request
 } & Pick<ActionHost, "pane" | "press" | "scripts" | "script" | "remember" | "roots" | "claim" | "canSend">;
 
@@ -199,7 +200,10 @@ export function createSessionTurn<R extends TurnRequest>(host: SessionHost<R>) {
       roots: host.roots, claim: host.claim, canSend: host.canSend, sendImage: (bytes, name, target) => host.sendImage(bytes, name, pending[target - 1]!),
       message: async (mate, text) => {
         const sent = await host.message(mate, text);
-        if (sent) host.notice(pending.at(-1), mate, [text]);
+        if (sent) {
+          host.traced(pending.at(-1)!, mateMessageEvent(mate, safe(text)));
+          host.notice(pending.at(-1), mate, [text], true);
+        }
         return sent;
       },
       replies: (mate) => safe(readStatusTail(host.fmHome, mate.id)),

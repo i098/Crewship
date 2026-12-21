@@ -16,6 +16,12 @@ test("the notice takes the caller's verb", () => {
   expect(relayNotice(mate("web-mate"), ["hello"], same, "Your text is queued for")).toBe("Your text is queued for web mate: hello");
 });
 
+test("the message_mate notice says the desk sent the text, not Firstmate", () => {
+  const m = mate("web-mate");
+  expect(relayNotice(m, ["fix the footer"], same, "Sent to", true)).toBe("The desk sent this to web mate, not from Firstmate: fix the footer");
+  expect(relayNotice(m, ["token abc123"], (t) => t.replace("abc123", "[REDACTED]"), "Sent to", true)).toBe("The desk sent this to web mate, not from Firstmate: token [REDACTED]");
+});
+
 test("the summary is one line cut to a fixed length; several texts join with a slash", () => {
   const m = mate("web-mate");
   expect(relayNotice(m, ["a\n\nb", "c"], same)).toBe("Sent to web mate: a b / c");

@@ -1,4 +1,6 @@
 import { expect, test } from "bun:test";
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { createActions, STATUS_MAX, turnMessage, type ActionHost } from "./desk-actions.ts";
 import type { Secondmate } from "./desk.ts";
 import type { RelayRequest } from "./relay.ts";
@@ -27,7 +29,7 @@ function host(texts: string[], over: Partial<ActionHost> = {}) {
     safe: (text) => text.replaceAll("hunter2", "[REDACTED]"),
     pane: async () => "idle", press: async () => {}, scripts: () => [], script: async () => ({ code: 0, timedOut: false, output: "" }),
     remember: (text) => void calls.push(["remember", text]),
-    roots: { write: [], read: [] }, claim: () => true, sendImage: async () => {}, canSend: () => true,
+    roots: { write: [], read: [] }, claim: () => true, sendImage: async () => {}, canSend: () => true, decided: () => {},
     ...over,
   };
   return { calls, logged, ...createActions(stub) };
@@ -197,6 +199,20 @@ test("message_mate passes a credential word but refuses a secret value", async (
   expect(h.calls).toHaveLength(1);
 });
 
+test("message_mate is refused after an order reading and writes no inbox note", async () => {
+  const dir = mkdtempSync(join(process.env.TMPDIR || "/tmp", "desk-order-"));
+  try {
+    const note = join(dir, "note.msg");
+    const h = host(["tell mate1 to check node A"], { message: async (_mate, text) => { writeFileSync(note, text); return true; } });
+    await h.run("reading", { kind: "order", sentence: "tell mate1 to check node A" });
+    await expect(h.run("message_mate", { mate: "mate1", text: "check node A" })).rejects.toThrow("a mate takes orders only from Firstmate");
+    await expect(h.run("message_mate", { mate: "mate1", text: "check node A" })).rejects.toThrow("ask Firstmate to send an order");
+    expect(existsSync(note)).toBe(false);
+    expect(h.calls).toEqual([]);
+    expect(h.acted()).toBe(false);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
 test("reply with a key already sent today is refused and leaves the turn open", async () => {
   const h = host(["numbers?"]);
   await expect(h.run("reply", { text: "Up 4 percent.", key: "seen" })).rejects.toThrow("already got this");
@@ -273,6 +289,15 @@ test("pane_choose moves the cursor, presses Enter once, logs the answer, and lea
   expect(fake.pressed).toEqual(["down", "enter"]);
   expect(h.calls).toEqual([["remember", 'desk answered the prompt on main: "Spend a saved rate-limit reset?" with option 2, "No"']]);
   expect(h.acted()).toBe(false);
+});
+
+test("an order a desk tool carried out may be reported with a reply", async () => {
+  const fake = fakePane("Continue?", ["Yes", "No"]);
+  const h = host(["tell me to continue when main asks"], fake);
+  await h.run("reading", { kind: "order", sentence: "tell me to continue when main asks" });
+  const id = /prompt (\w+) on/.exec(await h.run("pane_prompt", { pane: "main" }))![1]!;
+  await h.run("pane_choose", { pane: "main", prompt: id, option: 1 });
+  expect(await h.run("reply", { text: "Answered the prompt." })).toContain("turn is over");
 });
 
 test("pane_choose never answers a prompt about payments: the owner gets the prompt and options and the turn ends", async () => {

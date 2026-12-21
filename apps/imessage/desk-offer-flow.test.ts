@@ -205,6 +205,7 @@ test("the desk never says it sent to a mate unless the inbox of that mate took t
   };
   expect(await messageMate(home, mate, "check it", takes(false))).toBe(false);
   expect(await messageMate(home, mate, "check it", takes(true))).toBe(true);
+  expect(readFileSync(join(inbox, "001.msg"), "utf8")).toMatch(/^\[from desk, not from Firstmate\] check it\n\[desk request [0-9a-f-]+\]\n$/);
 
   const refused = desk([own("tell the mate to check it")], { message: async () => false });
   const message = await errorOf(() => refused.run("message_mate", { mate: mate.id, text: "check it" }));
@@ -225,7 +226,7 @@ function fakeTurn(events: unknown[][]) {
   chmodSync(wrapper, 0o755);
   const delivered = Promise.withResolvers<void>();
   const turn = createSessionTurn<TurnRequest>({
-    sent: () => false, record: () => {}, message: async () => true,
+    sent: () => false, record: () => {}, traced: () => {}, message: async () => true,
     env: { PATH: `${dir}:${process.env.PATH}` }, provider: "omp", model: "claude-haiku-5-5", reasoning: "off", supervisorModel: "", vetted: true,
     stateDir: dir, memoryDir: join(dir, "memory"), fmHome: dir, memory: { msgs: [], render: () => "" } as never,
     memoryIndex: () => 0, safe: (text) => text, muted: () => false, track: (proc) => { cleanup.push(() => proc.kill()); return proc; },
