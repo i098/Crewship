@@ -807,6 +807,16 @@
           "type": "object",
           "additionalProperties": false,
           "properties": {
+            "memory_caps": {
+              "description": "Opt-in cgroup memory caps for the account, system.slice and Rex (docs/fleet-guards.md#memory-caps).",
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "enabled": {
+                  "type": "boolean"
+                }
+              }
+            },
             "max_trees": {
               "type": "integer",
               "minimum": 1

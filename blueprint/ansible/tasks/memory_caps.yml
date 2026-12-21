@@ -1,0 +1,167 @@
+---
+# Memory caps (docs/fleet-guards.md#memory-caps): the account's whole user
+# manager, system.slice's reclaim floor and Rex (the terminal server plus every
+# agent) get limits sized from the host's RAM and swap.
+# Drop-ins keep them across boots; `set-property --runtime` sets a changed cap
+# on the running unit, and nothing restarts.
+# Apply reads each unit's use first and does not write a memory cap below it,
+# so it does not set a cap a running agent already passed; the next apply
+# writes it once use is lower. The restart limit and OOMPolicy never kill
+# anything, so they are written regardless.
+
+- name: Require room for the user workload under the memory caps
+  ansible.builtin.assert:
+    that: crewship_memory_user_max_mib | int >= 1024
+    fail_msg: >-
+      memory_caps needs more than {{ crewship_memory_reserve_mib }} MiB of RAM
+      for the host plus 1 GiB for the account; this host has {{ crewship_memory_total_mib }} MiB.
+
+- name: Read the memory use of the account's user manager
+  ansible.builtin.command:
+    argv: [systemctl, show, -p, MemoryCurrent, --value, "user@{{ crewship_user_uid }}.service"]
+  register: crewship_memory_user_current
+  changed_when: false
+  failed_when: false
+  check_mode: false
+  when: crewship_manage_services | bool
+
+- name: Read the memory use of Rex
+  ansible.builtin.command:
+    argv: [systemctl, --user, show, -p, MemoryCurrent, --value, rex.service]
+  become: "{{ crewship_become_target | bool }}"
+  become_user: "{{ crewship_cfg.user }}"
+  environment: "{{ crewship_user_systemd_env }}"
+  register: crewship_memory_rex_current
+  changed_when: false
+  failed_when: false
+  check_mode: false
+  when: crewship_manage_services | bool
+
+- name: Ensure the system drop-in directories
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    mode: "0755"
+  become: true
+  loop:
+    - "{{ crewship_systemd_system_dir }}/user@{{ crewship_user_uid }}.service.d"
+    - "{{ crewship_systemd_system_dir }}/system.slice.d"
+
+- name: Ensure the Rex drop-in directory
+  ansible.builtin.file:
+    path: "{{ crewship_user_units }}/rex.service.d"
+    state: directory
+    owner: "{{ crewship_cfg.user }}"
+    group: "{{ crewship_group }}"
+    mode: "0755"
+  become: true
+
+- name: Cap the account's whole user workload
+  vars:
+    crewship_memory_current_mib: "{{ (crewship_memory_user_current.stdout | default('0') | int) // 1048576 }}"
+  ansible.builtin.copy:
+    dest: "{{ crewship_systemd_system_dir }}/user@{{ crewship_user_uid }}.service.d/60-crewship-memory.conf"
+    mode: "0644"
+    content: |
+      # Crewship memory caps (docs/fleet-guards.md#memory-caps): {{ crewship_memory_reserve_mib }} MiB of
+      # {{ crewship_memory_total_mib }} MiB RAM stay outside the account's workload.
+      [Service]
+      MemoryMax={{ crewship_memory_user_max_mib }}M
+  become: true
+  when: crewship_memory_current_mib | int < crewship_memory_user_max_mib | int
+  register: crewship_memory_user_dropin
+  notify: reload system systemd
+
+- name: Keep system.slice out of reclaim
+  ansible.builtin.copy:
+    dest: "{{ crewship_systemd_system_dir }}/system.slice.d/60-crewship-memory.conf"
+    mode: "0644"
+    content: |
+      # Crewship memory caps (docs/fleet-guards.md#memory-caps): sshd, journald and tailscaled keep this much.
+      [Slice]
+      MemoryLow={{ crewship_memory_system_low_mib }}M
+  become: true
+  register: crewship_memory_system_dropin
+  notify: reload system systemd
+
+- name: Bound Rex's restarts and tasks and keep it up when one agent is killed
+  ansible.builtin.copy:
+    dest: "{{ crewship_user_units }}/rex.service.d/60-crewship-limits.conf"
+    owner: "{{ crewship_cfg.user }}"
+    group: "{{ crewship_group }}"
+    mode: "0644"
+    content: |
+      # Crewship memory caps (docs/fleet-guards.md#memory-caps).
+      [Unit]
+      # A crash loop stops after 5 starts in 15 minutes instead of running forever.
+      StartLimitIntervalSec=900
+      StartLimitBurst=5
+
+      [Service]
+      # One agent killed at the cap must not stop Rex and every other agent.
+      OOMPolicy=continue
+      TasksMax={{ crewship_memory_rex_tasks_max }}
+  become: true
+  register: crewship_memory_rex_limits
+  notify: reload user systemd
+
+- name: Cap Rex's memory and swap
+  vars:
+    crewship_memory_current_mib: "{{ (crewship_memory_rex_current.stdout | default('0') | int) // 1048576 }}"
+  ansible.builtin.copy:
+    dest: "{{ crewship_user_units }}/rex.service.d/61-crewship-memory.conf"
+    owner: "{{ crewship_cfg.user }}"
+    group: "{{ crewship_group }}"
+    mode: "0644"
+    content: |
+      # Crewship memory caps (docs/fleet-guards.md#memory-caps).
+      [Service]
+      MemoryMax={{ crewship_memory_rex_max_mib }}M
+      MemorySwapMax={{ crewship_memory_rex_swap_max_mib }}M
+  become: true
+  when: crewship_memory_current_mib | int < crewship_memory_rex_max_mib | int
+  register: crewship_memory_rex_dropin
+  notify: reload user systemd
+
+- name: Set the changed system caps on the running units
+  ansible.builtin.command:
+    argv: [systemctl, set-property, --runtime, "{{ item.unit }}", "{{ item.setting }}"]
+  become: true
+  loop:
+    - { unit: "user@{{ crewship_user_uid }}.service", setting: "MemoryMax={{ crewship_memory_user_max_mib }}M", result: "{{ crewship_memory_user_dropin }}" }
+    - { unit: system.slice, setting: "MemoryLow={{ crewship_memory_system_low_mib }}M", result: "{{ crewship_memory_system_dropin }}" }
+  loop_control:
+    label: "{{ item.unit }}"
+  changed_when: true
+  when:
+    - crewship_manage_services | bool
+    - item.result is changed
+
+- name: Set the changed Rex caps on the running unit
+  ansible.builtin.command:
+    argv: "{{ ['systemctl', '--user', 'set-property', '--runtime', 'rex.service'] + item.settings }}"
+  become: "{{ crewship_become_target | bool }}"
+  become_user: "{{ crewship_cfg.user }}"
+  environment: "{{ crewship_user_systemd_env }}"
+  loop:
+    - { settings: ["TasksMax={{ crewship_memory_rex_tasks_max }}"], result: "{{ crewship_memory_rex_limits }}" }
+    - settings: ["MemoryMax={{ crewship_memory_rex_max_mib }}M", "MemorySwapMax={{ crewship_memory_rex_swap_max_mib }}M"]
+      result: "{{ crewship_memory_rex_dropin }}"
+  loop_control:
+    label: "{{ item.settings | join(' ') }}"
+  changed_when: true
+  when:
+    - crewship_manage_services | bool
+    - item.result is changed
+
+- name: Report a cap left unwritten because a unit uses more now
+  ansible.builtin.debug:
+    msg: >-
+      {{ item.unit }} uses {{ (item.result.stdout | default('0') | int) // 1048576 }} MiB, at or above
+      its {{ item.cap }} MiB cap, so the cap was not written. Run the apply again once it uses less.
+  loop:
+    - { unit: "user@{{ crewship_user_uid }}.service", result: "{{ crewship_memory_user_current }}", cap: "{{ crewship_memory_user_max_mib }}" }
+    - { unit: rex.service, result: "{{ crewship_memory_rex_current }}", cap: "{{ crewship_memory_rex_max_mib }}" }
+  loop_control:
+    label: "{{ item.unit }}"
+  when: (item.result.stdout | default('0') | int) // 1048576 >= item.cap | int
