@@ -156,7 +156,7 @@ function session(msgs: { i: number; kind: string; text: string; requestId?: stri
   writeFileSync(wrapper, `#!/bin/bash\nFAKE_DESK_LOG=${JSON.stringify(join(dir, "fake.jsonl"))} exec ${JSON.stringify(process.execPath)} ${JSON.stringify(FAKE)} "$@"\n`);
   chmodSync(wrapper, 0o755);
   const events: unknown[][] = [];
-  const turn = createSessionTurn<TurnRequest>({ sent: () => false, record: () => {}, message: async () => true,
+  const turn = createSessionTurn<TurnRequest>({ sent: () => false, record: () => {}, traced: () => {}, message: async () => true,
     env: { PATH: `${dir}:${process.env.PATH}` }, provider: "omp", model: "claude-haiku-5-5", reasoning: "off", supervisorModel: "", vetted: true,
     stateDir: dir, memoryDir: join(dir, "memory"), fmHome: dir, memory: { msgs, render: () => "" } as never,
     memoryIndex: (r) => r.memoryId, safe, muted: () => false, track: (proc) => { cleanup.push(() => proc.kill()); return proc; },
