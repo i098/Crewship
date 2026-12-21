@@ -203,10 +203,13 @@
         fail_msg: Two repositories map to one runner-up instance name
 
     - name: Write the runner-up config of each repository
+      # No mode here: with validate, the copy module chmods its temporary source file
+      # before validation. When an admin runs launch for the account, that file belongs
+      # to the admin and the become user cannot chmod it (EPERM). A new file gets 0644
+      # from the account's umask.
       ansible.builtin.template:
         src: runner-up.config.json.j2
         dest: "{{ crewship_runner_up_config_dir }}/{{ item.1 }}.json"
-        mode: "0644"
         validate: "{{ crewship_runner_up_check }}"
       vars:
         crewship_runner_up_repo: "{{ item.0 }}"

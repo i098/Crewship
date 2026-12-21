@@ -124,10 +124,13 @@ def test_message_mate_sends_the_owner_one_unrewritten_notice(tmp_path):
         install_sender(tmp_path)
         deliver(rig, "m1", "MESSAGE mate1")
         wait_for(lambda: len(texts(rig)) == 2, "the notice and the answer", timeout=120)
-        assert bubbles(rig)[0] == "Sent to mate1 mate: Please check the footer."
+        assert bubbles(rig)[0] == "The desk sent this to mate1 mate, not from Firstmate: Please check the footer."
+        note = read_text(tmp_path / "state" / "mate1.inbox" / "1.msg")
+        assert re.fullmatch(r"\[from desk, not from Firstmate\] Please check the footer\.\n\[desk request [0-9a-f-]+\]\n", note)
+        wait_for(lambda: "bluebubbles-m1 message_mate mate=mate1 text=\"Please check the footer.\"" in read_text(rig.state / "desk.log"), "the desk-log record", timeout=120)
         seen = read_text(tmp_path / "vale-seen")
         assert "Asked." in seen  # the desk answer goes through the STE pass, so the fake linter is wired
-        assert "Sent to" not in seen  # the fixed notice skips it
+        assert "The desk sent this to" not in seen  # the fixed notice skips it
 
 
 def test_fleet_status_names_the_listed_mates_so_the_session_can_pick_one(tmp_path):

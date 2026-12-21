@@ -9,9 +9,12 @@ import getpass
 import importlib.util
 import json
 import os
+import pwd
 import shutil
+import stat
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -71,7 +74,16 @@ def validator():
     return f"{program} check-config --config %s" if os.access(program, os.X_OK) else "true %s"
 
 
-def apply(home, runner_up, *flags, facts=None, docker_stub=None):
+def apply(
+    home,
+    runner_up,
+    *flags,
+    facts=None,
+    docker_stub=None,
+    user=None,
+    become_target=False,
+    extra_vars=None,
+):
     playbook = home.parent / "runner_up.yml"
     if not (home.parent / "templates").exists():
         (home.parent / "templates").symlink_to(ROOT / "blueprint/ansible/templates")
@@ -110,21 +122,22 @@ def apply(home, runner_up, *flags, facts=None, docker_stub=None):
         )
     )
     crewship = {
-        "user": getpass.getuser(),
+        "user": user or getpass.getuser(),
         "home": str(home),
         "start_services": docker_stub is not None,
         "runner_up": runner_up,
     }
     variables = {
-        "ansible_become": False,
+        "ansible_become": become_target,
         "crewship_repo": str(ROOT),
         "crewship_blueprint": str(ROOT / "blueprint"),
-        "crewship_become_target": False,
+        "crewship_become_target": become_target,
         "crewship_runner_up_slice_dir": str(home.parent / "etc"),
         "crewship_runner_up_check": validator(),
         "ansible_facts": facts or {},
         "crewship": crewship,
     }
+    variables.update(extra_vars or {})
     environment = os.environ.copy()
     if facts and facts.get("distribution_version") == "24.04":
         device = home.parent / "test-block-device"
@@ -411,6 +424,78 @@ def test_a_second_apply_changes_nothing_and_check_mode_writes_nothing(home):
     assert not (home / ".config/runner-up/acme-web.json").exists()
     assert apply(home, runner(home)) > 0
     assert apply(home, runner(home)) == 0
+
+
+def _sudo_become_works(user):
+    if not shutil.which("sudo"):
+        return False
+    result = subprocess.run(
+        ["sudo", "-n", "-u", user, "true"], capture_output=True, timeout=30
+    )
+    return result.returncode == 0
+
+
+@pytest.mark.skipif(
+    os.geteuid() == 0,
+    reason="needs an unprivileged account that sudo can become",
+)
+def test_admin_launch_writes_runner_up_config_for_another_account():
+    """Issue #1733: an admin launch for the crew account wrote no config (EPERM)."""
+    target = "nobody"
+    if getpass.getuser() == target or not _sudo_become_works(target):
+        pytest.skip("needs passwordless sudo to an unprivileged account")
+    account = pwd.getpwnam(target)
+    base = Path(tempfile.mkdtemp(prefix="crewship-runner-up-admin-"))
+    home = base / "home"
+    for path in (
+        ".local/bin",
+        ".local/share/runner-up/shim",
+        ".config/runner-up",
+        ".config/systemd/user",
+    ):
+        (home / path).mkdir(parents=True)
+    data = base / "data"
+    data.mkdir()
+    os.chmod(base, 0o755)
+    try:
+        subprocess.run(
+            [
+                "sudo",
+                "-n",
+                "chown",
+                "-R",
+                f"{account.pw_uid}:{account.pw_gid}",
+                str(home),
+                str(data),
+            ],
+            check=True,
+        )
+        # The become account cannot read files under a private checkout home (CI), so
+        # it needs a readable copy of the blueprint sources and the system interpreter
+        # that the inventory pins. Interpreter discovery would pick the uv virtualenv.
+        blueprint = base / "blueprint"
+        shutil.copytree(ROOT / "blueprint", blueprint)
+        interpreter = shutil.which("python3", path="/usr/bin:/bin") or sys.executable
+        (base / "etc").mkdir()
+        apply(
+            home,
+            runner(home),
+            user=target,
+            become_target=True,
+            # The fixup for an unprivileged become needs either setfacl or world-readable temp files.
+            extra_vars={
+                "ansible_shell_allow_world_readable_temp": True,
+                "ansible_python_interpreter": interpreter,
+                "crewship_blueprint": str(blueprint),
+            },
+        )
+        assert instances(home) == ["acme-api", "acme-engine", "acme-mixed", "acme-web"]
+        for name in instances(home):
+            info = (home / f".config/runner-up/{name}.json").stat()
+            assert info.st_uid == account.pw_uid
+            assert stat.S_IMODE(info.st_mode) == 0o644
+    finally:
+        subprocess.run(["sudo", "-n", "rm", "-rf", str(base)], capture_output=True)
 
 
 def test_a_repository_that_leaves_the_list_loses_its_unit_and_config_and_the_others_stay(home):
