@@ -474,8 +474,7 @@ def test_admin_launch_writes_runner_up_config_for_another_account():
         # it needs a readable copy of the blueprint sources and the system interpreter
         # that the inventory pins. Interpreter discovery would pick the uv virtualenv.
         blueprint = base / "blueprint"
-        for folder in ("maintenance", "containers"):
-            shutil.copytree(ROOT / "blueprint" / folder, blueprint / folder)
+        shutil.copytree(ROOT / "blueprint", blueprint)
         interpreter = shutil.which("python3", path="/usr/bin:/bin") or sys.executable
         (base / "etc").mkdir()
         apply(
