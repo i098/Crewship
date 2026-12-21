@@ -44,7 +44,7 @@ import { type DispatchModel, dispatchSelection, loadDispatchModels } from "./dis
 import { answerStatus, type FrontInput, type FrontIntent, type FrontResult, loadFrontRedactor, runFront } from "./front.ts";
 import { readingEvent } from "./desk-actions.ts";
 import { confirmedOffer, reviewOffer, type Confirmed, type Proposal } from "./proposal.ts";
-import { deliveryId, deskMayAct, deskRequestMarker, directChat, mateInboxHas, mayNotice, messageMate, relayNotice, relayTarget, relayTargetCurrent, sendMateTask } from "./relay.ts";
+import { deliveryId, deskMayAct, deskRequestMarker, directChat, MATE_MESSAGE_LABEL, mateInboxHas, mayNotice, messageMate, relayNotice, relayTarget, relayTargetCurrent, sendMateTask } from "./relay.ts";
 import { ACK_GUID_PREFIX, createSessionTurn, sessionMayAct, TASK_GUID_PREFIX } from "./desk-session-turn.ts";
 import { runSubagent } from "./subagent.ts";
 import { ImageError, type Picture, type PreparedImage, prepareImage } from "./image.ts";
@@ -796,7 +796,7 @@ async function runStuckAction(a: Action, mates: Secondmate[]): Promise<boolean> 
     if (a.id === "main") return await noteMain(`stuck-${a.key}`, a.text, "desk");
     const mate = mates.find((m) => m.id === a.id);
     // A bump to a mate is fire-and-forget (a stable id per incident): the desk text is the escalation, not a reply wait.
-    return !!mate && await spawnSender(mate, `[from desk] ${a.text}`, deliveryId(a.key)).exited === 0;
+    return !!mate && await spawnSender(mate, `${MATE_MESSAGE_LABEL} ${a.text}`, deliveryId(a.key)).exited === 0;
   } catch (e) {
     log("stuck check action")(e);
     return false;
@@ -1310,11 +1310,11 @@ function queueAck(pending: Routing[], bubble: string) {
 
 // One short text tells the owner who got which of his texts. Only a desk's own relays notify: desk-only answers send none.
 // It is a fixed line, so it skips the model rewrite (`ste`), and its guid keeps a newer owner text from cancelling it.
-function noticeRelay(origin: Routing | undefined, to: Secondmate, texts: readonly string[]) {
+function noticeRelay(origin: Routing | undefined, to: Secondmate, texts: readonly string[], fromDesk = false) {
   if (!origin || !deskSafe || !mayNotice(origin.ref.space, { safe: deskSafe, vetted: DESK_VETTED, muted: muted() })) return;
   const guid = `${ACK_GUID_PREFIX}${crypto.randomUUID()}`;
   outbox.add({ ...origin.ref, requestId: guid, requests: [], kind: "desk", guid, at: Date.now(), deskGeneration, deskSession, ste: true,
-    bubbles: [relayNotice(to, texts, deskSafe)] });
+    bubbles: [relayNotice(to, texts, deskSafe, "Sent to", fromDesk)] });
 }
 function timeOutV2(pending: Routing[], controller: AbortController, current: () => boolean) {
   log("v2 desk")(new Error(`turn timed out after ${TURN_MAX_MS} ms`));
@@ -1443,6 +1443,7 @@ const runSessionTurn = createSessionTurn<Routing>({
   scripts: () => listScripts(SCRIPTS_DIR), script: (name) => runScript(SCRIPTS_DIR, name, { ...env, FM_HOME }),
   remember: (text) => void remember("desk", text),
   decided: (origin, reading) => trace(origin.requestId, readingEvent(reading)),
+  traced: (origin, event) => trace(origin.requestId, event),
   roots: FILE_ROOTS, claim: (kind, key, actor) => claim(CLAIMS, kind, key, actor),
   canSend: () => lines.some((line) => line.sendImage),
   sendImage: async (bytes, name, origin) => {

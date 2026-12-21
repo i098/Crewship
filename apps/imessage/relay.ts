@@ -45,9 +45,14 @@ export async function sendMateTask(spawn: (text: string, deliveryId: string) => 
 }
 
 // A text to a mate counts as sent only when the sender put it in the mate's inbox: the sender script can exit 0 and drop a refused text.
+export const MATE_MESSAGE_LABEL = "[from desk, not from Firstmate]";
+
+// The desk-log record of one message_mate text: the mate id and the sent text after the redacting filter.
+export const mateMessageEvent = (mate: Secondmate, text: string) => `message_mate mate=${mate.id} text=${JSON.stringify(text)}`;
+
 export async function messageMate(fmHome: string, mate: Secondmate, text: string, send: (mate: Secondmate, text: string) => Promise<number>): Promise<boolean> {
   const id = crypto.randomUUID();
-  await send(mate, `[from desk] ${text}\n${deskRequestMarker(id)}`);
+  await send(mate, `${MATE_MESSAGE_LABEL} ${text}\n${deskRequestMarker(id)}`);
   return mateInboxHas(fmHome, mate.id, id);
 }
 
@@ -79,11 +84,11 @@ export function mayNotice(space: string, g: { safe: unknown; vetted: boolean; mu
 export const NOTICE_MAX = 80; // chars of the owner's text a relay notice shows
 
 // The owner's one-line notice of a relay: who got which text. Plain words, so the outbound filter keeps the mate's name (it strips ids like `x-mate-1`).
-// A secret value in the text is masked; no word holds it.
-export function relayNotice(to: Secondmate, texts: readonly string[], safe: (text: string) => string, verb = "Sent to"): string {
+// A secret value in the text is masked; no word holds it. fromDesk marks the desk's own text, which is not an order from Firstmate.
+export function relayNotice(to: Secondmate, texts: readonly string[], safe: (text: string) => string, verb = "Sent to", fromDesk = false): string {
   const label = to.id.replace(/-/g, " ");
   const name = /\bmate\b/.test(label) ? label : `${label} mate`;
   const what = safe(texts.join(" / ").replace(/\s+/g, " ").trim());
   const short = what.length > NOTICE_MAX ? `${what.slice(0, NOTICE_MAX - 1).trimEnd()}…` : what;
-  return cleanText(`${verb} ${name}: ${short}`);
+  return cleanText(fromDesk ? `The desk sent this to ${name}, not from Firstmate: ${short}` : `${verb} ${name}: ${short}`);
 }
