@@ -10,6 +10,7 @@ let
   userUnits = "${home}/.config/systemd/user";
 
   fleetCfg = cs.doc.fleet or { };
+  workspaceGuardOn = (fleetCfg.workspace_guard or { }).enabled or false;
   dockerStoppedHours = (fleetCfg.docker_guard or { }).stopped_hours or 24;
   # Match blueprint/ansible/group_vars/all/runner_up.yml so storage/pressure prune keeps real CI images.
   runnerUpImage = cs.vars.crewship_runner_up_image or "crewship-ci-runner:latest";
@@ -151,6 +152,23 @@ let
     WantedBy=timers.target
   '';
 
+  workspaceGuardService = ''
+    # Crewship managed (Nix)
+    [Unit]
+    Description=Workspace quota guard (pauses, never kills)
+
+    [Service]
+    ExecStart=/usr/local/bin/fm-workspace-guard watch
+    Restart=always
+    RestartSec=10s
+    Nice=19
+    MemoryMax=256M
+    TasksMax=64
+
+    [Install]
+    WantedBy=default.target
+  '';
+
   devtoolsBridgeReaperService = ''
     # Crewship managed (Nix)
     [Unit]
@@ -229,5 +247,9 @@ in
       cs.mkLink "crewship-pressure-guard" "${userUnits}/crewship-pressure-guard.timer";
     ".config/systemd/user/timers.target.wants/crewship-devtools-bridge-reaper.timer".source =
       cs.mkLink "crewship-devtools-bridge-reaper" "${userUnits}/crewship-devtools-bridge-reaper.timer";
+  } // lib.optionalAttrs workspaceGuardOn {
+    ".config/systemd/user/fm-workspace-guard.service".text = workspaceGuardService;
+    ".config/systemd/user/default.target.wants/fm-workspace-guard.service".source =
+      cs.mkLink "fm-workspace-guard" "${userUnits}/fm-workspace-guard.service";
   };
 }

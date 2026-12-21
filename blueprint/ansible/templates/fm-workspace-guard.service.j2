@@ -1,0 +1,17 @@
+{{ ansible_managed | comment }}
+# Pauses (never kills) a Firstmate worker whose task copy and scratch outgrow
+# the per-task cap (docs/fleet-guards.md#workspace-guard).
+
+[Unit]
+Description=Workspace quota guard (pauses, never kills)
+
+[Service]
+ExecStart={{ crewship_workspace_guard_bin }} watch
+Restart=always
+RestartSec=10s
+Nice=19
+MemoryMax=256M
+TasksMax=64
+
+[Install]
+WantedBy=default.target
