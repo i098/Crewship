@@ -57,7 +57,7 @@ def chrome_timeout():
 
 
 def crop(path, pad=PAD):
-    """Cut the transparent margin of Chrome's 8-bit RGBA PNG down to `pad` px around the drawn pixels."""
+    """Cut the transparent margin of Chrome's 8-bit RGBA PNG down to `pad` px around the drawn pixels (standard library only: hosts do not install Pillow)."""
     data, i, idat = open(path, "rb").read(), 8, []
     while i < len(data):
         n, kind = struct.unpack(">I4s", data[i:i + 8])
