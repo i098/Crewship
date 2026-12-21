@@ -20,6 +20,7 @@ from pathlib import Path
 
 import pytest
 import yaml
+from host_path import host_path
 
 ROOT = Path(__file__).parents[1]
 SCRIPT = ROOT / "scripts/firstmate-patch-layer.sh"
@@ -923,6 +924,7 @@ def test_spawn_quota_gate_suite_passes_on_the_patched_tree(tmp_path):
     shutil.copy(next((ROOT / "blueprint/patches/firstmate").glob("0008-*.patch")), patches)
     subprocess.run(["bash", SCRIPT, "apply", checkout, target, patches], check=True, capture_output=True)
     env = {k: v for k, v in os.environ.items() if not k.startswith("FM_")}
+    env["CREWSHIP_HOST_PATH"] = f"{host_path()}:/usr/sbin:/sbin"
     result = subprocess.run(
         ["bash", ROOT / "tests/fm-spawn-quota-check.test.sh", checkout],
         cwd=checkout, env=env, capture_output=True, text=True, timeout=240,

@@ -14,7 +14,7 @@ from pathlib import Path
 
 import pytest
 import yaml
-from system_path import system_path
+from host_path import host_path
 
 ROOT = Path(__file__).parents[1]
 # NixOS installs no openssl by default, and update-ca-certificates is Debian's own tool:
@@ -725,7 +725,7 @@ def test_voxl_release_preview_verify_build_and_install(tmp_path, check_mode, rel
     if not Path("/bin/bash").exists():  # a NixOS host keeps bash in its system programs
         check = next(task for task in tasks
                      if task["name"] == "Confirm voxl serves before the noVNC tier is retired")
-        check["args"]["executable"] = shutil.which("bash", path=system_path())
+        check["args"]["executable"] = shutil.which("bash", path=host_path())
     playbook = tmp_path / "voxl.yml"
     playbook.write_text(yaml.safe_dump([{
         "hosts": "localhost", "connection": "local", "gather_facts": False, "tasks": tasks,

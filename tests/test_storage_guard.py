@@ -14,10 +14,10 @@ import time
 from pathlib import Path
 
 import pytest
-from system_path import system_path
+from host_path import host_path
 
 ROOT = Path(__file__).parents[1]
-MV = shutil.which("mv", path=system_path())
+MV = shutil.which("mv", path=host_path())
 G = 1 << 30
 STUBS = {
     "df": r"""
@@ -94,7 +94,7 @@ jq -nc --arg id "$3" --argjson announced "$announced" \
         for name, body in STUBS.items():
             self._exe(self.stub / "bin" / name, body)
         self.env = {
-            "PATH": system_path(self.stub / "bin"),
+            "PATH": host_path(self.stub / "bin"),
             "HOME": "/home/tester",
             "STUB": str(self.stub),
             "FM_HOME": str(home),

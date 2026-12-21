@@ -22,6 +22,7 @@ sys.path.insert(0, str(ROOT / "scripts"))
 
 import bump_nix_pins as bmp  # noqa: E402
 import provisions  # noqa: E402
+from host_path import host_path  # noqa: E402
 
 PINS_PATH = ROOT / "nix/pkgs/pins.json"
 NPM_LOCKS_DIR = ROOT / "nix/pkgs/locks/npm"
@@ -192,7 +193,7 @@ def test_forgejo_gpg_verification_rejects_tampered_binary_or_wrong_key() -> None
         gnupg_home.mkdir(mode=0o700)
         env = {
             "GNUPGHOME": str(gnupg_home),
-            "PATH": "/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin",
+            "PATH": host_path("/usr/local/bin", "/opt/homebrew/bin"),
         }
         batch = (
             "%no-protection\n"

@@ -5,6 +5,7 @@ import shutil
 from pathlib import Path
 
 import pytest
+from host_path import host_path
 from test_imessage import ROOT, bun
 
 pytestmark = pytest.mark.skipif(not shutil.which("bun"), reason="needs bun")
@@ -207,7 +208,7 @@ def fixture_omp(root):
 
 def test_loader_lists_available_models_from_catalog_overlay_and_policy(tmp_path, monkeypatch):
     monkeypatch.setenv(
-        "PATH", f"{fixture_omp(tmp_path)}:{Path(shutil.which('bun')).parent}:/usr/bin:/bin"
+        "PATH", host_path(fixture_omp(tmp_path), Path(shutil.which("bun")).parent)
     )
     monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
     agent, home = tmp_path / "agent", tmp_path / "home"

@@ -9,6 +9,7 @@ from pathlib import Path
 
 import pytest
 import yaml
+from host_path import host_path
 
 ROOT = Path(__file__).parents[1]
 SPEC = importlib.util.spec_from_file_location("bulk_defaults", ROOT / "scripts/bulk-defaults.py")
@@ -332,7 +333,7 @@ def test_new_bulk_directories_are_private_and_existing_modes_stay(home):
                  "ansible_become": False, "ansible_python_interpreter": sys.executable},
         "tasks": tasks,
     }]))
-    environment = {"PATH": f"{Path(sys.executable).parent}:/usr/bin:/bin", "HOME": str(home.parent),
+    environment = {"PATH": host_path(Path(sys.executable).parent), "HOME": str(home.parent),
                    "LANG": "C.UTF-8", "ANSIBLE_LOCAL_TEMP": str(home.parent / "ansible-tmp")}
     previous = os.umask(0)
     try:

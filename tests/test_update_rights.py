@@ -6,6 +6,8 @@ import os
 import subprocess
 from pathlib import Path
 
+from host_path import host_path
+
 ROOT = Path(__file__).resolve().parent.parent
 CHECK = ROOT / "blueprint/maintenance/update-rights/check.sh"
 
@@ -58,7 +60,7 @@ exit 1
         ["sh", str(CHECK)],
         env={
             **os.environ,
-            "PATH": f"{stub}:/usr/bin:/bin",
+            "PATH": host_path(stub),
             "UPDATE_RIGHTS_OS_RELEASE": str(os_release),
         },
         capture_output=True,
