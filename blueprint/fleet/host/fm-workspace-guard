@@ -1,0 +1,347 @@
+#!/usr/bin/env bash
+# fm-workspace-guard - pause (never kill) a worker whose workspace outgrows its cap.
+#
+# Usage: fm-workspace-guard watch          (fm-workspace-guard.service runs this)
+#        fm-workspace-guard check          (one full check now)
+#        fm-workspace-guard status         (usage and cap per live worker)
+#        fm-workspace-guard thaw <task-id> [--grant-gb N] [--grant-inodes N]
+#
+# A worker is every live process of this user whose environment carries
+# FM_TASK_ID (Firstmate exports it into each ship and scout launch), grouped by
+# task id and its Firstmate state directory (the directory of FM_TASK_INBOX,
+# else $FM_HOME/state). Only a worker whose task record <state>/<id>.meta exists
+# is enforced; others are listed by `status` only. Its workspace is its task
+# copy (`worktree=` in the record) plus its scratch directories (`tasktmp=` in
+# the record, else /tmp/fm-<id>, and /tmp/<id>). Bytes (disk blocks) and inodes
+# are summed with du on one filesystem each, at nice 19. Scratch a worker keeps
+# anywhere else is not counted.
+#
+# Over either cap the worker's own cgroup is frozen (cgroup.freeze): every
+# process stops where it is, keeps its memory and files, and resumes on thaw.
+# Only a cgroup that is provably this worker's is frozen: fm-agent-<id>-<pid>.scope
+# (placed by fm-agent-scope), or the Rex terminal named by the record's
+# rex_block_id, and only when no process in it carries another task id and the
+# task's status file is writable. Any other worker (one in a shared cgroup such
+# as herdr.service, a shared terminal, a task id two homes share) is reported but
+# not paused. fm-job jobs the worker started keep running in fm-jobs.slice
+# until their own deadline.
+# Either way one `blocked [key=workspace-quota]` line goes to the task's status
+# file, which wakes its Firstmate. `thaw` resumes the worker and appends the
+# matching `resolved` line; each cap then becomes the larger of the current cap
+# and current use plus headroom (2 GiB, 50k inodes), unless a grant sets it. A
+# worker thawed by hand (cgroup.freeze set to 0) gets the same at the next
+# check. A task's state (pause, report, grant) is kept while its task record
+# exists, so an agent restart keeps its grant; once the record is gone the
+# state is forgotten, a paused cgroup left behind is thawed, and an open pause
+# or report gets a `resolved` line. A pause whose cgroup is gone (the worker
+# was relaunched elsewhere) is resolved and the new worker checked normally.
+# check and thaw hold one lock, so they never interleave.
+#
+# `watch` reads the free space of / every 15 s (one statfs) and runs the full
+# check every 2 minutes, at once when free space fell 2 GiB or free inodes fell
+# 100k since the last full check, and every 15 s while less than twice a cap's
+# bytes or inodes are free; so a fast writer passes its cap by about 2 GiB or
+# 100k inodes plus up to 15 s of writing plus one check's time, not by 2
+# minutes of it.
+#
+# Caps per task: 5% of the size and 3% of the inodes of the filesystem that
+# holds / (10 GB and 380k inodes on a 200 GB ext4 disk), above the largest task
+# copy and scratch directory seen on such a host.
+# FM_WS_ONLY=<task-id> limits a run to one task; only then do FM_WS_MAX_BYTES,
+# FM_WS_MAX_INODES and FM_WS_STATE override the caps and the state directory.
+# They exist for tests only.
+# Crewship installs it root-owned in /usr/local/bin (docs/fleet-guards.md#workspace-guard).
+set -u
+
+read -r size itotal < <(df --output=size,itotal -B1 / | tail -1)
+case $size in '' | *[!0-9]*) echo 'fm-workspace-guard: cannot read the size of /' >&2; exit 1 ;; esac
+# btrfs and some other filesystems report no inode total: no inode cap or inode
+# trigger there.
+NO_INODES=
+case $itotal in '' | 0 | *[!0-9]*) itotal=$((1 << 62)) NO_INODES=1 ;; esac
+MAX_BYTES=$((size / 20)) MAX_INODES=$((itotal / 100 * 3))
+HEAD_BYTES=$((2 * 1024 * 1024 * 1024)) HEAD_INODES=50000 # thaw headroom
+STATE=${XDG_STATE_HOME:-$HOME/.local/state}/fm-workspace-guard
+ONLY=${FM_WS_ONLY:-}
+# The test knobs apply only to a run limited to one task.
+if [ -n "$ONLY" ]; then
+  MAX_BYTES=${FM_WS_MAX_BYTES:-$MAX_BYTES} MAX_INODES=${FM_WS_MAX_INODES:-$MAX_INODES} STATE=${FM_WS_STATE:-$STATE}
+fi
+mkdir -p "$STATE" || exit 1
+
+die() { printf 'fm-workspace-guard: %s\n' "$1" >&2; exit 1; }
+gib() { awk -v b="$1" 'BEGIN { printf "%.1f GiB", b / 1073741824 }'; }
+max() { if [ "$1" -gt "$2" ]; then echo "$1"; else echo "$2"; fi; }
+lock() {
+  exec 8>"$STATE/.lock" || die "cannot open $STATE/.lock"
+  flock -w 120 8 || die 'another check or thaw holds the lock'
+}
+field() { sed -n "s/^$2=//p" "$1" 2>/dev/null | tail -1; } # <meta> <key>
+
+# Appends one status line for the task and tells the fleet ledger, as a worker would.
+notify() { # <state-dir> <task-id> <line>
+  local f=$1/$2.status home=${1%/state}
+  [ -w "$f" ] || return 0
+  printf '%s\n' "$3" >>"$f" || { echo "could not append to $f: $3"; return 0; }
+  [ "$home" = "$1" ] || [ ! -e "$home/config/fleet-ledger" ] || [ ! -x "$home/bin/fm-fleet-ledger.sh" ] ||
+    "$home/bin/fm-fleet-ledger.sh" appended "$home/config" "$f" >/dev/null 2>&1 || true
+}
+
+# One line per worker: <task-id> <state-dir or -> <cgroup of its oldest process> <its pid>.
+workers() {
+  local f p env id sd inbox start
+  # One grep reads every environment; only the matches are looked at again.
+  for f in $(grep -lsaz '^FM_TASK_ID=' /proc/[0-9]*/environ); do
+    [ -O "$f" ] || continue
+    p=${f#/proc/} p=${p%/environ}
+    env=$(tr '\0' '\n' 2>/dev/null <"$f") || continue
+    id=$(sed -n 's/^FM_TASK_ID=//p' <<<"$env")
+    case $id in '' | *[!A-Za-z0-9._-]*) continue ;; esac
+    [ -z "$ONLY" ] || [ "$id" = "$ONLY" ] || continue
+    case $(cut -d: -f3 "/proc/$p/cgroup" 2>/dev/null) in */fm-jobs.slice/* | '') continue ;; esac
+    inbox=$(sed -n 's/^FM_TASK_INBOX=//p' <<<"$env")
+    if [ "${inbox##*/}" = "$id.inbox" ]; then sd=${inbox%/*}
+    else sd=$(sed -n 's/^FM_HOME=//p' <<<"$env"); sd=${sd:+$sd/state}; fi
+    case $sd in '' | *[[:space:]]*) sd=- ;; esac
+    [ "$sd" = - ] || [ -f "$sd/$id.meta" ] || sd=-
+    start=$(sed 's/.*) //' "/proc/$p/stat" 2>/dev/null | cut -d' ' -f20)
+    [ -n "$start" ] || continue
+    printf '%s %s %s %s\n' "$id" "$sd" "$start" "$p"
+  done | sort -k1,1 -k2,2 -k3,3n | awk '!seen[$1 " " $2]++ { print $1, $2, $4 }' |
+    while read -r id sd p; do
+      f=$(cut -d: -f3 "/proc/$p/cgroup" 2>/dev/null)
+      [ -n "$f" ] && printf '%s %s %s %s\n' "$id" "$sd" "$f" "$p"
+    done
+}
+
+# The workspace directories of one task, one per line.
+paths() { # <task-id> <state-dir>
+  local meta=$2/$1.meta d tmp
+  tmp=$(field "$meta" tasktmp)
+  for d in "$(field "$meta" worktree)" "${tmp:-/tmp/fm-$1}" "/tmp/$1"; do
+    [ -n "$d" ] && [ -d "$d" ] && [ ! -L "$d" ] && [ -O "$d" ] && printf '%s\n' "$d"
+  done | sort -u
+}
+
+usage() { # <paths...> -> "<bytes> <inodes>"; fails when du times out or prints nothing
+  local b=0 i=0 d x y
+  for d in "$@"; do
+    # du exits 1 when it cannot read some entry but still prints the total it could read.
+    x=$(nice -n 19 timeout 120 du -sx -B1 -- "$d" 2>/dev/null); x=${x%%[[:space:]]*}
+    y=$(nice -n 19 timeout 120 du -sx --inodes -- "$d" 2>/dev/null); y=${y%%[[:space:]]*}
+    case $x$y in '' | *[!0-9]*) return 1 ;; esac
+    [ -n "$x" ] && [ -n "$y" ] || return 1
+    b=$((b + x)) i=$((i + y))
+  done
+  echo "$b $i"
+}
+
+measure() { # <task-id> <state-dir> -> "<bytes> <inodes>"
+  local ps
+  mapfile -t ps < <(paths "$@")
+  usage "${ps[@]}"
+}
+
+# Prints the cgroup directory to freeze, or nothing when it is not provably this worker's.
+own_cgroup() { # <task-id> <state-dir> <cgroup>
+  local p other block
+  case $3 in
+    */fm-agents.slice/fm-agent-"$1"-[0-9]*.scope) ;;
+    */rex.service/terminal-*)
+      block=$(field "$2/$1.meta" rex_block_id); block=${block#block:}
+      [ -n "$block" ] && [ "${3##*/}" = "terminal-$block" ] || return 0 ;;
+    *) return 0 ;;
+  esac
+  [ -d "/sys/fs/cgroup$3" ] || return 0
+  for p in $(cat "/sys/fs/cgroup$3/cgroup.procs" 2>/dev/null); do
+    other=$(tr '\0' '\n' 2>/dev/null <"/proc/$p/environ" | sed -n 's/^FM_TASK_ID=//p')
+    [ -z "$other" ] || [ "$other" = "$1" ] || return 0
+  done
+  echo "/sys/fs/cgroup$3"
+}
+
+# State files are per task and home: <id>@<hash of its state dir>.{frozen,alerted,grant}.
+key() { printf '%s@%s' "$1" "$(printf '%s' "$2" | sha256sum | cut -c1-8)"; }
+
+caps() { # <key> -> "<bytes> <inodes>"
+  local g
+  if g=$(head -1 "$STATE/$1.grant" 2>/dev/null) && [ -n "$g" ]; then echo "$g"; else echo "$MAX_BYTES $MAX_INODES"; fi
+}
+
+# New caps after a thaw: per dimension the grant if given, else max(cap, use + headroom),
+# and never below current use, so a thawed worker is not paused again at once.
+regrant() { # <key> <state-dir> <bytes used> <inodes used> [<grant bytes> <grant inodes>]
+  local cb ci
+  read -r cb ci < <(caps "$1")
+  cb=$(max "${5:-$(max "$cb" $(($3 + HEAD_BYTES)))}" "$3") ci=$(max "${6:-$(max "$ci" $(($4 + HEAD_INODES)))}" "$4")
+  printf '%s %s\n%s\n' "$cb" "$ci" "$2" >"$STATE/$1.grant.tmp" && mv "$STATE/$1.grant.tmp" "$STATE/$1.grant"
+}
+
+freeze_wait() { # <cgroup-dir>
+  local _
+  echo 1 >"$1/cgroup.freeze" || return 1
+  for _ in $(seq 50); do grep -qx 'frozen 1' "$1/cgroup.events" && return 0; sleep 0.1; done
+  return 1
+}
+
+check() {
+  local id sd k cg cgdir b i cb ci ps ws line why f now n=0
+  local -A homes=()
+  lock
+  now=$(date +%s)
+  mapfile -t ws < <(workers)
+  for line in "${ws[@]}"; do
+    read -r id sd _ <<<"$line"
+    [ "$sd" = - ] || homes[$id]+="$sd "
+  done
+  for line in "${ws[@]}"; do
+    read -r id sd cg _ <<<"$line"
+    [ "$sd" != - ] || continue
+    k=$(key "$id" "$sd")
+    if [ -e "$STATE/$k.frozen" ]; then
+      cgdir=$(sed -n 1p "$STATE/$k.frozen")
+      if [ -d "$cgdir" ]; then
+        if [ "$(cat "$cgdir/cgroup.freeze" 2>/dev/null)" = 0 ]; then
+          # Measured now, else the use recorded at the pause, so a slow du cannot keep it skipped.
+          read -r b i < <(measure "$id" "$sd") || read -r _ b i < <(sed -n 2p "$STATE/$k.frozen")
+          regrant "$k" "$sd" "$b" "$i"
+          rm -f "$STATE/$k.frozen"
+          read -r cb ci < <(caps "$k")
+          echo "task $id was thawed by hand; cap now $(gib "$cb") and $ci inodes"
+          notify "$sd" "$id" "resolved [key=workspace-quota] [at=$(date +%s)]: worker resumed by hand; its workspace cap is now $(gib "$cb") and $ci inodes"
+        fi
+        continue
+      fi
+      rm -f "$STATE/$k.frozen"
+      echo "task $id: its paused cgroup is gone; checking its current worker"
+      notify "$sd" "$id" "resolved [key=workspace-quota] [at=$(date +%s)]: the paused worker's cgroup is gone; its current worker is checked as usual"
+    fi
+    n=$((n + 1))
+    mapfile -t ps < <(paths "$id" "$sd")
+    [ "${#ps[@]}" -gt 0 ] || continue
+    read -r b i < <(usage "${ps[@]}") || { echo "task $id: could not measure ${ps[*]}; skipped"; continue; }
+    read -r cb ci < <(caps "$k")
+    if [ "$b" -le "$cb" ] && [ "$i" -le "$ci" ]; then
+      if [ -e "$STATE/$k.alerted" ]; then
+        rm -f "$STATE/$k.alerted"
+        notify "$sd" "$id" "resolved [key=workspace-quota] [at=$(date +%s)]: workspace back under its cap ($(gib "$b") and $i inodes)"
+      fi
+      continue
+    fi
+    line="workspace over its per-task cap: $(gib "$b") and $i inodes (cap $(gib "$cb") and $ci) in ${ps[*]}"
+    cgdir='' why=''
+    # Never the cgroup this check runs in (a check run by hand from a worker's
+    # shell), or the guard would stop itself while it holds the lock.
+    if [ "$cg" = "$(cut -d: -f3 /proc/self/cgroup)" ]; then why="this check runs in its cgroup ($cg), so it was not paused; the guard service still checks it"
+    elif [ "${homes[$id]}" = "$sd " ] && [ -w "$sd/$id.status" ]; then cgdir=$(own_cgroup "$id" "$sd" "$cg"); fi
+    if [ -n "$cgdir" ] && freeze_wait "$cgdir"; then
+      # A pause that cannot be recorded (no space for the state file) is undone.
+      if printf '%s\n%s %s %s\n%s\n' "$cgdir" "$now" "$b" "$i" "$sd" >"$STATE/$k.frozen" && [ "$(sed -n 1p "$STATE/$k.frozen")" = "$cgdir" ]; then
+        rm -f "$STATE/$k.alerted"
+        echo "task $id paused: $line"
+        notify "$sd" "$id" "blocked [key=workspace-quota] [at=$(date +%s)]: $line; worker paused, not killed; free space or raise the cap, then run fm-workspace-guard thaw $id [--grant-gb N]"
+        continue
+      fi
+      rm -f "$STATE/$k.frozen"
+      why="its pause could not be recorded in $STATE, so it was left running"
+    fi
+    [ -z "$cgdir" ] || echo 0 >"$cgdir/cgroup.freeze" 2>/dev/null
+    [ ! -e "$STATE/$k.alerted" ] || continue
+    printf '%s\n' "$sd" >"$STATE/$k.alerted"
+    if [ -n "$why" ]; then :
+    elif [ -n "$cgdir" ]; then why="its cgroup $cg did not freeze within 5 s, so it was left running"
+    elif [ "${homes[$id]}" != "$sd " ]; then why="two Firstmate homes run a task with this id, so it was not paused"
+    else why="its cgroup ($cg) is not provably its own, so it was not paused"; fi
+    echo "task $id over its cap: $line; $why"
+    notify "$sd" "$id" "blocked [key=workspace-quota] [at=$(date +%s)]: $line; $why"
+  done
+  # Forget the state of tasks whose task record is gone: thaw a paused cgroup
+  # they leave and resolve an open pause or report.
+  for f in "$STATE"/*.frozen "$STATE"/*.alerted "$STATE"/*.grant; do
+    [ -e "$f" ] || continue
+    id=${f##*/} id=${id%.*} id=${id%%@*}
+    [ -z "$ONLY" ] || [ "$id" = "$ONLY" ] || continue
+    case $f in
+      *.frozen) sd=$(sed -n 3p "$f") ;;
+      *.alerted) sd=$(sed -n 1p "$f") ;;
+      *) sd=$(sed -n 2p "$f") ;;
+    esac
+    [ -z "$sd" ] || [ ! -f "$sd/$id.meta" ] || continue
+    case $f in *.frozen) cgdir=$(sed -n 1p "$f"); [ ! -d "$cgdir" ] || echo 0 >"$cgdir/cgroup.freeze" 2>/dev/null ;; esac
+    case $f in *.grant) ;; *) [ -z "$sd" ] || notify "$sd" "$id" "resolved [key=workspace-quota] [at=$(date +%s)]: the task ended; its workspace quota record is closed" ;; esac
+    echo "task $id: its task record is gone; ${f##*/} removed"
+    rm -f "$f"
+  done
+  echo "checked $n workers"
+}
+
+status() {
+  local id sd cg k b i cb ci state
+  printf '%-36s %10s %9s %10s %9s %s\n' task bytes inodes cap-bytes cap-inodes state
+  while read -r id sd cg _; do
+    if [ "$sd" = - ]; then printf '%-36s %10s %9s %10s %9s %s\n' "$id" - - - - 'no task record, not enforced'; continue; fi
+    k=$(key "$id" "$sd")
+    read -r b i < <(measure "$id" "$sd") || continue
+    read -r cb ci < <(caps "$k")
+    if [ -e "$STATE/$k.frozen" ]; then state=paused
+    elif [ -n "$(own_cgroup "$id" "$sd" "$cg")" ]; then state=running
+    else state='running, would be reported, not paused'; fi
+    printf '%-36s %10s %9s %10s %9s %s\n' "$id" "$(gib "$b")" "$i" "$(gib "$cb")" "$ci" "$state"
+  done < <(workers)
+}
+
+thaw() {
+  local id=${1-} gb='' gi='' f k cgdir sd b i cb ci n=0
+  case $id in '' | *[!A-Za-z0-9._-]*) die 'usage: fm-workspace-guard thaw <task-id> [--grant-gb N] [--grant-inodes N]' ;; esac
+  shift
+  while [ $# -gt 0 ]; do
+    [ $# -ge 2 ] || die "$1 needs a value"
+    case $1 in
+      --grant-gb) gb=$2 ;;
+      --grant-inodes) gi=$2 ;;
+      *) die "unknown option: $1" ;;
+    esac
+    shift 2
+  done
+  case $gb$gi in *[!0-9]*) die 'grants are whole numbers' ;; esac
+  lock
+  # Every home's pause of this task id.
+  for f in "$STATE/$id"@*.frozen; do
+    [ -e "$f" ] || continue
+    k=${f##*/} k=${k%.frozen} n=$((n + 1))
+    cgdir=$(sed -n 1p "$f") sd=$(sed -n 3p "$f")
+    [ -n "$cgdir" ] || die "the pause record $f is damaged; thaw by hand with: echo 0 > <cgroup>/cgroup.freeze"
+    read -r b i < <(measure "$id" "$sd") || read -r _ b i < <(sed -n 2p "$f")
+    regrant "$k" "$sd" "$b" "$i" "${gb:+$((10#$gb * 1024 * 1024 * 1024))}" "${gi:+$((10#$gi))}"
+    echo 0 >"$cgdir/cgroup.freeze" 2>/dev/null || [ ! -d "$cgdir" ] || die "cannot thaw $cgdir"
+    rm -f "$f"
+    read -r cb ci < <(caps "$k")
+    echo "task $id resumed; cap now $(gib "$cb") and $ci inodes"
+    notify "$sd" "$id" "resolved [key=workspace-quota] [at=$(date +%s)]: worker resumed; its workspace cap is now $(gib "$cb") and $ci inodes"
+  done
+  [ "$n" -gt 0 ] || die "task $id is not paused by this guard"
+}
+
+watch() {
+  local now free ifree last=0 lastfree=0 lastifree=0
+  while :; do
+    now=$(date +%s)
+    read -r free ifree < <(df --output=avail,iavail -B1 / | tail -1)
+    [ -z "$NO_INODES" ] || ifree=$((2 * MAX_INODES))
+    if ((now - last >= 120 || lastfree - free >= 2 * 1024 * 1024 * 1024 || lastifree - ifree >= 100000 ||
+      free < 2 * MAX_BYTES || ifree < 2 * MAX_INODES)); then
+      (check)
+      last=$now
+      read -r lastfree lastifree < <(df --output=avail,iavail -B1 / | tail -1)
+    fi
+    sleep 15
+  done
+}
+
+case ${1-} in
+  watch) watch ;;
+  check) check ;;
+  status) status ;;
+  thaw) shift; thaw "$@" ;;
+  *) die 'usage: fm-workspace-guard watch|check|status|thaw <task-id> [--grant-gb N] [--grant-inodes N]' ;;
+esac

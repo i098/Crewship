@@ -32,6 +32,7 @@ FEATURES = {
     "crewship.profiles.fleet_browsers": "docs/fleet-guards.md#browser-ladder",
     "crewship.profiles.forgejo": "docs/forgejo.md",
     "crewship.data_dir": "docs/configuration.md#data-disk",
+    "crewship.fleet.workspace_guard": "docs/fleet-guards.md#workspace-guard",
     "crewship.usage": "docs/usage.md",
     "crewship.token_suggestions": "docs/usage.md#optional-reader-installation",
     "crewship.firstmate.checklist": "docs/configuration.md#new-host-questions",
