@@ -3,10 +3,18 @@
 # holds the deploy token, which is scoped to the one crewship Vercel project. Never runs on
 # pull requests.
 #
-# The action is pinned to the commit SHA of its latest release, with the tag in a
-# trailing comment (verified 2026-10-09 via the GitHub REST API). The Vercel CLI is not
-# pinned: like every ./ship.sh launch, it is the latest. It needs Node 22 or
-# later, which the ubuntu-24.04 runner image ships.
+# Build and publish are separate jobs, so the deploy token never meets a package install:
+# - build has no secret. It installs the Vercel CLI from site/deploy/bun.lock (exact
+#   version and hashes, no install scripts) and hands on the CLI and the built output.
+# - publish holds the token. It downloads those two artifacts and runs the CLI it got,
+#   with no checkout, no install and no npx.
+# tests/test_workflow_secrets.py fails on any workflow step that sees a secret and runs
+# npx, a package install or a @latest tool.
+#
+# The actions are pinned to the commit SHA of their latest release, with the tag in a
+# trailing comment; Dependabot moves them, and the Vercel CLI pin in site/deploy/.
+# Both jobs run on ubuntu-24.04 x64, so publish runs the native linux-x64 CLI that
+# build installed.
 name: harbor
 
 on:
@@ -23,32 +31,85 @@ concurrency:
   group: harbor
 
 jobs:
-  deploy:
+  build:
     if: github.event_name != 'release' || !github.event.release.prerelease
-    name: deploy crewship.si
+    name: build crewship.si
     runs-on: ubuntu-24.04
     timeout-minutes: 10
-    environment:
-      name: crewship.si
-      url: https://crewship.si
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
+      - name: Set up Bun
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: latest
+
+      - name: Install the pinned Vercel CLI
+        working-directory: site/deploy
+        run: bun install --frozen-lockfile --ignore-scripts
+
       - name: Build the page from README.md and CHANGELOG.md
         run: python3 site/build.py
 
-      # vercel build only copies dist/ and turns vercel.json into routes; deploy --prebuilt
-      # uploads that output, so Vercel never receives or builds the repository.
-      - name: Deploy
+      # vercel build only copies dist/ and turns vercel.json into routes. It reads the
+      # project settings from .vercel/project.json; vercel.json sets every one that applies
+      # to this static site, so no vercel pull (which needs the token) runs first.
+      - name: Build the Vercel output
         working-directory: site
+        run: |
+          mkdir -p .vercel
+          echo '{"settings": {}}' > .vercel/project.json
+          deploy/node_modules/.bin/vercel build --prod
+
+      - name: Upload the Vercel output
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: vercel-output
+          path: site/.vercel/output/
+          include-hidden-files: true
+          retention-days: 1
+
+      # The vercel package is only a Node launcher for this native binary, which is the
+      # whole CLI. The artifact drops the file mode, so publish sets it again.
+      - name: Upload the Vercel CLI
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: vercel-cli
+          path: site/deploy/node_modules/@vercel/vc-native-linux-x64/bin/vercel
+          retention-days: 1
+
+  # deploy --prebuilt uploads only .vercel/output, so Vercel never receives or builds the
+  # repository.
+  publish:
+    name: deploy crewship.si
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment:
+      name: crewship.si
+      url: https://crewship.si
+    steps:
+      - name: Download the Vercel output
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: vercel-output
+          path: .vercel/output
+
+      - name: Download the Vercel CLI
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: vercel-cli
+          path: ${{ runner.temp }}/vercel-cli
+
+      - name: Deploy the prebuilt output
         env:
           VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
           VERCEL_ORG_ID: ${{ vars.VERCEL_ORG_ID }}
           VERCEL_PROJECT_ID: ${{ vars.VERCEL_PROJECT_ID }}
+          VERCEL: ${{ runner.temp }}/vercel-cli/vercel
         run: |
-          npx --yes vercel@latest pull --yes --environment=production
-          npx --yes vercel@latest build --prod
-          npx --yes vercel@latest deploy --prebuilt --prod
+          chmod +x "$VERCEL"
+          "$VERCEL" deploy --prebuilt --prod

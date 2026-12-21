@@ -295,19 +295,23 @@ node chromium-check.mjs
 Vercel serves `dist/` as static files from the `crewship` project; `vercel.json` is the configuration.
 It turns off Vercel's own build, removes `.html` from page URLs, drops trailing slashes, and serves `404.html` with status 404 for any path that is not a file.
 The [harbor workflow](../.github/workflows/harbor.yml) builds and deploys on every push to `main`, on each published stable release (not prereleases), and on a manual run.
-It runs `vercel build` on the runner and uploads only that output with `vercel deploy --prebuilt --prod`, so Vercel never receives the repository.
-Each run is a GitHub deployment in the `crewship.si` environment, which accepts only `main` and `v*` tags.
+Its `build` job has no secrets: it installs the Vercel CLI at the exact version in `deploy/bun.lock` (with install scripts off), builds the page, runs `vercel build`, and hands the output and the CLI binary to the next job as artifacts.
+Its `publish` job holds the token and runs only that CLI with `vercel deploy --prebuilt --prod`, with no checkout and no install, so Vercel never receives the repository and no package code runs beside the token.
+`tests/test_workflow_secrets.py` fails when any workflow step that sees a secret runs `npx`, a package install or a `@latest` tool.
+Dependabot moves the CLI pin weekly, after a 3-day cooldown.
+Each deploy is a GitHub deployment in the `crewship.si` environment, which accepts only `main` and `v*` tags.
 The environment holds a token scoped to the `crewship` project as its `VERCEL_TOKEN` secret, and the team and project ids as its `VERCEL_ORG_ID` and `VERCEL_PROJECT_ID` variables.
 The token expires; when it does, create a new one for the project and replace the secret.
 
-To deploy by hand, export `VERCEL_TOKEN`, `VERCEL_ORG_ID` and `VERCEL_PROJECT_ID` as the workflow does, then run:
+To deploy by hand, build without the token, then export `VERCEL_TOKEN`, `VERCEL_ORG_ID` and `VERCEL_PROJECT_ID` as the workflow does and deploy:
 
 ```bash
 python3 site/build.py
 cd site
-npx vercel@latest pull --yes --environment=production
-npx vercel@latest build --prod
-npx vercel@latest deploy --prebuilt --prod
+(cd deploy && bun install --frozen-lockfile --ignore-scripts)
+mkdir -p .vercel && echo '{"settings": {}}' > .vercel/project.json
+deploy/node_modules/.bin/vercel build --prod
+deploy/node_modules/.bin/vercel deploy --prebuilt --prod
 ```
 
 The site serves on https://crewship.si, a custom domain of the Vercel project set outside `vercel.json`, and each deploy records that URL under Deployments.

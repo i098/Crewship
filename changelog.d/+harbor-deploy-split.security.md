@@ -1,0 +1,1 @@
+The website deploy no longer runs `npx vercel@latest` beside its deploy token: a job without secrets installs the Vercel CLI from a lockfile and builds, and a separate job holding the token only uploads the prebuilt output. A new test fails when any workflow step that sees a secret runs `npx`, a package install or a `@latest` tool.
