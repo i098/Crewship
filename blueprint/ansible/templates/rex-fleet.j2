@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+{{ ansible_managed | comment }}
+# rex-fleet - build the "fleet" Rex session (docs/rex.md#server).
+#   workers: the Herdr workspace, interactive (open any worker and type to it)
+#   status:  one plain line per Firstmate task, newest first
+#   server:  disk, memory, load
+# Usage: rex-fleet            create the session if it is missing
+#        rex-fleet --rebuild  kill and recreate it
+set -eu
+FM=${FM_HOME:-{{ crewship_firstmate_dir }}}
+S=fleet
+
+if [ "${1:-}" = --rebuild ]; then rex kill "$S" >/dev/null 2>&1 || true; fi
+if rex ls 2>/dev/null | awk '{ print $1 }' | grep -qx "$S"; then
+  echo "session $S exists (use --rebuild to recreate)"
+  exit 0
+fi
+
+rex new "$S" --window workers -- herdr session attach default
+rex window new -s "$S" status --focus=false -- bash -c \
+  "watch -t -n10 'cd \"$FM\" 2>/dev/null || exit; for f in \$(ls -t state/*.status 2>/dev/null | head -20); do l=\$(tail -1 \$f); printf \"%-20s %-14s %s\n\" \$(basename \$f .status) \"\${l%% *}\" \"\$(printf %s \"\$l\" | sed -E \"s/^[^:]*: //\" | cut -c1-\$((\${COLUMNS:-120} > 47 ? \${COLUMNS:-120} - 37 : 10)))\"; done'"
+rex window new -s "$S" server --focus=false -- bash -c \
+  "watch -t -n5 'df -h / | tail -1; echo; free -h | head -3; echo; uptime'"
+rex focus -s "$S" workers >/dev/null
+echo "session $S ready"

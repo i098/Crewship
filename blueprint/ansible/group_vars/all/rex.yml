@@ -1,0 +1,13 @@
+---
+# --- Rex server (crewship.rex, docs/rex.md) ----------------------------------
+# Opt-in: the block is absent from blueprint/config/default.yml. The rex binary
+# is installed by the repository installer in tools.yml as ~/.local/bin/rex;
+# with the block, tasks/rex.yml runs the account's server unit with bounded
+# restarts and an optional tailnet listener, and installs rex-fleet.
+crewship_rex: "{{ crewship_cfg.rex | default({}) }}"
+crewship_rex_service_bin: "{{ crewship_local_bin }}/rex"
+# Serve the Rex API on the tailnet too, as an embedded Tailscale node of its
+# own; its node state lives in Rex's state directory, so it stays enrolled
+# across restarts and reboots.
+crewship_rex_tailnet: "{{ crewship_rex.tailnet | default(false) | bool }}"
+crewship_rex_tailnet_hostname: "{{ crewship_rex.tailnet_hostname | default('rex') }}"

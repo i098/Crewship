@@ -60,6 +60,11 @@
                  crewship_user_units ~ '/timers.target.wants/chrome-autoprune.timer']
                 if ((crewship_cfg.profiles.agents | bool)
                     and (crewship_cfg.browser_prune.enabled | bool)) else [])
+             + ([crewship_local_bin ~ '/rex-fleet',
+                 crewship_user_units ~ '/rex.service',
+                 crewship_user_units ~ '/rex.socket',
+                 crewship_user_units ~ '/sockets.target.wants/rex.socket']
+                if (crewship_cfg.rex is defined) else [])
              + ([crewship_firstmate_dir ~ '/.git']
                 + (crewship_firstmate_config_names
                    | map('regex_replace', '^', crewship_firstmate_dir ~ '/config/')

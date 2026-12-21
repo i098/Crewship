@@ -13,6 +13,61 @@ Crewship keeps your agents, checkouts and model sign-ins on the VPS.
 
 For an existing installation, read [Upgrade to Rex](upgrade-rex.md) first.
 
+## Server
+
+The base setup installs the pinned `rex` binary and the personal server with `rex.socket`.
+An optional `rex` block in `.local/host.yml` adds bounded restarts and an optional tailnet listener:
+
+```yaml
+crewship:
+  rex:
+    channel: stable
+    tailnet: false          # true starts the embedded tailnet listener with --tailscale
+    tailnet_hostname: rex   # DNS label for the tailnet node
+```
+
+With the block, apply writes the account's `~/.config/systemd/user/rex.service` and `rex.socket` units and installs `~/.local/bin/rex-fleet`.
+`ExecStart` names the `~/.local/bin/rex` link that the repository installer keeps on the newest release, so the unit text stays the same across releases.
+The `rex.service` unit limits restarts to 5 starts in 15 minutes, so a crash loop stops instead of running forever.
+`crewship.rex` is optional; omit it to keep the base setup without restart limits or a tailnet listener.
+`channel` accepts only `stable`, the channel of the pinned release.
+Apply starts `rex.socket` only when no Rex server answers; when a server already runs, apply enables the socket without touching it.
+Apply never restarts a running Rex server: a changed unit takes effect at the next server start, and the task prints the command to restart it when no terminal work would be lost: `systemctl --user restart rex.service`.
+
+### Tailnet
+
+With `tailnet: true`, `rex.service` runs `rex server run --log-format text --tailscale --tailscale-hostname <name>`.
+Rex serves its API on the tailnet as an embedded Tailscale node of its own, so the host `tailscale` profile is not needed.
+The node keeps its state in Rex's state directory under `~/.local/state/rex/tsnet/`, so it stays enrolled across Rex restarts and reboots.
+On its first start the node needs a login: `journalctl --user -u rex` shows the login request, and the node joins once a tailnet administrator approves it.
+Rex gives each connected device shell access as the account, so restrict who can reach the node in your tailnet policy before you enable it, as [Reach a Mac without SSH](security.md#reach-a-mac-without-ssh-rex) says for the Mac.
+
+### Fleet session
+
+`rex-fleet` builds one Rex session named `fleet` with three windows:
+
+- `workers`: `herdr session attach default`, the Herdr workspace, where you can open any worker and type to it.
+- `status`: one plain line per Firstmate task, newest first, from `<Firstmate home>/state/*.status`.
+- `server`: disk, memory and load.
+
+`rex-fleet` does nothing when the session exists; `rex-fleet --rebuild` kills and recreates it.
+Apply installs `rex-fleet` but never creates the session.
+
+### Rollback
+
+Remove the `crewship.rex` block, then remove the custom units and builder if the next apply keeps the base setup:
+
+```bash
+systemctl --user disable rex.socket
+rm ~/.config/systemd/user/rex.service ~/.config/systemd/user/rex.socket ~/.local/bin/rex-fleet
+systemctl --user daemon-reload
+```
+
+The running server keeps going until it stops; it does not start again by itself after that.
+The `rex` program stays for Firstmate's Rex backend.
+Stopping the server ends the programs in its terminals.
+To leave the tailnet, remove the node in the tailnet admin console and delete `~/.local/state/rex/tsnet/`.
+
 ## Run a crew
 
 In the default workspace on the VPS, run:
