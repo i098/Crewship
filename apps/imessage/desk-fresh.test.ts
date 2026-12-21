@@ -15,7 +15,7 @@ function desk(text: string, status = "engram: working: node A checked") {
     reply: (parts: string[]) => void calls.push(["reply", parts]),
     handoff: (reason: string) => void calls.push(["handoff", reason]),
     delegate: (target: unknown) => void calls.push(["delegate", typeof target === "string" ? target : (target as Secondmate).id]),
-    status: async () => status, replies: () => "mate1: working: node A checked", message: async () => true,
+    status: async () => status, replies: () => "mate1: working: node A checked", message: async (mate: Secondmate, text: string) => { calls.push(["message", mate.id, text]); return true; },
     sent: () => false, log: () => {}, decided: () => {}, safe: (t: string) => t, claim: () => true, remember: () => {}, helperBusy: () => false,
   } as unknown as ActionHost;
   return { calls, ...createActions(stub) };
@@ -66,11 +66,13 @@ test("an order is never answered by the desk's own words: it goes to Firstmate",
   expect(h.calls).toEqual([["handoff", "owner order"]]);
 });
 
-test("an order a desk tool carried out may be reported with a reply", async () => {
+test("an order cannot be sent to a mate with message_mate", async () => {
   const h = desk("tell mate1 to check node A");
   await read(h, "order", "tell mate1 to check node A");
-  await h.run("message_mate", { mate: "mate1", text: "check node A" });
-  expect(await h.run("reply", { text: "Mate1 has your text." })).toContain("turn is over");
+  await expect(h.run("message_mate", { mate: "mate1", text: "check node A" })).rejects.toThrow("a mate takes orders only from Firstmate");
+  await expect(h.run("message_mate", { mate: "mate1", text: "check node A" })).rejects.toThrow("ask Firstmate to send an order");
+  expect(h.calls).toEqual([]);
+  await expect(h.run("reply", { text: "Mate1 has your text." })).rejects.toThrow("handoff_main");
 });
 
 // Issue 1631: a deadline from an old memory note was texted as a fact, with no source in the turn.
@@ -129,7 +131,7 @@ test("a session turn seeds the summaries marked as old notes, whatever the text"
   writeFileSync(wrapper, `#!/bin/bash\nFAKE_DESK_LOG=${JSON.stringify(log)} exec ${JSON.stringify(process.execPath)} ${JSON.stringify(FAKE)} "$@"\n`);
   chmodSync(wrapper, 0o755);
   const msgs = [{ i: 0, kind: "desk", text: "the 26-container answer is still with the board worker", date: "2026-12-05T22:52:33.127Z" }, { i: 1, kind: "owner", text: "", date: "2026-12-06T08:00:00.000Z" }];
-  const turn = createSessionTurn<TurnRequest>({ sent: () => false, record: () => {}, message: async () => true,
+  const turn = createSessionTurn<TurnRequest>({ sent: () => false, record: () => {}, traced: () => {}, message: async () => true,
     env: { PATH: `${dir}:${process.env.PATH}` }, provider: "omp", model: "claude-haiku-5-5", reasoning: "off", supervisorModel: "", vetted: true,
     stateDir: dir, memoryDir: join(dir, "memory"), fmHome: dir, memory: { msgs, render: () => "0+1|the 26-container answer is still with the board worker" } as never,
     memoryIndex: (r) => r.memoryId, safe: (text) => text, muted: () => false, track: (proc) => { cleanup.push(() => proc.kill()); return proc; },

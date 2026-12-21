@@ -1,7 +1,8 @@
 import { afterEach, expect, test } from "bun:test";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { createSessionTurn, noAction, type TurnRequest } from "./desk-session-turn.ts";
+import { messageMate } from "./relay.ts";
 
 const FAKE = join(import.meta.dir, "../../tests/fake_desk_omp.ts");
 // The fake child reports 90000 tokens a turn and the parent logs them: keep that out of the host's live token log.
@@ -19,7 +20,7 @@ async function sessionStart(provider: string, model: string, extraEnv: Record<st
   writeFileSync(wrapper, `#!/bin/bash\nFAKE_DESK_LOG=${JSON.stringify(log)} exec ${JSON.stringify(process.execPath)} ${JSON.stringify(FAKE)} "$@"\n`);
   chmodSync(wrapper, 0o755);
   const request: TurnRequest = { requestId: "r1", text: "hi", firstmate: false, memoryId: 0, route: "pending" };
-  const turn = createSessionTurn<TurnRequest>({ sent: () => false, record: () => {}, message: async () => true,
+  const turn = createSessionTurn<TurnRequest>({ sent: () => false, record: () => {}, traced: () => {}, message: async () => true,
     env: { PATH: `${dir}:${process.env.PATH}`, ...extraEnv }, provider, model, reasoning: "off", supervisorModel: "", vetted: true,
     stateDir: dir, memoryDir: join(dir, "memory"), fmHome: dir, memory: { msgs: [], render: () => "" } as never,
     memoryIndex: () => 0, safe: (text) => text, muted: () => false, track: (proc) => { cleanup.push(() => proc.kill()); return proc; },
@@ -81,7 +82,7 @@ test("a background task's answer reaches the next turn as a missed line, the ses
   chmodSync(wrapper, 0o755);
   const msgs: { i: number; kind: string; text: string; requestId?: string }[] = [];
   const add = (kind: string, text: string, requestId?: string) => msgs.push({ i: msgs.length, kind, text, requestId });
-  const turn = createSessionTurn<TurnRequest>({ sent: () => false, record: () => {}, message: async () => true,
+  const turn = createSessionTurn<TurnRequest>({ sent: () => false, record: () => {}, traced: () => {}, message: async () => true,
     env: { PATH: `${dir}:${process.env.PATH}` }, provider: "omp", model: "claude-haiku-5-5", reasoning: "off", supervisorModel: "", vetted: true,
     stateDir: dir, memoryDir: join(dir, "memory"), fmHome: dir, memory: { msgs, render: () => "" } as never,
     memoryIndex: (r) => r.memoryId, safe: (text) => text, muted: () => false, track: (proc) => { cleanup.push(() => proc.kill()); return proc; },
@@ -108,7 +109,7 @@ test("delegate_task answers with a queued ack that names no send, then the task 
   writeFileSync(wrapper, `#!/bin/bash\nFAKE_DESK_LOG=${JSON.stringify(join(dir, "fake.jsonl"))} exec ${JSON.stringify(process.execPath)} ${JSON.stringify(FAKE)} "$@"\n`);
   chmodSync(wrapper, 0o755);
   const events: unknown[][] = [];
-  const turn = createSessionTurn<TurnRequest>({ sent: () => false, record: () => {}, message: async () => true,
+  const turn = createSessionTurn<TurnRequest>({ sent: () => false, record: () => {}, traced: () => {}, message: async () => true,
     env: { PATH: `${dir}:${process.env.PATH}` }, provider: "omp", model: "claude-haiku-5-5", reasoning: "off", supervisorModel: "", vetted: true,
     stateDir: dir, memoryDir: join(dir, "memory"), fmHome: dir, memory: { msgs: [], render: () => "" } as never,
     memoryIndex: () => 0, safe: (text) => text, muted: () => false, track: (proc) => { cleanup.push(() => proc.kill()); return proc; },
@@ -129,7 +130,7 @@ test("a delegated thread reply sends the quoted parent bubble, not only the auth
   writeFileSync(wrapper, `#!/bin/bash\nFAKE_DESK_LOG=${JSON.stringify(join(dir, "fake.jsonl"))} exec ${JSON.stringify(process.execPath)} ${JSON.stringify(FAKE)} "$@"\n`);
   chmodSync(wrapper, 0o755);
   const events: unknown[][] = [];
-  const turn = createSessionTurn<TurnRequest>({ sent: () => false, record: () => {}, message: async () => true,
+  const turn = createSessionTurn<TurnRequest>({ sent: () => false, record: () => {}, traced: () => {}, message: async () => true,
     env: { PATH: `${dir}:${process.env.PATH}` }, provider: "omp", model: "claude-haiku-5-5", reasoning: "off", supervisorModel: "", vetted: true,
     stateDir: dir, memoryDir: join(dir, "memory"), fmHome: dir, memory: { msgs: [], render: () => "" } as never,
     memoryIndex: () => 0, safe: (text) => text, muted: () => false, track: (proc) => { cleanup.push(() => proc.kill()); return proc; },
@@ -154,7 +155,7 @@ test("a mate delegation acks synchronously with its own text, before the send fi
   chmodSync(wrapper, 0o755);
   const events: unknown[][] = [];
   const gate = Promise.withResolvers<void>();
-  const turn = createSessionTurn<TurnRequest>({ sent: () => false, record: () => {}, message: async () => true,
+  const turn = createSessionTurn<TurnRequest>({ sent: () => false, record: () => {}, traced: () => {}, message: async () => true,
     env: { PATH: `${dir}:${process.env.PATH}` }, provider: "omp", model: "claude-haiku-5-5", reasoning: "off", supervisorModel: "", vetted: true,
     stateDir: dir, memoryDir: join(dir, "memory"), fmHome: dir, memory: { msgs: [], render: () => "" } as never,
     memoryIndex: () => 0, safe: (text) => text, muted: () => false, track: (proc) => { cleanup.push(() => proc.kill()); return proc; },
@@ -178,16 +179,49 @@ test("message_mate hands the owner notice to the host with the mate and the sent
   writeFileSync(wrapper, `#!/bin/bash\nFAKE_DESK_LOG=${JSON.stringify(join(dir, "fake.jsonl"))} exec ${JSON.stringify(process.execPath)} ${JSON.stringify(FAKE)} "$@"\n`);
   chmodSync(wrapper, 0o755);
   const events: unknown[][] = [];
-  const turn = createSessionTurn<TurnRequest>({ sent: () => false, record: () => {}, message: async (mate, text) => { events.push(["message", mate.id, text]); return true; },
+  const turn = createSessionTurn<TurnRequest>({ sent: () => false, record: () => {}, traced: (origin, event) => events.push(["traced", origin.requestId, event]),
+    message: async (mate, text) => { events.push(["message", mate.id, text]); return true; },
     env: { PATH: `${dir}:${process.env.PATH}` }, provider: "omp", model: "claude-haiku-5-5", reasoning: "off", supervisorModel: "", vetted: true,
     stateDir: dir, memoryDir: join(dir, "memory"), fmHome: dir, memory: { msgs: [], render: () => "" } as never,
     memoryIndex: () => 0, safe: (text) => text, muted: () => false, track: (proc) => { cleanup.push(() => proc.kill()); return proc; },
     log: () => () => {}, handoff: () => events.push(["handoff"]), answer: (_pending, parts) => events.push(["answer", parts]),
     react: () => {}, relay: async () => {}, inbox: async () => ({ status: "", statusOk: true }), stopping: () => false, listed: () => true, held: () => false,
-    send: async () => true, report: () => {}, notice: (_origin, mate, texts) => events.push(["notice", mate.id, texts]),
+    send: async () => true, report: () => {}, notice: (_origin, mate, texts, fromDesk) => events.push(["notice", mate.id, texts, fromDesk]),
   });
   await turn([{ requestId: "r1", text: "MESSAGE web-mate", firstmate: false, memoryId: 0, route: "pending" }], new AbortController(), () => true);
-  expect(events).toEqual([["message", "web-mate", "Please check the footer."], ["notice", "web-mate", ["Please check the footer."]], ["answer", ["Asked."]]]);
+  expect(events).toEqual([
+    ["message", "web-mate", "Please check the footer."],
+    ["traced", "r1", 'message_mate mate=web-mate text="Please check the footer."'],
+    ["notice", "web-mate", ["Please check the footer."], true],
+    ["answer", ["Asked."]],
+  ]);
+});
+
+test("a non-order message writes the new label to the mate inbox and records the sent text in the desk log", async () => {
+  const dir = mkdtempSync(join(process.env.TMPDIR || "/tmp", "desk-mate-"));
+  cleanup.push(() => rmSync(dir, { recursive: true, force: true }));
+  mkdirSync(join(dir, "data"), { recursive: true });
+  writeFileSync(join(dir, "data", "secondmates.md"), "- web-mate - Website (home: /srv/web; scope: s; projects: none)\n");
+  const wrapper = join(dir, "omp");
+  writeFileSync(wrapper, `#!/bin/bash\nFAKE_DESK_LOG=${JSON.stringify(join(dir, "fake.jsonl"))} exec ${JSON.stringify(process.execPath)} ${JSON.stringify(FAKE)} "$@"\n`);
+  chmodSync(wrapper, 0o755);
+  const inbox = join(dir, "state", "web-mate.inbox");
+  const log = join(dir, "desk.log");
+  const events: unknown[][] = [];
+  const turn = createSessionTurn<TurnRequest>({ sent: () => false, record: () => {}, traced: (origin, event) => { appendFileSync(log, `${new Date().toISOString()} ${origin.requestId} ${event}\n`); events.push(["traced", event]); },
+    message: (mate, text) => messageMate(dir, mate, text, async (_m, body) => { mkdirSync(inbox, { recursive: true }); writeFileSync(join(inbox, "1.msg"), `${body}\n`); return 0; }),
+    env: { PATH: `${dir}:${process.env.PATH}` }, provider: "omp", model: "claude-haiku-5-5", reasoning: "off", supervisorModel: "", vetted: true,
+    stateDir: dir, memoryDir: join(dir, "memory"), fmHome: dir, memory: { msgs: [], render: () => "" } as never,
+    memoryIndex: () => 0, safe: (text) => text, muted: () => false, track: (proc) => { cleanup.push(() => proc.kill()); return proc; },
+    log: () => () => {}, handoff: () => events.push(["handoff"]), answer: (_pending, parts) => events.push(["answer", parts]),
+    react: () => {}, relay: async () => {}, inbox: async () => ({ status: "", statusOk: true }), stopping: () => false, listed: () => true, held: () => false,
+    send: async () => true, report: () => {}, notice: (_origin, mate, texts, fromDesk) => events.push(["notice", mate.id, texts, fromDesk]),
+  });
+  await turn([{ requestId: "r1", text: "MESSAGE web-mate", firstmate: false, memoryId: 0, route: "pending" }], new AbortController(), () => true);
+  const [note] = readdirSync(inbox).map((name) => readFileSync(join(inbox, name), "utf8"));
+  expect(note).toMatch(/^\[from desk, not from Firstmate\] Please check the footer\.\n\[desk request [0-9a-f-]+\]\n$/);
+  expect(readFileSync(log, "utf8")).toMatch(/^\S+ r1 message_mate mate=web-mate text="Please check the footer\."\n$/);
+  expect(events).toContainEqual(["notice", "web-mate", ["Please check the footer."], true]);
 });
 
 async function ownerInstruction(report: (events: unknown[][], parts: string[], guid: string) => void) {
@@ -197,7 +231,7 @@ async function ownerInstruction(report: (events: unknown[][], parts: string[], g
   writeFileSync(wrapper, `#!/bin/bash\nFAKE_DESK_LOG=${JSON.stringify(join(dir, "fake.jsonl"))} exec ${JSON.stringify(process.execPath)} ${JSON.stringify(FAKE)} "$@"\n`);
   chmodSync(wrapper, 0o755);
   const events: unknown[][] = [];
-  const turn = createSessionTurn<TurnRequest>({ sent: () => false, record: () => {}, message: async () => true,
+  const turn = createSessionTurn<TurnRequest>({ sent: () => false, record: () => {}, traced: () => {}, message: async () => true,
     env: { PATH: `${dir}:${process.env.PATH}` }, provider: "omp", model: "claude-haiku-5-5", reasoning: "off", supervisorModel: "", vetted: true,
     stateDir: dir, memoryDir: join(dir, "memory"), fmHome: dir, memory: { msgs: [], render: () => "" } as never,
     memoryIndex: () => 0, safe: (text) => text, muted: () => false, track: (proc) => { cleanup.push(() => proc.kill()); return proc; },
