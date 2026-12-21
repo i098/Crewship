@@ -6,6 +6,7 @@ fake spectrum-ts whose upstream returns UNAVAILABLE.
 """
 
 import functools
+import hashlib
 import importlib.util
 import itertools
 import json
@@ -3774,6 +3775,65 @@ def test_bridge_sends_a_photo_then_its_caption_through_an_outage_and_a_restart(t
     assert not list((state / "outgoing").iterdir())
     records = [json.loads(line) for f in (state / "memory/main").glob("*.jsonl") for line in f.read_text().splitlines()]
     assert "[image: shot.png]\n\nhere it is" in [r["text"] for r in records]
+    receipts = [json.loads(line) for line in text(state / "outbox-receipts.jsonl").splitlines()]
+    assert len(receipts) == 1
+    assert receipts[0]["image"] == "shot.png"
+    assert receipts[0]["outcome"] == "delivered"
+    assert receipts[0]["destination"] == "iMessage;-;+10000000000"
+    assert receipts[0]["hash"] == hashlib.sha256(b"here it is").hexdigest()
+
+
+@pytest.mark.skipif(not (shutil.which("bun") and shutil.which("curl")), reason="needs bun and curl")
+def test_bridge_writes_delivery_receipts_for_a_bare_photo_and_a_dead_lettered_text(tmp_path):
+    fake, state, notes, err, start, inbound, cli, text = fake_bridge(tmp_path)
+    shot = tmp_path / "bare.png"
+    shot.write_bytes(png(12, 8))
+    bridge = start(1)
+    try:
+        inbound("m1", text="send a photo")
+        assert cli("--image", str(shot)).startswith("queued image bare.png")
+        wait_for(lambda: text(fake / "sent").splitlines() == ["send [image bare.png image/png 12x8]"]
+                 and not list((state / "outbox").glob("*.json"))
+                 and len(text(state / "outbox-receipts.jsonl").splitlines()) == 1, "the bare photo delivery receipt")
+        assert not (state / "sent.jsonl").exists()
+        photo = json.loads(text(state / "outbox-receipts.jsonl").splitlines()[0])
+        assert photo["image"] == "bare.png" and photo["outcome"] == "delivered"
+        assert photo["destination"] == "iMessage;-;+10000000000"
+        assert photo["hash"] == hashlib.sha256(b"").hexdigest()
+        assert photo["id"] and isinstance(photo["at"], int)
+        (fake / "send-refused").touch()
+        assert cli("a dead letter").startswith("queued")
+        wait_for(lambda: list((state / "outbox-dead").glob("*.json"))
+                 and len(text(state / "outbox-receipts.jsonl").splitlines()) == 2, "the failed-dead receipt")
+        dead = json.loads(text(state / "outbox-receipts.jsonl").splitlines()[1])
+        assert dead["outcome"] == "failed-dead" and "image" not in dead
+        assert dead["destination"] == "iMessage;-;+10000000000"
+        assert dead["hash"] == hashlib.sha256(b"a dead letter").hexdigest()
+        assert dead["id"] and isinstance(dead["at"], int)
+    finally:
+        bridge.terminate()
+        bridge.wait(10)
+
+
+@pytest.mark.skipif(not (shutil.which("bun") and shutil.which("curl")), reason="needs bun and curl")
+def test_keyed_dedupe_in_sent_log_writes_one_delivery_receipt(tmp_path):
+    fake, state, notes, err, start, inbound, cli, text = fake_bridge(tmp_path)
+    bridge = start(1)
+    try:
+        inbound("m1", text="hello")
+        assert cli("--key", "topic", "Keyed update.").startswith("queued")
+        wait_for(lambda: text(fake / "sent").splitlines() == ["send Keyed update."]
+                 and not list((state / "outbox").glob("*.json"))
+                 and len(text(state / "outbox-receipts.jsonl").splitlines()) == 1, "the keyed delivery receipt")
+        assert cli("--key", "topic", "Keyed update.").startswith("skipped:")
+        rows = [json.loads(line) for line in text(state / "sent.jsonl").splitlines()]
+        assert len(rows) == 1 and rows[0]["key"] == "topic"
+        receipts = [json.loads(line) for line in text(state / "outbox-receipts.jsonl").splitlines()]
+        assert len(receipts) == 1 and receipts[0]["outcome"] == "delivered"
+        assert receipts[0]["hash"] == rows[0]["hash"]
+    finally:
+        bridge.terminate()
+        bridge.wait(10)
 
 
 @pytest.mark.parametrize("arg", ["-", "card.json", '{"kind": "choice"}'])

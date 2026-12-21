@@ -55,8 +55,8 @@ import { type Action, collectSessions, rateLimit, StuckWatch } from "./stuck-wat
 import { paneIO, readRexPane } from "./desk-pane.ts";
 import { listScripts, runScript } from "./desk-scripts.ts";
 import { claim, claimHolder, claimsDir, deskActions } from "./desk-claim.ts";
-import { brief, deskLog, heartbeat, keyOf, ownership, permanent, probeKit, Queue, sendReply, standbyChecks, transient, Turns } from "./outbox.ts";
-import { openThreadSenders } from "./sender-log.ts";
+import { brief, deskLog, heartbeat, keyOf, logReceipt, ownership, permanent, probeKit, Queue, sendReply, standbyChecks, transient, Turns, type ReceiptOutcome } from "./outbox.ts";
+import { contentHash, openThreadSenders } from "./sender-log.ts";
 import { keptTexts, withTarget } from "./reply-target.ts";
 import { decodeHeic } from "./heic.ts";
 import { listenFrom, run, transcribe } from "./transcribe.ts";
@@ -155,6 +155,7 @@ const DESK_LOG = `${STATE}/desk.log`; // what the desk did, for Firstmate to rea
 const ATTACH_DIR = `${STATE}/attachments`; // his files, for Firstmate to open
 const MEMORY_DIR = `${STATE}/memory`; // the desk's memory: the whole chat, word for word (memory.ts)
 const OUTBOX_DIR = `${STATE}/outbox`; // sends and tapbacks not delivered yet, one file each (outbox.ts)
+const OUTBOX_RECEIPTS = `${OUTBOX_DIR}-receipts.jsonl`; // one delivery receipt per outbox item, delivered or dead-lettered
 const READS_DIR = `${STATE}/reads`; // his texts taken in whose read receipt is not sent yet
 const DOWNLOADS_DIR = `${STATE}/downloads`; // his messages with an attachment not saved yet
 const OUTGOING_DIR = `${STATE}/outgoing`; // photos for the outbox, until every bubble of their item is sent
@@ -505,7 +506,7 @@ if (existsSync(ROUTING_LOG)) {
 }
 // His last texts come back from the log, so a --reply-id of a text from before this start still finds its text.
 recent.push(...keptTexts(routing.values()));
-const outbox = new Queue<Out>(OUTBOX_DIR, "outbox item", (o, save, replayed) => (o.probe ? probe.confirm(o) : cancelledByOptOut(o) ? Promise.resolve() : deliver(o, save, replayed)), RETRY_MS, lostDeskAnswer, (o) => o.requestId, outLane);
+const outbox = new Queue<Out>(OUTBOX_DIR, "outbox item", (o, save, replayed) => (o.probe ? probe.confirm(o) : cancelledByOptOut(o) ? Promise.resolve() : deliver(o, save, replayed)), RETRY_MS, lostDeskAnswer, (o) => o.requestId, outLane, outboxReceipt);
 const downloads = new Queue<Ref>(DOWNLOADS_DIR, "attachment download", fetchAgain, RETRY_MS, (ref) => {
   if (!fileNote(`${ref.line ?? "photon"}-${ref.id}-lost`, `(an earlier attachment of message ${ref.id} could not be saved; the bridge gave up, so no path will follow)`)) {
     console.error(`fm-imessage: the inbox note for the lost attachment of message ${ref.id} failed`);
@@ -1078,6 +1079,20 @@ async function sendBubble(o: Out, i: number, bubble: Bubble, save: (o: Out) => v
     if (Object.keys(maybe).length) save({ ...o, maybe, since });
     throw e;
   }
+}
+
+// One delivery receipt per real outbox item, written when the queue finishes it or moves it to the dead-letter folder.
+// A probe and an opt-out drop are not sends, so they leave no receipt.
+function outboxReceipt(seq: number, o: Out, outcome: ReceiptOutcome) {
+  if (o.probe || cancelledByOptOut(o)) return;
+  logReceipt(OUTBOX_RECEIPTS, {
+    id: o.guid ?? o.requestId ?? String(seq),
+    ...(o.image ? { image: o.image.name } : {}),
+    hash: contentHash((o.bubbles ?? []).join("\n\n")),
+    destination: o.space,
+    outcome,
+    at: Date.now(),
+  });
 }
 
 // Each chat has one lane for its answers, so their bubbles stay in order, and one for the front desk's ack, so a slow
