@@ -440,6 +440,43 @@ bridge's idle time and verdict and changes nothing.
 `tests/test_devtools_bridge_reaper.py` drives it against a fixture process
 tree.
 
+## Worker caps
+
+A heavy lint, test or build run inside an agent's cgroup shares that agent's memory, and one runaway worker can take memory that every other worker and the dashboard need.
+Set `crewship.fleet.worker_caps.enabled: true` to install two root-owned launchers that bound both, and a root-owned selftest; it is off by default.
+Firstmate finds them on `PATH` (or through `FM_JOB` and `FM_AGENT_SCOPE`) and uses them when they are there: see "Host job queue and worker caps" in Firstmate's `docs/configuration.md`.
+Without Firstmate they are still plain commands.
+
+| Installed | What it does | Caps |
+| --- | --- | --- |
+| `/usr/local/bin/fm-job <lint\|test\|build> [--] <command...>` | Runs the command as a transient `fm-job-<profile>-<key>.service` in `fm-jobs.slice`, two at a time host-wide, with stdin, stdout, stderr and the exit status passed through. Exit 75: refused, nothing ran (queue of 12 full, an equal job already queued or running, or no user manager). A request from inside a job runs in place. Every job is logged to `~/.local/state/fm-job/jobs.tsv`. | Per job: lint 11% of RAM with an address-space limit of 80% of that, 20 minutes; test and build 15% of RAM, 1 hour. No swap. |
+| `~/.config/systemd/user/fm-jobs.slice` | All jobs together. | 30% of RAM (both slots at the largest profile), no swap, half the CPUs, 1536 tasks. |
+| `/usr/local/bin/fm-agent-scope <task-id> <herdr\|rex> [<status-file>]` | Puts its caller's parent, a worker's pane shell, in its own cgroup before the agent starts: a new `fm-agent-<task>-<pid>.scope` in `fm-agents.slice`, or for a Rex pane the caps written into its own `rex.service/terminal-<block>` cgroup. Exit 1 with the reason, and a `blocked` line in the status file, when it cannot place the shell. | Per worker: an eighth of RAM, swap of a third of that, 1024 tasks, `OOMPolicy=continue`. |
+| `~/.config/systemd/user/fm-agents.slice` | All placed workers together. | 60% of RAM, two thirds of swap, 8192 tasks. |
+| `/usr/local/bin/fm-job-selftest` | Failure injection through the real launcher with a 128 MiB, 20-second test profile. | Safe on a live host. |
+
+A job or a worker at its own cap loses only its own processes, never the dashboard's or another worker's.
+The workers' slice is smaller than eight workers at their own caps on purpose, because most agents sit far below theirs; when all workers together reach it, the kernel ends the largest process in the slice, usually the one that grew, and the dashboard stays outside it.
+No per-worker or per-slice `MemoryHigh` is set below `MemoryMax`: in a live test it held a runaway throttled for minutes, which stalls the whole worker, instead of letting the kernel end it.
+The lint profile's address-space limit sits below its `MemoryMax`, so ShellCheck stops with its own out-of-memory status, which Firstmate's `fm-lint` retries without `--external-sources`, instead of a `SIGKILL`.
+An Ansible apply or a Nix switch installs the files; the Ansible apply also reloads the user manager.
+A slice applies only to units placed in it, so nothing starts or restarts.
+The Nix modules are `nix/system/worker-caps-system.nix` for the launchers and `nix/home/worker-caps.nix` for the slices.
+
+Check that the guards fire, on the host, as the account:
+
+```bash
+fm-job-selftest     # one PASS line per case: output and exit status, memory kill (137), fork cap, deadline (124), duplicate refusal (75), TERM and INT, nested run, stuck lock, two slots
+tail ~/.local/state/fm-job/jobs.tsv
+```
+
+`tests/test_worker_caps.py` checks the Ansible install, the slice sizes, the refusals that need no user manager, and a second apply that changes nothing.
+The `worker-caps` check in `nix/tests/golden.nix` checks the Nix install, the slice sizes and the off-by-default opt-in.
+
+Rollback: set `enabled: false`, then `sudo rm /usr/local/bin/fm-job /usr/local/bin/fm-job-selftest /usr/local/bin/fm-agent-scope` and `rm ~/.config/systemd/user/fm-jobs.slice ~/.config/systemd/user/fm-agents.slice && systemctl --user daemon-reload`.
+On a Nix-managed host, set `fleet.worker_caps.enabled` to false, switch, and run the same `sudo rm` for `/usr/local/bin`.
+Firstmate then runs jobs and workers as before; a worker already in an `fm-agent-*.scope` keeps it until it exits.
+
 ## Main dead-man switch
 
 `fm-main-dead-man-switch.timer` (profile `firstmate`) runs `~/.local/bin/fm-main-dead-man-switch` every minute.

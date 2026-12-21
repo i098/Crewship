@@ -1,0 +1,93 @@
+#!/usr/bin/env bash
+# fm-agent-scope - put one new worker's pane shell in its own capped cgroup.
+#
+# Usage: fm-agent-scope <task-id> <herdr|rex> [<status-file>]
+#
+# Firstmate's bin/fm-spawn.sh runs this as the first command of a fresh herdr
+# or Rex pane's launch (FM_AGENT_SCOPE, else fm-agent-scope on PATH), so the
+# process placed is always the caller's parent: the pane shell, which then
+# starts the agent. The agent and every process it starts inherit the worker's
+# own cgroup and caps, so a worker at its cap loses only its own processes,
+# never the dashboard or another worker.
+#   - rex, when the pane shell's cgroup is its own terminal's
+#     (rex.service/terminal-<block> whose block matches the shell's REX_BLOCK):
+#     the caps are written into that cgroup; nothing moves, so Rex keeps
+#     tracking the terminal. A cap on rex.service would include the Rex server,
+#     so the account's user manager is the aggregate bound there.
+#   - herdr, or a Rex pane of a Rex server started inside another terminal
+#     (whose panes all share that terminal's cgroup): the shell moves into a new
+#     transient scope fm-agent-<task-id>-<pid>.scope in fm-agents.slice, which
+#     carries the aggregate cap for these workers. The shell stays the pane's
+#     child.
+# A shell already in an fm-agent scope (a relaunch into the same pane) keeps
+# its scope and the caps it got then. Exit 0: placed. Exit 1: refused, with the
+# reason on stderr and, given a status file, a `blocked` line appended to it;
+# the caller does not start the worker.
+# Crewship installs it root-owned in /usr/local/bin (docs/fleet-guards.md#worker-caps).
+set -u
+
+# Per worker: an eighth of RAM, and swap of a third of that. The swap cap lets
+# an idle agent swap out but makes a runaway reach MemoryMax instead of filling
+# the host's swap. Heavy tests and builds belong in fm-job's own slice, not
+# here. There is no per-worker MemoryHigh on purpose: below MemoryMax it holds
+# a runaway throttled, stalling its whole worker, instead of letting the kernel
+# end it at MemoryMax.
+mem_kib=$(awk '$1 == "MemTotal:" { print $2 }' /proc/meminfo)
+MEM_MAX=$((mem_kib * 1024 / 8))
+SWAP_MAX=$((MEM_MAX / 3))
+TASKS_MAX=1024
+
+status_file=${3:-}
+die() {
+  printf 'fm-agent-scope: %s\n' "$1" >&2
+  [ -z "$status_file" ] ||
+    printf 'blocked [at=%s]: worker launch refused, no capped cgroup: %s\n' "$(date +%s)" "$1" >> "$status_file"
+  exit 1
+}
+
+[ $# -ge 2 ] && [ $# -le 3 ] || die 'usage: fm-agent-scope <task-id> <herdr|rex> [<status-file>]'
+id=$1 backend=$2 pid=$PPID
+case $id in '' | *[!A-Za-z0-9._-]*) die "invalid task id: $id" ;; esac
+case $backend in herdr | rex) ;; *) die "unsupported backend: $backend" ;; esac
+[ "${mem_kib:-0}" -gt 0 ] || die 'cannot read MemTotal from /proc/meminfo'
+[ "$(stat -c %u "/proc/$pid" 2>/dev/null)" = "$(id -u)" ] || die "pid $pid is not a live process of this user"
+cg=$(cut -d: -f3 "/proc/$pid/cgroup" 2>/dev/null) || die "cannot read the cgroup of pid $pid"
+
+case $cg in
+  */fm-agents.slice/fm-agent-*.scope) exit 0 ;;
+  */fm-jobs.slice/* | */rex.service/server | */rex.service) die "pid $pid is in $cg, which is not a pane shell's cgroup" ;;
+  */rex.service/terminal-*)
+    block=$(tr '\0' '\n' < "/proc/$pid/environ" 2>/dev/null | sed -n 's/^REX_BLOCK=block://p')
+    if [ "$backend" = rex ] && [ -n "$block" ] && [ "${cg##*/}" = "terminal-$block" ]; then
+      d=/sys/fs/cgroup$cg
+      if ! { printf 'max\n' > "$d/memory.high" &&
+        printf '%s\n' "$MEM_MAX" > "$d/memory.max" &&
+        printf '%s\n' "$SWAP_MAX" > "$d/memory.swap.max" &&
+        printf '%s\n' "$TASKS_MAX" > "$d/pids.max"; }; then
+        die "cannot write the worker caps into Rex terminal cgroup $cg"
+      fi
+      exit 0
+    fi
+    ;;
+  /user.slice/user-*.slice/user@*.service/*) ;;
+  *) die "pid $pid is in $cg, outside this user's systemd manager; no scope can adopt it" ;;
+esac
+
+export XDG_RUNTIME_DIR=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}
+unit=fm-agent-$id-$pid.scope
+busctl --user call org.freedesktop.systemd1 /org/freedesktop/systemd1 \
+  org.freedesktop.systemd1.Manager StartTransientUnit 'ssa(sv)a(sa(sv))' \
+  "$unit" fail 7 \
+  PIDs au 1 "$pid" \
+  Slice s fm-agents.slice \
+  Description s "Firstmate worker $id" \
+  MemoryMax t "$MEM_MAX" \
+  MemorySwapMax t "$SWAP_MAX" \
+  TasksMax t "$TASKS_MAX" \
+  OOMPolicy s continue \
+  0 >/dev/null || die "systemd refused to create $unit"
+for _ in $(seq 50); do
+  case $(cut -d: -f3 "/proc/$pid/cgroup" 2>/dev/null) in */"$unit") exit 0 ;; esac
+  sleep 0.1
+done
+die "pid $pid did not reach $unit within 5 s"
