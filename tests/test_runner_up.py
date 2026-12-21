@@ -470,6 +470,13 @@ def test_admin_launch_writes_runner_up_config_for_another_account():
             ],
             check=True,
         )
+        # The become account cannot read files under a private checkout home (CI), so
+        # it needs a readable copy of the blueprint sources and the system interpreter
+        # that the inventory pins. Interpreter discovery would pick the uv virtualenv.
+        blueprint = base / "blueprint"
+        for folder in ("maintenance", "containers"):
+            shutil.copytree(ROOT / "blueprint" / folder, blueprint / folder)
+        interpreter = shutil.which("python3", path="/usr/bin:/bin") or sys.executable
         (base / "etc").mkdir()
         apply(
             home,
@@ -477,7 +484,11 @@ def test_admin_launch_writes_runner_up_config_for_another_account():
             user=target,
             become_target=True,
             # The fixup for an unprivileged become needs either setfacl or world-readable temp files.
-            extra_vars={"ansible_shell_allow_world_readable_temp": True},
+            extra_vars={
+                "ansible_shell_allow_world_readable_temp": True,
+                "ansible_python_interpreter": interpreter,
+                "crewship_blueprint": str(blueprint),
+            },
         )
         assert instances(home) == ["acme-api", "acme-engine", "acme-mixed", "acme-web"]
         for name in instances(home):
