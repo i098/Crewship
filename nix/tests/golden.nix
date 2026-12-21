@@ -27,6 +27,7 @@ let
     # A fleet host: CI pool, iMessage and Signal bridges, crew board, desktop, browsers, guards, gateway.
     fleet = {
       profiles = { docker = true; desktop = true; fleet_guards = true; fleet_browsers = true; gateway = true; };
+      fleet.workspace_guard.enabled = true;
       runner_up.repos = [{ repo = "i098/crewship"; slots = 2; labels = [ "crewship" ]; }];
       imessage.owner = "+15550000000";
       board.github_sink = { repo = "i098/board"; issue = 7; };
@@ -381,12 +382,14 @@ let
     "crewship-pressure-guard.service" "crewship-pressure-guard.timer"
     "crewship-storage-guard.service" "crewship-storage-guard.timer"
     "crewship-tunnel.service" "crewship-vnc.service"
+    "fm-workspace-guard.service"
     "fleet-browser-chrome.service" "fleet-browser-gc.service" "fleet-browser-gc.timer"
     "fleet-browser-obscura.service" "fleet-browser-sync.service" "fleet-browser-sync.timer"
     "fleet-browser-voxl.service" "fm-imessage-heal@.service" "fm-imessage.service"
     "fm-imessage@.service" "fm-signal.service"
     "default.target.wants/crewship-gateway.service" "default.target.wants/crewship-novnc.service"
     "default.target.wants/crewship-tunnel.service" "default.target.wants/crewship-vnc.service"
+    "default.target.wants/fm-workspace-guard.service"
     "default.target.wants/fleet-browser-obscura.service" "default.target.wants/fleet-browser-voxl.service"
     "default.target.wants/fm-imessage.service" "default.target.wants/fm-signal.service"
     "timers.target.wants/crewship-dev-server-reaper.timer" "timers.target.wants/crewship-devtools-bridge-reaper.timer"
@@ -407,7 +410,7 @@ let
     test -f ${fleetEtc."default/google-chrome".source}
     test -f ${fleetEtc."systemd/journald.conf.d/50-fleet-ratelimit.conf".source}
 
-    # 2. All 40 ported fleet user units and .wants links exist on fleet and are absent on agent.
+    # 2. All ported fleet user units and .wants links exist on fleet and are absent on agent.
     for u in ${lib.concatMapStringsSep " " lib.escapeShellArg expectedFleetUnits}; do
       test -L "${fleetHomeFiles}/.config/systemd/user/$u" -o -e "${fleetHomeFiles}/.config/systemd/user/$u"
       test ! -L "${agentHomeFiles}/.config/systemd/user/$u" -a ! -e "${agentHomeFiles}/.config/systemd/user/$u"
@@ -474,6 +477,24 @@ PY
     test -L '${fleetHomeFiles}/.config/systemd/user/sockets.target.wants/rex.socket'
     touch $out
   '';
+  workspaceGuardCheck =
+    let
+      fleetRules = systemConfigs.fleet.config.systemd.tmpfiles.rules;
+      agentRules = systemConfigs.agent.config.systemd.tmpfiles.rules;
+      hasRule = rules: lib.any (r: lib.hasPrefix "L+ /usr/local/bin/fm-workspace-guard - root root - " r) rules;
+    in
+    if hasRule fleetRules && !(hasRule agentRules) then
+      pkgs.runCommand "crewship-workspace-guard-check" { } ''
+        test -x ${../../blueprint/fleet/host/fm-workspace-guard}
+        grep -q '^ExecStart=/usr/local/bin/fm-workspace-guard watch$' '${fleetHomeFiles}/.config/systemd/user/fm-workspace-guard.service'
+        grep -q '^Restart=always$' '${fleetHomeFiles}/.config/systemd/user/fm-workspace-guard.service'
+        grep -q '^Nice=19$' '${fleetHomeFiles}/.config/systemd/user/fm-workspace-guard.service'
+        grep -q '^MemoryMax=256M$' '${fleetHomeFiles}/.config/systemd/user/fm-workspace-guard.service'
+        test -L '${fleetHomeFiles}/.config/systemd/user/default.target.wants/fm-workspace-guard.service'
+        test ! -e '${agentHomeFiles}/.config/systemd/user/fm-workspace-guard.service'
+        touch $out
+      ''
+    else throw "workspace-guard check failed: /usr/local/bin/fm-workspace-guard tmpfiles rule must match the enabled setting";
   # The checked-in manifest (nix/render-manifest.json) feeds Nix evaluation so it never builds
   # the renderer (no IFD). This check verifies the rendered trees produce exactly those entries.
   missingManifestEntries = lib.concatMap (role:
@@ -1049,6 +1070,7 @@ in
     tmp-hardening = tmpHardeningCheck;
     firewall-bounded-check = firewallBoundedCheck;
     native-units-check = nativeUnitsCheck;
+    workspace-guard-check = workspaceGuardCheck;
     infinitary-update-right = infinitaryUpdateRightCheck;
     render-manifest-check = renderManifestCheck;
     rex-activation-check = rexActivationCheck;

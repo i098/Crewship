@@ -47,4 +47,5 @@ unported site.yml: Restart the fleet timers and path watcher
 unported site.yml: Restart the iMessage card tunnel
 unported site.yml: Restart the noVNC bridge
 unported site.yml: Restart the password gateway
+unported site.yml: Restart the workspace guard
 unported site.yml: Roll out the iMessage bridge

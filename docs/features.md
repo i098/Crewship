@@ -17,6 +17,7 @@ These features turn one server into a self-hosted AI coding agent server where y
 - [Capacity and auto pruners](capacity.md): host sizing per lane count, and cleanup timers
 - [Data disk](configuration.md#data-disk)
 - [Model usage metadata and SigNoz export](usage.md) (opt-in)
+- [Workspace guard](fleet-guards.md#workspace-guard): pauses, never kills, a Firstmate worker whose task copy and scratch outgrow a per-task disk cap (opt-in)
 - [Private token-saving suggestions](usage.md#optional-reader-installation): a read-only report with daily delivery after a proven manual cycle (opt-in)
 - [runner-up](runner-up.md): GitHub Actions jobs, one container per waiting job, behind CPU, I/O, memory and disk caps (opt-in)
 - [Signal bridge](../apps/signal/README.md): save a password from your phone into the secrets file, sent as a Signal Note to Self (opt-in)

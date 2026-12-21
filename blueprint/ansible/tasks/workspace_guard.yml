@@ -1,0 +1,65 @@
+---
+# Workspace guard (docs/fleet-guards.md#workspace-guard): a user service that
+# pauses a Firstmate worker whose workspace outgrows its cap. The script is
+# root-owned so a worker cannot edit its policy.
+
+- name: Install the workspace guard
+  ansible.builtin.copy:
+    src: "{{ crewship_fleet_sources }}/host/fm-workspace-guard"
+    dest: "{{ crewship_workspace_guard_bin }}"
+    mode: "0755"
+    remote_src: true
+  become: true
+  notify: restart workspace guard
+
+- name: Ensure the user unit directories for the workspace guard
+  ansible.builtin.file:
+    path: "{{ crewship_user_units }}/default.target.wants"
+    state: directory
+    owner: "{{ crewship_cfg.user }}"
+    group: "{{ crewship_group }}"
+    mode: "0755"
+  become: true
+
+- name: Render the workspace guard unit
+  ansible.builtin.template:
+    src: fm-workspace-guard.service.j2
+    dest: "{{ crewship_user_units }}/fm-workspace-guard.service"
+    owner: "{{ crewship_cfg.user }}"
+    group: "{{ crewship_group }}"
+    mode: "0644"
+  become: true
+  notify:
+    - reload user systemd
+    - restart workspace guard
+
+- name: Statically enable the workspace guard
+  ansible.builtin.file:
+    src: "{{ crewship_user_units }}/fm-workspace-guard.service"
+    dest: "{{ crewship_user_units }}/default.target.wants/fm-workspace-guard.service"
+    state: link
+    owner: "{{ crewship_cfg.user }}"
+    group: "{{ crewship_group }}"
+    force: true
+    follow: false
+  become: true
+
+- name: Check for the installed workspace guard unit
+  ansible.builtin.stat:
+    path: "{{ crewship_user_units }}/fm-workspace-guard.service"
+  register: crewship_workspace_guard_unit
+  when: ansible_check_mode
+
+- name: Start the workspace guard
+  ansible.builtin.systemd_service:
+    scope: user
+    daemon_reload: true
+    name: fm-workspace-guard.service
+    enabled: true
+    state: started
+  become: "{{ crewship_become_target | bool }}"
+  become_user: "{{ crewship_cfg.user }}"
+  environment: "{{ crewship_user_systemd_env }}"
+  when:
+    - crewship_manage_services | bool
+    - not ansible_check_mode or crewship_workspace_guard_unit.stat.exists

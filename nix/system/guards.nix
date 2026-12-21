@@ -4,5 +4,6 @@
   crewship.ported = [
     "fleet_guards.yml"
     "fleet_units.yml"
+    "workspace_guard.yml"
   ];
 }

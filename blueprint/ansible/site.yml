@@ -365,6 +365,16 @@
         - crewship_fleet_browsers_enabled | bool
       tags: [fleet, fleet_browsers]
 
+    - name: Optional workspace guard - pauses a worker whose workspace outgrows its cap
+      ansible.builtin.include_tasks:
+        file: tasks/workspace_guard.yml
+        apply:
+          tags: [workspace_guard]
+      when:
+        - crewship_account_ready | bool
+        - crewship_workspace_guard_enabled | bool
+      tags: [workspace_guard]
+
     - name: Tailscale package installation only
       ansible.builtin.include_tasks:
         file: tasks/tailscale.yml
@@ -644,6 +654,19 @@
       loop: "{{ crewship_fleet_enabled_units | map(attribute='unit') | select('match', '.*\\.(timer|path)$') | list }}"
       when: crewship_manage_services | bool
       listen: restart fleet timers
+
+    - name: Restart the workspace guard
+      ansible.builtin.systemd_service:
+        scope: user
+        name: fm-workspace-guard.service
+        state: restarted
+      become: "{{ crewship_become_target | bool }}"
+      become_user: "{{ crewship_cfg.user }}"
+      environment: "{{ crewship_user_systemd_env }}"
+      when:
+        - crewship_manage_services | bool
+        - not ansible_check_mode or crewship_workspace_guard_unit.stat.exists
+      listen: restart workspace guard
 
     - name: Restart the Chrome autoprune timer
       ansible.builtin.systemd_service:
