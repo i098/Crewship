@@ -437,6 +437,21 @@ let
     fi
   '') firstmateConfigFiles);
 
+  # crew.nix: opt-in crewship.rex (docs/rex.md). The default host still gets
+  # the base units above; with the block, the server unit carries bounded
+  # restarts and the optional tailnet listener, and rex-fleet is installed.
+  rexConfigured = doc ? rex && builtins.isAttrs doc.rex;
+  rexCfg = if rexConfigured then doc.rex else { };
+  rexTailnet = rexCfg.tailnet or false;
+  rexHostname = rexCfg.tailnet_hostname or "rex";
+  rexFleetScript = pkgs.writeTextFile {
+    name = "rex-fleet";
+    executable = true;
+    text = builtins.replaceStrings
+      [ "{{ ansible_managed | comment }}" "{{ crewship_firstmate_dir }}" ]
+      [ "# Crewship managed (Nix)" firstmateDir ]
+      (builtins.readFile ../../blueprint/ansible/templates/rex-fleet.j2);
+  };
   rexSocket = ''
     # Crewship managed (Nix)
     [Unit]
@@ -457,12 +472,12 @@ let
     [Unit]
     Description=Rex Personal Server
     Documentation=https://superlogical.com
-
+    ${lib.optionalString rexConfigured "# A crash loop stops after 5 starts in 15 minutes instead of running forever.\nStartLimitIntervalSec=900\nStartLimitBurst=5\n"}
     [Service]
     Type=notify
     NotifyAccess=main
     Environment=GODEBUG=
-    ExecStart=${localPkgs.rex}/bin/rex server run --log-format text
+    ExecStart=${localPkgs.rex}/bin/rex server run --log-format text${lib.optionalString rexTailnet " --tailscale --tailscale-hostname ${rexHostname}"}
     Restart=on-failure
     RestartSec=5s
     KillMode=mixed
@@ -625,6 +640,9 @@ in
       ".config/systemd/user/rex.service".text = rexService;
       ".config/systemd/user/sockets.target.wants/rex.socket".source =
         cs.mkLink "rex-socket" "${home}/.config/systemd/user/rex.socket";
+    }
+    // lib.optionalAttrs rexConfigured {
+      ".local/bin/rex-fleet".source = rexFleetScript;
     }
     # chat.yml: headless discord script
     // lib.optionalAttrs chatOn {

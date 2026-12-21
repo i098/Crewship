@@ -187,7 +187,7 @@ A new host gets its own key; never copy `~/.ssh/id_ed25519_mac` from the old hos
 ### Reach a Mac without SSH (Rex)
 
 Use Rex to run the Mac's local Aside CLI without SSH or Aside Pro Remote Control.
-Install [Rex for Linux](https://www.superlogical.com/rex/docs/linux/installation) on the host.
+Crewship installs `rex` on the host in `~/.local/bin/rex`; see [Rex server](rex.md#server) for the optional server block with bounded restarts and a tailnet listener.
 Make sure `rex` is on the host shell's `PATH`.
 Install [the Rex app for macOS](https://www.superlogical.com/rex/docs/installation) on the Mac.
 To use Aside, install its CLI on the Mac and sign in as the macOS user that runs Rex.
