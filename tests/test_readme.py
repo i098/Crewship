@@ -31,6 +31,7 @@ FEATURES = {
     "crewship.profiles.vphone": "docs/dependencies.md#vphone-linux",
     "crewship.profiles.sgrep": "docs/dependencies.md#latest-releases",
     "crewship.profiles.fleet_browsers": "docs/fleet-guards.md#browser-ladder",
+    "crewship.fleet.worker_caps": "docs/fleet-guards.md#worker-caps",
     "crewship.profiles.forgejo": "docs/forgejo.md",
     "crewship.data_dir": "docs/configuration.md#data-disk",
     "crewship.fleet.workspace_guard": "docs/fleet-guards.md#workspace-guard",
