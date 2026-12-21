@@ -192,10 +192,8 @@ On merge queue groups the workflow starts and the job skips, so the required che
 It uses Python's standard library, runs its focused checker tests, and validates the body against the repository template.
 It rejects a closing keyword in the body, the PR title, and the commits.
 It has no path, label, author, or release exemption.
-For an Infinitary [batch of changes](../../CONTRIBUTING.md#changes-that-merge-in-a-batch), `scripts/batch_pr_body.py` first fills the template from each change's own answers, and the job writes the result to the pull request and checks it.
-This covers a batch of several and a batch of one whose story carries no filled template.
-A batch of one from an older story with no checklist section gets the pull request number as its reference and Not applicable reasons for the answers the story left out.
-A batch of one that already holds its filled template, followed by its story, is checked as written, and the screenshot check reads the views in the story's `## Before and after` section.
+For an Infinitary [batch of changes](../../CONTRIBUTING.md#changes-that-merge-in-a-batch) on an `infinitary-batch/` branch, the job passes `--each-commit`: each change's commit carries its issue reference and checklist in a `pr.d/*.md` file, which the checker reads from git, so the app's description needs no filled template.
+The screenshot check then reads the description's Review evidence or the views in each story's `## Before and after` section.
 Body edits do not restart the main build workflow.
 The required `configuration and python checks` name stays unchanged.
 It succeeds only when classification, Python checks, runtime smoke, and the desk tests all pass.
@@ -206,7 +204,7 @@ Code PRs run all heavy jobs.
 A PR that changes only `apps/imessage/` plus documentation (`scope=imessage`) runs only the iMessage tests and the core tests (changelog, instructions, README, skills) in the Python step; every other change and every push runs the whole suite.
 Pushes to `main` and manual runs execute heavy jobs except the quality gate, which runs only on pull requests and merge queue groups.
 
-Every action is pinned to the commit SHA of its latest release (Dependabot moves the pins weekly), and the CI token is read-only, except that the `pull request body` job can write pull requests. uv and Bun are their latest releases, the same as `./onboard.sh` and `./ship.sh launch` install; only the desk tests use the pinned Bun of the Nix package.
+Every action is pinned to the commit SHA of its latest release (Dependabot moves the pins weekly), and the CI token is read-only. uv and Bun are their latest releases, the same as `./onboard.sh` and `./ship.sh launch` install; only the desk tests use the pinned Bun of the Nix package.
 
 `.github/workflows/npm-publish.yml` runs when a `v*` GitHub release is published.
 See [Release channels and steps](../../CONTRIBUTING.md#changelog-and-releases) for version checks and publication rules.

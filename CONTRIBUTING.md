@@ -107,7 +107,7 @@ TEST_ALL=1 uv run pytest -n auto --dist worksteal
 
 # Only the tests that your change affects (pytest-testmon; the validation step runs this in cf-sandbox, the checkout's blueprint/maintenance/cf-sandbox when none is on PATH).
 # The first run on a host has no data and runs everything. A change that touches any other non-.py file
-# (compared with the merge base, untracked files included; changelog.d/ does not count, and apps/imessage/ changes also run its bun tests and tests/test_imessage*.py), or an unknown merge base, also runs everything. CREWSHIP_TEST_TIMEOUT_SCALE multiplies test subprocess and wait timeouts on slow hosts; unset, it follows the host load (load average per CPU, 1 to 8). Data: $CF_TESTMON_DIR, default ~/.cache/crewship-testmon/<hash of the checkout path> (one database per checkout, so parallel runs do not collide; a new checkout starts from a seed copied from the last fully passing run, and checkout dirs unused for 14 days are deleted).
+# (compared with the merge base, untracked files included; changelog.d/ and pr.d/ do not count, and apps/imessage/ changes also run its bun tests and tests/test_imessage*.py), or an unknown merge base, also runs everything. CREWSHIP_TEST_TIMEOUT_SCALE multiplies test subprocess and wait timeouts on slow hosts; unset, it follows the host load (load average per CPU, 1 to 8). Data: $CF_TESTMON_DIR, default ~/.cache/crewship-testmon/<hash of the checkout path> (one database per checkout, so parallel runs do not collide; a new checkout starts from a seed copied from the last fully passing run, and checkout dirs unused for 14 days are deleted).
 scripts/test-affected
 
 # Ansible syntax check
@@ -263,6 +263,7 @@ python3 scripts/check_pr_body.py /tmp/pr-body.md
 Pass `--base origin/main` to enable the screenshot check and the commit-message check for the current branch.
 Pass `--head <revision>` with `--base` to check a revision other than `HEAD`.
 Pass `--title "<PR title>"` to check the PR title.
+Pass `--each-commit` with `--base` to check a batch branch, as described in [Changes that merge in a batch](#changes-that-merge-in-a-batch).
 
 Match the template headings and checklist text exactly, and run the body checker before each PR publication or body edit.
 
@@ -279,32 +280,33 @@ Use `--ui` or `--no-ui` to override UI detection for the local pre-push check on
 
 ### Changes that merge in a batch
 
-Infinitary can merge approved changes as one batch pull request, and it writes that description itself.
-A batch of several leaves out the template text (`projectText`) that each change's story holds.
-A batch of one uses `projectText` when it is present and otherwise carries only the story, so every story also states its template as a section of its own:
+Infinitary can merge approved changes as one batch pull request on an `infinitary-batch/` branch, and it writes that description itself.
+The description does not hold each change's filled template, so every change commits its answers in a file of its own, like a changelog fragment:
 
 1. Fill the template in a body file, as for any PR.
-2. Print the section's lines:
+2. Copy its opening issue reference and its `## Checklist` items into `pr.d/<branch>.md`, where `<branch>` is the change's branch name without its `inf/` or other prefix, for example:
 
-   ```bash
-   python3 scripts/batch_pr_body.py --section /tmp/pr-body.md
+   ```markdown
+   Closes #1817
+
+   - [x] One concern in this PR.
+   - [x] The title uses the commit format, for example `fix(provisions): check the digest before install`.
+   ...
    ```
 
-   The command first runs the body checker on the file, and prints nothing when the file fails.
-3. Add a section to the story with the title `Pull request checklist`, the place `how-it-was-checked`, and the printed lines as its `text`.
-   Keep the whole body file as the story's `projectText` when the app asks for it: a batch of one uses that, followed by the story, or is filled from this section when there is no `projectText`.
+3. Commit the file with the change. The batch merges each change as its own commit, so the file must be in that commit.
 
-A batch of one cannot carry its screenshots in `projectText`, because Infinitary uploads the story's pictures only when it opens the batch.
-Keep the `## Review evidence` section with its review plan in `projectText`.
-When that section holds no screenshot, the screenshot check reads the Before and After pictures from the views in the story's `## Before and after` section.
+For a batch, the `pull request body` check reads the answers from `git diff base...head`, not from the description.
+Each `pr.d/` file must start with an issue reference and keep every checklist item, ticked or explained, as the body checker requires.
+A commit on a batch branch that adds no `pr.d/` file fails the check, which names its subject.
+A commit authored before the commit that brought in this rule needs no `pr.d/` file, so changes written before it still merge.
+A batch description that already holds a filled template is checked as written, and still needs no `pr.d/` file.
+On any other pull request the body holds the answers, and a `pr.d/` file there is checked too.
 
-The `pull request body` check then fills the template for an Infinitary batch from these sections, writes it to the pull request, and checks it like every other body.
-This covers a batch of several and a batch of one whose story carries no filled template.
-A batch of one that already holds its filled template is checked as written.
-The batch ticks a checklist item when at least one change ticked it and every other change explained why it does not apply.
-The two items about one concern and the title are not applicable to a batch; each change answers them for itself.
-When a story leaves an answer out, the check fails and names the change.
-When a batch of one comes from an older story with no section, the job still fills the template: it uses the pull request number for the reference and marks each unanswered checklist item Not applicable with that reason.
+The description still carries the screenshots, because Infinitary uploads a story's pictures only when it opens the batch.
+When the description has no `## Review evidence` screenshot, the screenshot check reads the Before and After pictures from the views in each story's `## Before and after` section.
+
+`pr.d/` files are not cleaned up after merge; they record each change's answers.
 
 ## Branch rules
 
