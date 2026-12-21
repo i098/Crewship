@@ -1,6 +1,6 @@
 // The bridge's durable queues (bridge.ts): the outbox of sends and tapbacks, and the attachment downloads to try
 // again. Kept free of spectrum-ts so tests run without it.
-import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, unlinkSync, writeSync } from "node:fs";
+import { appendFileSync, closeSync, existsSync, fsyncSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, unlinkSync, writeSync } from "node:fs";
 // The line's reliability pieces live together: the self-heal heartbeat is exported here so the bridge keeps one import for them.
 export { heartbeat, Turns } from "./selfheal.ts";
 export { ownership, probeKit, standbyChecks } from "./standby.ts";
@@ -38,6 +38,16 @@ export function permanent(e: unknown): boolean {
   return false;
 }
 
+// One delivery receipt for an outbox item that finished or moved to the dead-letter folder. `hash` is the normalized
+// text hash from sender-log.ts; `destination` is the chat space the item went to.
+export type ReceiptOutcome = "delivered" | "failed-dead";
+export type Receipt = { id: string; image?: string; hash: string; destination: string; outcome: ReceiptOutcome; at: number };
+
+// Appends one receipt line to the receipt log, beside the queue state.
+export function logReceipt(path: string, receipt: Receipt): void {
+  appendFileSync(path, `${JSON.stringify(receipt)}\n`, { mode: 0o600 });
+}
+
 // One line for a failed operation: the transient code (else the error name), then the first line of the message.
 export function brief(e: unknown): string {
   const message = (e instanceof Error ? e.message : String(e)).split("\n")[0];
@@ -54,6 +64,7 @@ export function brief(e: unknown): string {
 // `deliver` may save progress with `save`. Startup resumes pending items; `lost` receives parsed dead letters.
 // An optional key deduplicates submissions against pending, completed, and dead-letter receipts.
 // Keyed completion keeps the item in `${dir}-done/`; keyed dead letters replay `lost` after restart.
+// `receipt` receives every item that finishes (`delivered`) or moves to the dead-letter folder (`failed-dead`).
 export class Queue<T> {
   private next: number;
   private readonly firstNew: number;
@@ -69,6 +80,7 @@ export class Queue<T> {
     private lost?: (item: T) => void,
     private key?: (item: T) => string | undefined,
     private lane?: (item: T) => string,
+    private receipt?: (seq: number, item: T, outcome: ReceiptOutcome) => void,
   ) {
     mkdirSync(dir, { recursive: true, mode: 0o700 });
     this.next = (this.seqs().at(-1) ?? 0) + 1;
@@ -170,6 +182,12 @@ export class Queue<T> {
     }
   }
 
+  private noteReceipt(seq: number, item: T, outcome: ReceiptOutcome) {
+    if (!this.receipt) return;
+    try { this.receipt(seq, item, outcome); }
+    catch (e) { console.error(`fm-imessage: ${this.name} ${seq} receipt failed: ${brief(e)}`); }
+  }
+
   private async drain(lane: string) {
     if (this.busy.has(lane)) return;
     this.busy.add(lane);
@@ -190,12 +208,16 @@ export class Queue<T> {
             this.write(seq, next);
             item = next;
           }, seq < this.firstNew);
+          this.noteReceipt(seq, item as T, "delivered");
           if (this.key?.(item as T)) renameSync(this.file(seq), `${this.dir}-done/${seq}.json`);
           else unlinkSync(this.file(seq));
           this.laneBySeq.delete(seq);
         } catch (e) {
           if (permanent(e) && this.bury(seq, e)) {
-            if (item !== undefined) try { this.lost?.(item); } catch (x) { console.error(`fm-imessage: ${this.name} ${seq} lost notice failed: ${brief(x)}`); }
+            if (item !== undefined) {
+              this.noteReceipt(seq, item, "failed-dead");
+              try { this.lost?.(item); } catch (x) { console.error(`fm-imessage: ${this.name} ${seq} lost notice failed: ${brief(x)}`); }
+            }
             continue;
           }
           // Capped exponential backoff with jitter, so retries spread out.

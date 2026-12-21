@@ -13,6 +13,9 @@ const day = (at: number) => new Date(at).toDateString();
 const normal = (text: string) => text.replace(/\(\s*re-?post\s*\)/gi, "").replace(/\s+/g, " ").trim().toLowerCase();
 const hashOf = (text: string) => new Bun.CryptoHasher("sha256").update(normal(text)).digest("hex");
 
+// The same normalized content hash as a sent.jsonl row, for receipts that must match it.
+export const contentHash = (text: string) => hashOf(text);
+
 export type Send = { key?: string; sender?: string; text: string };
 
 const RECENT_WINDOW_MS = 30 * 60_000;
