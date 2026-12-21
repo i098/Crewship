@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import shlex
 import shutil
 import stat
 import subprocess
@@ -24,6 +25,10 @@ FLEET_NIX_CONF = (
     + re.search(r"max-jobs = (\d+);", (ROOT / "nix/cache.nix").read_text(encoding="utf-8"))[1]
     + "\n"
 )
+
+
+def _q(value: object) -> str:
+    return shlex.quote(str(value))
 
 
 def _write_exe(path: Path, content: str) -> None:
@@ -330,7 +335,7 @@ exit 0
     _write_exe(
         stub_bin / "runuser",
         f"""#!/bin/sh
-echo "$*" >> {runuser_log}
+echo "$*" >> {_q(runuser_log)}
 shift 3
 exec "$@"
 """,
@@ -533,12 +538,12 @@ def _firewall_generations(
     stub_bin = tmp_path / "fw-bin"
     _write_exe(
         stub_bin / "ufw",
-        f'#!/bin/sh\necho "ufw:$*" >> {log_file}\n[ "$1" != status ] || echo "Status: active"\n',
+        f'#!/bin/sh\necho "ufw:$*" >> {_q(log_file)}\n[ "$1" != status ] || echo "Status: active"\n',
     )
-    _write_exe(stub_bin / "ufw-init", f'#!/bin/sh\necho "ufw-init:$*" >> {log_file}\n')
-    _write_exe(stub_bin / "nft", f'#!/bin/sh\necho "nft:$*" >> {log_file}\n')
-    with_fw = f"touch {unit}; echo '    tcp dport {{ 22 }} accept' > {accepted}"
-    without_fw = f"rm -f {unit}"
+    _write_exe(stub_bin / "ufw-init", f'#!/bin/sh\necho "ufw-init:$*" >> {_q(log_file)}\n')
+    _write_exe(stub_bin / "nft", f'#!/bin/sh\necho "nft:$*" >> {_q(log_file)}\n')
+    with_fw = f"touch {_q(unit)}; echo '    tcp dport {{ 22 }} accept' > {_q(accepted)}"
+    without_fw = f"rm -f {_q(unit)}"
     if not new_firewall:
         subprocess.run(["sh", "-c", with_fw], check=True)
     env = {
@@ -576,25 +581,25 @@ def _nix_env(store: Path, nix_conf: Path, log_file: Path, sys_old: Path, sys_pro
     home switch failed this way under the fleet nix.conf."""
     return f"""#!/bin/sh
 if [ "$1" = -i ]; then
-  out={store}/user-environment-$(basename "$2")
-  jobs=$({{ cat {nix_conf}; printf '%s\\n' "${{NIX_CONFIG-}}"; }} | sed -n 's/^max-jobs = //p' | tail -n 1)
+  out={_q(store)}/user-environment-$(basename "$2")
+  jobs=$({{ cat {_q(nix_conf)}; printf '%s\\n' "${{NIX_CONFIG-}}"; }} | sed -n 's/^max-jobs = //p' | tail -n 1)
   if [ ! -e "$out" ] && [ "$jobs" = 0 ]; then
     echo "error: Cannot build '$out.drv'." >&2
     echo "       Reason: local builds are disabled (max-jobs = 0)" >&2
     exit 1
   fi
   touch "$out"
-  echo "install:$(basename "$2")" >> {log_file}
+  echo "install:$(basename "$2")" >> {_q(log_file)}
   exit 0
 fi
-ln -sfn {sys_old} {sys_profile}
-echo 'rollback:system' >> {log_file}
+ln -sfn {_q(sys_old)} {_q(sys_profile)}
+echo 'rollback:system' >> {_q(log_file)}
 """
 
 
 def _home_rollback(home_new: Path, log_file: Path) -> None:
     """The failed generation's crewship-home-rollback (nix/home/crew.nix), which logs the generations it gets."""
-    _write_exe(home_new / "crewship-home-rollback", f'#!/bin/sh\necho "home-rollback:$1 $2" >> {log_file}\n')
+    _write_exe(home_new / "crewship-home-rollback", f'#!/bin/sh\necho "home-rollback:$1 $2" >> {_q(log_file)}\n')
 
 
 def test_crewship_verify_runs_update_rights_as_the_infinitary_account(tmp_path: Path) -> None:
@@ -608,7 +613,7 @@ def test_crewship_verify_runs_update_rights_as_the_infinitary_account(tmp_path: 
     _write_exe(
         stub_bin / "runuser",
         f"""#!/bin/sh
-echo "$*" >> {runuser_log}
+echo "$*" >> {_q(runuser_log)}
 shift 3
 exec "$@"
 """,
@@ -712,9 +717,9 @@ def _setup_pull_env(
     home_old = tmp_path / "home-gen-1"
     home_new = tmp_path / "home-gen-2"
     _write_exe(
-        sys_old / "bin/activate", f"#!/bin/sh\n{old_fw}\necho 'activate:sys-old' >> {log_file}\n"
+        sys_old / "bin/activate", f"#!/bin/sh\n{old_fw}\necho 'activate:sys-old' >> {_q(log_file)}\n"
     )
-    _write_exe(sys_new / "bin/activate", f"#!/bin/sh\necho 'activate:sys-new' >> {log_file}\n")
+    _write_exe(sys_new / "bin/activate", f"#!/bin/sh\necho 'activate:sys-new' >> {_q(log_file)}\n")
     home_profile = home_dir / ".local/state/nix/profiles/home-manager"
     current_home = home_dir / ".local/state/home-manager/gcroots/current-home"
     for d, label in ((home_old, "home-old"), (home_new, "home-new")):
@@ -728,18 +733,18 @@ if [ "${{CREWSHIP_TEST_NIX_PROFILE_SOURCED-}}" != 1 ]; then
   echo 'nix-daemon.sh was not sourced' >&2
   exit 1
 fi
-old=$(readlink -f {current_home})
-if [ "$old" = {d} ]; then
+old=$(readlink -f {_q(current_home)})
+if [ "$old" = {_q(d)} ]; then
   echo 'No change so reusing latest profile generation'
 else
-  ln -sfn {d} {home_profile}
+  ln -sfn {_q(d)} {_q(home_profile)}
   (cd "$old/home-files" 2>/dev/null && find . -type l | sed 's|^[.]/||') | while read -r rel; do
     [ -e "{d}/home-files/$rel" ] || [ "$(readlink "{home_dir}/$rel")" != "$old/home-files/$rel" ] || rm "{home_dir}/$rel"
   done
 fi
-nix-env -i {d} || exit 1
-echo 'activate:{label}' >> {log_file}
-ln -sfn {d} {current_home}
+nix-env -i {_q(d)} || exit 1
+echo 'activate:{label}' >> {_q(log_file)}
+ln -sfn {_q(d)} {_q(current_home)}
 """,
         )
     # The old Ansible-made node_modules folder, and the new home's link for the same place.
@@ -789,11 +794,14 @@ ln -sfn {d} {current_home}
         stub_bin / "git",
         f"""#!/bin/sh
 if [ "$3" = "fetch" ]; then exit 0; fi
-exec {shutil.which("git")} "$@"
+exec {_q(shutil.which("git") or "git")} "$@"
 """,
     )
     _write_exe(stub_bin / "docker", "#!/bin/sh\nexit 0\n")
-    _write_exe(stub_bin / "getent", f"#!/bin/sh\necho 'crew:x:1000:1000::'{home_dir}':/bin/bash'\n")
+    _write_exe(
+        stub_bin / "getent",
+        f"#!/bin/sh\necho {_q(f'crew:x:1000:1000::{home_dir}:/bin/bash')}\n",
+    )
     _write_exe(
         stub_bin / "runuser",
         """#!/bin/sh
@@ -810,24 +818,24 @@ if [ "$1" = "flake" ] && [ "$2" = "archive" ]; then
 fi
 case "$*" in
   *system-manager*switch*)
-    ln -sfn {sys_new} {sys_profile}
+    ln -sfn {_q(sys_new)} {_q(sys_profile)}
     {new_fw}
-    echo 'switch:system' >> {log_file}
+    echo 'switch:system' >> {_q(log_file)}
     [ "{fail_at}" != system ] || exit 1
     exit 0
     ;;
   *home-manager*switch*)
     # The CLI sets the profile, then the activate runs crewshipBackupOldPaths, linkGeneration and
     # installPackages in that order; current-home moves only when the activation ends well.
-    ln -sfn {home_new} {home_profile}
-    echo 'switch:home' >> {log_file}
-    mkdir -p {backup}/.local/share/crewship/imessage && mv {node_modules} {backup}/.local/share/crewship/imessage/
+    ln -sfn {_q(home_new)} {_q(home_profile)}
+    echo 'switch:home' >> {_q(log_file)}
+    mkdir -p {_q(backup)}/.local/share/crewship/imessage && mv {_q(node_modules)} {_q(backup)}/.local/share/crewship/imessage/
     [ "{fail_at}" != home-before-links ] || exit 1
-    ln -s {new_link} {node_modules}
+    ln -s {_q(new_link)} {_q(node_modules)}
     [ "{fail_at}" != home-after-links ] || exit 1
-    nix-env -i {home_new} || exit 1
+    nix-env -i {_q(home_new)} || exit 1
     [ "{fail_at}" != home-after-install ] || exit 1
-    ln -sfn {home_new} {current_home}
+    ln -sfn {_q(home_new)} {_q(current_home)}
     exit 0
     ;;
 esac
@@ -839,7 +847,7 @@ exit 0
         stub_bin / "systemctl",
         f"""#!/bin/sh
 if [ "$1" = "start" ] && [ "$2" = "crewship-verify.service" ]; then
-  echo 'verify:{verify_rc}' >> {log_file}
+  echo 'verify:{verify_rc}' >> {_q(log_file)}
   exit {verify_rc}
 fi
 if [ "$1" = "list-dependencies" ]; then exit 0; fi
@@ -1011,13 +1019,13 @@ def test_crewship_pull_reloads_sysctl_before_verify_after_manual_ufw_enable(tmp_
         f"""#!/bin/sh
 case "$*" in
   "restart crewship-sysctl.service")
-    echo restart:crewship-sysctl >> '{log_file}'
-    echo 1 > '{root}/proc/sys/net/ipv4/conf/all/log_martians'
-    echo 1 > '{root}/proc/sys/net/ipv4/conf/default/log_martians'
+    echo restart:crewship-sysctl >> {_q(log_file)}
+    echo 1 > {_q(root / 'proc/sys/net/ipv4/conf/all/log_martians')}
+    echo 1 > {_q(root / 'proc/sys/net/ipv4/conf/default/log_martians')}
     ;;
   "start crewship-verify.service")
-    echo verify >> '{log_file}'
-    PATH='{verify_stubs}':"$PATH" exec '{sys.executable}' '{VERIFY_BIN}' --config '{cfg_path}' --root '{root}'
+    echo verify >> {_q(log_file)}
+    PATH={_q(verify_stubs)}:"$PATH" exec {_q(sys.executable)} {_q(VERIFY_BIN)} --config {_q(cfg_path)} --root {_q(root)}
     ;;
 esac
 exit 0
@@ -1058,13 +1066,13 @@ def _setup_bootstrap_env(
     home_old = tmp_path / "home-gen-1"
     home_new = tmp_path / "home-gen-2"
     _write_exe(
-        sys_old / "bin/activate", f"#!/bin/sh\n{old_fw}\necho 'activate:sys-old' >> {log_file}\n"
+        sys_old / "bin/activate", f"#!/bin/sh\n{old_fw}\necho 'activate:sys-old' >> {_q(log_file)}\n"
     )
-    _write_exe(sys_new / "bin/activate", f"#!/bin/sh\necho 'activate:sys-new' >> {log_file}\n")
+    _write_exe(sys_new / "bin/activate", f"#!/bin/sh\necho 'activate:sys-new' >> {_q(log_file)}\n")
     for d, label in ((home_old, "home-old"), (home_new, "home-new")):
         _write_exe(
             d / "activate",
-            f"#!/bin/sh\nnix-env -i {d} || exit 1\necho 'activate:{label}' >> {log_file}\n",
+            f"#!/bin/sh\nnix-env -i {_q(d)} || exit 1\necho 'activate:{label}' >> {_q(log_file)}\n",
         )
     store = tmp_path / "store"
     store.mkdir()
@@ -1080,7 +1088,10 @@ def _setup_bootstrap_env(
 
     _write_exe(stub_bin / "id", "#!/bin/sh\necho 0\n")
     _write_exe(stub_bin / "apt-get", "#!/bin/sh\nexit 0\n")
-    _write_exe(stub_bin / "getent", f"#!/bin/sh\necho 'crew:x:1000:1000::'{home_dir}':/bin/bash'\n")
+    _write_exe(
+        stub_bin / "getent",
+        f"#!/bin/sh\necho {_q(f'crew:x:1000:1000::{home_dir}:/bin/bash')}\n",
+    )
     _write_exe(
         stub_bin / "sudo",
         """#!/bin/sh
@@ -1103,15 +1114,15 @@ if [ "$1" = "flake" ] && [ "$2" = "archive" ]; then
 fi
 case "$*" in
   *system-manager*switch*)
-    ln -sfn {sys_new} {sys_profile}
+    ln -sfn {_q(sys_new)} {_q(sys_profile)}
     {new_fw}
-    echo 'switch:system' >> {log_file}
+    echo 'switch:system' >> {_q(log_file)}
     exit 0
     ;;
   *home-manager*switch*)
-    ln -sfn {home_new} {home_profile}
-    nix-env -i {home_new} || exit 1
-    echo 'switch:home' >> {log_file}
+    ln -sfn {_q(home_new)} {_q(home_profile)}
+    nix-env -i {_q(home_new)} || exit 1
+    echo 'switch:home' >> {_q(log_file)}
     exit {home_rc}
     ;;
 esac
@@ -1123,7 +1134,7 @@ exit 0
         stub_bin / "systemctl",
         f"""#!/bin/sh
 if [ "$1" = "start" ] && [ "$2" = "crewship-verify.service" ]; then
-  echo 'verify:{verify_rc}' >> {log_file}
+  echo 'verify:{verify_rc}' >> {_q(log_file)}
   exit {verify_rc}
 fi
 exit 0
