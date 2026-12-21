@@ -58,11 +58,10 @@ crewship:
   infinitary:
     account: ""
   firstmate:
-    # Upstream Firstmate's main, fetched on every apply and kept as origin/main
-    # plus the patch layer in blueprint/patches/firstmate/, so a host stays current - which
-    # is also why it must not be re-pinned to a sha. When the layer no longer
-    # fits origin/main, apply installs blueprint/patches/firstmate/verified-revision.
-    # Override url in .local/host.yml to track a fork instead.
+    # Upstream Firstmate, fetched on every apply; main is kept at the revision
+    # pinned in nix/pkgs/pins.json plus the patch layer in
+    # blueprint/patches/firstmate/. Only the pin bump moves that revision.
+    # Override url in .local/host.yml to fetch a fork that contains the pin.
     url: https://github.com/kunchenguid/firstmate.git
     backend: rex
   desktop:

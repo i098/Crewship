@@ -1,0 +1,1 @@
+Firstmate installs only the revision pinned in `nix/pkgs/pins.json`, the same one Nix builds: an upstream push no longer reaches a host, the verified-revision fallback is gone, and the daily pin bump rebases the patch layer onto the new revision in its own pull request.
