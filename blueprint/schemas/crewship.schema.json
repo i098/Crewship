@@ -766,6 +766,26 @@
             }
           }
         },
+        "rex": {
+          "description": "The account's Rex server (docs/rex.md): bounded restarts, an optional tailnet listener and the rex-fleet session builder.",
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "channel": {
+              "description": "The Rex release channel; the verified repository installer currently provides stable.",
+              "enum": ["stable"]
+            },
+            "tailnet": {
+              "description": "Also serve the Rex API on the tailnet as an embedded Tailscale node.",
+              "type": "boolean"
+            },
+            "tailnet_hostname": {
+              "description": "The tailnet device name of that node; rex by default.",
+              "type": "string",
+              "pattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$"
+            }
+          }
+        },
         "signal": {
           "type": "object",
           "additionalProperties": false,

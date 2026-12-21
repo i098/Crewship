@@ -41,6 +41,7 @@ FEATURES = {
     "crewship.board": "docs/board.md",
     "crewship.board.github_sink": "docs/board.md#copy-messages-to-github",
     "crewship.runner_up": "docs/runner-up.md",
+    "crewship.rex": "docs/rex.md#server",
     "crewship.signal": "apps/signal/README.md",
     "crewship.infinitary": "docs/configuration.md#infinitary-update-right",
 }

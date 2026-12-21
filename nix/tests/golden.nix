@@ -373,6 +373,43 @@ let
       test -L ${noServicesHome.config.home-files}/.config/systemd/user/sockets.target.wants/rex.socket
       touch $out
     '';
+  rexConfiguredHome = home-manager.lib.homeManagerConfiguration {
+    inherit pkgs;
+    modules = [
+      ../home/crew.nix
+      (host {
+        start_services = false;
+        rex = { channel = "stable"; tailnet = true; tailnet_hostname = "build-rex"; };
+      })
+    ];
+  };
+  # crewship.rex adds bounded restarts, the optional tailnet listener and rex-fleet,
+  # while the default home keeps its base rex.service and has no rex-fleet.
+  rexConfiguredCheck =
+    pkgs.runCommand "crewship-rex-configured-check" { } ''
+      set -eu
+      test ! -e ${noServicesHome.config.home-files}/.local/bin/rex-fleet
+      ! grep -q '^StartLimit' ${noServicesHome.config.home-files}/.config/systemd/user/rex.service
+      rex_service=${rexConfiguredHome.config.home-files}/.config/systemd/user/rex.service
+      grep -q '^StartLimitIntervalSec=900$' "$rex_service"
+      grep -q '^StartLimitBurst=5$' "$rex_service"
+      grep -q '^OOMScoreAdjust=0$' "$rex_service"
+      grep -q '^Environment=GODEBUG=$' "$rex_service"
+      grep -q '^ExecStart=${rexPkg}/bin/rex server run --log-format text --tailscale --tailscale-hostname build-rex$' "$rex_service"
+      test -x ${rexConfiguredHome.config.home-files}/.local/bin/rex-fleet
+      mkdir bin
+      cat > bin/rex <<'EOF'
+      #!/bin/sh
+      printf '%s\n' "$*" >> "$PWD/calls"
+      exit 0
+      EOF
+      chmod +x bin/rex
+      PATH="$PWD/bin:$PATH" ${pkgs.bash}/bin/bash ${rexConfiguredHome.config.home-files}/.local/bin/rex-fleet > fleet.out
+      grep -q '^session fleet ready$' fleet.out
+      grep -q '^new fleet --window workers -- herdr session attach default$' calls
+      grep -q '/home/crew/Dev/firstmate' calls
+      touch $out
+    '';
   expectedFleetUnits = [
     "crewship-dev-server-reaper.service" "crewship-dev-server-reaper.timer"
     "crewship-devtools-bridge-reaper.service" "crewship-devtools-bridge-reaper.timer"
@@ -714,6 +751,8 @@ PY
     (assertTrue (!(allHome.home.file ? ".omp/agent/skills/break-it")) "public skills must not be in home.file (skills.py owns them uniformly)")
     (assertTrue (!(pubSkillsHome.home.file ? ".omp/agent/skills/break-it")) "public skills must not be in home.file even without private_source")
     (assertTrue (allHome.home.file.".local/bin/rex".force == true) ".local/bin/rex must set force = true to replace Ansible symlinks")
+    (assertTrue (!(allHome.home.file ? ".local/bin/rex-fleet")) "rex-fleet is opt-in with crewship.rex")
+    (assertTrue (rexConfiguredHome.config.home.file ? ".local/bin/rex-fleet") "crewship.rex must install rex-fleet")
     (assertTrue (allHome.home.file.".local/share/crewship/compact-adviser/current".force == true) "compact-adviser/current must set force = true to replace Ansible symlinks")
     # #1738: no firstmate/state/* symlink in home.file
     (assertTrue (!(lib.any (k: lib.hasInfix "firstmate/state/" k) (lib.attrNames allHome.home.file))) "firstmate/state/* must not be in home.file")
@@ -1052,6 +1091,7 @@ in
     infinitary-update-right = infinitaryUpdateRightCheck;
     render-manifest-check = renderManifestCheck;
     rex-activation-check = rexActivationCheck;
+    rex-configured-check = rexConfiguredCheck;
     agent-area = agentAreaCheck;
     token-suggestions-removal = tsRemovalCheck;
     home-rollback = rollbackCheck;
