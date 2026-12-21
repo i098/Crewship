@@ -24,8 +24,9 @@ let
   roles = {
     # blueprint/config/default.yml as it is: an agent host.
     agent = { };
-    # A fleet host: CI pool, iMessage and Signal bridges, crew board, desktop, browsers, guards, gateway.
+    # A fleet host: CI pool, iMessage and Signal bridges, crew board, desktop, browsers, guards, gateway, memory caps.
     fleet = {
+      fleet.memory_caps.enabled = true;
       profiles = { docker = true; desktop = true; fleet_guards = true; fleet_browsers = true; gateway = true; };
       runner_up.repos = [{ repo = "i098/crewship"; slots = 2; labels = [ "crewship" ]; }];
       imessage.owner = "+15550000000";
@@ -33,13 +34,15 @@ let
       signal.account = "+15551234567";
     };
   };
-  host = doc: {
+  hostFacts = { processor_vcpus = 8; memtotal_mb = 16384; swaptotal_mb = 12287; distribution_release = "noble"; };
+  hostWithFacts = facts: doc: {
     crewship = {
       config = doc;
       vars.crewship_latest = latest;
-      facts = { processor_vcpus = 8; memtotal_mb = 16384; distribution_release = "noble"; };
+      facts = facts;
     };
   };
+  host = hostWithFacts hostFacts;
   systemConfigs = lib.mapAttrs (_: doc: system-manager.lib.makeSystemConfig {
     modules = [ ../system/base.nix (host doc) ];
   }) roles;
@@ -108,6 +111,29 @@ let
     bad-rust-ram-mount = { mod = { crewship.rustRamDisk.mountPoint = "/"; }; expect = "crewship.rustRamDisk.mountPoint"; };
     bad-rust-ram-uid = { mod = { crewship.rustRamDisk.uid = 0; }; expect = "crewship.rustRamDisk.uid"; };
     bad-infinitary-account = { mod = { crewship.config.infinitary.account = "Bad Name"; }; expect = "crewship.config.infinitary.account"; };
+    bad-memory-caps-ram = {
+      mod = {
+        crewship.config.fleet.memory_caps.enabled = true;
+        crewship.facts = lib.mkForce {
+          processor_vcpus = 8;
+          memtotal_mb = 1800;
+          swaptotal_mb = 0;
+          distribution_release = "noble";
+        };
+      };
+      expect = "memory_caps needs more than";
+    };
+    bad-memory-caps-swap = {
+      mod = {
+        crewship.config.fleet.memory_caps.enabled = true;
+        crewship.facts = lib.mkForce {
+          processor_vcpus = 8;
+          memtotal_mb = 16384;
+          distribution_release = "noble";
+        };
+      };
+      expect = "swaptotal_mb";
+    };
   };
   badHostCheck = pkgs.runCommand "crewship-bad-host-assertions" { } (
     lib.concatStringsSep "\n" (lib.mapAttrsToList (name: spec:
@@ -603,6 +629,180 @@ PY
     ];
   };
 
+  memoryCapsLib = import ../system/memory-caps-lib.nix { inherit lib; };
+  memoryCapsFacts = { processor_vcpus = 8; memtotal_mb = 23459; swaptotal_mb = 12287; distribution_release = "noble"; };
+  memoryCapsSystem = system-manager.lib.makeSystemConfig {
+    modules = [ ../system/base.nix (hostWithFacts memoryCapsFacts { fleet.memory_caps.enabled = true; }) ];
+  };
+  memoryCapsSmallSystem = system-manager.lib.makeSystemConfig {
+    modules = [
+      ../system/base.nix
+      (hostWithFacts { processor_vcpus = 8; memtotal_mb = 3900; swaptotal_mb = 0; distribution_release = "noble"; } {
+        fleet.memory_caps.enabled = true;
+      })
+    ];
+  };
+  memoryCapsHome = home-manager.lib.homeManagerConfiguration {
+    inherit pkgs;
+    modules = [ ../home/crew.nix (hostWithFacts memoryCapsFacts { fleet.memory_caps.enabled = true; }) ];
+  };
+  memoryCapsSmallHome = home-manager.lib.homeManagerConfiguration {
+    inherit pkgs;
+    modules = [
+      ../home/crew.nix
+      (hostWithFacts { processor_vcpus = 8; memtotal_mb = 3900; swaptotal_mb = 0; distribution_release = "noble"; } {
+        fleet.memory_caps.enabled = true;
+      })
+    ];
+  };
+  memoryCapsHomeCheckData = pkgs.writeText "memory-caps-home-check" memoryCapsHome.config.home.activation.checkRexMemoryCap.data;
+  memoryCapsHomeApplyData = pkgs.writeText "memory-caps-home-apply" memoryCapsHome.config.home.activation.applyRexMemoryCaps.data;
+  memoryCapsCheck =
+    let
+      enabled = memoryCapsSystem.config;
+      small = memoryCapsSmallSystem.config;
+      enabledUnits = enabled.build.etc.staticEnv;
+      smallUnits = small.build.etc.staticEnv;
+      disabledUnits = systemConfigs.agent.config.build.etc.staticEnv;
+      homeFiles = memoryCapsHome.config.home.file;
+      homeCheck = homeFiles.".config/systemd/user/rex.service.d/60-crewship-limits.conf".text;
+      homeMemory = homeFiles.".config/systemd/user/rex.service.d/61-crewship-memory.conf".text;
+      smallHomeMemory = memoryCapsSmallHome.config.home.file.".config/systemd/user/rex.service.d/61-crewship-memory.conf".text;
+      assertCaps = cond: msg: if cond then true else throw "memory-caps check failed: ${msg}";
+      evalOk =
+        assertCaps (lib.any (p: (p.name or "") == "crewship-memory-caps-units") enabled.systemd.packages) "enabled system config lacks memory-caps units package"
+        && assertCaps (!(lib.any (p: (p.name or "") == "crewship-memory-caps-units") systemConfigs.agent.config.systemd.packages)) "disabled system config emits memory-caps units package"
+        && assertCaps (enabled.systemd.services ? crewship-memory-caps) "enabled system config lacks crewship-memory-caps service"
+        && assertCaps (!(systemConfigs.agent.config.systemd.services ? crewship-memory-caps)) "disabled system config emits crewship-memory-caps service"
+        && assertCaps (enabled.system-manager.preActivationAssertions ? crewshipMemoryCaps) "enabled system config lacks pre-activation use check"
+        && assertCaps (!(systemConfigs.agent.config.system-manager.preActivationAssertions ? crewshipMemoryCaps)) "disabled system config emits pre-activation use check"
+        && assertCaps (memoryCapsHome.config.home.activation ? checkRexMemoryCap) "enabled home config lacks rex use check"
+        && assertCaps (memoryCapsHome.config.home.activation ? applyRexMemoryCaps) "enabled home config lacks rex runtime cap apply"
+        && assertCaps (!(homeConfigurations.agent.config.home.activation ? checkRexMemoryCap)) "disabled home config emits rex use check"
+        && assertCaps (!(homeConfigurations.agent.config.home.activation ? applyRexMemoryCaps)) "disabled home config emits rex runtime cap apply"
+        && assertCaps (lib.hasInfix "StartLimitIntervalSec=900" homeCheck) "rex limits drop-in lacks StartLimitIntervalSec"
+        && assertCaps (lib.hasInfix "StartLimitBurst=5" homeCheck) "rex limits drop-in lacks StartLimitBurst"
+        && assertCaps (lib.hasInfix "OOMPolicy=continue" homeCheck) "rex limits drop-in lacks OOMPolicy"
+        && assertCaps (lib.hasInfix "TasksMax=8192" homeCheck) "rex limits drop-in lacks TasksMax"
+        && assertCaps (lib.hasInfix "MemoryMax=19424M" homeMemory) "rex memory drop-in lacks MemoryMax"
+        && assertCaps (lib.hasInfix "MemorySwapMax=11058M" homeMemory) "rex memory drop-in lacks MemorySwapMax"
+        && assertCaps (lib.hasInfix "MemoryMax=2588M" smallHomeMemory) "small host rex memory drop-in lacks MemoryMax"
+        && assertCaps (lib.hasInfix "MemorySwapMax=0M" smallHomeMemory) "small host rex memory drop-in lacks zero swap cap"
+        && assertCaps (!(homeConfigurations.agent.config.home.file ? ".config/systemd/user/rex.service.d/61-crewship-memory.conf")) "disabled home config emits rex memory drop-in";
+    in
+    assert evalOk;
+    pkgs.runCommand "crewship-memory-caps-check" { } ''
+      set -eu
+      # System drop-ins are sized from MemTotal/SwapTotal; disabled config has none.
+      test -f '${enabledUnits}/systemd/system/user@1000.service.d/60-crewship-memory.conf'
+      grep -q '^MemoryMax=21583M$' '${enabledUnits}/systemd/system/user@1000.service.d/60-crewship-memory.conf'
+      test -f '${enabledUnits}/systemd/system/system.slice.d/60-crewship-memory.conf'
+      grep -q '^MemoryLow=512M$' '${enabledUnits}/systemd/system/system.slice.d/60-crewship-memory.conf'
+      test ! -e '${disabledUnits}/systemd/system/user@1000.service.d/60-crewship-memory.conf'
+      test ! -e '${disabledUnits}/systemd/system/system.slice.d/60-crewship-memory.conf'
+      # Small host keeps the 1 GiB reserve.
+      grep -q '^MemoryMax=2876M$' '${smallUnits}/systemd/system/user@1000.service.d/60-crewship-memory.conf'
+      grep -q '^MemoryLow=512M$' '${smallUnits}/systemd/system/system.slice.d/60-crewship-memory.conf'
+
+      # Fake systemctl for the system and user apply/check scripts.
+      mkdir -p bin runtime
+      cat > bin/systemctl <<'EOF'
+#!/bin/sh
+printf '%s\n' "$*" >> "$SCTL_LOG"
+case " $* " in
+  *" is-active "*) exit "''${STUB_ACTIVE:-0}" ;;
+  *" show "*)
+    prop=""
+    while [ $# -gt 0 ]; do
+      case "$1" in
+        -p) prop=$2; shift 2 ;;
+        --value) shift ;;
+        show) shift ;;
+        --user) shift ;;
+        *) shift ;;
+      esac
+    done
+    case "$prop" in
+      MemoryCurrent) printf '%s\n' "''${STUB_CURRENT:-0}" ;;
+      MemoryMax) printf '%s\n' "''${STUB_MEMORY_MAX:-infinity}" ;;
+      MemorySwapMax) printf '%s\n' "''${STUB_MEMORY_SWAP_MAX:-infinity}" ;;
+      MemoryLow) printf '%s\n' "''${STUB_MEMORY_LOW:-0}" ;;
+      TasksMax) printf '%s\n' "''${STUB_TASKS_MAX:-infinity}" ;;
+    esac
+    ;;
+esac
+exit 0
+EOF
+      chmod +x bin/systemctl
+      export SCTL_LOG="$PWD/calls" XDG_RUNTIME_DIR="$PWD/runtime"
+      ${pkgs.python3}/bin/python3 -c 'import socket, sys; socket.socket(socket.AF_UNIX).bind(sys.argv[1])' "$XDG_RUNTIME_DIR/bus"
+
+      # System pre-activation check refuses when the account uses at or above its cap.
+      check='${enabled.system-manager.preActivationAssertions.crewshipMemoryCaps.script}'
+      apply='${enabled.systemd.services.crewship-memory-caps.serviceConfig.ExecStart}'
+      if STUB_CURRENT=$((21584 * 1048576)) CREWSHIP_MEMORY_CAPS_SYSTEMCTL=$PWD/bin/systemctl "$check" 2> err; then
+        echo "system memory-cap check accepted use at the cap" >&2
+        exit 1
+      fi
+      grep -q 'uses 21584 MiB, at or above its 21583 MiB cap' err
+      STUB_CURRENT=$((20480 * 1048576)) CREWSHIP_MEMORY_CAPS_SYSTEMCTL=$PWD/bin/systemctl "$check"
+
+      # System runtime apply sets changed properties and stays quiet when they already match.
+      : > "$SCTL_LOG"
+      STUB_CURRENT=$((1024 * 1048576)) CREWSHIP_MEMORY_CAPS_SYSTEMCTL=$PWD/bin/systemctl "$apply"
+      grep -qx -- 'set-property --runtime user@1000.service MemoryMax=21583M' "$SCTL_LOG"
+      grep -qx -- 'set-property --runtime system.slice MemoryLow=512M' "$SCTL_LOG"
+      : > "$SCTL_LOG"
+      STUB_CURRENT=$((1024 * 1048576)) STUB_MEMORY_MAX=$((21583 * 1048576)) STUB_MEMORY_LOW=$((512 * 1048576)) \
+        CREWSHIP_MEMORY_CAPS_SYSTEMCTL=$PWD/bin/systemctl "$apply"
+      if grep -q 'set-property' "$SCTL_LOG"; then
+        echo "system memory-cap apply changed matching properties" >&2
+        exit 1
+      fi
+      : > "$SCTL_LOG"
+      STUB_CURRENT=$((21584 * 1048576)) CREWSHIP_MEMORY_CAPS_SYSTEMCTL=$PWD/bin/systemctl "$apply" 2> err
+      grep -q 'uses 21584 MiB, at or above its 21583 MiB cap' err
+      if grep -q 'user@1000.service MemoryMax' "$SCTL_LOG"; then
+        echo "system memory-cap apply set a cap below current use" >&2
+        exit 1
+      fi
+
+      # Home rex check and runtime apply use the user manager and never restart rex.service.
+      home_check=$(grep -o '/nix/store/[^ ]*-crewship-rex-memory-cap-check' ${memoryCapsHomeCheckData} | head -n 1)
+      home_apply=$(grep -o '/nix/store/[^ ]*-crewship-rex-memory-caps-apply' ${memoryCapsHomeApplyData} | head -n 1)
+      test -x "$home_check" -a -x "$home_apply"
+      if STUB_CURRENT=$((19425 * 1048576)) CREWSHIP_MEMORY_CAPS_USER_SYSTEMCTL=$PWD/bin/systemctl "$home_check" 2> err; then
+        echo "rex memory-cap check accepted use at the cap" >&2
+        exit 1
+      fi
+      grep -q 'uses 19425 MiB, at or above its 19424 MiB cap' err
+      STUB_CURRENT=$((1024 * 1048576)) CREWSHIP_MEMORY_CAPS_USER_SYSTEMCTL=$PWD/bin/systemctl "$home_check"
+      : > "$SCTL_LOG"
+      STUB_CURRENT=$((1024 * 1048576)) STUB_ACTIVE=0 CREWSHIP_MEMORY_CAPS_USER_SYSTEMCTL=$PWD/bin/systemctl "$home_apply"
+      grep -qx -- '--user set-property --runtime rex.service MemoryMax=19424M MemorySwapMax=11058M' "$SCTL_LOG"
+      grep -qx -- '--user set-property --runtime rex.service TasksMax=8192' "$SCTL_LOG"
+      if grep -q 'restart' "$SCTL_LOG"; then
+        echo "rex memory-cap apply restarted rex.service" >&2
+        exit 1
+      fi
+      : > "$SCTL_LOG"
+      STUB_CURRENT=$((1024 * 1048576)) STUB_ACTIVE=0 STUB_MEMORY_MAX=$((19424 * 1048576)) \
+        STUB_MEMORY_SWAP_MAX=$((11058 * 1048576)) STUB_TASKS_MAX=8192 \
+        CREWSHIP_MEMORY_CAPS_USER_SYSTEMCTL=$PWD/bin/systemctl "$home_apply"
+      if grep -q 'set-property' "$SCTL_LOG"; then
+        echo "rex memory-cap apply changed matching properties" >&2
+        exit 1
+      fi
+      : > "$SCTL_LOG"
+      STUB_CURRENT=$((19425 * 1048576)) STUB_ACTIVE=0 CREWSHIP_MEMORY_CAPS_USER_SYSTEMCTL=$PWD/bin/systemctl "$home_apply" 2> err
+      grep -q 'uses 19425 MiB, at or above its 19424 MiB cap' err
+      if grep -q 'set-property --runtime rex.service MemoryMax' "$SCTL_LOG"; then
+        echo "rex memory-cap apply set a cap below current use" >&2
+        exit 1
+      fi
+      touch $out
+    '';
+
   agentSys = systemConfigs.agent.config;
   offSys = lockdownOffSystem.config;
   blazeSys = blazeXfsSystem.config;
@@ -1046,6 +1246,7 @@ in
   checks = {
     bad-host-assertions = badHostCheck;
     rust-ram-disk = rustRamDiskCheck;
+    memory-caps = memoryCapsCheck;
     tmp-hardening = tmpHardeningCheck;
     firewall-bounded-check = firewallBoundedCheck;
     native-units-check = nativeUnitsCheck;

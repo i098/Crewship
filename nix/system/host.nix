@@ -34,6 +34,12 @@ let
     infinitary = docDefaults.infinitary // (cfg.config.infinitary or { });
   };
   on = name: (doc.profiles.${name} or false);
+  memoryCapsLib = import ./memory-caps-lib.nix { inherit lib; };
+  memoryCapsOn = (((cfg.config.fleet or { }).memory_caps or { }).enabled or false);
+  memoryCaps = memoryCapsLib.compute {
+    memtotal_mb = cfg.facts.memtotal_mb or null;
+    swaptotal_mb = cfg.facts.swaptotal_mb or null;
+  };
   startServices = doc.start_services or true;
   rendered = import ./render-manifest.nix { inherit lib doc; };
   supportedUbuntu = [ "24.04" "26.04" ];
@@ -79,6 +85,10 @@ let
       message = "crewship.config.infinitary must be an attribute set";
     }
     {
+      assertion = builtins.isAttrs (cfg.config.fleet or { });
+      message = "crewship.config.fleet must be an attribute set";
+    }
+    {
       assertion =
         let account = doc.infinitary.account or ""; in
         builtins.isString account
@@ -118,6 +128,14 @@ let
     {
       assertion = !cfg.rustRamDisk.enable || cfg.rustRamDisk.uid > 0;
       message = "crewship.rustRamDisk.uid must be a positive non-root integer (got ${toString cfg.rustRamDisk.uid})";
+    }
+    {
+      assertion = !memoryCapsOn || memoryCaps.enoughRam;
+      message = "crewship.config.fleet.memory_caps needs more than ${toString memoryCaps.reserveMiB} MiB of RAM for the host plus 1 GiB for the account; this host has ${toString memoryCaps.memTotalMiB} MiB (crewship.facts.memtotal_mb)";
+    }
+    {
+      assertion = !memoryCapsOn || memoryCaps.swapKnown;
+      message = "crewship.config.fleet.memory_caps needs crewship.facts.swaptotal_mb";
     }
   ];
   repo = lib.fileset.toSource {
@@ -339,7 +357,7 @@ in
     facts = mkOption {
       type = types.attrsOf types.anything;
       default = { };
-      description = "Ansible facts still read by unported templates: architecture, processor_vcpus, memtotal_mb, distribution_release.";
+      description = "Ansible facts still read by unported templates: architecture, processor_vcpus, memtotal_mb, swaptotal_mb, distribution_release.";
     };
     vars = mkOption {
       type = types.attrsOf types.anything;
@@ -385,6 +403,7 @@ in
     "btop.yml"
     "omp_models.yml"
     "rex.yml"
+    "memory_caps.yml"
     "instagram_dm.yml"
   ];
 

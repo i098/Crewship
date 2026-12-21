@@ -15,6 +15,7 @@ These features turn one server into a self-hosted AI coding agent server where y
 - [Configuration](configuration.md): `.local/host.yml`, the one file that describes a host
 - [Infinitary update right](configuration.md#infinitary-update-right): the agents profile keeps Infinitary's install and update right and verifies the app's own update path
 - [Capacity and auto pruners](capacity.md): host sizing per lane count, and cleanup timers
+- [Memory caps](fleet-guards.md#memory-caps): `MemoryMax` for the account and Rex sized from the host's RAM and swap, `MemoryLow` for system.slice, and a Rex crash-loop stop (opt-in)
 - [Data disk](configuration.md#data-disk)
 - [Model usage metadata and SigNoz export](usage.md) (opt-in)
 - [Private token-saving suggestions](usage.md#optional-reader-installation): a read-only report with daily delivery after a proven manual cycle (opt-in)

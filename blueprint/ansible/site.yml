@@ -106,6 +106,16 @@
       become: true
       tags: [rex, tools]
 
+    - name: Optional memory caps for the account, system.slice and Rex
+      ansible.builtin.include_tasks:
+        file: tasks/memory_caps.yml
+        apply:
+          tags: [memory_caps]
+      when:
+        - crewship_account_ready | bool
+        - crewship_memory_caps_enabled | bool
+      tags: [memory_caps]
+
     - name: Terminal chat client configs
       ansible.builtin.include_tasks:
         file: tasks/chat.yml
