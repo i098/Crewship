@@ -438,6 +438,16 @@ let
       grep -q '/home/crew/Dev/firstmate' calls
       touch $out
     '';
+  # Every golden home, and one with services off, meets the host contract fleet repositories read (nix/host-contract.nix).
+  hostContract = import ../host-contract.nix { inherit lib; };
+  hostContractCheck =
+    let
+      homes = homeConfigurations // { no-services = noServicesHome; rex-configured = rexConfiguredHome; };
+      problems = lib.concatLists (lib.mapAttrsToList
+        (name: h: map (p: "${name}: ${p}") (hostContract.problems h.config)) homes);
+    in
+    assert problems == [ ] || throw "Crewship host contract broken: ${lib.concatStringsSep "; " problems}";
+    pkgs.runCommand "crewship-host-contract" { } "touch $out";
   expectedFleetUnits = [
     "crewship-dev-server-reaper.service" "crewship-dev-server-reaper.timer"
     "crewship-devtools-bridge-reaper.service" "crewship-devtools-bridge-reaper.timer"
@@ -1363,6 +1373,7 @@ in
     render-manifest-check = renderManifestCheck;
     rex-activation-check = rexActivationCheck;
     rex-configured-check = rexConfiguredCheck;
+    host-contract = hostContractCheck;
     agent-area = agentAreaCheck;
     token-suggestions-removal = tsRemovalCheck;
     worker-caps = workerCapsCheck;
