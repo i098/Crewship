@@ -151,10 +151,11 @@ Host sizing and every auto pruner are listed in [Capacity and pruners](../capaci
 
 1. Follow [Dependencies](../dependencies.md) for tool release selection, download verification, and exceptions.
 2. Do not copy a live global package directory.
-3. Three locks stay, because they are this repository's own development environment rather than installed tools: change Python dependencies with `uv lock` and commit the lock, change `apps/crewboard/` Rust dependencies with `cargo update` or `cargo add` and commit `apps/crewboard/Cargo.lock` (CI builds with `--locked`), and keep each GitHub Action pinned to the commit SHA of its latest release, which `.github/dependabot.yml` advances weekly.
+3. These locks stay, because they are this repository's own development environment rather than installed tools: change Python dependencies with `uv lock` and commit the lock, change `apps/crewboard/` Rust dependencies with `cargo update` or `cargo add` and commit `apps/crewboard/Cargo.lock` (CI builds with `--locked`), keep each GitHub Action pinned to the commit SHA of its latest release, and keep the website's Vercel CLI at the exact version in `site/deploy/bun.lock`; `.github/dependabot.yml` advances the Actions and the Vercel CLI weekly, the CLI only after a 3-day cooldown.
 4. Keep machine differences in ignored `.local/host.yml`; schema validation precedes provisioning.
 5. Do not force, stash, reset, or overwrite a modified Firstmate checkout or an unmanaged command. Resolve that conflict explicitly.
 6. Keep authentication and mutable application state outside the recipe. Provider model access must be checked on the destination account.
+7. A workflow step that sees a secret runs no package install, `npx` or `@latest` tool: install in a job without secrets and hand the result on as an artifact. `tests/test_workflow_secrets.py` checks every workflow.
 
 ## CI
 
