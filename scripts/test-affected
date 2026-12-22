@@ -23,6 +23,11 @@ export TESTMON_DATAFILE="$data_dir/testmondata"
 # host, uses the copy in this checkout.
 command -v cf-sandbox >/dev/null || cf-sandbox() { "$top/blueprint/maintenance/cf-sandbox" "$@"; }
 export CF_SANDBOX_RW="$data_dir${CF_SANDBOX_RW:+:$CF_SANDBOX_RW}"
+# tests/host_path.py puts the pinned test toolset (nix/pkgs/test-tools.nix) before the host's
+# system programs, so a NixOS host and an Ubuntu host run the same tools. A host without Nix keeps its own.
+if [ -z "${CREWSHIP_TEST_TOOLS:-}" ] && command -v nix >/dev/null && tools=$(nix build "$top#test-tools" --no-link --print-out-paths 2>/dev/null); then
+    export CREWSHIP_TEST_TOOLS=$tools/bin
+fi
 
 mode=--testmon-noselect
 imessage=

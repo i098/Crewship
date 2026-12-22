@@ -6,6 +6,7 @@ import subprocess
 from pathlib import Path
 
 import pytest
+from host_path import host_path
 
 ROOT = Path(__file__).parents[1]
 
@@ -52,7 +53,7 @@ def run(home: Path, commands: list[str], session: str = "s1") -> list:
         capture_output=True,
         text=True,
         timeout=60,
-        env={"HOME": str(home), "PATH": "/usr/bin:/bin"},
+        env={"HOME": str(home), "PATH": host_path()},
     )
     assert out.returncode == 0, out.stderr
     return json.loads(out.stdout)
@@ -68,7 +69,7 @@ def approved(home: Path, approve: str) -> tuple[str, str]:
         capture_output=True,
         text=True,
         check=True,
-        env={"HOME": str(home), "PATH": "/usr/bin:/bin"},
+        env={"HOME": str(home), "PATH": host_path()},
     ).stdout
     stored = (home / "approvals").read_text()
     (home / "approvals").unlink()

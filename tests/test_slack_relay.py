@@ -5,6 +5,7 @@ import sys
 from pathlib import Path
 
 import pytest
+from host_path import host_path
 
 SKILL = Path(__file__).parents[1] / "blueprint/skills/public/slack-relay"
 # The public-skill privacy scan reads every file in the skill folder: leave no .pyc there.
@@ -72,7 +73,7 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setenv("SLACK_RELAY_CONFIG", str(tmp_path / "config.json"))
     monkeypatch.setenv("SLACK_RELAY_DIR", str(tmp_path / "state"))
     monkeypatch.setenv("STUB_DIR", str(stub))
-    monkeypatch.setenv("PATH", f"{stub}:/usr/bin:/bin")
+    monkeypatch.setenv("PATH", host_path(stub))
     monkeypatch.setattr(sr.subprocess, "run", _run(sr.subprocess.run, stub))
     return NS(c, stub, sr.load_config())
 

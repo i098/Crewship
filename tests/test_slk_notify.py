@@ -5,6 +5,7 @@ import time
 from pathlib import Path
 
 import pytest
+from host_path import host_path
 
 SOURCE = Path(__file__).resolve().parents[1] / "blueprint/maintenance/slk"
 loader = importlib.machinery.SourceFileLoader("slk_notify", str(SOURCE))
@@ -46,7 +47,7 @@ def host(tmp_path, monkeypatch):
     fm.write_text(f'#!/bin/sh\nshift\necho "$*" >> {log}\n')
     fm.chmod(0o755)
     env = {
-        "PATH": f"{fm.parent}:/usr/bin:/bin",
+        "PATH": host_path(fm.parent),
         "FM_TASK_ID": "worker-1",
         "SLK_NOTIFY_STATE": str(tmp_path / "state"),
     }
@@ -114,5 +115,5 @@ def test_bare_tui_notifies(host):
 
 
 def test_missing_fm_imessage_does_not_break_slk(host):
-    result = host("export", "-workspace", "a", "-channel", "c", env_extra={"PATH": "/usr/bin:/bin"})
+    result = host("export", "-workspace", "a", "-channel", "c", env_extra={"PATH": host_path()})
     assert (result.returncode, result.stdout) == (7, "real export -workspace a -channel c\n")

@@ -12,6 +12,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
+from host_path import host_path
 
 ROOT = Path(__file__).parents[1]
 ZERO = "0001-01-01T00:00:00Z"
@@ -64,7 +65,7 @@ class Guard:
     def run(self, *args: str, **env: str) -> subprocess.CompletedProcess:
         return subprocess.run(
             [str(self.doctor / "docker-guard.sh"), *args],
-            env={"PATH": f"{self.stub / 'bin'}:/usr/bin:/bin", "STUB": str(self.stub), **env},
+            env={"PATH": host_path(self.stub / "bin"), "STUB": str(self.stub), **env},
             capture_output=True,
             text=True,
             timeout=60,

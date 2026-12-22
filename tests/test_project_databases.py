@@ -19,6 +19,7 @@ from urllib.parse import urlsplit
 
 import pytest
 import yaml
+from host_path import host_path
 
 ROOT = Path(__file__).parents[1]
 HELPER = ROOT / "blueprint/fleet/bin/crewship-db"
@@ -207,7 +208,7 @@ def test_the_password_never_reaches_a_process_argument(database, tmp_path, engin
     stub.mkdir()
     (stub / program).write_text(f'#!/bin/sh\necho "$@" > {tmp_path}/argv\necho "$MYSQL_PWD" > {tmp_path}/env\n')
     (stub / program).chmod(0o755)
-    subprocess.run(["sh", "-c", script], env={"PATH": f"{stub}:/usr/bin:/bin"}, check=True)
+    subprocess.run(["sh", "-c", script], env={"PATH": host_path(stub)}, check=True)
     assert "s3cretvalue" not in (tmp_path / "argv").read_text()
     if engine == "redis":
         assert "requirepass s3cretvalue" in (tmp_path / "redis.conf").read_text()
