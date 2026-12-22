@@ -137,12 +137,13 @@ See [Project databases](project-databases.md) for setup, backups, and removal.
 ## Firstmate
 
 `nix/pkgs/firstmate.nix` pins upstream [Firstmate](https://github.com/kunchenguid/firstmate) by commit SHA and archive hash in `nix/pkgs/pins.json` (moved after a 3-day cooldown by `.github/workflows/bump-nix-pins.yml`) and applies the carried patch layer at build time.
-During the transition, legacy `./ship.sh launch` still clones `crewship.firstmate.url` and layers `blueprint/patches/firstmate/` on top of `origin/main` (falling back to `blueprint/patches/firstmate/verified-revision`).
+During the transition, legacy `./ship.sh launch` still clones `crewship.firstmate.url`, and layers `blueprint/patches/firstmate/` on top of the same pinned revision.
+The pin is the one base: patches are written, tested and installed on it, and only the pin bump moves it.
 
 ### Firstmate patch layer
 
 `blueprint/patches/firstmate/` holds fixes that upstream Firstmate does not have yet.
-Apply builds one local commit per patch on top of `origin/main` (or the verified revision, when the layer no longer applies to it), in file-name order.
+Apply builds one local commit per patch on top of the Firstmate revision pinned in `nix/pkgs/pins.json`, in file-name order.
 Each commit takes its author, date, and message from the patch file, plus a `Crewship-Patch: <file name>` trailer, so an unchanged host gets the same commits again and the apply changes nothing.
 `nix/pkgs/firstmate.nix` applies the same patch layer via `scripts/firstmate-patch-layer.sh` at build time.
 
@@ -203,17 +204,23 @@ Carried patches never change a test file Firstmate owns unless the change itself
 
 Patch 0008 changes only `bin/fm-spawn.sh`, so its coverage lives in this repository: `tests/test_firstmate_patches.py` drives it through `tests/fm-spawn-quota-check.test.sh` against a clone of upstream.
 
-The layer is verified against one upstream revision per release; its full sha is in `blueprint/patches/firstmate/verified-revision`.
-A scheduled workflow (`.github/workflows/firstmate-patch-drift.yml`) checks daily that the layer still fits live `origin/main`. It files or updates a bug issue when it stops, and when a run passes again it comments the passing run link on that open issue and closes it.
+The layer is written and tested against one upstream revision: the pin in `nix/pkgs/pins.json`, which CI clones for the patch tests.
+Only the daily pin bump (`.github/workflows/bump-nix-pins.yml`) moves it.
+The bump rebases the layer onto the candidate revision with `scripts/firstmate-patch-layer.sh refit`, which applies each patch three-way and rewrites a patch that fits only three-way against the new revision.
+The refit layer must then apply as written to the candidate's archive, as the Nix build does.
+The bump pull request carries the new pin and the refit patch files together, and its CI runs the patch tests on the new pin.
+When a patch conflicts with the candidate, the bump errors and keeps the pin and the patches.
+A scheduled workflow (`.github/workflows/firstmate-patch-drift.yml`) checks daily that the layer still fits live `origin/main`, as an early warning before the next bump. It files or updates a bug issue when it stops, and when a run passes again it comments the passing run link on that open issue and closes it.
 
 How apply handles each case:
 
-- Upstream moved: apply builds the layer again on the new `origin/main`. It applies each patch three-way, so upstream edits near a patch do not break it.
+- Upstream moved: nothing changes on a host until a pin bump merges. Then apply builds the layer again on the new pin.
 - Upstream already has a patch's change: apply prints `skipped, upstream already has it: <file>` and makes no commit for it.
-- A patch no longer applies: the play checks the layer on the live target first. When it refuses, it warns and installs the verified revision in `verified-revision` instead; with no verified revision or when it is not in the clone, the play still stops.
+- A patch no longer applies to the pin: the play stops and leaves the checkout as it was. The pin bump refuses such a pin, so this happens only with an edited patch file.
+- The clone lacks the pinned commit, for example a fork in `firstmate.url`: the play stops and leaves the checkout as it was.
 - Local commits: every commit on `main` that is not upstream must carry the `Crewship-Patch` trailer. Apply replaces all of them with the rebuilt layer, so an edited, added, or dropped patch needs no manual step. Apply refuses any commit without the trailer, and a dirty tree or another branch, and never resets, stashes, or cleans. A fork home keeps its own commits and layers on its own HEAD with `--local`; see [Fork homes](../blueprint/patches/firstmate/README.md#fork-homes).
 
-Verification requires `main` to be exactly the revision this run installed (`origin/main`, or the verified revision after a fallback) plus the patch layer.
+Verification requires `main` to be exactly the pinned revision plus the patch layer.
 To update a patch, edit its file in a pull request.
 To drop a patch, delete its file, once upstream has it or when it is no longer needed.
 On the next apply, each host rebuilds the layer from the files.

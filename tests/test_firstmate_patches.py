@@ -1,8 +1,8 @@
-"""tasks/firstmate.yml keeps the checkout at the resolved target plus
+"""tasks/firstmate.yml keeps the checkout at the pinned revision plus
 blueprint/patches/firstmate/.
 
-The target is origin/main, or the verified revision when the patch layer no
-longer applies to it.
+The pin in nix/pkgs/pins.json is the one base: live upstream
+main never reaches a host, and only the pin bump moves the base.
 Patch-layer tests drive the real task file with ansible-playbook against
 throwaway repositories and two generated patches.
 Crew board tests apply the carried patch to an exported upstream checkout.
@@ -16,6 +16,7 @@ import shutil
 import socket
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 import pytest
@@ -60,6 +61,7 @@ def host(tmp_path):
     git(dev, "checkout", "-q", "main")
     git(dev, "branch", "-q", "-D", "fix")
     return {
+        "pin": git(dev, "rev-parse", "HEAD"),
         "tmp": tmp_path,
         "upstream": upstream,
         "dev": dev,
@@ -96,6 +98,7 @@ def apply(host, **firstmate):
         "crewship_group": grp.getgrgid(os.getgid()).gr_name,
         "crewship_firstmate_dir": str(host["checkout"]),
         "crewship_firstmate_patch_dir": str(host["patches"]),
+        "crewship_firstmate_pin": host["pin"],
         "crewship_cfg": {
             "user": getpass.getuser(),
             "firstmate": {"url": str(host["upstream"]), **firstmate},
@@ -131,9 +134,8 @@ def layer(host, count):
 
 
 def verify(host):
-    target = git(host["checkout"], "rev-parse", "origin/main")
     return subprocess.run(
-        ["bash", SCRIPT, "verify", host["checkout"], target, host["patches"]],
+        ["bash", SCRIPT, "verify", host["checkout"], host["pin"], host["patches"]],
         capture_output=True,
         text=True,
     )
@@ -144,7 +146,7 @@ def test_fresh_clone_gets_the_layer_and_a_second_apply_changes_nothing(host):
     assert result.returncode == 0, result.stdout
     assert changed > 0
     checkout = host["checkout"]
-    assert git(checkout, "rev-parse", "HEAD~2") == git(host["upstream"], "rev-parse", "main")
+    assert git(checkout, "rev-parse", "HEAD~2") == host["pin"]
     assert layer(host, 2) == ["fix: first", "fix: second"]
     assert git(checkout, "rev-parse", "--abbrev-ref", "HEAD") == "main"
     assert git(checkout, "rev-parse", "--abbrev-ref", "main@{upstream}") == "origin/main"
@@ -204,15 +206,31 @@ def test_failed_fresh_setup_keeps_the_backend_on_retry(host, backend):
     assert destination.read_text() == f"{backend or 'rex'}\n"
 
 
-def test_upstream_advance_rebuilds_the_layer_on_the_new_origin_main(host):
+def test_upstream_advance_leaves_the_host_on_the_pin(host):
+    """An upstream push never reaches a host: only a pin bump moves the base."""
+    assert apply(host)[0].returncode == 0
+    head = git(host["checkout"], "rev-parse", "HEAD")
+    push_upstream(host, "other.sh", ["echo new"], "upstream: unrelated")
+    lines = [f"line {n}" for n in range(1, 41)]
+    lines[4] = "line 5 rewritten upstream"
+    push_upstream(host, "watch.sh", lines, "upstream: conflicting edit")
+
+    result, changed = apply(host)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert changed == 0
+    assert git(host["checkout"], "rev-parse", "HEAD") == head
+    assert verify(host).returncode == 0
+
+
+def test_a_pin_bump_rebuilds_the_layer_on_the_new_pin(host):
     assert apply(host)[0].returncode == 0
     old = git(host["checkout"], "rev-parse", "HEAD")
-    new_main = push_upstream(host, "other.sh", ["echo new"], "upstream: unrelated")
+    host["pin"] = push_upstream(host, "other.sh", ["echo new"], "upstream: unrelated")
 
     result, changed = apply(host)
     assert result.returncode == 0, result.stdout
     assert changed > 0
-    assert git(host["checkout"], "rev-parse", "HEAD~2") == new_main
+    assert git(host["checkout"], "rev-parse", "HEAD~2") == host["pin"]
     assert layer(host, 3) == ["upstream: unrelated", "fix: first", "fix: second"]
     assert git(host["checkout"], "branch", "--contains", old) == ""
     assert verify(host).returncode == 0
@@ -222,100 +240,80 @@ def test_a_patch_upstream_already_has_is_skipped(host):
     assert apply(host)[0].returncode == 0
     git(host["dev"], "am", "-q", str(host["first"]))
     git(host["dev"], "push", "-q", "origin", "HEAD:main")
-    new_main = git(host["dev"], "rev-parse", "HEAD")
+    host["pin"] = git(host["dev"], "rev-parse", "HEAD")
 
     result, changed = apply(host)
     assert result.returncode == 0, result.stdout
     assert f"skipped, upstream already has it: {host['first'].name}" in result.stdout
     assert changed > 0
-    assert git(host["checkout"], "rev-parse", "HEAD~1") == new_main
+    assert git(host["checkout"], "rev-parse", "HEAD~1") == host["pin"]
     assert layer(host, 1) == ["fix: second"]
     assert verify(host).returncode == 0
 
 
-def test_a_patch_that_no_longer_applies_stops_and_leaves_the_checkout_as_it_was(host):
+def test_a_patch_that_no_longer_applies_to_the_pin_stops_and_leaves_the_checkout_as_it_was(host):
     assert apply(host)[0].returncode == 0
     before = git(host["checkout"], "rev-parse", "HEAD")
     lines = [f"line {n}" for n in range(1, 41)]
     lines[4] = "line 5 rewritten upstream"
-    target = push_upstream(host, "watch.sh", lines, "upstream: conflicting edit")
+    host["pin"] = push_upstream(host, "watch.sh", lines, "upstream: conflicting edit")
 
     result, _ = apply(host)
     assert result.returncode != 0
     message = result.stdout + result.stderr
     assert f"{host['first'].name} no longer applies" in message
-    assert target in message
+    assert host["pin"] in message
     assert git(host["checkout"], "rev-parse", "HEAD") == before
     assert git(host["checkout"], "status", "--porcelain") == ""
 
 
-def write_verified(host, revision):
-    (host["patches"] / "verified-revision").write_text(f"{revision}\n")
-
-
-def layer_head_at(host, revision):
-    """Expected main head when the layer is built on <revision>."""
-    checkout = host["tmp"] / "expected"
-    subprocess.run(
-        ["git", "clone", "-q", "--no-checkout", str(host["upstream"]), str(checkout)],
-        check=True,
-    )
-    git(checkout, "checkout", "-q", "-B", "main", revision)
-    subprocess.run(
-        ["bash", SCRIPT, "apply", checkout, revision, host["patches"]],
-        check=True, capture_output=True,
-    )
-    return git(checkout, "rev-parse", "HEAD")
-
-
-def test_layer_refusal_falls_back_to_the_verified_revision(host):
+def test_a_pin_the_clone_lacks_stops_and_leaves_the_checkout_as_it_was(host):
     assert apply(host)[0].returncode == 0
-    verified = git(host["dev"], "rev-parse", "HEAD")
-    write_verified(host, verified)
-    # Break the layer deterministically: upstream removes watch.sh.
-    git(host["dev"], "rm", "-q", "watch.sh")
-    git(host["dev"], "commit", "-q", "-m", "upstream: drop watch.sh")
-    git(host["dev"], "push", "-q", "origin", "HEAD:main")
-    live = git(host["dev"], "rev-parse", "HEAD")
-
-    result, changed = apply(host)
-    assert result.returncode == 0, result.stdout + result.stderr
-    assert f"{host['first'].name} no longer applies" in result.stdout
-    assert live in result.stdout
-    assert verified in result.stdout
-    assert git(host["checkout"], "rev-parse", "HEAD") == layer_head_at(host, verified)
-    assert git(host["checkout"], "rev-parse", "HEAD") != git(
-        host["checkout"], "rev-parse", "origin/main"
-    )
-    assert apply(host)[1] == 0
-
-
-def test_layer_fallback_accepts_a_fresh_clone_ahead_of_the_verified_revision(host):
-    verified = git(host["dev"], "rev-parse", "HEAD")
-    write_verified(host, verified)
-    # The clone starts on live origin/main, which no longer has watch.sh.
-    git(host["dev"], "rm", "-q", "watch.sh")
-    git(host["dev"], "commit", "-q", "-m", "upstream: drop watch.sh")
-    git(host["dev"], "push", "-q", "origin", "HEAD:main")
+    before = git(host["checkout"], "rev-parse", "HEAD")
+    host["pin"] = "0" * 40
 
     result, _ = apply(host)
-    assert result.returncode == 0, result.stdout + result.stderr
-    assert f"{host['first'].name} no longer applies" in result.stdout
-    assert git(host["checkout"], "rev-parse", "HEAD") == layer_head_at(host, verified)
-    assert git(host["checkout"], "rev-parse", "HEAD") != git(
-        host["checkout"], "rev-parse", "origin/main"
-    )
+    assert result.returncode != 0
+    assert f"has no commit {host['pin']}" in result.stdout
+    assert git(host["checkout"], "rev-parse", "HEAD") == before
 
 
-def test_layer_apply_keeps_the_live_target(host):
-    write_verified(host, git(host["dev"], "rev-parse", "HEAD"))
-    result, changed = apply(host)
-    assert result.returncode == 0, result.stdout
-    assert (
-        "The Firstmate patch layer no longer applies to the live target"
-        not in result.stdout
+def archive_check(host, revision, patches):
+    """scripts/firstmate-patch-layer.sh check on a one-commit copy of <revision>, as Nix builds it."""
+    tree = Path(tempfile.mkdtemp(dir=host["tmp"], prefix="archive-"))
+    subprocess.run(
+        f"git -C {host['upstream']} archive {revision} | tar -x -C {tree}", shell=True, check=True
     )
-    assert verify(host).returncode == 0
+    git(tree, "init", "-q", "-b", "main")
+    git(tree, "add", "-A")
+    git(tree, "commit", "-q", "-m", "archive")
+    return layer_cli("check", tree, "HEAD", patches)
+
+
+def test_refit_rewrites_a_patch_that_fits_only_three_way_so_the_archive_takes_it(host):
+    """The pin bump rebases the layer, so Nix's history-less archive build still applies it."""
+    lines = [f"line {n}" for n in range(1, 41)]
+    # Upstream edits a context line of the first patch's hunk, not the line it changes.
+    lines[2] = "line 3 edited upstream"
+    pin = push_upstream(host, "watch.sh", lines, "upstream: nearby edit")
+    second = next(host["patches"].glob("0002-*.patch")).read_text()
+    assert archive_check(host, pin, host["patches"]).returncode != 0
+    clone = host["tmp"] / "refit-clone"
+    subprocess.run(["git", "clone", "-q", "--no-checkout", str(host["upstream"]), str(clone)], check=True)
+    head = git(clone, "rev-parse", "HEAD")
+
+    result = layer_cli("refit", clone, pin, host["patches"])
+    assert result.returncode == 0, result.stderr
+    assert f"refit: {host['first'].name}" in result.stdout
+    assert "refit: 0002" not in result.stdout
+    assert next(host["patches"].glob("0002-*.patch")).read_text() == second
+    refit = host["first"].read_text()
+    assert "Subject: [PATCH] fix: first" in refit
+    assert "+line 5 patched" in refit
+    assert " line 3 edited upstream" in refit
+    assert "Crewship-Patch" not in refit
+    assert archive_check(host, pin, host["patches"]).returncode == 0
+    assert git(clone, "rev-parse", "HEAD") == head
 
 
 def test_an_unknown_local_commit_is_still_refused(host):
@@ -931,18 +929,12 @@ def test_spawn_quota_gate_suite_passes_on_the_patched_tree(tmp_path):
     assert result.stdout.count("ok - ") >= 10
 
 
-@pytest.mark.parametrize(
-    "revision",
-    [
-        # The pin bump checks a candidate past the pin on its archive (#1525).
-        (ROOT / "blueprint/patches/firstmate/verified-revision").read_text().strip(),
-        # nix/pkgs/firstmate.nix applies the layer to the pinned archive.
-        json.loads((ROOT / "nix/pkgs/pins.json").read_text())["tools"]["firstmate"]["rev"],
-    ],
-    ids=["verified-revision", "nix-pin"],
-)
-def test_layer_fits_an_archive_with_no_history(revision):
-    """An archive is one commit, so a three-way apply finds no base and each patch must fit as written."""
+def test_layer_fits_the_pinned_archive_with_no_history():
+    """An archive is one commit, so a three-way apply finds no base and each patch must fit as written.
+
+    nix/pkgs/firstmate.nix applies the layer to the pinned archive, and every host installs that pin.
+    """
+    revision = json.loads((ROOT / "nix/pkgs/pins.json").read_text())["tools"]["firstmate"]["rev"]
     source = os.environ.get("FIRSTMATE_TEST_SOURCE")
     if not source:
         pytest.skip("Set FIRSTMATE_TEST_SOURCE to an upstream Firstmate source tree")

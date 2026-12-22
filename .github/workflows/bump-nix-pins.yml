@@ -2,6 +2,9 @@
 # Verifies each publisher checksum (and Forgejo's OpenPGP release signature),
 # updates nix/pkgs/pins.json and vendored locks/keys, and opens or updates a PR
 # using a GitHub App token so required CI checks run automatically.
+# A Firstmate bump also carries the patch layer: it rebases blueprint/patches/
+# firstmate/ onto the new revision and commits each refit patch in the same PR,
+# whose CI runs the patch tests against that revision.
 #
 # Actions are pinned to the commit SHA of their latest release, with the tag
 # in a trailing comment.
@@ -83,7 +86,7 @@ jobs:
           git config user.name "crewship-pins[bot]"
           git config user.email "crewship-pins[bot]@users.noreply.github.com"
           git checkout -B "$branch"
-          git add nix/pkgs/pins.json nix/pkgs/locks/ nix/pkgs/keys/forgejo-release-key.asc
+          git add nix/pkgs/pins.json nix/pkgs/locks/ nix/pkgs/keys/forgejo-release-key.asc blueprint/patches/firstmate/
           if git diff --cached --quiet; then
             exit 0
           fi
