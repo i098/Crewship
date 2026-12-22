@@ -380,3 +380,29 @@ Do not change published releases, including `0.4.7`.
    When the package is public, anyone can pull an exact version without a login: `docker pull ghcr.io/i098/crewship:0.4.8-rc.1`.
 
    The first push creates the package as private, and the REST API cannot change package visibility. Do this one time: on the [crewship package](https://github.com/users/i098/packages/container/package/crewship), click **Package settings**, then under **Danger Zone** click **Change visibility**, select **Public**, and confirm with the package name.
+
+### Changes that merge in a batch
+
+Infinitary can merge several approved changes as one batch pull request, and it writes that description itself.
+It includes the template text (`projectText`) from each change's story, so each story also states its template as a section of its own:
+
+1. Fill the template in a body file, as for any PR.
+2. Print the section's lines:
+
+   ```bash
+   python3 scripts/batch_pr_body.py --section /tmp/pr-body.md
+   ```
+
+   The command first runs the body checker on the file, and prints nothing when the file fails.
+3. Add a section to the story with the title `Pull request checklist`, the place `how-it-was-checked`, and the printed lines as its `text`.
+   Keep the whole body file as the story's `projectText`: a batch of one change uses that, followed by the story.
+
+A batch of one cannot carry its screenshots in `projectText`, because Infinitary uploads the story's pictures only when it opens the batch.
+Keep the `## Review evidence` section with its review plan in `projectText`.
+When that section holds no screenshot, the screenshot check reads the Before and After pictures from the views in the story's `## Before and after` section.
+
+The `pull request body` check then fills the template for the batch from these sections, writes it to the pull request, and checks it like every other body.
+The batch ticks a checklist item when at least one change ticked it and every other change explained why it does not apply.
+The two items about one concern and the title are not applicable to a batch; each change answers them for itself.
+When a story has no such section, or leaves an answer out, the check fails and names the change.
+
