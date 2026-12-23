@@ -117,13 +117,7 @@ rollback() {
 # and from a timer if this run dies first (a cut SSH session ends it). The timer stops once verify passes.
 undo=$(cd "$(dirname "$0")" && pwd)/first-switch-undo.sh
 if [ -z "$old" ]; then
-  state=${CREWSHIP_FIRST_SWITCH_STATE:-/var/lib/crewship/first-switch}
-  etc=${CREWSHIP_BOOTSTRAP_ETC:-/etc}
-  # deactivate locks every account the config declared, so the account files from before go back after it.
-  mkdir -p "$state"
-  for f in passwd group shadow gshadow; do [ ! -e "$etc/$f" ] || cp -p "$etc/$f" "$state/$f"; done
-  # A home from before this run stays: the undo then removes only the system switch.
-  [ -z "$old_home" ] || : > "$state/home-kept"
+  sh "$undo" --user "$user" --save
   systemd-run --unit crewship-first-switch-undo --on-active="${CREWSHIP_FIRST_SWITCH_UNDO_AFTER:-30min}" \
     /bin/sh "$undo" --user "$user"
 fi
@@ -148,4 +142,4 @@ if systemctl is-active --quiet crewship-sysctl.service && ! systemctl restart cr
 fi
 # Run post-switch verification; roll back both generations if crewship-verify fails.
 systemctl start crewship-verify.service || rollback "crewship-verify failed"
-[ -n "$old" ] || { systemctl stop crewship-first-switch-undo.timer; rm -rf "$state"; }
+[ -n "$old" ] || { systemctl stop crewship-first-switch-undo.timer; sh "$undo" --user "$user" --keep; }

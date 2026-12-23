@@ -170,14 +170,15 @@ To leave Nix and go back to Ansible, use the undo step above.
 A host's first switch has no generation from before it, so `bootstrap.sh` cannot roll back.
 It runs `blueprint/nix/first-switch-undo.sh --user <account>` instead when a step of that switch or its verification fails.
 Before that switch it copies `/etc/passwd`, `group`, `shadow` and `gshadow` to `/var/lib/crewship/first-switch/`.
+It also lists the paths in the account's home, except `~/.cache`, `~/Dev` and the Nix and Crewship state folders, and notes which of `/etc/crewship` and `/var/lib/crewship` are new.
 It also starts the `crewship-first-switch-undo` timer, which runs the same undo after 30 minutes (`CREWSHIP_FIRST_SWITCH_UNDO_AFTER`) when the run dies first, such as when the SSH session that ran it is cut.
 When the verification passes, it stops the timer and deletes the copies.
 The undo does these steps in order:
 
-1. When the account had no home generation before the switch, it removes the new home's links into `/nix/store` and puts back the files that `-b crewship-bak` moved aside (`blueprint/maintenance/crewship-home-first-undo`). Then it removes `home-manager-path` and the home profile, and puts back the paths from `~/.local/state/crewship/pre-nix-backup`.
+1. When the account had no home generation before the switch, it removes the new home's links into `/nix/store` and puts back the files that `-b crewship-bak` moved aside (`blueprint/maintenance/crewship-home-first-undo`). Then it removes `home-manager-path`, the home profile and each path that is not on the list, such as `~/.cargo/config.toml` and `~/.nix-profile`, and puts back the paths from `~/.local/state/crewship/pre-nix-backup`.
 2. It runs the system profile's `deactivate`. This removes the managed `/etc` files, puts back each `.system-manager-backup` file (such as `/etc/nix/nix.conf`) and stops the managed units. Then it removes the profile.
 3. It copies back the four account files, because `deactivate` locks every account that the config declared.
-4. It reloads systemd and restarts `nix-daemon`.
+4. It reloads systemd, restarts `nix-daemon` and removes each new folder that is empty.
 
 ### Nix store checks inside an appimage-run worker
 

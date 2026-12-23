@@ -1388,13 +1388,18 @@ def test_bootstrap_undoes_a_first_switch(tmp_path: Path, fail: str | None) -> No
         f"#!/bin/sh\nrm -f {unit}\necho 'crew:x:1000:1000::/home/crew:/usr/sbin/nologin' > {accounts}\n"
         f"echo 'deactivate:sys' >> {log_file}\n",
     )
+    # The home activation writes files that are no links, such as ~/.cargo/config.toml, and a switch makes /etc/crewship.
+    switch_writes = f"mkdir -p {tmp_path}/home/.cargo {tmp_path}/etc/crewship; echo 'target-dir' > {tmp_path}/home/.cargo/config.toml"
     stub_bin = tmp_path / "bin"
     _write_exe(
         stub_bin / "nix-env",
         f'#!/bin/sh\ncase $1 in -e) echo "erase:$2" >> {log_file} ;; -i) echo "install:$(basename "$2")" >> {log_file} ;; esac\n',
     )
     _write_exe(stub_bin / "systemd-run", f'#!/bin/sh\necho "systemd-run:$*" >> {log_file}\n')
+    nix_stub = (stub_bin / "nix").read_text(encoding="utf-8")
+    (stub_bin / "nix").write_text(nix_stub.replace("    echo 'switch:system'", f"    {switch_writes}\n    echo 'switch:system'"), encoding="utf-8")
     home_dir = tmp_path / "home"
+    (home_dir / "notes.txt").write_text("the account's own file\n", encoding="utf-8")
     (tmp_path / "home-gen-2/home-files").mkdir()
     (tmp_path / "home-gen-2/home-files/.bashrc").write_text("nix bashrc\n", encoding="utf-8")
     (home_dir / ".bashrc").symlink_to("/nix/store/0aw7n1c-home-manager-files/.bashrc")
@@ -1427,3 +1432,6 @@ def test_bootstrap_undoes_a_first_switch(tmp_path: Path, fail: str | None) -> No
     assert not home_profile.exists() and not home_profile.is_symlink()
     assert (home_dir / ".bashrc").read_text(encoding="utf-8") == "own bashrc\n"
     assert accounts.read_text(encoding="utf-8") == "crew:x:1000:1000::/home/crew:/bin/bash\n"
+    assert not (home_dir / ".cargo").exists()
+    assert not (tmp_path / "etc/crewship").exists()
+    assert (home_dir / "notes.txt").read_text(encoding="utf-8") == "the account's own file\n"
