@@ -29,7 +29,8 @@ Keep existing Ansible tasks check-mode safe while they remain; follow the [`char
 Remote-source copies need existing parent directories even in check mode.
 
 Follow [Dependencies](docs/dependencies.md) for tool release selection, download verification, and exceptions.
-Host tool releases are pinned in `nix/pkgs/pins.json` (updated after a 3-day cooldown by `.github/workflows/bump-nix-pins.yml`), alongside the repository's own lockfiles (`flake.lock`, `uv.lock`, `apps/crewboard/Cargo.lock`).
+Host tool releases are pinned in `nix/pkgs/pins.json` (updated after a 3-day cooldown by `.github/workflows/bump-nix-pins.yml`), alongside the repository's own lockfiles (`flake.lock`, `uv.lock`, `apps/crewboard/Cargo.lock`, and `site/deploy/bun.lock` for the website's deploy tool).
+A workflow step that sees a secret runs no package install, `npx` or `@latest` tool; `tests/test_workflow_secrets.py` checks every workflow.
 CI pins each GitHub Action to the commit SHA of its latest release, kept current by Dependabot.
 
 Do not add unconditional restarts or bare commands.

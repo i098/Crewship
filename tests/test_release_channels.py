@@ -181,7 +181,7 @@ def test_website_deploy_event_selection():
         ({"event_name": "release", "event": {"action": "published", "release": {"prerelease": False}}}, True),
         ({"event_name": "release", "event": {"action": "published", "release": {"prerelease": True}}}, False),
     ]
-    condition = workflow["jobs"]["deploy"].get("if", "true")
+    condition = workflow["jobs"]["build"].get("if", "true")
     condition = condition.removeprefix("${{").removesuffix("}}").strip()
     result = subprocess.run(
         [

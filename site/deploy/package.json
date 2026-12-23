@@ -1,0 +1,6 @@
+{
+  "private": true,
+  "dependencies": {
+    "vercel": "69.5.1"
+  }
+}
