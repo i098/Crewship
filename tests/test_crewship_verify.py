@@ -1174,6 +1174,54 @@ def test_bootstrap_runs_verify_and_keeps_generation_on_pass(tmp_path: Path) -> N
     )
 
 
+def test_bootstrap_reloads_sysctl_before_verify_after_manual_ufw_enable(tmp_path: Path) -> None:
+    """Bug: a hand-run `ufw enable` loads /etc/ufw/sysctl.conf, which sets log_martians to 0.
+
+    A re-run of bootstrap.sh with unchanged sysctl files did not restart crewship-sysctl, so the
+    real crewship-verify failed and rolled the switch back.
+    """
+    root, cfg_path, verify_stubs = _setup_valid_root(tmp_path)
+    for conf in ("all", "default"):
+        (root / f"proc/sys/net/ipv4/conf/{conf}/log_martians").write_text("0\n", encoding="utf-8")
+    env, sys_profile, home_profile, log_file = _setup_bootstrap_env(
+        tmp_path, verify_rc=0, new_firewall=True
+    )
+    # Stands in for systemd: a restart of crewship-sysctl runs `sysctl -p` on the declared files.
+    _write_exe(
+        tmp_path / "bin/systemctl",
+        f"""#!/bin/sh
+case "$*" in
+  "is-active --quiet crewship-sysctl.service")
+    exit 0
+    ;;
+  "restart crewship-sysctl.service")
+    echo restart:crewship-sysctl >> '{log_file}'
+    echo 1 > '{root}/proc/sys/net/ipv4/conf/all/log_martians'
+    echo 1 > '{root}/proc/sys/net/ipv4/conf/default/log_martians'
+    ;;
+  "start crewship-verify.service")
+    echo verify >> '{log_file}'
+    PATH='{verify_stubs}':"$PATH" exec '{sys.executable}' '{VERIFY_BIN}' --config '{cfg_path}' --root '{root}'
+    ;;
+esac
+exit 0
+""",
+    )
+    res = subprocess.run(
+        ["sh", str(BOOTSTRAP_BIN), "--flake", "path:/tmp/fake#test-host", "--user", "crew"],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res.returncode == 0, res.stdout + res.stderr
+    assert sys_profile.resolve().name == "sys-gen-2"
+    assert home_profile.resolve().name == "home-gen-2"
+    events = log_file.read_text(encoding="utf-8").splitlines()
+    assert "rollback:system" not in events
+    assert events.index("restart:crewship-sysctl") < events.index("verify")
+
+
 @pytest.mark.parametrize("old_env_in_store", [True, False])
 def test_bootstrap_rolls_back_when_verify_fails(tmp_path: Path, old_env_in_store: bool) -> None:
     """The old generation has no Nix firewall, so the rollback also turns UFW back on. The old home's
