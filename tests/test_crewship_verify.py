@@ -1048,6 +1048,7 @@ def _setup_bootstrap_env(
     new_firewall: bool,
     old_env_in_store: bool = True,
     home_rc: int = 0,
+    daemon_rc: int = 0,
 ) -> tuple[dict[str, str], Path, Path, Path]:
     stub_bin = tmp_path / "bin"
     log_file = tmp_path / "bootstrap.log"
@@ -1137,6 +1138,10 @@ if [ "$1" = "start" ] && [ "$2" = "crewship-verify.service" ]; then
   echo 'verify:{verify_rc}' >> {_q(log_file)}
   exit {verify_rc}
 fi
+if [ "$1" = "restart" ] && [ "$2" = "nix-daemon" ]; then
+  echo 'restart:nix-daemon' >> {log_file}
+  exit {daemon_rc}
+fi
 exit 0
 """,
     )
@@ -1146,11 +1151,49 @@ exit 0
         "PATH": f"{stub_bin}:{os.environ['PATH']}",
         "CREWSHIP_BOOTSTRAP_OS_RELEASE": str(os_release),
         "CREWSHIP_BOOTSTRAP_NIX_STORE": str(nix_store),
+        "CREWSHIP_BOOTSTRAP_NIX_CONF": str(tmp_path / "etc-nix.conf"),
         "CREWSHIP_BOOTSTRAP_NIX_PROFILE": str(nix_profile),
         "CREWSHIP_BOOTSTRAP_SYSTEM_PROFILE": str(sys_profile),
         **fw_env,
     }
     return env, sys_profile, home_profile, log_file
+
+
+@pytest.mark.parametrize("daemon_rc", [0, 1])
+def test_bootstrap_adds_fleet_cache_to_existing_nix(tmp_path: Path, daemon_rc: int) -> None:
+    """A host with Nix from older tooling (the rebuilt agents box) gets the fleet cache of nix/cache.nix
+    before its first max-jobs 0 switch; a nix-daemon that does not restart stops the bootstrap."""
+    env, sys_profile, _, log_file = _setup_bootstrap_env(
+        tmp_path, verify_rc=0, new_firewall=False, daemon_rc=daemon_rc
+    )
+    conf = tmp_path / "etc-nix.conf"
+    conf.write_text("substituters = https://cache.nixos.org\n", encoding="utf-8")
+    res = subprocess.run(
+        ["sh", str(BOOTSTRAP_BIN), "--flake", "path:/tmp/fake#test-host", "--user", "crew"],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    cache_nix = (ROOT / "nix/cache.nix").read_text(encoding="utf-8")
+    url = re.search(r'substituters = \[ "([^"]+)" \]', cache_nix)[1]
+    keys = " ".join(re.findall(r'"(crewship-nix-cache-\d+:[^"]+)"', cache_nix))
+    assert conf.read_text(encoding="utf-8").splitlines() == [
+        "substituters = https://cache.nixos.org",
+        "experimental-features = nix-command flakes",
+        f"extra-substituters = {url}",
+        f"extra-trusted-public-keys = {keys}",
+    ]
+    events = log_file.read_text(encoding="utf-8").splitlines()
+    assert "restart:nix-daemon" in events
+    if daemon_rc:
+        assert res.returncode == 1
+        assert "nix-daemon did not restart" in res.stderr
+        assert "switch:system" not in events
+        assert sys_profile.resolve().name == "sys-gen-1"
+    else:
+        assert res.returncode == 0, res.stdout + res.stderr
+        assert events.index("restart:nix-daemon") < events.index("switch:system")
 
 
 def test_bootstrap_runs_verify_and_keeps_generation_on_pass(tmp_path: Path) -> None:

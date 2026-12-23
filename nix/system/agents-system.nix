@@ -5,7 +5,7 @@
 #   (nix/home/agents.nix seeds the cargo config)
 { lib, config, pkgs, cs, ... }:
 let
-  inherit (cs.doc) user home;
+  inherit (cs.doc) user home workspace;
   group = (cs.host or { }).group or user;
   localPkgs = import ../pkgs/lib/local-pkgs.nix pkgs;
   lockdown = config.crewship.lockdown;
@@ -69,31 +69,47 @@ let
   ];
 
   agentStateHome = "${agentCfg.workDir}/.agent-home";
+  # The pinned store tools come first, so a seeded script cannot shadow a harness.
+  agentSessionSearchPath = "${agentSessionPath}:${agentStateHome}/.local/bin:/usr/bin:/bin";
 
   # Harness configuration the launcher copies from the crew account into the agent state folder.
   # The sandbox hides the crew home, so omp, Claude and the managed scripts read their own
   # agent-owned copies inside the work folder. The helper runs as root only to read the crew home,
   # and extracts as the agent account with runuser, so root never writes or chowns inside workDir.
+  # Session logs, databases, cloned repositories and Claude's login stay behind; omp's own login
+  # comes along, because omp cannot start a session without it.
+  # The Firstmate checkout is copied once: after that its state and data belong to the agent copy.
   agentSeedScript = pkgs.writeShellScript "crewship-agent-seed" ''
     set -euo pipefail
     home=${lib.escapeShellArg home}
     state=${lib.escapeShellArg agentStateHome}
+    firstmate_src=${lib.escapeShellArg "${workspace}/firstmate"}
+    firstmate_dest=${lib.escapeShellArg "${agentCfg.workDir}/firstmate"}
     agent=${lib.escapeShellArg agentUser}
     runuser=${lib.escapeShellArg "${pkgs.util-linux}/bin/runuser"}
     tar=${lib.escapeShellArg "${pkgs.gnutar}/bin/tar"}
     as_agent() { "$runuser" -u "$agent" -- "$@"; }
-    as_agent mkdir -p "$state/.omp/agent" "$state/.config" "$state/.local/share" "$state/.local/state" "$state/.cache"
-    if [ -d "$home/.omp" ]; then
-      "$tar" -C "$home/.omp" \
-        --exclude='./agent/sessions' --exclude='./agent/logs' \
-        --exclude='./agent/state' --exclude='./agent/puppeteer' \
-        -cf - . | as_agent "$tar" -C "$state/.omp" -xf -
+    copy() { # copy <source folder> <agent folder> [tar --exclude options]
+      local src=$1 dest=$2
+      shift 2
+      [ -d "$src" ] || return 0
+      as_agent mkdir -p "$dest"
+      "$tar" -C "$src" "$@" -cf - . | as_agent "$tar" -C "$dest" -xf -
+    }
+    as_agent mkdir -p "$state/.config" "$state/.local/share" "$state/.local/state" "$state/.cache"
+    copy "$home/.omp" "$state/.omp" \
+      --exclude=./agent/sessions --exclude=./agent/logs --exclude=./agent/state --exclude=./agent/puppeteer
+    copy "$home/.no-mistakes" "$state/.no-mistakes" \
+      --exclude='./state.sqlite*' --exclude=./repos --exclude=./logs --exclude=./worktrees
+    copy "$home/.claude" "$state/.claude" \
+      --exclude=./.credentials.json --exclude=./projects --exclude=./todos --exclude=./shell-snapshots \
+      --exclude=./statsig --exclude=./history.jsonl --exclude=./file-history
+    copy "$home/.agents" "$state/.agents"
+    copy "$home/.local/share/crewship" "$state/.local/share/crewship"
+    copy "$home/.local/bin" "$state/.local/bin"
+    if [ ! -e "$firstmate_dest" ]; then
+      copy "$firstmate_src" "$firstmate_dest" --exclude=./projects
     fi
-    for rel in .no-mistakes .claude .agents .local/share/crewship .local/bin; do
-      [ -d "$home/$rel" ] || continue
-      as_agent mkdir -p "$state/$(dirname "$rel")" "$state/$rel"
-      "$tar" -C "$home/$rel" -cf - . | as_agent "$tar" -C "$state/$rel" -xf -
-    done
   '';
 
   agentSessionWrapper = pkgs.writeShellScriptBin "crewship-agent-session" ''
@@ -105,7 +121,7 @@ let
     cmd="$1"
     shift
     if [ "''${cmd#*/}" = "$cmd" ]; then
-      resolved="$(PATH=${lib.escapeShellArg "${agentSessionPath}:/usr/bin:/bin"} command -v -- "$cmd" || true)"
+      resolved="$(PATH=${lib.escapeShellArg agentSessionSearchPath} command -v -- "$cmd" || true)"
       if [ -n "$resolved" ]; then
         cmd="$resolved"
       fi
@@ -113,7 +129,7 @@ let
     # A command already started by the launcher runs as the agent account: keep it there
     # without asking for sudo, so tools that call the launcher again stay sandboxed.
     if [ "$(id -u)" = "$(id -u ${agentUser} 2>/dev/null || true)" ]; then
-      export PATH=${lib.escapeShellArg "${agentSessionPath}:/usr/bin:/bin"}
+      export PATH=${lib.escapeShellArg agentSessionSearchPath}
       exec "$cmd" "$@"
     fi
     prefix=()
@@ -123,9 +139,9 @@ let
     # Copy the crew account's harness config into the agent-owned state folder before the sandbox
     # starts. The crew home is mode 0700, so the source is read by root and extracted as agent.
     "''${prefix[@]}" ${agentSeedScript}
-    # No IPAddressDeny=any on the unit: SCR-1176's nftables rules redirect this uid's port 80/443
-    # traffic to the local Squid proxy, and systemd's address filter runs before that redirect.
-    # The host firewall, not the unit, limits what the agent account can reach.
+    # With hostWebProxy the host's nftables rules send this uid's web traffic to a local proxy, and
+    # IPAddressDeny would block it: systemd's address filter runs before that redirect.
+    # Without it the session reaches only localhost.
     # Create writable harness state folders as `agent` INSIDE the sandbox so root never
     # touches paths inside the agent-owned work folder (preventing symlink chown attacks).
     exec "''${prefix[@]}" systemd-run \
@@ -139,7 +155,7 @@ let
       --setenv=XDG_DATA_HOME=${lib.escapeShellArg "${agentStateHome}/.local/share"} \
       --setenv=XDG_STATE_HOME=${lib.escapeShellArg "${agentStateHome}/.local/state"} \
       --setenv=XDG_CACHE_HOME=${lib.escapeShellArg "${agentStateHome}/.cache"} \
-      --setenv=PATH=${lib.escapeShellArg "${agentSessionPath}:/usr/bin:/bin"} \
+      --setenv=PATH=${lib.escapeShellArg agentSessionSearchPath} \
       ${lib.optionalString pkgGuard.enable "--setenv=NPM_CONFIG_USERCONFIG=${lib.escapeShellArg "${agentHome}/.npmrc"}"} \
       ${lib.optionalString pkgGuard.enable "--setenv=UV_CONFIG_FILE=${lib.escapeShellArg "${agentHome}/.config/uv/uv.toml"}"} \
       -p NoNewPrivileges=yes \
@@ -148,6 +164,7 @@ let
       -p BindPaths=${lib.escapeShellArg agentCfg.workDir} \
       ${lib.optionalString pkgGuard.enable "-p ReadOnlyPaths=${lib.escapeShellArg "${agentHome}/.npmrc"} -p ReadOnlyPaths=${lib.escapeShellArg "${agentHome}/.config/uv/uv.toml"}"} \
       -p PrivateTmp=yes \
+      ${lib.optionalString (!agentCfg.hostWebProxy) "-p IPAddressDeny=any -p IPAddressAllow=localhost"} \
       -- ${pkgs.bash}/bin/bash -c '
         set -euo pipefail
         umask 077

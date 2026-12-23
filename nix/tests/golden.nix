@@ -990,8 +990,11 @@ EOF
     (assertTrue (!(lib.any (k: lib.hasInfix "firstmate/state/" k) (lib.attrNames allHome.home.file))) "firstmate/state/* must not be in home.file")
   ];
 
-  agentSessionPkg = lib.findFirst (p: (p.name or "") == "crewship-agent-session")
-    (throw "crewship-agent-session missing") agentSys.environment.systemPackages;
+  agentSessionPkgOf = sys: lib.findFirst (p: (p.name or "") == "crewship-agent-session")
+    (throw "crewship-agent-session missing") sys.environment.systemPackages;
+  agentSessionPkg = agentSessionPkgOf agentSys;
+  agentProxySessionPkg = agentSessionPkgOf
+    (mkSystem { } { crewship.lockdown.agentUser.hostWebProxy = true; }).config;
 
   blazeExecStarts = lib.concatStringsSep "\n" (
     lib.flatten (
@@ -1078,8 +1081,8 @@ EOF
     grep -q -- 'ReadOnlyPaths=/srv/agent/.npmrc' "${agentSessionPkg}/bin/crewship-agent-session"
     grep -q -- 'ReadOnlyPaths=/srv/agent/.config/uv/uv.toml' "${agentSessionPkg}/bin/crewship-agent-session"
     # Exercise the launcher branches with stub id, sudo and systemd-run: a command already running as
-    # the agent account execs directly without sudo, and a crew call asks systemd-run for the agent
-    # sandbox with no IP address filter (the host proxy redirects this uid's traffic).
+    # the agent account execs directly without sudo, and a crew call seeds the agent state, then asks
+    # systemd-run for the agent sandbox, which reaches only localhost unless the host proxies its web traffic.
     mkdir -p "$TMPDIR/stubs"
     cat > "$TMPDIR/stubs/id" <<'SH'
     #!/bin/sh
@@ -1088,27 +1091,36 @@ EOF
     cat > "$TMPDIR/stubs/sudo" <<'SH'
     #!/bin/sh
     shift
-    case "$1" in *crewship-agent-seed) exit 0 ;; esac
+    case "$1" in *crewship-agent-seed) echo seed >> "$LAUNCHER_ARGS.order"; exit 0 ;; esac
     exec "$@"
     SH
     cat > "$TMPDIR/stubs/systemd-run" <<'SH'
     #!/bin/sh
+    echo systemd-run >> "$LAUNCHER_ARGS.order"
     printf '%s\n' "$@" > "$LAUNCHER_ARGS"
     SH
     chmod +x "$TMPDIR/stubs/id" "$TMPDIR/stubs/sudo" "$TMPDIR/stubs/systemd-run"
-    PATH="$TMPDIR/stubs:$PATH" LAUNCHER_SELF_UID=4242 LAUNCHER_AGENT_UID=4242 \
+    PATH="$TMPDIR/stubs:$PATH" LAUNCHER_SELF_UID=4242 LAUNCHER_AGENT_UID=4242 LAUNCHER_ARGS="$TMPDIR/direct.args" \
       "${agentSessionPkg}/bin/crewship-agent-session" ${pkgs.bash}/bin/bash -c 'echo launcher-direct' > "$TMPDIR/direct.out"
     [ "$(cat "$TMPDIR/direct.out")" = launcher-direct ]
+    [ ! -e "$TMPDIR/direct.args.order" ]
     PATH="$TMPDIR/stubs:$PATH" LAUNCHER_SELF_UID=1111 LAUNCHER_AGENT_UID=4242 LAUNCHER_ARGS="$TMPDIR/systemd-run.args" \
       "${agentSessionPkg}/bin/crewship-agent-session" ${pkgs.bash}/bin/bash -c 'true'
+    [ "$(cat "$TMPDIR/systemd-run.args.order")" = "$(printf 'seed\nsystemd-run')" ]
     grep -Fx -- '--uid=agent' "$TMPDIR/systemd-run.args"
     grep -Fx -- '--expand-environment=no' "$TMPDIR/systemd-run.args"
     grep -Fx -- 'ProtectHome=tmpfs' "$TMPDIR/systemd-run.args"
     grep -Fx -- 'NoNewPrivileges=yes' "$TMPDIR/systemd-run.args"
     grep -Fx -- '--working-directory=/srv/agent/work' "$TMPDIR/systemd-run.args"
     grep -Fx -- '--setenv=HOME=/srv/agent/work/.agent-home' "$TMPDIR/systemd-run.args"
-    if grep -F -- 'IPAddressDeny' "$TMPDIR/systemd-run.args"; then
-      echo "launcher must not set IPAddressDeny: the host proxy needs outbound traffic to reach the local redirect" >&2
+    grep -Ex -- '--setenv=PATH=/nix/store/[^:]+(:/nix/store/[^:]+)*:/srv/agent/work/[.]agent-home/[.]local/bin:/usr/bin:/bin' "$TMPDIR/systemd-run.args"
+    grep -Fx -- 'IPAddressDeny=any' "$TMPDIR/systemd-run.args"
+    grep -Fx -- 'IPAddressAllow=localhost' "$TMPDIR/systemd-run.args"
+    PATH="$TMPDIR/stubs:$PATH" LAUNCHER_SELF_UID=1111 LAUNCHER_AGENT_UID=4242 LAUNCHER_ARGS="$TMPDIR/proxy.args" \
+      "${agentProxySessionPkg}/bin/crewship-agent-session" ${pkgs.bash}/bin/bash -c 'true'
+    grep -Fx -- '--uid=agent' "$TMPDIR/proxy.args"
+    if grep -F -- 'IPAddress' "$TMPDIR/proxy.args"; then
+      echo "with hostWebProxy the launcher must not set an IP address filter: it blocks the proxy redirect" >&2
       exit 1
     fi
     if grep -q -- 'install -d' "${agentSessionPkg}/bin/crewship-agent-session"; then

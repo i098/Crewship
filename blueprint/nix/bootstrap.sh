@@ -29,33 +29,36 @@ case " ${ID:-} ${ID_LIKE:-} " in
   *) echo "bootstrap: no package manager for ID=${ID:-} ID_LIKE=${ID_LIKE:-}" >&2; exit 1 ;;
 esac
 
-# Multi-user Nix with flakes and the fleet cache (nix/cache.nix), so the first switch already substitutes.
+# Multi-user Nix with flakes and the fleet cache, so the first switch already substitutes.
+# Keep these two values equal to nix/cache.nix; tests/test_crewship_verify.py compares them.
+cache_url=https://pub-e320d05b07bb4ef7a14eb2b68889e382.r2.dev
+cache_keys='crewship-nix-cache-1:ouFNR1IKQcR4oZ4UeI32Xc52pjdikveKCm5hiVNaJvw= crewship-nix-cache-2:nTks//ri3Ztbj2SOOSTmuknZLAekDhu22RSkPcozDVM='
 nix_store=${CREWSHIP_BOOTSTRAP_NIX_STORE:-/nix/store}
+nix_conf=${CREWSHIP_BOOTSTRAP_NIX_CONF:-/etc/nix/nix.conf}
 nix_daemon_sh=${CREWSHIP_BOOTSTRAP_NIX_PROFILE:-/nix/var/nix/profiles/default/etc/profile.d/nix-daemon.sh}
 if [ ! -d "$nix_store" ]; then
   curl -sSfL https://artifacts.nixos.org/nix-installer -o /tmp/nix-installer
   sh /tmp/nix-installer install --no-confirm \
     --extra-conf "experimental-features = nix-command flakes" \
-    --extra-conf "extra-substituters = https://pub-e320d05b07bb4ef7a14eb2b68889e382.r2.dev" \
-    --extra-conf "extra-trusted-public-keys = crewship-nix-cache-1:ouFNR1IKQcR4oZ4UeI32Xc52pjdikveKCm5hiVNaJvw= crewship-nix-cache-2:nTks//ri3Ztbj2SOOSTmuknZLAekDhu22RSkPcozDVM="
+    --extra-conf "extra-substituters = $cache_url" \
+    --extra-conf "extra-trusted-public-keys = $cache_keys"
 else
   # A host that already has a Nix store from older tooling (the agents box) has no fleet cache
   # settings; the first max-jobs 0 fetch needs them before the switch writes its own nix.conf.
-  conf=/etc/nix/nix.conf
-  mkdir -p /etc/nix
-  [ -e "$conf" ] || : > "$conf"
+  mkdir -p "$(dirname "$nix_conf")"
+  [ -e "$nix_conf" ] || : > "$nix_conf"
   changed=0
-  if ! grep -q '^experimental-features.*nix-command' "$conf"; then
-    printf '%s\n' 'experimental-features = nix-command flakes' >> "$conf"
+  if ! grep -q '^experimental-features.*nix-command' "$nix_conf"; then
+    printf '%s\n' 'experimental-features = nix-command flakes' >> "$nix_conf"
     changed=1
   fi
-  if ! grep -q 'crewship-nix-cache-2:' "$conf"; then
-    printf '%s\n' \
-      'extra-substituters = https://pub-e320d05b07bb4ef7a14eb2b68889e382.r2.dev' \
-      'extra-trusted-public-keys = crewship-nix-cache-1:ouFNR1IKQcR4oZ4UeI32Xc52pjdikveKCm5hiVNaJvw= crewship-nix-cache-2:nTks//ri3Ztbj2SOOSTmuknZLAekDhu22RSkPcozDVM=' >> "$conf"
+  if ! grep -qF "$cache_url" "$nix_conf"; then
+    printf '%s\n' "extra-substituters = $cache_url" "extra-trusted-public-keys = $cache_keys" >> "$nix_conf"
     changed=1
   fi
-  [ "$changed" = 0 ] || systemctl restart nix-daemon 2>/dev/null || true
+  if [ "$changed" = 1 ]; then
+    systemctl restart nix-daemon || { echo "bootstrap: nix-daemon did not restart with the fleet cache settings" >&2; exit 1; }
+  fi
 fi
 . "$nix_daemon_sh"
 [ -z "$nixonly" ] || exit 0
