@@ -138,6 +138,8 @@ let
     # Without it the session reaches only localhost.
     # Create writable harness state folders as `agent` INSIDE the sandbox so root never
     # touches paths inside the agent-owned work folder (preventing symlink chown attacks).
+    # ProtectSystem=strict makes /var read-only, so cargo in the session could not write its target-dir on the Rust
+    # build tmpfs. The leading - lets the session start on a host whose tmpfs is not mounted (ConditionMemory).
     exec "''${prefix[@]}" systemd-run \
       --uid=${lib.escapeShellArg agentUser} \
       --gid=${lib.escapeShellArg agentUser} \
@@ -158,6 +160,7 @@ let
       -p BindPaths=${lib.escapeShellArg agentCfg.workDir} \
       ${lib.optionalString pkgGuard.enable "-p ReadOnlyPaths=${lib.escapeShellArg "${agentHome}/.npmrc"} -p ReadOnlyPaths=${lib.escapeShellArg "${agentHome}/.config/uv/uv.toml"}"} \
       -p PrivateTmp=yes \
+      ${lib.optionalString cs.rustRamDisk.enable "-p ReadWritePaths=-${lib.escapeShellArg cs.rustRamDisk.mountPoint}"} \
       ${lib.optionalString (!agentCfg.hostWebProxy) "-p IPAddressDeny=any -p IPAddressAllow=localhost"} \
       -- ${pkgs.bash}/bin/bash -c '
         set -euo pipefail

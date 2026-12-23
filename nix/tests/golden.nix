@@ -1111,6 +1111,8 @@ EOF
     grep -Fx -- '--expand-environment=no' "$TMPDIR/systemd-run.args"
     grep -Fx -- 'ProtectHome=tmpfs' "$TMPDIR/systemd-run.args"
     grep -Fx -- 'NoNewPrivileges=yes' "$TMPDIR/systemd-run.args"
+    # cargo's target-dir is on the Rust build tmpfs, which ProtectSystem=strict would leave read-only.
+    grep -Fx -- 'ReadWritePaths=-/var/cache/infinitary-rust-build' "$TMPDIR/systemd-run.args"
     grep -Fx -- '--working-directory=/srv/agent/work' "$TMPDIR/systemd-run.args"
     grep -Fx -- '--setenv=HOME=/srv/agent/work/.agent-home' "$TMPDIR/systemd-run.args"
     grep -Ex -- '--setenv=PATH=/nix/store/[^:]+(:/nix/store/[^:]+)*:/srv/agent/work/[.]agent-home/[.]local/bin:/usr/bin:/bin' "$TMPDIR/systemd-run.args"
