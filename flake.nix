@@ -86,6 +86,8 @@
         '';
       });
       inherit (golden) homeConfigurations;
+      # What every host built from nix/home/crew.nix gets; checked by golden's host-contract check.
+      lib.hostContract = import ./nix/host-contract.nix { inherit (nixpkgs) lib; };
       systemConfigs = {
         test-v1 = import ./nix/tests/smoke.nix { pkgs = nixpkgs.legacyPackages.x86_64-linux; inherit system-manager; } "v1" "";
         test-v2 = import ./nix/tests/smoke.nix { pkgs = nixpkgs.legacyPackages.x86_64-linux; inherit system-manager; } "v2" "added=in-v2\n";
