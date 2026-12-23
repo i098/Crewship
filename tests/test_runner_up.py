@@ -20,6 +20,7 @@ from pathlib import Path
 
 import pytest
 import yaml
+from host_path import host_path
 
 ROOT = Path(__file__).parents[1]
 MAINTENANCE = ROOT / "blueprint/maintenance"
@@ -475,7 +476,7 @@ def test_admin_launch_writes_runner_up_config_for_another_account():
         # that the inventory pins. Interpreter discovery would pick the uv virtualenv.
         blueprint = base / "blueprint"
         shutil.copytree(ROOT / "blueprint", blueprint)
-        interpreter = shutil.which("python3", path="/usr/bin:/bin") or sys.executable
+        interpreter = shutil.which("python3", path=host_path()) or sys.executable
         (base / "etc").mkdir()
         apply(
             home,
@@ -690,7 +691,7 @@ def stubs(tmp_path):
     runtime = bin_dir / "sysbox-runc"
     runtime.write_text('#!/bin/sh\nprintf "version:\\t%s\\n" "${SYSBOX_VERSION:-0.7.2}"\n')
     runtime.chmod(0o755)
-    if not shutil.which("dpkg", path="/usr/bin:/bin"):
+    if not shutil.which("dpkg", path=host_path()):
         # runner-up-docker checks the Sysbox version with `dpkg --compare-versions`. An Ubuntu
         # host has dpkg; a NixOS host has none, so this stand-in compares with `sort -V`, which
         # orders the x.y.z versions these tests use as dpkg does. Other calls exit 2, as dpkg does.
@@ -755,19 +756,10 @@ def stubs(tmp_path):
     return bin_dir, log
 
 
-def script_path(*first):
-    # The scripts take their locks with flock (util-linux). A NixOS host links coreutils into
-    # /usr/bin and /bin but not util-linux, so flock's own folder comes last. On Ubuntu that
-    # folder is /usr/bin, already listed, so the PATH is the given folders, then /usr/bin:/bin.
-    flock = shutil.which("flock")
-    folders = [*map(str, first), "/usr/bin", "/bin", *([str(Path(flock).parent)] if flock else [])]
-    return ":".join(dict.fromkeys(folders))
-
-
 def run_script(script, stubs, *args, env=None, code=0, **kwargs):
     bin_dir, log = stubs
     environment = {
-        "PATH": script_path(bin_dir),
+        "PATH": host_path(bin_dir),
         "RUNNER_UP_DOCKER": str(bin_dir / "docker"),
         "XDG_RUNTIME_DIR": str(log.parent),
         "IMAGES": str(log.parent / "images"),
@@ -951,7 +943,7 @@ def test_coordinator_start_requires_the_daemon_only_for_local_dind_places(
         )
     )
     env = {
-        "PATH": script_path(shim, bin_dir),
+        "PATH": host_path(shim, bin_dir),
         "RUNNER_UP_DOCKER_SOCK": str(sock),
         "RUNNER_UP_GUARD_PATH": str(tmp_path),
         "RUNNER_UP_DOCKERFILE": str(recipe),
@@ -1583,7 +1575,7 @@ def test_dind_image_maintenance_uses_the_base_without_rebuilding_it(stubs, tmp_p
     guard_path = tmp_path / "guard"
     guard_path.symlink_to("/proc", target_is_directory=True)
     env = {
-        "PATH": script_path(shim, bin_dir),
+        "PATH": host_path(shim, bin_dir),
         "RUNNER_UP_DOCKER_SOCK": str(sock),
         "DOCKER_CGROUP_DRIVER": "systemd",
         "RUNNER_UP_GUARD_PATH": str(guard_path),
@@ -1635,7 +1627,7 @@ def gate(tmp_path, *args, env=None, timeout=20, stdin=None):
             "some avg10=0.00 avg60=0.00 avg300=0.00 total=0\nfull avg10=0.00 avg60=1.00 avg300=0.00 total=0\n"
         )
     environment = {
-        "PATH": script_path(),
+        "PATH": host_path(),
         "BUILD_GATE_DIR": str(tmp_path / "gate"),
         "BUILD_GATE_SLOTS_FILE": str(tmp_path / "slots"),
         "BUILD_GATE_PRESSURE_FILE": str(pressure),
@@ -1795,7 +1787,7 @@ def shim(tmp_path, tool, *args, io="99.00", wrap=False):
     pressure = tmp_path / "pressure"
     pressure.write_text(f"full avg10=0.00 avg60={io} avg300=0.00 total=0\n")
     environment = {
-        "PATH": script_path(bindir, realdir),
+        "PATH": host_path(bindir, realdir),
         "BUILD_GATE_WORKER": "1",
         "BUILD_GATE_WORKER_DIR": str(tmp_path / "worker-gate"),
         "BUILD_GATE_WORKER_SLOTS_FILE": str(tmp_path / "worker-slots"),
@@ -1951,7 +1943,7 @@ def test_the_build_gate_install_puts_the_shims_before_rustup_in_the_shell_path(h
         )[0]
         env = {
             "HOME": str(home),
-            "PATH": f"{home}/.cargo/bin:{home}/.cargo/bin:{home}/.local/bin:/usr/bin:/bin",
+            "PATH": host_path(home / ".cargo/bin", home / ".cargo/bin", home / ".local/bin"),
         }
         out = subprocess.run(
             ["sh", "-c", block + "\nprintf '%s' \"$PATH\"\n"],

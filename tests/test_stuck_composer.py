@@ -7,6 +7,7 @@ import time
 from pathlib import Path
 
 import jinja2
+from host_path import host_path
 
 ROOT = Path(__file__).parents[1]
 TEMPLATE = ROOT / "blueprint/ansible/templates/stuck-composer.check.sh.j2"
@@ -53,7 +54,7 @@ def setup(tmp_path, pane_text, msg_age=300, seen=None):
             crewship_stuck_composer_poll=30,
         )
     )
-    env = {"PATH": f"{stubs}:/usr/bin:/bin", "LOG": str(tmp_path / "log"), "PANE": pane_text}
+    env = {"PATH": host_path(stubs), "LOG": str(tmp_path / "log"), "PANE": pane_text}
     out = subprocess.run(
         ["bash", str(script)], env=env, capture_output=True, text=True, check=True
     ).stdout

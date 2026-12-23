@@ -61,7 +61,7 @@ refute_grep() { # <name> <pattern> <text>
 run_spawn() {
   local fb=${1:-$fakebin}
   export FM_OMP_CONFIG="$OMP_CFG" FM_FAKE_QUOTA_CALLS="$LAB/calls" FM_FAKE_QUOTA_SNAPSHOT="$LAB/snapshot.json"
-  export PATH="$fb:/usr/bin:/bin:/usr/sbin:/sbin"
+  export PATH="$fb:${CREWSHIP_HOST_PATH:?run me from tests/test_firstmate_patches.py}"
   : > "$LAB/calls"
   fm_test_run_spawn "$HOME_DIR" "$PROJ" "$fb" t1 "$PROJ" \
     --mode direct-PR --yolo off --harness omp \

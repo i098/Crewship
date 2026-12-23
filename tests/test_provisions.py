@@ -21,6 +21,7 @@ from threading import Barrier, BrokenBarrierError, Event, Thread
 
 import pytest
 import yaml
+from host_path import host_path
 
 SPEC = importlib.util.spec_from_file_location(
     "provisions", Path(__file__).parents[1] / "scripts/provisions.py"
@@ -1722,7 +1723,7 @@ def test_sgrep_builds_from_git_links_warms_both_models_and_reports_change_only_o
         f'cp {tmp_path}/build"$(cat {release})" {cargo_bin}/sgrep\nchmod +x {cargo_bin}/sgrep\n'
     )
     cargo.chmod(0o755)
-    environment = {"PATH": "/usr/bin:/bin"}
+    environment = {"PATH": host_path()}
     assert installer.sgrep_install(tmp_path, environment) is True
     assert (tmp_path / ".local/bin/sgrep").resolve() == cargo_bin / "sgrep"
     lines = log.read_text().splitlines()

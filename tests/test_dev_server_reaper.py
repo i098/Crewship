@@ -9,6 +9,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
+from host_path import host_path
 
 ROOT = Path(__file__).parents[1]
 DOCTOR = ROOT / "blueprint/fleet/doctor"
@@ -58,7 +59,7 @@ def run(reaper, target, agent=""):
     home, _, doctor, bin_dir = reaper
     subprocess.run(
         [str(doctor / "dev-server-reaper.sh")],
-        env={"HOME": str(home), "PATH": f"{bin_dir}:/usr/bin:/bin",
+        env={"HOME": str(home), "PATH": host_path(bin_dir),
              "REAPER_DRY_RUN": "1", "TARGET_PID": str(target.pid), "AGENT_PID": str(agent)},
         check=True, capture_output=True, text=True, timeout=30,
     )

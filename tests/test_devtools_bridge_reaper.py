@@ -18,6 +18,7 @@ import uuid
 from pathlib import Path
 
 import pytest
+from host_path import host_path
 
 ROOT = Path(__file__).parents[1]
 SESSION = "fixture"
@@ -59,7 +60,7 @@ class Reaper:
         self.script.write_text(BRIDGE)
         self.spawned: list[int] = []
         self.env = {
-            "PATH": "/usr/bin:/bin",
+            "PATH": host_path(),
             "HOME": str(tmp),
             "STUB": str(self.stub),
             "BRIDGE_REAPER_MARK": self.mark,
