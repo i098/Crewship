@@ -74,7 +74,11 @@ def branch(tmp_path, *changes):
         )
 
     git("init", "-b", "main")
-    git("commit", "--allow-empty", "-m", "Base")
+    rule = repo / "scripts/check_pr_body.py"
+    rule.parent.mkdir()
+    rule.write_text((ROOT / "scripts/check_pr_body.py").read_text())
+    git("add", "scripts")
+    git("commit", "-m", "Base")
     git("tag", "base")
     for subject, files in changes:
         for path, text in files.items():
@@ -250,31 +254,31 @@ def test_every_mix_of_answered_commits_keeps_the_rule(tmp_path):
             assert {e.partition(": this commit")[0] for e in errors} == missing, (answered, errors)
 
 
-def test_changes_authored_before_the_rule_pass_without_an_answers_file(tmp_path):
-    # Changes queued before answers files existed must not stop their batch: a batch replays each
-    # commit with its first author date, after the commit that brought in the rule.
+def test_a_batch_whose_base_lacks_the_rule_passes_without_answers_files(tmp_path):
+    # The batch that brings in the rule also carries changes queued before it; their commits have
+    # no answers file and rewritten author dates, so only the base can say whether the rule binds.
     repo = tmp_path / "repo"
     repo.mkdir()
 
-    def git(*args, date):
+    def git(*args):
         subprocess.run(
             ["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@t", *args],
             check=True, capture_output=True,
-            env={**os.environ, "GIT_AUTHOR_DATE": date[0], "GIT_COMMITTER_DATE": date[1]},
         )
 
-    git("init", "-b", "main", date=("2026-12-01T00:00Z",) * 2)
-    git("commit", "--allow-empty", "-m", "Base", date=("2026-12-01T00:00Z",) * 2)
+    git("init", "-b", "main")
+    git("commit", "--allow-empty", "-m", "Base")
+    git("tag", "base")
+    git("commit", "--allow-empty", "-m", FIRST)
     rule = repo / "scripts/check_pr_body.py"
     rule.parent.mkdir()
     rule.write_text((ROOT / "scripts/check_pr_body.py").read_text())
-    git("add", "scripts", date=("2026-12-21T00:00Z",) * 2)
-    git("commit", "-m", "fix(ci): read answers files", date=("2026-12-21T00:00Z",) * 2)
-    git("tag", "base", date=("2026-12-21T00:00Z",) * 2)
-    queued = ("2026-12-20T00:00Z", "2026-12-22T00:00Z")
-    git("commit", "--allow-empty", "-m", FIRST, date=queued)
+    git("add", "scripts")
+    git("commit", "-m", "fix(ci): read answers files")
+    git("commit", "--allow-empty", "-m", SECOND)
     with mock.patch.dict(os.environ, {"GIT_DIR": str(repo / ".git")}):
         assert checker.answers_errors("base", "HEAD", TEMPLATE, each_commit=True) == []
-        git("commit", "--allow-empty", "-m", SECOND, date=("2026-12-22T00:00Z",) * 2)
+        git("tag", "-f", "base")
+        git("commit", "--allow-empty", "-m", SECOND)
         errors = checker.answers_errors("base", "HEAD", TEMPLATE, each_commit=True)
     assert errors == [f"{SECOND}: this commit adds no pr.d/**/*.md answers file."]

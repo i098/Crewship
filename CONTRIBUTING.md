@@ -300,7 +300,7 @@ The description does not hold each change's filled template, so every change com
 For a batch, the `pull request body` check reads the answers from `git diff base...head`, not from the description.
 Each `pr.d/` file must start with an issue reference and keep every checklist item, ticked or explained, as the body checker requires.
 A commit on a batch branch that adds no `pr.d/` file fails the check, which names its subject.
-A commit authored before the commit that brought in this rule needs no `pr.d/` file, so changes written before it still merge.
+The rule applies once it is on the base branch: a batch whose base lacks it needs no `pr.d/` files, so changes queued before it still merge.
 A batch description that already holds a filled template is checked as written, and still needs no `pr.d/` file.
 On any other pull request the body holds the answers, and a `pr.d/` file there is checked too.
 

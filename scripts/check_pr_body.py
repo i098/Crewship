@@ -298,18 +298,18 @@ def answers_errors(base, head, template, *, each_commit=False):
         answered = set(git(
             "log", "--no-merges", "--diff-filter=AM", "--format=%H", f"{base}..{head}", "--", spec
         ).split())
-        # Changes written before the rule existed carry no answers file. A batch replays each
-        # commit, keeping its author date and taking a new commit date, so a commit authored
-        # before the rule's commit was committed predates the rule.
-        introduced = git(
-            "log", "--reverse", "--format=%ct", f"-SANSWERS = \"{ANSWERS}\"", head,
-            "--", "scripts/check_pr_body.py",
-        ).split()
-        rule_time = int(introduced[0]) if introduced else 0
-        log = git("log", "--no-merges", "--format=%H %at %s", f"{base}..{head}")
+        # Changes queued before the rule merged carry no answers file. The batch builder rewrites
+        # author dates, so a date cannot tell them apart; the rule binds only once it is on base.
+        try:
+            in_force = f'ANSWERS = "{ANSWERS}"' in git("show", f"{base}:scripts/check_pr_body.py")
+        except subprocess.CalledProcessError:
+            in_force = False
+        if not in_force:
+            return errors
+        log = git("log", "--no-merges", "--format=%H %s", f"{base}..{head}")
         for line in log.splitlines():
-            commit, authored, subject = line.split(" ", 2)
-            if commit not in answered and int(authored) >= rule_time:
+            commit, subject = line.split(" ", 1)
+            if commit not in answered:
                 errors.append(f"{subject}: this commit adds no {ANSWERS} answers file.")
     return errors
 
