@@ -1367,3 +1367,63 @@ def test_bootstrap_rolls_back_the_home_through_the_failed_generation(tmp_path: P
     assert f"home-rollback:{(tmp_path / 'home-gen-2').resolve()} {(tmp_path / 'home-gen-1').resolve()}" in events
     assert "activate:home-old" not in events
 
+
+
+@pytest.mark.parametrize("fail", ["verify", "home-switch", None])
+def test_bootstrap_undoes_a_first_switch(tmp_path: Path, fail: str | None) -> None:
+    """Review finding: on a host with no system-manager or Home Manager generation (the rebuilt agents box), a failed
+    first switch had nothing to roll back to and kept the switched config. bootstrap.sh now runs
+    first-switch-undo.sh: deactivate (which puts back nix.conf), the account files from before, and the home's links
+    and crewship-bak files; a verify that passes keeps the switch and stops the undo timer."""
+    run_env, sys_profile, home_profile, log_file = _setup_bootstrap_env(
+        tmp_path, verify_rc=1 if fail == "verify" else 0, new_firewall=True, home_rc=1 if fail == "home-switch" else 0
+    )
+    sys_profile.unlink()
+    home_profile.unlink()
+    unit = Path(run_env["CREWSHIP_FIREWALL_UNIT"])
+    accounts = tmp_path / "etc/passwd"
+    accounts.write_text("crew:x:1000:1000::/home/crew:/bin/bash\n", encoding="utf-8")
+    _write_exe(
+        tmp_path / "sys-gen-2/bin/deactivate",
+        f"#!/bin/sh\nrm -f {unit}\necho 'crew:x:1000:1000::/home/crew:/usr/sbin/nologin' > {accounts}\n"
+        f"echo 'deactivate:sys' >> {log_file}\n",
+    )
+    stub_bin = tmp_path / "bin"
+    _write_exe(
+        stub_bin / "nix-env",
+        f'#!/bin/sh\ncase $1 in -e) echo "erase:$2" >> {log_file} ;; -i) echo "install:$(basename "$2")" >> {log_file} ;; esac\n',
+    )
+    _write_exe(stub_bin / "systemd-run", f'#!/bin/sh\necho "systemd-run:$*" >> {log_file}\n')
+    home_dir = tmp_path / "home"
+    (tmp_path / "home-gen-2/home-files").mkdir()
+    (tmp_path / "home-gen-2/home-files/.bashrc").write_text("nix bashrc\n", encoding="utf-8")
+    (home_dir / ".bashrc").symlink_to("/nix/store/0aw7n1c-home-manager-files/.bashrc")
+    (home_dir / ".bashrc.crewship-bak").write_text("own bashrc\n", encoding="utf-8")
+    state = tmp_path / "first-switch"
+    run_env.update(CREWSHIP_BOOTSTRAP_ETC=str(tmp_path / "etc"), CREWSHIP_FIRST_SWITCH_STATE=str(state))
+
+    res = subprocess.run(
+        ["sh", str(BOOTSTRAP_BIN), "--flake", "path:/tmp/fake#test-host", "--user", "crew"],
+        env=run_env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    events = log_file.read_text(encoding="utf-8").splitlines()
+    timer = [e for e in events if e.startswith("systemd-run:")]
+    assert len(timer) == 1 and timer[0].endswith("first-switch-undo.sh --user crew")
+    assert events.index(timer[0]) < events.index("switch:system")
+    assert not state.exists()
+    if fail is None:
+        assert res.returncode == 0, res.stdout + res.stderr
+        assert "deactivate:sys" not in events
+        assert sys_profile.resolve().name == "sys-gen-2"
+        return
+    assert res.returncode == 1
+    assert "first-switch-undo: done" in res.stdout
+    assert events.index("erase:home-manager-path") < events.index("deactivate:sys")
+    _assert_firewall_released(tmp_path, events, "deactivate:sys")
+    assert not sys_profile.exists() and not sys_profile.is_symlink()
+    assert not home_profile.exists() and not home_profile.is_symlink()
+    assert (home_dir / ".bashrc").read_text(encoding="utf-8") == "own bashrc\n"
+    assert accounts.read_text(encoding="utf-8") == "crew:x:1000:1000::/home/crew:/bin/bash\n"

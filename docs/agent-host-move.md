@@ -165,6 +165,20 @@ To go back by hand after a good switch, as root first keep the path of the Nix `
 The pull does not retry a commit it handled, so push a fixed commit to `release` to move on.
 To leave Nix and go back to Ansible, use the undo step above.
 
+#### Undo a first switch
+
+A host's first switch has no generation from before it, so `bootstrap.sh` cannot roll back.
+It runs `blueprint/nix/first-switch-undo.sh --user <account>` instead when a step of that switch or its verification fails.
+Before that switch it copies `/etc/passwd`, `group`, `shadow` and `gshadow` to `/var/lib/crewship/first-switch/`.
+It also starts the `crewship-first-switch-undo` timer, which runs the same undo after 30 minutes (`CREWSHIP_FIRST_SWITCH_UNDO_AFTER`) when the run dies first, such as when the SSH session that ran it is cut.
+When the verification passes, it stops the timer and deletes the copies.
+The undo does these steps in order:
+
+1. When the account had no home generation before the switch, it removes the new home's links into `/nix/store` and puts back the files that `-b crewship-bak` moved aside (`blueprint/maintenance/crewship-home-first-undo`). Then it removes `home-manager-path` and the home profile, and puts back the paths from `~/.local/state/crewship/pre-nix-backup`.
+2. It runs the system profile's `deactivate`. This removes the managed `/etc` files, puts back each `.system-manager-backup` file (such as `/etc/nix/nix.conf`) and stops the managed units. Then it removes the profile.
+3. It copies back the four account files, because `deactivate` locks every account that the config declared.
+4. It reloads systemd and restarts `nix-daemon`.
+
 ### Nix store checks inside an appimage-run worker
 
 On a host where the Infinitary worker runs under `appimage-run`, every crew shell runs inside the worker's bubblewrap sandbox (nixpkgs `build-fhsenv-bubblewrap`).
