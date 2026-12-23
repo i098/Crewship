@@ -1404,6 +1404,13 @@ EOF
     test ! -e "$TMPDIR/deployed"
     touch $out
   '';
+  # crewship-verify and the no-mistakes daemon run the home's omp-as-pi with a PATH that has no omp (the first live
+  # agents switch rolled back on "omp not found on PATH"), so its preflight must find the pinned omp by itself.
+  ompAsPiCheck = pkgs.runCommand "crewship-omp-as-pi-finds-omp" { } ''
+    export HOME=$TMPDIR
+    PATH=${pkgs.coreutils}/bin ${agentHome.home-files}/.no-mistakes/omp-as-pi/omp-as-pi --omp-as-pi-check
+    touch $out
+  '';
 in
 {
   inherit systemConfigs homeConfigurations;
@@ -1424,6 +1431,7 @@ in
     token-suggestions-removal = tsRemovalCheck;
     worker-caps = workerCapsCheck;
     home-rollback = rollbackCheck;
+    omp-as-pi-finds-omp = ompAsPiCheck;
   } // lib.mapAttrs' (role: _: lib.nameValuePair "golden-${role}" (pkgs.runCommand "golden-${role}" { } ''
     ${pkgs.python3}/bin/python3 ${./golden.py} ${systemConfigs.${role}.config.crewship.rendered} \
       ${homeConfigurations.${role}.config.crewship.rendered} > listing
