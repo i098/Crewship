@@ -7,3 +7,11 @@ updates:
       interval: weekly
     # A pin bump has no changelog fragment (changelog.yml check).
     labels: [dependencies, no changelog]
+  # The Vercel CLI that the harbor workflow deploys with (site/deploy/bun.lock).
+  - package-ecosystem: bun
+    directory: /site/deploy
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 3
+    labels: [dependencies, no changelog]
