@@ -1408,7 +1408,8 @@ EOF
   # agents switch rolled back on "omp not found on PATH"), so its preflight must find the pinned omp by itself.
   ompAsPiCheck = pkgs.runCommand "crewship-omp-as-pi-finds-omp" { } ''
     export HOME=$TMPDIR
-    PATH=${pkgs.coreutils}/bin ${agentHome.home-files}/.no-mistakes/omp-as-pi/omp-as-pi --omp-as-pi-check
+    # coreutils and grep stand in for the host /usr/bin that crewship-verify's PATH holds.
+    PATH=${pkgs.coreutils}/bin:${pkgs.gnugrep}/bin ${agentHome.home-files}/.no-mistakes/omp-as-pi/omp-as-pi --omp-as-pi-check
     touch $out
   '';
 in
