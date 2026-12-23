@@ -472,8 +472,7 @@ check_ship_dock_refuses_overwrite() {
 check_verify() {
     local name flake verify
     flake="path:${CF_ROOT}/.local/host-flake"
-    name=$(sed -n 's/^    name = "\(.*\)";$/\1/p' "${CF_ROOT}/.local/host-flake/flake.nix")
-    [ -n "${name}" ] || fail "the switch wrote no host flake"
+    name=$(jq -er .name "${CF_ROOT}/.local/host-flake/host.json") || fail "the switch wrote no host flake"
     verify=$(nix build --no-link --print-out-paths "${flake}#systemConfigs.${name}") || fail "cannot build the system config"
     verify="$(jq -er '.entries["crewship/verify.json"].source' "${verify}/etcFiles/etcFiles.json")/crewship/verify.json"
     nix run "${flake}#crewship-verify" -- --config "${verify}" || fail "crewship-verify failed"
