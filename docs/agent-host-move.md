@@ -108,7 +108,7 @@ The public skills and rules follow `public_skills`; with no key, they stay curre
 Private skills and rules always install.
 With `instructions_mode: append`, it writes the Crewship block only: text that you added outside the block stays in the backup, so put it in a rule file.
 
-Undo: as root, run `blueprint/nix/takeover.sh --flake <fleet>#<name> --user <account> --undo`. It runs `system-manager deactivate`, starts UFW again if the Nix firewall stopped it, puts the home paths moved aside to `~/.local/state/crewship/pre-nix-backup` back as the account in place of the Nix home's links, and then moves each file in `/var/lib/crewship/ansible-backup/` back to its path (so directories keep their owner). Then enable the Ansible units again with `./ship.sh launch`.
+Undo: as root, run `blueprint/nix/takeover.sh --flake <fleet>#<name> --user <account> --undo`. It runs `system-manager deactivate`, starts UFW again if the Nix firewall stopped it, puts the home paths moved aside to `~/.local/state/crewship/pre-nix-backup` back as the account in place of the Nix home's links, and then runs `blueprint/nix/ansible-restore.sh`, which moves each file in `/var/lib/crewship/ansible-backup/` back to its path (so directories keep their owner) and enables each Ansible unit that the takeover disabled.
 
 ### What a Nix switch keeps running
 
@@ -178,7 +178,8 @@ The undo does these steps in order:
 1. When the account had no home generation before the switch, it removes the new home's links into `/nix/store` and puts back the files that `-b crewship-bak` moved aside (`blueprint/maintenance/crewship-home-first-undo`). Then it removes `home-manager-path`, the home profile and each path that is not on the list, such as `~/.cargo/config.toml` and `~/.nix-profile`, and puts back the paths from `~/.local/state/crewship/pre-nix-backup`.
 2. It runs the system profile's `deactivate`. This removes the managed `/etc` files, puts back each `.system-manager-backup` file (such as `/etc/nix/nix.conf`) and stops the managed units. Then it removes the profile.
 3. It copies back the four account files, because `deactivate` locks every account that the config declared.
-4. It reloads systemd, restarts `nix-daemon` and removes each new folder that is empty.
+4. After a takeover, it runs `blueprint/nix/ansible-restore.sh`: each file in `/var/lib/crewship/ansible-backup/` goes back to its path, and each Ansible unit that `takeover.sh` disabled is enabled again. A rerun of `takeover.sh` then starts clean.
+5. It reloads systemd, restarts `nix-daemon` and removes each new folder that is empty.
 
 ### Nix store checks inside an appimage-run worker
 

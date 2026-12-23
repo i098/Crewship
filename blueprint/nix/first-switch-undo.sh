@@ -68,6 +68,8 @@ fi
 for f in passwd group shadow gshadow; do
   [ ! -e "$state/$f" ] || cp -p "$state/$f" "$etc/$f"
 done
+# A takeover's first switch: after deactivate, so the Ansible files go back to paths no managed file holds.
+sh "$(dirname "$0")/ansible-restore.sh" --user "$user"
 systemctl daemon-reload
 systemctl restart nix-daemon
 dirs=$(cat "$state/new-dirs" 2>/dev/null || true)
