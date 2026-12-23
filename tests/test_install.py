@@ -697,36 +697,36 @@ def test_install_preserves_legacy_state_and_cache_during_migration(release, tmp_
             ]
         )
     )
-    (release.crewship / "ship.sh").write_text(
-        SHIP + "\ncase $1 in\n"
-        "  switch) set -- ;;\n"
-        "  *) exit 0 ;;\n"
-        "esac\n"
-        f'exec "{Path(sys.executable).parent / "ansible-playbook"}"'
-        f' -i localhost, "{playbook}" "$@"\n'
-    )
-    release.env["ANSIBLE_PIPELINING"] = "1"
     result = release.install("v1.0.0")
+    assert result.returncode == 0, install_log(result).read_text()
+    assert install_log(result).stat().st_mode & 0o777 == 0o600
+    # The installer carries the pre-rename paths untouched; the Ansible rename moves them in its own apply.
+    assert (release.home / ".local/state/code-factory/data").read_text() == ".local/state"
+
+    def rename():
+        return subprocess.run(
+            [str(Path(sys.executable).parent / "ansible-playbook"), "-i", "localhost,", str(playbook)],
+            env={**release.env, "ANSIBLE_PIPELINING": "1"}, capture_output=True, text=True,
+        )
+
+    result = rename()
     if conflict:
         assert result.returncode != 0
-        assert (
-            f"{conflict.parent / 'code-factory'} and {conflict}" in install_log(result).read_text()
-        )
+        assert f"{conflict.parent / 'code-factory'} and {conflict}" in result.stdout + result.stderr
         assert (conflict / "data").read_text() == "keep"
         assert (release.home / ".local/state/code-factory/data").read_text() == ".local/state"
         assert (release.home / ".cache/code-factory/data").read_text() == ".cache"
         assert (system_old / "data").read_text() == "system"
         return
-    assert result.returncode == 0, install_log(result).read_text()
+    assert result.returncode == 0, result.stdout + result.stderr
     for directory in (".local/state", ".cache"):
         assert not (release.home / directory / "code-factory").exists()
         assert (release.home / directory / "crewship/data").read_text() == directory
     assert not system_old.exists()
     assert (system_new / "data").read_text() == "system"
-    assert install_log(result).stat().st_mode & 0o777 == 0o600
-    repeated = release.install("v1.0.0")
-    assert repeated.returncode == 0, install_log(repeated).read_text()
-    assert "changed=0" in install_log(repeated).read_text()
+    repeated = rename()
+    assert repeated.returncode == 0, repeated.stdout + repeated.stderr
+    assert "changed=0" in repeated.stdout
 
 
 @pytest.mark.parametrize("terminal", [False, True])

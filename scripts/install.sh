@@ -237,6 +237,7 @@ main() {
   local sudo=sudo
   [ "$(id -u)" -ne 0 ] || sudo=
   command -v apt-get >/dev/null || { echo 'install.sh: needs Ubuntu 24.04 or 26.04 (apt-get)' >&2; return 1; }
+  [ "$(uname -m)" = x86_64 ] || { echo "install.sh: needs an x86_64 machine; Crewship's Nix packages are built for x86_64 only (this is $(uname -m))" >&2; return 1; }
 
   ref=$(resolve_release "$repo" "$ref")
   echo "Installing Crewship $ref"

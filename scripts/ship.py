@@ -486,65 +486,43 @@ def host_facts():
     }
 
 
-def nix_value(value, indent=""):
-    """A JSON-shaped value as a Nix expression."""
-    inner = indent + "  "
-    if isinstance(value, bool):
-        return "true" if value else "false"
-    if value is None:
-        return "null"
-    if isinstance(value, (int, float)):
-        return json.dumps(value)
-    if isinstance(value, str):
-        return json.dumps(value).replace("${", "\\${")
-    if isinstance(value, list):
-        if not value:
-            return "[ ]"
-        return "[\n" + "".join(f"{inner}{nix_value(v, inner)}\n" for v in value) + indent + "]"
-    if not value:
-        return "{ }"
-    return (
-        "{\n"
-        + "".join(
-            f"{inner}{json.dumps(str(k))} = {nix_value(v, inner)};\n" for k, v in value.items()
-        )
-        + indent
-        + "}"
-    )
-
-
 def host_name():
     return re.sub(r"[^A-Za-z0-9-]", "-", platform.node().split(".")[0]) or "host"
 
 
 def write_host_flake(document, source, allow_build=True):
     """Write .local/host-flake: the Crewship flake as input plus this host's document and facts."""
+    if platform.machine().lower() not in ("x86_64", "amd64"):
+        raise SystemExit(f"Crewship's Nix packages are built for x86_64 only; this host is {platform.machine()}")
     config = dict(document["crewship"])
     config["data_dir"] = resolve_data_dir(config)
-    account = None
     try:
-        account = pwd.getpwnam(config["user"])
+        uid = pwd.getpwnam(config["user"]).pw_uid
     except KeyError:
-        pass
-    if account:
-        config.setdefault("uid", account.pw_uid)
+        # A new account takes the first free uid from 1000, as useradd would (a cloud image's ubuntu user has 1000).
+        taken = {entry.pw_uid for entry in pwd.getpwall()}
+        uid = next(n for n in range(1000, 60000) if n not in taken)
+    config.setdefault("uid", uid)
     name = host_name()
     HOST_FLAKE.mkdir(mode=0o700, parents=True, exist_ok=True)
-    text = (
-        "# Written by ship.sh from .local/host.yml; ship.sh switch rewrites it. Edit host.yml, not this file.\n"
-        "{\n"
-        f"  inputs.crewship.url = {json.dumps(source)};\n"
-        "  outputs = { crewship, ... }: crewship.lib.hostFlake {\n"
-        f"    name = {json.dumps(name)};\n"
-        f"    allowBuild = {nix_value(allow_build)};\n"
-        f"    facts = {nix_value(host_facts(), '    ')};\n"
-        f"    config = {nix_value(config, '    ')};\n"
-        "  };\n"
-        "}\n"
-    )
-    flake = HOST_FLAKE / "flake.nix"
-    if not flake.exists() or flake.read_text() != text:
-        flake.write_text(text)
+    # The values go through JSON, not Nix string syntax: builtins.fromJSON reads every character as written.
+    files = {
+        "host.json": json.dumps(
+            {"name": name, "allowBuild": allow_build, "facts": host_facts(), "config": config},
+            indent=2, sort_keys=True, ensure_ascii=False,
+        ) + "\n",
+        "flake.nix": (
+            "# Written by ship.sh from .local/host.yml; ship.sh switch rewrites it. Edit host.yml, not this file.\n"
+            "{\n"
+            f"  inputs.crewship.url = {json.dumps(source)};\n"
+            "  outputs = { crewship, ... }: crewship.lib.hostFlake (builtins.fromJSON (builtins.readFile ./host.json));\n"
+            "}\n"
+        ),
+    }
+    for file, text in files.items():
+        path = HOST_FLAKE / file
+        if not path.exists() or path.read_text(encoding="utf-8") != text:
+            path.write_text(text, encoding="utf-8")
     return name
 
 

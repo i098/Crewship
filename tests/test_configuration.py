@@ -2097,3 +2097,35 @@ def test_switch_without_systemd_runs_the_setup_units_a_user_manager_would_start(
 
     setup.write_text("#!/bin/sh\nexit 3\n")
     assert ship.run_oneshot_units(tmp_path) == 3
+
+
+@pytest.mark.skipif(shutil.which("nix") is None, reason="needs nix to read the host flake")
+def test_host_flake_gives_nix_every_host_value_as_written(tmp_path, monkeypatch):
+    """Intent (review of the Nix installer): a host.yml value reaches Nix unchanged, non-ASCII included, and a new
+    account gets a uid no existing account has."""
+    monkeypatch.setattr(ship, "HOST_FLAKE", tmp_path / "host-flake")
+    monkeypatch.setattr(ship, "host_facts", lambda: {"architecture": "x86_64"})
+    monkeypatch.setattr(ship.platform, "machine", lambda: "x86_64")
+    document = {"crewship": {"user": "crewship-test-new-account", "home": "/home/zoë", "data_dir": "/srv/café ${x}"}}
+    ship.write_host_flake(document, "path:/unused")
+    host = json.loads(
+        subprocess.run(
+            ["nix", "eval", "--json", "--impure", "--expr",
+             f"builtins.fromJSON (builtins.readFile {tmp_path / 'host-flake/host.json'})"],
+            capture_output=True, text=True, check=True,
+        ).stdout
+    )
+    assert host["config"]["home"] == "/home/zoë"
+    assert host["config"]["data_dir"] == "/srv/café ${x}"
+    assert host["config"]["uid"] >= 1000
+    assert host["config"]["uid"] not in {entry.pw_uid for entry in ship.pwd.getpwall()}
+    assert "builtins.readFile ./host.json" in (tmp_path / "host-flake/flake.nix").read_text()
+
+
+def test_host_flake_refuses_a_machine_the_nix_packages_are_not_built_for(tmp_path, monkeypatch):
+    """Intent (review of the Nix installer): an arm64 server stops before Nix, not in evaluation."""
+    monkeypatch.setattr(ship, "HOST_FLAKE", tmp_path / "host-flake")
+    monkeypatch.setattr(ship.platform, "machine", lambda: "aarch64")
+    with pytest.raises(SystemExit, match="x86_64 only; this host is aarch64"):
+        ship.write_host_flake({"crewship": {"user": "crew", "home": "/home/crew"}}, "path:/unused")
+    assert not (tmp_path / "host-flake").exists()

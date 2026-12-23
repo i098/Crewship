@@ -428,4 +428,4 @@ Because the seed is first-write-only, an edit to `blueprint/config/omp.yml` neve
 
 2. Merge the changes you want into `~/.omp/agent/config.yml` by hand, or use `/settings` and `/model` in a session.
 
-To upgrade omp itself, run `./ship.sh switch`: it installs the newest published omp and relinks `~/.local/bin/omp`.
+To upgrade omp itself, update Crewship (the bump-nix-pins job moves the omp pin in `nix/pkgs/pins.json`), then run `./ship.sh switch`: it links the pinned omp into `~/.local/bin/omp`.
