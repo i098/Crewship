@@ -186,14 +186,14 @@ jobs:
       # worker take the tail of a busy one's queue, so the long node tests do not set the finish.
       # Every change runs all Python tests; a change under apps/imessage/ only skips the smokes below.
       # The patch-layer tests that exercise real upstream Firstmate need the
-      # revision the carried patches were verified against (blueprint/patches/
-      # firstmate/verified-revision); without it they skip.
-      - name: Clone the verified Firstmate revision for patch-layer tests
+      # pinned revision (nix/pkgs/pins.json), the one base every host installs;
+      # without it they skip.
+      - name: Clone the pinned Firstmate revision for patch-layer tests
         run: |
-          rev=$(cat blueprint/patches/firstmate/verified-revision)
-          git clone --quiet https://github.com/kunchenguid/firstmate.git "$RUNNER_TEMP/firstmate-verified"
-          git -C "$RUNNER_TEMP/firstmate-verified" checkout --quiet -B main "$rev"
-          echo "FIRSTMATE_TEST_SOURCE=$RUNNER_TEMP/firstmate-verified" >> "$GITHUB_ENV"
+          rev=$(jq -r .tools.firstmate.rev nix/pkgs/pins.json)
+          git clone --quiet https://github.com/kunchenguid/firstmate.git "$RUNNER_TEMP/firstmate-pinned"
+          git -C "$RUNNER_TEMP/firstmate-pinned" checkout --quiet -B main "$rev"
+          echo "FIRSTMATE_TEST_SOURCE=$RUNNER_TEMP/firstmate-pinned" >> "$GITHUB_ENV"
       - name: Python tests
         env:
           CREWSHIP_TEST_SHARD: ${{ matrix.shard }}/4
