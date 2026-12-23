@@ -163,6 +163,32 @@ To go back by hand after a good switch, as root first keep the path of the Nix `
 The pull does not retry a commit it handled, so push a fixed commit to `release` to move on.
 To leave Nix and go back to Ansible, use the undo step above.
 
+### Nix store checks inside an appimage-run worker
+
+On a host where the Infinitary worker runs under `appimage-run`, every crew shell runs inside the worker's bubblewrap sandbox (nixpkgs `build-fhsenv-bubblewrap`).
+That sandbox mounts a tmpfs over the system glibc's `etc/` and adds the links `ld.so.conf` and `ld.so.cache`, so the sandbox shows two files that the store path does not hold.
+The store on disk stays intact, and builds are not affected, because the Nix daemon reads the real store.
+A Nix client hashes the path itself, so inside the sandbox it hashes the changed view:
+
+- `nix store verify` and `nix-store --verify-path` report `was modified`.
+- `nix-store --export` stops with `hash of path ... has changed`, so a closure export that holds this glibc fails.
+- `nix copy` to a file cache (`file://`) exits 0, but the cache holds the changed bytes and fails its own verify.
+
+Do not run `nix-store --repair-path` for this: it writes the same bytes again, and the sandbox view stays the same.
+Run the client in the user service manager instead, which is outside the sandbox, and verify every copy destination:
+
+```bash
+p=/nix/store/<hash>-glibc-<version>   # or any closure that holds it
+systemd-run --user --pipe --wait --collect --quiet -- nix store verify --no-trust "$p"
+systemd-run --user --pipe --wait --collect --quiet -- nix-store --export $(nix-store -qR "$p") > closure.export
+systemd-run --user --pipe --wait --collect --quiet -- nix copy --to "file://$PWD/cache" "$p"
+systemd-run --user --pipe --wait --collect --quiet -- nix store verify --no-trust --store "file://$PWD/cache" "$p"
+```
+
+`--pipe` passes standard input and output through, so a redirect such as `> closure.export` works, and the unit returns the command's exit code.
+Give absolute paths, as `$PWD` does above, because the unit does not start in the current folder.
+To see whether a shell is inside the sandbox, list the `etc/` folder of the glibc path that the error names: `ld.so.conf` there means the sandbox view.
+
 ### Host module options
 
 `nix/system/host.nix` exposes four option groups beside `crewship.config`:
