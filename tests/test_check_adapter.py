@@ -4,6 +4,7 @@ import subprocess
 from pathlib import Path
 
 import pytest
+from host_path import host_path
 
 ROOT = Path(__file__).parents[1]
 SCRIPT = ROOT / "blueprint/config/omp-as-pi/check-adapter.sh"
@@ -40,7 +41,7 @@ def check_adapter(tmp_path, default, plan=None, *args):
     curl.write_text(STUB_CURL)
     curl.chmod(0o755)
     env = {
-        "PATH": f"{bin_dir}:/usr/bin:/bin",
+        "PATH": host_path(bin_dir),
         "HOME": str(tmp_path),
         "STUB_DEFAULT": default,
         "STUB_PLAN": " ".join(f"{name}={spec}" for name, spec in (plan or {}).items()),

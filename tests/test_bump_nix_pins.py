@@ -16,6 +16,7 @@ from pathlib import Path
 from unittest import mock
 
 import pytest
+from host_path import host_path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "scripts"))
@@ -192,7 +193,7 @@ def test_forgejo_gpg_verification_rejects_tampered_binary_or_wrong_key() -> None
         gnupg_home.mkdir(mode=0o700)
         env = {
             "GNUPGHOME": str(gnupg_home),
-            "PATH": "/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin",
+            "PATH": host_path("/usr/local/bin", "/opt/homebrew/bin"),
         }
         batch = (
             "%no-protection\n"

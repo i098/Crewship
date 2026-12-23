@@ -14,6 +14,7 @@ from pathlib import Path
 
 import pytest
 import yaml
+from host_path import host_path
 from retired_probe import PROBE
 
 ROOT = Path(__file__).parents[1]
@@ -1147,7 +1148,7 @@ def test_board_environment_reaches_new_shells_and_agents_and_is_removed_on_opt_o
             ["bash", "--noprofile", "--norc", "-c",
              'source "$1"; printf "%s\\n%s\\n" "${CREWBOARD_SOCKET-unset}" '
              '"$CHROME_DEVTOOLS_AXI_MCP_PATH"', "bash", str(profile)],
-            env={"HOME": str(tmp_path), "PATH": "/usr/bin:/bin"},
+            env={"HOME": str(tmp_path), "PATH": host_path()},
             capture_output=True, text=True, check=True,
         )
         assert shell.stdout.splitlines() == [

@@ -173,6 +173,13 @@ jobs:
         if: matrix.shard == 1
         run: uv run ruff check .
 
+      # tests/host_path.py puts this pinned toolset (nix/pkgs/test-tools.nix) before the runner's
+      # /usr/bin, so CI runs the tests with the same bash, coreutils, git and util-linux as a NixOS host.
+      - uses: DeterminateSystems/nix-installer-action@3138316df39ed29be04236d7ffc686fa525866aa # v23
+
+      - name: Build the pinned test toolset
+        run: echo "CREWSHIP_TEST_TOOLS=$(nix build .#test-tools --no-link --print-out-paths --print-build-logs)/bin" >> "$GITHUB_ENV"
+
       # tests/test_configuration.py runs koncreet.yml under fakeroot when not root.
       - name: Install fakeroot
         timeout-minutes: 5

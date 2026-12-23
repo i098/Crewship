@@ -2,8 +2,10 @@
 
 import shutil
 import subprocess
+from pathlib import Path
 
 import yaml
+from host_path import host_path
 from test_imessage import ROOT
 
 
@@ -17,7 +19,7 @@ def installed(tmp_path):
 
 def claim(cmd, claims, actor, *args):
     env = {
-        "PATH": "/usr/bin:/bin:" + shutil.which("bun").rsplit("/", 1)[0],
+        "PATH": host_path(Path(shutil.which("bun")).parent),
         "FM_IMESSAGE_CLAIMS": str(claims),
         "FM_CLAIM_ACTOR": actor,
     }

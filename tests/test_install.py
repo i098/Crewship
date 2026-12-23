@@ -23,7 +23,7 @@ from urllib.parse import urlsplit
 
 import pytest
 import yaml
-from system_path import system_path
+from host_path import host_path
 
 ROOT = Path(__file__).parents[1]
 BASH = shutil.which("bash")
@@ -305,7 +305,7 @@ class Release:
             (bin_dir / name).write_text(body)
             (bin_dir / name).chmod(0o755)
         self.env = {
-            "PATH": system_path(bin_dir),
+            "PATH": host_path(bin_dir),
             "HOME": str(self.home),
             "MIRROR": str(self.mirror),
             # git ls-remote of the GitHub URL reads the local repo, whose tags stand in for the release tags.
@@ -543,7 +543,7 @@ def test_interrupt_during_package_lock_wait_does_not_hang(release, tmp_path):
         "sudo": '#!/bin/sh\nexec "$@"\n',
         "apt-get": "#!/bin/sh\necho 'E: Could not get lock /var/lib/apt/lists/lock'\nexit 100\n",
         "sleep": "#!/bin/sh\necho ready-to-interrupt >/dev/tty\n"
-        f"exec {shutil.which('sleep', path=system_path())} 60\n",
+        f"exec {shutil.which('sleep', path=host_path())} 60\n",
     }.items():
         (bin_dir / name).write_text(body)
         (bin_dir / name).chmod(0o755)
@@ -567,10 +567,9 @@ def test_install_questions_keep_terminal_and_capture_output(release, question_st
     (release.home / "Dev/firstmate").mkdir(parents=True)
     omp = release.home / ".local/bin/omp"
     omp.parent.mkdir(parents=True)
-    # ship.py runs omp under util-linux script with PATH=~/.local/bin:/usr/local/bin:/usr/bin:/bin,
-    # where a NixOS host has no script.
-    if not shutil.which("script", path="/usr/bin:/bin"):
-        (omp.parent / "script").symlink_to(shutil.which("script", path=system_path()))
+    # ship.py runs omp under util-linux script with its own PATH, where a NixOS host has no script.
+    if not shutil.which("script", path=ship.host_environment({"home": str(release.home)})["PATH"]):
+        (omp.parent / "script").symlink_to(shutil.which("script", path=host_path()))
     omp.write_text(
         f"#!{sys.executable}\n"
         "import os, pathlib, sys\n"
@@ -1174,7 +1173,7 @@ def test_launcher_update_runs_the_install_of_the_latest_tag(tmp_path, location, 
         ],
         capture_output=True,
         text=True,
-        env={"PATH": system_path(), "HOME": str(tmp_path), "LATEST_LOCATION": location},
+        env={"PATH": host_path(), "HOME": str(tmp_path), "LATEST_LOCATION": location},
         timeout=60,
     )
     assert result.returncode == status

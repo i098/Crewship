@@ -3,6 +3,7 @@ from pathlib import Path
 
 import jinja2
 import yaml
+from host_path import host_path
 
 ROOT = Path(__file__).parents[1]
 SHA = "a" * 40
@@ -24,7 +25,7 @@ def run(script, tmp_path, npx=None, check=True):
         )
         for stub in bin_dir.iterdir():
             stub.chmod(0o755)
-    env = {"PATH": f"{bin_dir}:/usr/bin:/bin"}
+    env = {"PATH": host_path(bin_dir)}
     return subprocess.run(
         ["bash", "-c", script], env=env, capture_output=True, text=True, check=check
     )

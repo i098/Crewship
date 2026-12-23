@@ -5,6 +5,7 @@ import subprocess
 from pathlib import Path
 
 import pytest
+from host_path import host_path
 
 ROOT = Path(__file__).resolve().parents[1]
 TUI = ROOT / "tools/lavish-tui/lavish-tui.ts"
@@ -59,7 +60,7 @@ def host(tmp_path):
         "LAVISH_KEEP_DIR": str(tmp_path / "keep"),
         "LAVISH_TUI_HOMES": str(home),
         # No lavish-public on PATH: the link column falls back to the plain URL.
-        "PATH": f"{Path(BUN).resolve().parent}:/usr/bin:/bin" if BUN else "/usr/bin:/bin",
+        "PATH": host_path(*([Path(BUN).resolve().parent] if BUN else [])),
     }
     return tmp_path, pool, env
 

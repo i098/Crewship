@@ -7,6 +7,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+from host_path import host_path
+
 ROOT = Path(__file__).resolve().parent.parent
 
 PORTED_CI_TASKS = (
@@ -108,7 +110,7 @@ def test_runner_up_maintain_guard_uses_system_scope_when_configured(tmp_path: Pa
 
     state_file = tmp_path / "guard.paused"
     env = {
-        "PATH": f"{bin_dir}:/usr/bin:/bin",
+        "PATH": host_path(bin_dir),
         "RUNNER_UP_SYSTEMCTL_SCOPE": "system",
         "RUNNER_UP_UNIT_PREFIX": "runner-up-",
         "RUNNER_UP_INSTANCES": "i098-crewship",

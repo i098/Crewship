@@ -15,6 +15,7 @@ from pathlib import Path
 
 import pytest
 import yaml
+from host_path import host_path
 
 MAINTENANCE = Path(__file__).parents[1] / "blueprint/maintenance"
 
@@ -52,7 +53,7 @@ def host(tmp_path):
         f"BLAZE_XFS_MOUNT={mount}\nBLAZE_HOME={mount}/blaze-home\nXDG_CACHE_HOME={mount}/cache\nCARGO_HOME={tmp_path}/cargo-home\n"
     )
     env = {
-        "PATH": f"{bindir}:/usr/bin:/bin",
+        "PATH": host_path(bindir),
         "BLAZE_XFS_ENV": str(env_file),
         "BUILD_GATE_WORKER_SLOTS_FILE": str(tmp_path / "unused"),
     }

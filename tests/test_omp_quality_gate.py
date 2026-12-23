@@ -11,7 +11,7 @@ import subprocess
 from pathlib import Path
 
 import pytest
-from system_path import system_path
+from host_path import host_path
 
 ROOT = Path(__file__).parents[1]
 BUN = shutil.which("bun")
@@ -87,7 +87,7 @@ def drive(repo, steps, gate="", env=None, tools=("sentrux", "fallow")):
     out.write_text(gate)
     environment = {
         "HOME": str(repo.parent),
-        "PATH": system_path(bin_dir),
+        "PATH": host_path(bin_dir),
         "FAKE_CALLS": str(calls),
         "FAKE_SENTRUX_OUT": str(out),
         **(env or {}),
@@ -182,7 +182,7 @@ def ci(repo, gate, rc=0, tools=True):
     out = repo.parent / "gate.out"
     out.write_text(gate)
     environment = {
-        "PATH": system_path(repo.parent / "bin") if tools else system_path(),
+        "PATH": host_path(repo.parent / "bin") if tools else host_path(),
         "FAKE_CALLS": os.devnull,
         "FAKE_SENTRUX_OUT": str(out),
         "FAKE_SENTRUX_RC": str(rc),

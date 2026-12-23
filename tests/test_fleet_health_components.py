@@ -5,6 +5,7 @@ import sys
 from pathlib import Path
 
 import pytest
+from host_path import host_path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
@@ -51,7 +52,7 @@ def _bun(code, home):
         text=True,
         check=True,
         timeout=60,
-        env={"PATH": "/usr/bin:/bin", "HOME": str(home)},
+        env={"PATH": host_path(), "HOME": str(home)},
     ).stdout
     return json.loads(out)
 

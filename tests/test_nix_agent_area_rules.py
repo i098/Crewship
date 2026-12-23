@@ -179,7 +179,7 @@ def test_rule_one_time_setup_never_overwrites_existing_file(tmp_path: Path) -> N
     api_script.write_text(api_py, encoding="utf-8")
     subprocess.run(
         [sys.executable, str(api_script)],
-        env={"HOME": str(api_home), "PATH": os.environ.get("PATH", "/usr/bin:/bin")},
+        env={"HOME": str(api_home), "PATH": os.environ["PATH"]},
         check=True,
     )
     assert api_settings.read_text(encoding="utf-8") == '{"share": true, "custom": 1}\n'
@@ -550,7 +550,7 @@ class _UserUnitSwitch:
             "CREWSHIP_SYSTEMCTL": str(self.ctl),
             "CREWSHIP_NEW_GEN_PATH": str(gen),
             "CREWSHIP_OLD_GEN_PATH": str(old_gen or ""),
-            "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+            "PATH": os.environ["PATH"],
         }
         run = subprocess.run([sys.executable, str(self.script), *args], env=env, capture_output=True, text=True)
         return run.returncode, self.log.read_text(encoding="utf-8").splitlines()
