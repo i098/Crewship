@@ -5,7 +5,7 @@
 #   (nix/home/agents.nix seeds the cargo config)
 { lib, config, pkgs, cs, ... }:
 let
-  inherit (cs.doc) user home workspace;
+  inherit (cs.doc) user home;
   group = (cs.host or { }).group or user;
   localPkgs = import ../pkgs/lib/local-pkgs.nix pkgs;
   lockdown = config.crewship.lockdown;
@@ -78,13 +78,10 @@ let
   # and extracts as the agent account with runuser, so root never writes or chowns inside workDir.
   # Session logs, databases, cloned repositories and Claude's login stay behind; omp's own login
   # comes along, because omp cannot start a session without it.
-  # The Firstmate checkout is copied once: after that its state and data belong to the agent copy.
   agentSeedScript = pkgs.writeShellScript "crewship-agent-seed" ''
     set -euo pipefail
     home=${lib.escapeShellArg home}
     state=${lib.escapeShellArg agentStateHome}
-    firstmate_src=${lib.escapeShellArg "${workspace}/firstmate"}
-    firstmate_dest=${lib.escapeShellArg "${agentCfg.workDir}/firstmate"}
     agent=${lib.escapeShellArg agentUser}
     runuser=${lib.escapeShellArg "${pkgs.util-linux}/bin/runuser"}
     tar=${lib.escapeShellArg "${pkgs.gnutar}/bin/tar"}
@@ -107,9 +104,6 @@ let
     copy "$home/.agents" "$state/.agents"
     copy "$home/.local/share/crewship" "$state/.local/share/crewship"
     copy "$home/.local/bin" "$state/.local/bin"
-    if [ ! -e "$firstmate_dest" ]; then
-      copy "$firstmate_src" "$firstmate_dest" --exclude=./projects
-    fi
   '';
 
   agentSessionWrapper = pkgs.writeShellScriptBin "crewship-agent-session" ''
