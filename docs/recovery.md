@@ -16,12 +16,12 @@ Do not point two machines at the same live session, task registry, browser profi
 
 ```bash
 ./ship.sh survey    # actionable diagnostics
-./ship.sh chart      # preview what apply would change
+./ship.sh plan      # preview what apply would change
 ```
 
 - **`fleet guards require the docker and firstmate profiles`**: enable both profiles in `.local/host.yml`.
 - **Spawn refused by the memory floor**: follow the [memory check guidance](configuration.md#commands).
-  To change the floor, edit this repository's `blueprint/config/spawn-memory-floor-mb` and rerun `./ship.sh launch`.
+  To change the floor, edit this repository's `blueprint/config/spawn-memory-floor-mb` and rerun `./ship.sh switch`.
   Every apply rewrites the Firstmate checkout's copy, so an edit made only there is reverted.
 
 ### Decision dispatch stops
@@ -73,17 +73,16 @@ Never upload a raw failed HTTP request to a public issue or this repository. Suc
 
 ## Drift and upgrades
 
-Run `./ship.sh chart` before applying; every apply upgrades each tool to its latest release, and a herdr upgrade restarts `herdr.service`. An unmanaged executable at a managed command path is a refusal, not permission to overwrite it. Firstmate refuses dirty or independently advanced checkouts. Preserve that work and decide whether to update the configuration or move to a separate clean checkout.
+Run `./ship.sh plan` before a switch; it lists the units and files the switch would change. A tool changes version only when the bump-nix-pins job moves its pin. An unmanaged executable at a managed command path is a refusal, not permission to overwrite it. Firstmate refuses dirty or independently advanced checkouts. Preserve that work and decide whether to update the configuration or move to a separate clean checkout.
 
 See [Updating an existing host](omp.md#updating-an-existing-host) for omp preferences and [omp setup](omp.md#what-the-recipe-sets-up) for model override merging.
 
-An unchanged provisioning pass reports `changed=0` when no upstream tool has published a new release or source update since the last apply.
-A newer release or source update shows as an expected change in the toolchain step.
+A second `./ship.sh switch` with no change keeps the same generation.
 Runtime application activity, deliberate self-updates, and changed package indexes can create real drift; investigate it rather than weakening the check or forcing a reset.
 
 ### Upgrade from a pre-rename install
 
-The first `./ship.sh launch` after the Crewship rename migrates a host installed before it, once.
+A host installed before the Crewship rename gets this migration from an Ansible apply, once, before it moves to Nix ([Move an agent host](agent-host-move.md)). `./ship.sh switch` does not run it.
 It stops the old desktop units and deletes their files and links.
 When legacy paths exist, it also stops `herdr-spaces.timer` and `herdr-spaces.service` before moving data.
 It stops the chrome-devtools-axi bridges that run from the old install directory, because the browser timer cannot stop them after the move.

@@ -99,6 +99,6 @@ See [sidebar settings and progress](configuration.md#rex-sidebar) for icon setti
 ## Troubleshooting
 
 On the VPS, run `systemctl --user status rex.socket` and `rex --autostart=false whoami --json`.
-If the socket is missing, rerun `"$HOME/Crewship/ship.sh" launch`.
+If the socket is missing, rerun `"$HOME/Crewship/ship.sh" switch`.
 If the app cannot connect, verify SSH with the same non-root account, host and port.
 Do not forward an SSH agent or expose a public Rex listener.

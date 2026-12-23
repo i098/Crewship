@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Bootstrap repository tooling only; no host provisioning without ./ship.sh launch.
+# Bootstrap repository tooling only; no host change without ./ship.sh switch.
 set -euo pipefail
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 command -v python3 >/dev/null 2>&1 || { echo 'Install Python 3.12+ (Ubuntu 24.04/26.04) first.' >&2; exit 1; }
@@ -13,4 +13,4 @@ python3 "$ROOT/scripts/provisions.py" --home "$HOME" --python-env "$REPO_PYTHON"
 if (($#)); then
   exec "$ROOT/ship.sh" "$@"
 fi
-printf '%s\n' 'Repository tooling installed. Next: ./ship.sh dock; review .local/host.yml; ./ship.sh chart; ./ship.sh launch.'
+printf '%s\n' 'Repository tooling installed. Next: ./ship.sh dock; review .local/host.yml; ./ship.sh plan; ./ship.sh switch.'

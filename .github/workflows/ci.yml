@@ -9,8 +9,8 @@
 # third-party action pinned to the commit SHA of its latest release, with the
 # tag in a trailing comment (verified 2026-10-01 via the GitHub REST API).
 # .github/dependabot.yml moves the pins to each new release weekly.
-# uv and Bun are not pinned: like every ./ship.sh launch, CI installs their
-# latest releases.
+# uv and Bun are not pinned here: CI installs their latest releases, while a
+# host gets the versions nix/pkgs/pins.json pins.
 name: ci
 
 on:
@@ -147,7 +147,7 @@ jobs:
       - name: Sync locked dependencies
         run: uv sync --locked --group dev
 
-      # Bun tracks its latest release, the same as every ./ship.sh launch; the
+      # Bun tracks its latest release (hosts use the Nix pin); the
       # zip is checked against the SHASUMS256.txt that same release publishes.
       - name: Install latest Bun
         env:

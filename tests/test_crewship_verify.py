@@ -22,7 +22,7 @@ BOOTSTRAP_BIN = ROOT / "blueprint/nix/bootstrap.sh"
 RESTORE_BIN = ROOT / "blueprint/maintenance/crewship-restore-pre-nix-paths"
 FLEET_NIX_CONF = (
     "experimental-features = nix-command flakes\nmax-jobs = "
-    + re.search(r"max-jobs = (\d+);", (ROOT / "nix/cache.nix").read_text(encoding="utf-8"))[1]
+    + re.search(r"max-jobs = (?:lib.mkDefault )?(\d+);", (ROOT / "nix/cache.nix").read_text(encoding="utf-8"))[1]
     + "\n"
 )
 

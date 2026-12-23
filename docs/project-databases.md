@@ -26,7 +26,7 @@ Run `python3 blueprint/fleet/bin/crewship-db --check-docker` from the repository
 The profile checks this prerequisite before convergence, including previews and deferred service starts.
 Project creation and automatic seeding use the same account and require the same access.
 
-Run `./ship.sh chart` to preview, then `./ship.sh launch` to apply.
+Run `./ship.sh plan` to preview, then `./ship.sh switch` to apply.
 Follow [New-host questions](configuration.md#new-host-questions) for guided setup.
 Apply installs the `crewship-db` helper, records the Firstmate projects directory and enables the seeder timer.
 It starts no database. The seeder creates each project's container on its next run.

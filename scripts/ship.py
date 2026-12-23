@@ -417,8 +417,387 @@ def initialize(args):
         yaml.safe_dump(config, stream, sort_keys=False)
     destination.chmod(0o600)
     print(
-        f"Created {destination}; review profiles before {shlex.quote(str(ROOT / 'ship.sh'))} launch."
+        f"Created {destination}; review profiles before {shlex.quote(str(ROOT / 'ship.sh'))} switch."
     )
+
+HOST_FLAKE = ROOT / ".local/host-flake"
+# Where Ansible's `data_dir: auto` looked: mounted ext4/xfs/btrfs disks of 100 GiB or more outside the system paths.
+DATA_MIN_BYTES = 100 * 1024**3
+DATA_FSTYPES = {"ext4", "xfs", "btrfs"}
+SYSTEM_MOUNT = re.compile(r"^/(boot|snap|usr|var|home|media|run|tmp|etc)(/|$)")
+BULK_TMPDIR = re.compile(r"(?m)^TMPDIR=\$\{TMPDIR:-(/.*)/tmp\}$")
+REPLACED = {
+    "launch": "switch",
+    "chart": "plan",
+}
+
+
+def resolve_data_dir(config):
+    """Ansible's `data_dir: auto` (tasks/data_dir.yml), resolved once when the host flake is written."""
+    if config.get("data_dir", "auto") != "auto":
+        return config["data_dir"]
+    home = Path(config["home"])
+    mounted, candidates = set(), []
+    for line in Path("/proc/self/mounts").read_text().splitlines():
+        device, mount, fstype = line.split()[:3]
+        mount = mount.replace("\\040", " ")
+        mounted.add(mount)
+        if (
+            device.startswith("/dev/")
+            and not device.startswith("/dev/loop")
+            and fstype in DATA_FSTYPES
+            and mount != "/"
+            and not SYSTEM_MOUNT.match(mount)
+            and shutil.disk_usage(mount).total >= DATA_MIN_BYTES
+        ):
+            candidates.append((shutil.disk_usage(mount).total, mount))
+    bulk = home / ".config/environment.d/60-crewship-bulk.conf"
+    recorded = BULK_TMPDIR.search(bulk.read_text()) if bulk.is_file() else None
+    if recorded:
+        if recorded.group(1) not in mounted:
+            raise ValueError(
+                f"The data disk {recorded.group(1)} recorded by an earlier apply is not mounted. "
+                "Mount it, or set crewship.data_dir explicitly."
+            )
+        return recorded.group(1)
+    if (home / ".treehouse").exists():
+        return ""
+    return max(candidates)[1] if candidates else ""
+
+
+def host_facts():
+    """The facts the unported templates still read (nix/system/host.nix `facts`)."""
+    release = dict(
+        line.split("=", 1) for line in Path("/etc/os-release").read_text().splitlines() if "=" in line
+    )
+    meminfo = {
+        line.split(":")[0]: int(line.split()[1]) // 1024
+        for line in Path("/proc/meminfo").read_text().splitlines()
+        if line.split(":")[0] in ("MemTotal", "SwapTotal")
+    }
+    return {
+        "architecture": platform.machine(),
+        "distribution": release.get("NAME", "").strip('"').split()[0],
+        "distribution_version": release.get("VERSION_ID", "").strip('"'),
+        "distribution_release": release.get("VERSION_CODENAME", "").strip('"'),
+        "processor_vcpus": os.cpu_count() or 1,
+        "memtotal_mb": meminfo.get("MemTotal", 0),
+        "swaptotal_mb": meminfo.get("SwapTotal", 0),
+    }
+
+
+def nix_value(value, indent=""):
+    """A JSON-shaped value as a Nix expression."""
+    inner = indent + "  "
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if value is None:
+        return "null"
+    if isinstance(value, (int, float)):
+        return json.dumps(value)
+    if isinstance(value, str):
+        return json.dumps(value).replace("${", "\\${")
+    if isinstance(value, list):
+        if not value:
+            return "[ ]"
+        return "[\n" + "".join(f"{inner}{nix_value(v, inner)}\n" for v in value) + indent + "]"
+    if not value:
+        return "{ }"
+    return (
+        "{\n"
+        + "".join(
+            f"{inner}{json.dumps(str(k))} = {nix_value(v, inner)};\n" for k, v in value.items()
+        )
+        + indent
+        + "}"
+    )
+
+
+def host_name():
+    return re.sub(r"[^A-Za-z0-9-]", "-", platform.node().split(".")[0]) or "host"
+
+
+def write_host_flake(document, source, allow_build=True):
+    """Write .local/host-flake: the Crewship flake as input plus this host's document and facts."""
+    config = dict(document["crewship"])
+    config["data_dir"] = resolve_data_dir(config)
+    account = None
+    try:
+        account = pwd.getpwnam(config["user"])
+    except KeyError:
+        pass
+    if account:
+        config.setdefault("uid", account.pw_uid)
+    name = host_name()
+    HOST_FLAKE.mkdir(mode=0o700, parents=True, exist_ok=True)
+    text = (
+        "# Written by ship.sh from .local/host.yml; ship.sh switch rewrites it. Edit host.yml, not this file.\n"
+        "{\n"
+        f"  inputs.crewship.url = {json.dumps(source)};\n"
+        "  outputs = { crewship, ... }: crewship.lib.hostFlake {\n"
+        f"    name = {json.dumps(name)};\n"
+        f"    allowBuild = {nix_value(allow_build)};\n"
+        f"    facts = {nix_value(host_facts(), '    ')};\n"
+        f"    config = {nix_value(config, '    ')};\n"
+        "  };\n"
+        "}\n"
+    )
+    flake = HOST_FLAKE / "flake.nix"
+    if not flake.exists() or flake.read_text() != text:
+        flake.write_text(text)
+    return name
+
+
+def source_flake():
+    """This checkout as the host flake's input, without the host's own files.
+
+    A git clone gives its tracked files (uncommitted edits included). A release install is a
+    `git archive` tree plus .local/ and .venv/: a copy without them is the input, since a plain
+    `path:` of the tree would put .local/ (host config, private skills) in the world-readable store.
+    """
+    if (ROOT / ".git").exists():
+        return f"git+file://{ROOT}"
+    snapshot = Path(pwd.getpwuid(os.getuid()).pw_dir) / ".local/share/crewship/flake-source"
+    snapshot.parent.mkdir(parents=True, exist_ok=True)
+    subprocess.run(
+        [
+            "rsync", "-a", "--delete", "--delete-excluded",
+            *(f"--exclude=/{name}" for name in (".local", ".venv")),
+            "--exclude=__pycache__", "--exclude=node_modules", "--exclude=.pytest_cache",
+            f"{ROOT}/", f"{snapshot}/",
+        ],
+        check=True,
+    )
+    return f"path:{snapshot}"
+
+
+def nix_environment():
+    profile = "/nix/var/nix/profiles/default/bin"
+    return {**os.environ, "PATH": f"{profile}:{os.environ.get('PATH', '')}"}
+
+
+def nix_ready():
+    return Path("/nix/var/nix/profiles/default/bin/nix").exists()
+
+
+def run_logged(argv, **kwargs):
+    install_log = os.environ.get("CREWSHIP_INSTALL_LOG")
+    if install_log:
+        with open(install_log, "a") as output:
+            return subprocess.run(argv, stdout=output, stderr=subprocess.STDOUT, **kwargs).returncode
+    return subprocess.run(argv, **kwargs).returncode
+
+
+def lock_host_flake():
+    """Pin the host flake's crewship input to this checkout, as the account (root would own flake.lock)."""
+    return run_logged(
+        ["nix", "flake", "update", "crewship", "--flake", f"path:{HOST_FLAKE}"], env=nix_environment()
+    )
+
+
+def has_systemd():
+    return Path("/run/systemd/system").is_dir()
+
+
+def oneshot_units(units_dir):
+    """The enabled Type=oneshot user units of a home generation as (name, conditions, commands), After= order first."""
+    wants = units_dir / "default.target.wants"
+    units = {}
+    for link in sorted(wants.iterdir()) if wants.is_dir() else []:
+        unit = units_dir / link.name
+        # A wants link can name a unit file this generation does not ship.
+        if not unit.is_file():
+            continue
+        keys = {}
+        for line in unit.read_text(encoding="utf-8").splitlines():
+            key, sep, value = line.strip().partition("=")
+            if sep:
+                keys.setdefault(key, []).append(value)
+        if keys.get("Type") == ["oneshot"]:
+            after = {name for value in keys.get("After", []) for name in value.split()}
+            units[link.name] = (after, keys.get("ConditionPathExists", []), keys.get("ExecStart", []))
+    ordered, seen = [], set()
+
+    def visit(name):
+        if name in seen or name not in units:
+            return
+        seen.add(name)
+        for before in sorted(units[name][0]):
+            visit(before)
+        ordered.append((name, *units[name][1:]))
+
+    for name in units:
+        visit(name)
+    return ordered
+
+
+def run_oneshot_units(home):
+    """Run what systemd would start at login: a host without systemd has no user manager to run the setup units."""
+    units_dir = (home / ".local/state/nix/profiles/home-manager").resolve() / "home-files/.config/systemd/user"
+    for name, conditions, commands in oneshot_units(units_dir):
+        # Read when the unit starts, as systemd does: an earlier unit can create the path (!PATH skips if it exists).
+        if not all(not Path(c[1:]).exists() if c.startswith("!") else Path(c).exists() for c in conditions):
+            continue
+        for command in commands:
+            result = run_logged(shlex.split(command))
+            if result:
+                print(f"switch: {name} failed (exit {result})", file=sys.stderr)
+                return result
+    return 0
+
+
+def switch_home_only(config, name):
+    """A host with no systemd (the worker image): the home switch, then crewship-verify run directly.
+
+    system-manager needs systemd, and start_services false keeps the home off it too; crewship-verify then skips
+    its sysctl, unit and firewall checks. The account owns the store here (no nix-daemon)."""
+    if not nix_ready():
+        print("switch: no systemd and no Nix; install Nix for this account first (Dockerfile shows how)", file=sys.stderr)
+        return 1
+    result = lock_host_flake()
+    if result:
+        return result
+    flake = f"path:{HOST_FLAKE}"
+    environment = nix_environment()
+    result = run_logged(
+        ["nix", "run", f"{flake}#home-manager", "--", "switch", "-b", "crewship-bak", "--flake",
+         f"{flake}#{config['user']}@{name}"],
+        env=environment,
+    )
+    if result:
+        return result
+    built = subprocess.run(
+        ["nix", "build", "--no-link", "--print-out-paths", f"{flake}#systemConfigs.{name}"],
+        env=environment, capture_output=True, text=True,
+    )
+    if built.returncode:
+        print(built.stderr, file=sys.stderr, end="")
+        return built.returncode
+    entries = json.loads((Path(built.stdout.split()[0]) / "etcFiles/etcFiles.json").read_text())["entries"]
+    verify = Path(entries["crewship/verify.json"]["source"]) / "crewship/verify.json"
+    # The home's modes (0700 home and token folders) come from the system config's tmpfiles rules; only the
+    # rules under the account's own home apply, since the account cannot chown or create anything outside it.
+    tmpfiles = subprocess.run(
+        ["nix", "build", "--no-link", "--print-out-paths", f"{flake}#systemd-tmpfiles^out"],
+        env=environment, capture_output=True, text=True,
+    )
+    if tmpfiles.returncode:
+        print(tmpfiles.stderr, file=sys.stderr, end="")
+        return tmpfiles.returncode
+    rules = Path(entries["tmpfiles.d"]["source"]) / "tmpfiles.d/00-system-manager.conf"
+    result = run_logged(
+        [f"{tmpfiles.stdout.split()[0]}/bin/systemd-tmpfiles", "--create", f"--prefix={config['home']}", str(rules)],
+        env=environment,
+    )
+    if result:
+        return result
+    result = run_oneshot_units(Path(config["home"]))
+    if result:
+        return result
+    return run_logged(["nix", "run", f"{flake}#crewship-verify", "--", "--config", str(verify)], env=environment)
+
+
+def switch(document):
+    """Write the host flake, then bootstrap.sh switches it: system, home, then crewship-verify (a failure rolls back)."""
+    config = document["crewship"]
+    name = write_host_flake(document, source_flake())
+    if not has_systemd():
+        return switch_home_only(config, name)
+    bootstrap = [str(ROOT / "blueprint/nix/bootstrap.sh"), "--user", config["user"], "--allow-build"]
+    if os.geteuid() != 0:
+        bootstrap = ["sudo", *([] if sys.stdin.isatty() else ["-n"]), *bootstrap]
+    if not nix_ready():
+        result = run_logged([*bootstrap, "--flake", f"path:{HOST_FLAKE}#{name}", "--nix-only"])
+        if result:
+            return result
+    result = lock_host_flake()
+    if result:
+        return result
+    return run_logged([*bootstrap, "--flake", f"path:{HOST_FLAKE}#{name}"])
+
+
+GENERATION_FILES = (
+    ("unit", "services/services.json", "storePath"),
+    ("file", "etcFiles/etcFiles.json", "source"),
+)
+
+
+def generation_entries(path):
+    """Units and /etc files of a system generation, and the files of a home generation, each with its store path."""
+    entries = {}
+    if path is None:
+        return entries
+    for kind, rel, field in GENERATION_FILES:
+        index = path / rel
+        if index.is_file():
+            data = json.loads(index.read_text())
+            data = data.get("entries", data)
+            for key, value in data.items():
+                if kind == "file" and not value.get("enable", True):
+                    continue
+                entries[f"{kind} /etc/{key}" if kind == "file" else f"unit {key}"] = value.get(field) or value.get("text", "")
+    files = path / "home-files"
+    if files.is_dir():
+        for item in sorted(files.rglob("*")):
+            if item.is_symlink() or item.is_file():
+                target = os.readlink(item) if item.is_symlink() else item
+                entries[f"home ~/{item.relative_to(files)}"] = str(target)
+    return entries
+
+
+def plan_diff(old, new):
+    """+ added, - removed, ~ changed: one line each, sorted."""
+    lines = []
+    for key in sorted(old.keys() | new.keys()):
+        if key not in old:
+            lines.append(f"+ {key}")
+        elif key not in new:
+            lines.append(f"- {key}")
+        elif old[key] != new[key]:
+            lines.append(f"~ {key}")
+    return lines
+
+
+def current_generation(path):
+    try:
+        return Path(path).resolve(strict=True)
+    except OSError:
+        return None
+
+
+def plan(document):
+    """Build the host flake's system and home without switching, and list what a switch changes."""
+    config = document["crewship"]
+    if not nix_ready():
+        print("plan: Nix is not installed yet; the first ship.sh switch installs it and switches everything.")
+        return 0
+    name = write_host_flake(document, source_flake())
+    environment = nix_environment()
+    if lock_host_flake():
+        return 1
+    flake = f"path:{HOST_FLAKE}"
+    built = {}
+    for kind, attr in (
+        ("system", f"{flake}#systemConfigs.{name}"),
+        ("home", f'{flake}#homeConfigurations."{config["user"]}@{name}".activationPackage'),
+    ):
+        result = subprocess.run(
+            ["nix", "build", "--no-link", "--print-out-paths", attr],
+            env=environment, capture_output=True, text=True,
+        )
+        if result.returncode:
+            print(result.stderr, file=sys.stderr, end="")
+            return result.returncode
+        built[kind] = Path(result.stdout.split()[0])
+    old_system = current_generation("/nix/var/nix/profiles/system-manager-profiles/system-manager")
+    old_home = current_generation(Path(config["home"]) / ".local/state/nix/profiles/home-manager")
+    lines = plan_diff(
+        {**generation_entries(old_system), **generation_entries(old_home)},
+        {**generation_entries(built["system"]), **generation_entries(built["home"])},
+    )
+    print("\n".join(lines) if lines else "No change: a switch keeps every unit and file.")
+    print(f"{len(lines)} changes; ship.sh switch applies them.")
+    return 0
 
 
 def provision(document, check):
@@ -648,7 +1027,7 @@ def firstmate_recovery_command(pending, launch):
 
 def setup_status(document, config_path):
     config = document["crewship"]
-    command = shlex.join([str(ROOT / "ship.sh"), "launch", "--config", str(config_path)])
+    command = shlex.join([str(ROOT / "ship.sh"), "switch", "--config", str(config_path)])
     resume = shlex.join([str(ROOT / "ship.sh"), "setup", "--config", str(config_path)])
     if pwd.getpwuid(os.getuid()).pw_name != config["user"]:
         resume = shlex.join(
@@ -718,7 +1097,7 @@ def dia_cookies_offer(document, config_path):
     environment = host_environment(config)
     if not omp_signed_in(environment):
         print(
-            "Dia cookie sync not offered: sign in to omp with /login, then rerun ship.sh launch interactively"
+            "Dia cookie sync not offered: sign in to omp with /login, then rerun ship.sh switch interactively"
         )
         return 0
     try:
@@ -735,7 +1114,7 @@ def dia_cookies_offer(document, config_path):
         reachable = False
     if not reachable:
         print(
-            "Dia cookie sync not offered: `ssh mac` does not work yet; rerun ship.sh launch interactively "
+            "Dia cookie sync not offered: `ssh mac` does not work yet; rerun ship.sh switch interactively "
             f"once it does, or set crewship.mac_ssh.dia_cookies to true in {config_path}"
         )
         return 0
@@ -760,7 +1139,7 @@ def dia_cookies_offer(document, config_path):
     ).returncode
     if returncode:
         print(
-            f"Dia cookie sync offer did not complete (omp exited {returncode}); rerun ship.sh launch interactively"
+            f"Dia cookie sync offer did not complete (omp exited {returncode}); rerun ship.sh switch interactively"
         )
         return returncode
     marker.parent.mkdir(parents=True, exist_ok=True)
@@ -771,7 +1150,7 @@ def dia_cookies_offer(document, config_path):
 def questions(document, config_path):
     """Open Firstmate on omp to ask the operator the new-host move questions."""
     config = document["crewship"]
-    command = shlex.join([str(ROOT / "ship.sh"), "launch", "--config", str(config_path)])
+    command = shlex.join([str(ROOT / "ship.sh"), "switch", "--config", str(config_path)])
     home = Path(config["home"])
     environment = host_environment(config)
     marker = home / ".local/share/crewship/new-host-questions-done"
@@ -887,8 +1266,13 @@ def main():
     )
     for name, text in (
         ("inspect", "check the host config against the schema; old config keys are rewritten once"),
-        ("chart", "preview provisioning changes; old config keys are rewritten once"),
-        ("launch", "provision this host from the host config; old config keys are rewritten once"),
+        ("plan", "build the host flake without switching and list the units and files a switch changes"),
+        (
+            "switch",
+            "write the host flake from the host config, switch it with Nix and run crewship-verify",
+        ),
+        ("chart", "replaced by plan"),
+        ("launch", "replaced by switch"),
         ("survey", "check expected tools; old config keys are rewritten once"),
         (
             "setup",
@@ -901,6 +1285,15 @@ def main():
     if args.command == "dock":
         initialize(args)
         return 0
+    # takeover.sh --undo returns a host to Ansible and needs launch for that until Ansible is deleted.
+    undo = args.command == "launch" and os.environ.get("CREWSHIP_TAKEOVER_UNDO") == "1"
+    if args.command in REPLACED and not undo:
+        print(
+            f"ship.sh {args.command} is replaced: Crewship installs with Nix now. Run "
+            f"{shlex.join([str(ROOT / 'ship.sh'), REPLACED[args.command]])} instead (docs/install.md).",
+            file=sys.stderr,
+        )
+        return 2
     path = args.config or (
         ROOT / ".local/host.yml"
         if args.command == "setup" or (ROOT / ".local/host.yml").exists()
@@ -926,14 +1319,16 @@ def main():
         return 0
     if args.command == "survey":
         return doctor(document)
-    if args.command == "launch" and args.config is None and not (ROOT / ".local/host.yml").exists():
+    if args.command == "switch" and args.config is None and not (ROOT / ".local/host.yml").exists():
         raise ValueError(
             f"run {shlex.quote(str(ROOT / 'ship.sh'))} dock and review {ROOT / '.local/host.yml'} "
-            "before launching, or pass an explicit --config"
+            "before switching, or pass an explicit --config"
         )
-    result = provision(document, args.command == "chart")
+    if args.command == "plan":
+        return plan(document)
+    result = provision(document, False) if undo else switch(document)
     config = document["crewship"]
-    if args.command == "launch" and config["profiles"]["firstmate"]:
+    if config["profiles"]["firstmate"]:
         if config["firstmate"]["url"] == STALE_FIRSTMATE_URL:
             print(
                 f"WARNING: firstmate.url is the stale fork {STALE_FIRSTMATE_URL}; this host "
@@ -950,7 +1345,6 @@ def main():
             questions(document, path)
             dia_cookies_offer(document, path)
     return result
-
 
 if __name__ == "__main__":
     try:

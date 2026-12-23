@@ -5,7 +5,7 @@
 # `--help` prints the usage and changes nothing.
 # Installs the OS prerequisites, downloads and verifies the selected release
 # artifact (no git clone) into ~/.local/share/crewship/releases/TAG, points
-# ~/Crewship at it, then runs onboard, dock, inspect and launch. Run it
+# ~/Crewship at it, then runs onboard, dock, inspect and switch. Run it
 # again to update: the host's own files (.local/) move to the new release and the
 # link switches in one step. An old ~/Crewship git clone is kept as a backup.
 # Safe to run again: each step skips or reports no change when its work is done.
@@ -241,9 +241,9 @@ main() {
   ref=$(resolve_release "$repo" "$ref")
   echo "Installing Crewship $ref"
 
-  # The blueprint/cloud-init/user-data.yaml packages, plus python3-apt for chart's check mode and python3-yaml for migrate_v040.
+  # The blueprint/cloud-init/user-data.yaml packages, plus python3-yaml for migrate_v040.
   local packages=(ca-certificates curl gnupg openssl git rsync tar unzip xz-utils zstd
-    python3 python3-venv python3-apt python3-yaml jq procps acl sudo) missing=() package
+    python3 python3-venv python3-yaml jq procps acl sudo) missing=() package
   for package in "${packages[@]}"; do
     dpkg-query -W -f='${db:Status-Status}' "$package" 2>/dev/null | grep -qx installed ||
       missing+=("$package")
@@ -307,8 +307,8 @@ main() {
     done
   fi
   run_step 'Checking host settings' ./ship.sh inspect
-  echo 'Applying host configuration...'
-  ./ship.sh launch
+  echo 'Switching this host to its Nix config (the first run installs Nix)...'
+  ./ship.sh switch
   echo 'Crewship is installed. Next: gh auth login, then sign in to omp (docs/omp.md#sign-in) and rerun install.sh.'
   local url home
   if url=$(blueprint/maintenance/crewship-gateway url 2>/dev/null); then

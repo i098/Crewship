@@ -87,22 +87,22 @@ The installer:
    If the API does not answer, it prints a message and continues with the `.sha256` check alone.
    Set `GH_TOKEN` or `GITHUB_TOKEN` to raise the API rate limit.
 5. Unpacks it to `~/.local/share/crewship/releases/<tag>` and points the symlink `~/Crewship` at it, so `cd ~/Crewship && ./ship.sh ...` works as before.
-6. Runs `onboard.sh`, `ship.sh dock` (first run only), `inspect`, and `launch`.
+6. Runs `onboard.sh`, `ship.sh dock` (first run only), `inspect`, and `switch`, which writes the [host flake](#host-flake), installs Nix on the first run and switches the host.
    In a terminal, `dock` shows a checklist of opt-in features.
    `--with NAMES` answers it; `--with none` installs only the core.
    On an existing host, set profiles in `.local/host.yml`; a rerun refuses `--with`.
    If the [Firstmate memory check](configuration.md#commands) fails, the installer stops before its final completion message.
 
 The one-command installer does not run a separate full preview before applying.
-Run `./ship.sh chart` from `~/Crewship` when you want to inspect a preview yourself.
-Follow the [`chart` contract](configuration.md#commands) for preview behavior and side effects.
-The apply still validates the configuration, verifies downloads, and checks its outputs.
+Run `./ship.sh plan` from `~/Crewship` when you want to inspect a preview yourself.
+`plan` builds the host flake without a switch and lists the units and files that would change.
+The switch still validates the configuration and runs `crewship-verify` after it.
 
 The full installer shows short progress lines and keeps its output in `~/.local/state/crewship-install/install-*.log`.
 It prints the log path when it finishes or fails.
 Log files have mode `0600`; check them for private data before sharing them.
 Interactive setup questions stay visible.
-Ansible apply output stays visible when sudo needs a password.
+The switch output stays visible when sudo needs a password.
 Bootstrap failures appear in the terminal before the full installer creates a log.
 
 During OS package setup, each `apt-get update` or `apt-get install` step waits up to ten minutes for package locks.
@@ -125,7 +125,7 @@ The installer fetches and verifies the selected release, then:
 - switches `~/Crewship` to the new release in one step (`mv -T` of a new symlink);
 - removes the release it replaced, after the switch worked.
 
-A host still on v0.4.0 gets a one-time migration before the re-apply: links in `~/.local/bin` into the old `~/.local/share/code-factory` tree are removed and the installer links the tools again under `crewship`; the old tree itself is left in place for the rename step of the re-apply, and the `fleet` keys v0.4.1 removed (`supabase_project_id`, `fixture_archive`, `worktree_pools`) are dropped from `.local/host.yml`, one line each, with the original kept as `host.yml.v0.4.0`. Comments in `host.yml` are not preserved in the rewritten file.
+A host still on v0.4.0 gets a one-time migration before the switch: links in `~/.local/bin` into the old `~/.local/share/code-factory` tree are removed and the installer links the tools again under `crewship`; the old tree itself is left in place, and the `fleet` keys v0.4.1 removed (`supabase_project_id`, `fixture_archive`, `worktree_pools`) are dropped from `.local/host.yml`, one line each, with the original kept as `host.yml.v0.4.0`. Comments in `host.yml` are not preserved in the rewritten file.
 
 If the selected release is already installed, the full installer skips the release download.
 The bootstrap still downloads and verifies its installer.
@@ -154,6 +154,26 @@ Run the installer on the server that holds the existing `~/Crewship` clone:
 3. moves the clone to `~/Crewship.git-backup-<date>` and points `~/Crewship` at the release.
 
 The backup is never deleted: unpushed commits and edits to tracked files stay there (the installer warns when a tracked file has local edits). A second run finds the symlink and does nothing to the layout. A `~/Crewship` that is neither a symlink nor a git clone makes the installer stop.
+
+## Host flake
+
+`./ship.sh switch` writes `.local/host-flake/flake.nix` from `.local/host.yml`, then switches it.
+The host flake has one input, the public Crewship flake at the installed release, and one output per host: a system-manager config and a home-manager config for the account.
+
+| Step | Command it runs | Result |
+| --- | --- | --- |
+| 1. Write | `ship.sh` reads `.local/host.yml` | `.local/host-flake/flake.nix` and `flake.lock` |
+| 2. Switch | `blueprint/nix/bootstrap.sh` as root | Nix installed on the first run; system and home switched |
+| 3. Check | `crewship-verify` | `crewship-verify: ok`, or the host rolls back to its last generation |
+
+Supported systems: Ubuntu 24.04 and 26.04 on x86-64.
+A host gets the built packages from the Crewship cache.
+A path that is not in the cache builds on the host itself.
+
+`./ship.sh plan` builds the same flake without a switch and lists the changed units and files.
+On a host with no systemd, such as the worker image, `switch` switches only the home and then runs `crewship-verify`.
+
+`./ship.sh launch` and `./ship.sh chart` print that `switch` and `plan` replace them.
 
 ## Settings
 

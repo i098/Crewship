@@ -3,7 +3,7 @@
 Every host tool is packaged in `nix/pkgs/` and pinned by cryptographic hash in `nix/pkgs/pins.json` or `flake.lock`.
 A daily workflow (`.github/workflows/bump-nix-pins.yml`) runs `scripts/bump_nix_pins.py` to move each pin to the newest upstream release once that release is at least 3 days (72 hours) old.
 The bumper verifies publisher checksums (and Forgejo's OpenPGP release signature) before updating any pin, refuses checksum changes on unchanged versions, and opens a pull request with a GitHub App token (`BUMP_NIX_PINS_APP_ID` / `BUMP_NIX_PINS_APP_PRIVATE_KEY`) so required CI checks run automatically.
-During the transition from Ansible to Nix, legacy `./ship.sh launch` still runs `scripts/provisions.py` and existing `blueprint/ansible/tasks/` files until the area modules switch their units to the Nix packages.
+During the transition from Ansible to Nix, legacy `./ship.sh switch` still runs `scripts/provisions.py` and existing `blueprint/ansible/tasks/` files until the area modules switch their units to the Nix packages.
 
 ## CA trust and security minimums
 
@@ -20,8 +20,6 @@ Node pins enforce security minimums of `22.23.4`, `24.22.1`, and `26.12.1` in th
 `scripts/bump_nix_pins.py` rejects any Node release below those floors or younger than 72 hours.
 
 On Nix hosts, the `crewship-ca-trust` unit in `nix/system/base.nix` disables the four Mozilla emSign entries in `/etc/ca-certificates.conf` and refreshes `/etc/ssl/certs/ca-certificates.crt`.
-Legacy Ansible `launch` still performs the same distrust step alongside upgrading `ca-certificates` and checking trust before network lookups (`blueprint/ansible/tasks/preflight.yml`).
-`chart` checks the existing trust store without upgrading packages.
 For Python environments managed by Ansible (`onboard.sh`, pruner, and `fdu`), the recipe enforces `pip>=26.2.2` and `certifi>=2026.10.19` when those packages are present without adding them where absent.
 
 ## Pinned releases
@@ -137,7 +135,7 @@ See [Project databases](project-databases.md) for setup, backups, and removal.
 ## Firstmate
 
 `nix/pkgs/firstmate.nix` pins upstream [Firstmate](https://github.com/kunchenguid/firstmate) by commit SHA and archive hash in `nix/pkgs/pins.json` (moved after a 3-day cooldown by `.github/workflows/bump-nix-pins.yml`) and applies the carried patch layer at build time.
-During the transition, legacy `./ship.sh launch` still clones `crewship.firstmate.url`, and layers `blueprint/patches/firstmate/` on top of the same pinned revision.
+During the transition, the legacy Ansible path (`CREWSHIP_TAKEOVER_UNDO=1 ./ship.sh launch`) still clones `crewship.firstmate.url`, and layers `blueprint/patches/firstmate/` on top of the same pinned revision.
 The pin is the one base: patches are written, tested and installed on it, and only the pin bump moves it.
 
 ### Firstmate patch layer

@@ -66,8 +66,8 @@ services:
         soft: 8192
         hard: 16384
     cap_drop: ["NET_RAW"]
-    # `no-new-privileges` is deliberately NOT set on the worker: ansible become
-    # for a second convergence pass goes through setuid sudo inside the container.
+    # `no-new-privileges` is deliberately NOT set on the worker: the account's own
+    # apt installs go through setuid sudo inside the container.
     # The backing services below do set it, since their entrypoints drop
     # privileges from root instead of escalating.
     stop_grace_period: 15s

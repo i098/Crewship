@@ -5,10 +5,11 @@
 #   * no systemd, no user manager, no `loginctl enable-linger`
 #   * no SSH server, no Tailscale daemon, no XFCE/TigerVNC/noVNC desktop
 #   * no host Docker socket, no host PID/network namespace, no credential binds
-# Those live only on a real host provisioned by blueprint/ansible/** with
+# Those live only on a real host switched to its Nix config with
 # crewship.start_services=true. Inside this image the Crewship configuration sets
-# start_services=false and disables the docker/tailscale/desktop profiles, so the
-# playbook performs file/tool convergence only.
+# start_services=false and disables the docker/tailscale/desktop profiles, so
+# `./ship.sh switch` switches the account's home only (no systemd, so no
+# system-manager) and then runs crewship-verify from the built system config.
 #
 # Base image: ubuntu:latest, the newest Ubuntu LTS, pulled from mirror.gcr.io
 # (Google's Docker Hub mirror: the same official image, no anonymous pull
@@ -18,21 +19,19 @@
 # Size, one line per step (3.7 GB -> 2.88 GB uncompressed; 1.21 GB -> 0.99 GB
 # compressed):
 #   1. Slim base: measured, NOT applied. ubuntu 113 MB, debian:stable-slim
-#      86 MB, alpine 9 MB. Effect 0 MB: the playbook preflight requires Ubuntu,
+#      86 MB, alpine 9 MB. Effect 0 MB: Crewship supports Ubuntu only,
 #      and alpine (musl) breaks the glibc builds of node, bun and omp addons.
 #   2. Multi-stage: applied. `builder` provisions and cleans up; `worker` is
-#      separate. Compilers stay (rustc links with cc, the playbook installs
-#      build-essential). 0 MB alone; it makes step 5 possible.
+#      separate. Compilers stay (rustc links with cc). 0 MB alone; it makes
+#      step 5 possible.
 #   3. Manifests before source: applied. pyproject.toml, uv.lock, onboard.sh and
 #      scripts/provisions.py are copied before `COPY .`; the Dockerfile is kept
 #      out of the context. Size 0. After a README edit the onboard layer is
 #      cached; after a Dockerfile-only edit every builder layer is cached,
-#      including launch.
-#   4. Lockfile installs: applied where a lockfile exists. Python uses
-#      `uv sync --locked`. The npm-registry tools are installed with
-#      `bun add -g --exact` at the resolved version. A global install has no
-#      project lockfile, so `bun install --frozen-lockfile` and `npm ci` have
-#      nothing to apply to. 0 MB.
+#      including the switch.
+#   4. Lockfile installs: applied. Python uses `uv sync --locked`; every
+#      toolchain comes from the Nix store at the versions flake.lock and
+#      nix/pkgs/pins.json pin. 0 MB.
 #   5. Final stage copies only built output: applied. `FROM scratch` +
 #      `COPY --from=builder / /`. 3.7 GB -> 2.88 GB uncompressed, 1.21 GB ->
 #      0.99 GB compressed. The same builder without this step is 2.25 GB
@@ -64,10 +63,8 @@ ARG CREWSHIP_GID=1000
 ARG CREWSHIP_HOME=/home/coder
 ARG CREWSHIP_WORKSPACE=/home/coder/Dev
 
-# Prerequisites for: the uv bootstrap, ansible-core running against localhost
-# (ansible.builtin.apt imports python3-apt from the system interpreter, so it is
-# installed here instead of being auto-installed mid-playbook), the
-# checksum-verifying tool installer (curl/ca-certificates/unzip/xz), the
+# Prerequisites for: the uv bootstrap, the single-user Nix install
+# (curl/ca-certificates/xz), the run-time tool steps (unzip), the
 # development profile (rustup toolchains need a C toolchain and pkg-config),
 # and the behavior smoke script (procps/iproute2/jq).
 #
@@ -79,7 +76,7 @@ ARG CREWSHIP_WORKSPACE=/home/coder/Dev
 # that time finish, so the snapshot no longer changes while apt reads it.
 # `apt-get --snapshot` is no help: apt then downloads the mirrors' indexes as
 # well. The snapshot sources live in a scratch directory for this step only,
-# so the image and `launch` keep the regular sources and the live archive.
+# so the image keeps the regular sources and the live archive.
 # snapshot.ubuntu.com answers only over HTTPS, and the base image has no CA
 # store until this step installs ca-certificates, so the apt commands that use
 # it skip the certificate check for that host alone. apt still checks the archive
@@ -114,7 +111,7 @@ RUN set -eux; \
         pkg-config \
         procps \
         python3 \
-        python3-apt \
+        rsync \
         python3-venv \
         sudo \
         tar \
@@ -159,10 +156,12 @@ RUN set -eux; \
         "${CREWSHIP_HOME}/.cache" \
         "${CREWSHIP_WORKSPACE}" \
         /opt/crewship; \
-    # Ansible become for the unprivileged Crewship user. The container publishes no
-    # ports by default, mounts no host socket and holds no host credentials, so the
-    # blast radius of this sudoers entry is the container itself. A real host keeps
-    # its own sudo policy; this file is never applied by blueprint/ansible/**.
+    # Single-user Nix: the account owns /nix, since a container runs no nix-daemon.
+    install -d -o "${CREWSHIP_USER}" -g "${CREWSHIP_USER}" -m 0755 /nix; \
+    # sudo for the unprivileged Crewship user (the account's own apt installs). The
+    # container publishes no ports by default, mounts no host socket and holds no host
+    # credentials, so the blast radius of this sudoers entry is the container itself.
+    # A real host keeps its own sudo policy; no Nix module writes this file.
     printf '%s ALL=(ALL) NOPASSWD:ALL\n' "${CREWSHIP_USER}" > /etc/sudoers.d/90-crewship; \
     chmod 0440 /etc/sudoers.d/90-crewship; \
     visudo -cf /etc/sudoers.d/90-crewship
@@ -172,9 +171,11 @@ ENV LANG=C.UTF-8 \
     CREWSHIP_USER=${CREWSHIP_USER} \
     CREWSHIP_HOME=${CREWSHIP_HOME} \
     HOME=${CREWSHIP_HOME} \
+    USER=${CREWSHIP_USER} \
     CREWSHIP_WORKSPACE=${CREWSHIP_WORKSPACE} \
     CREWSHIP_ROOT=/opt/crewship \
-    PATH=${CREWSHIP_HOME}/.local/bin:${CREWSHIP_HOME}/.bun/bin:${CREWSHIP_HOME}/.cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+    NIX_REMOTE=local \
+    PATH=${CREWSHIP_HOME}/.local/bin:/nix/var/nix/profiles/default/bin:${CREWSHIP_HOME}/.cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 
 # ---------------------------------------------------------------------------
 # builder: provisioned through the repository's own CLI interfaces.
@@ -198,7 +199,7 @@ WORKDIR /opt/crewship
 # Manifests before source: the locked Python environment depends only on these
 # files, so a change elsewhere in the repository reuses this layer. Latest uv
 # bootstrap + locked Python dependencies (no provisioning yet). The one uv
-# lookup takes the same optional `github_token` secret as `launch`.
+# lookup takes the same optional `github_token` secret as the switch.
 COPY --chown=${CREWSHIP_USER}:${CREWSHIP_USER} pyproject.toml uv.lock onboard.sh /opt/crewship/
 COPY --chown=${CREWSHIP_USER}:${CREWSHIP_USER} scripts/provisions.py /opt/crewship/scripts/
 RUN --mount=type=secret,id=github_token,env=GITHUB_TOKEN \
@@ -218,66 +219,53 @@ RUN set -eux; ./ship.sh inspect --config "${CREWSHIP_CONFIG_FILE}"
 # ordinary container cannot host.
 RUN set -eux; uv run --project . --locked python blueprint/containers/assert-image-config.py "${CREWSHIP_CONFIG_FILE}"
 
-# The real convergence run. `launch` installs the latest, checksum-verified
-# agent and development toolchain (the three omp marketplace plugins are the one
-# unverified exception) through scripts/provisions.py and renders
-# the user-scope files; start_services=false keeps it off systemd and linger.
-# The optional `github_token` BuildKit secret authenticates the latest-release
-# lookups (shared CI runner IPs exhaust the unauthenticated API budget). It is
-# exposed to the lookup steps only (onboard.sh and this one), never as an ARG,
-# ENV, layer file or history entry; without it the lookup runs unauthenticated.
+# Nix from the installer bootstrap.sh uses, with flakes and the fleet cache. A container runs no nix-daemon
+# (--init none), so the account owns the store and runs Nix itself. Stopgap: a build container on a fleet host
+# sometimes gets a non-TLS reply (curl 35, wrong version number), cause not found; --retry-all-errors retries it.
+RUN set -eux; \
+    curl -sSfL --retry 5 --retry-all-errors https://artifacts.nixos.org/nix-installer -o /tmp/nix-installer; \
+    sudo sh /tmp/nix-installer install linux --init none --no-confirm \
+        --extra-conf 'experimental-features = nix-command flakes' \
+        --extra-conf 'extra-substituters = https://pub-e320d05b07bb4ef7a14eb2b68889e382.r2.dev' \
+        --extra-conf 'extra-trusted-public-keys = crewship-nix-cache-1:ouFNR1IKQcR4oZ4UeI32Xc52pjdikveKCm5hiVNaJvw= crewship-nix-cache-2:nTks//ri3Ztbj2SOOSTmuknZLAekDhu22RSkPcozDVM='; \
+    # The account builds without build users (NIX_REMOTE=local); a non-root store refuses a build-users-group.
+    sudo sed -i 's/^build-users-group = .*/build-users-group =/' /etc/nix/nix.conf; \
+    sudo chown -R "${CREWSHIP_USER}:${CREWSHIP_USER}" /nix; \
+    rm /tmp/nix-installer
+
+# The real switch: the home generation of the host flake ship.sh writes (every
+# toolchain from the Nix store, omp included), then crewship-verify. The home's
+# run-time steps (omp marketplace plugins, the Rust toolchain) read the optional
+# `github_token` BuildKit secret; it is never an ARG, ENV, layer file or history
+# entry.
 RUN --mount=type=secret,id=github_token,env=GITHUB_TOKEN \
-    set -eux; ./ship.sh launch --config "${CREWSHIP_CONFIG_FILE}"
+    set -eux; ./ship.sh switch --config "${CREWSHIP_CONFIG_FILE}"
 
 # Size: files no worker process reads. The worker stage copies the filesystem
 # without the layers, so what is deleted here is gone from the image.
-#   * package-manager caches, the apt indexes (the next apply refreshes them),
-#     rustup docs, and node's C headers (node-gyp downloads its own)
-#   * in each npm tool prefix: source maps, and TypeScript declarations outside
-#     omp's own packages
-#   * in omp: onnxruntime-web (only the browser build of transformers.js loads
-#     it; the Node build loads onnxruntime-node), the AVX2 build of pi-natives
-#     (its loader falls back to the baseline build, which runs on every x86-64
-#     CPU), onnxruntime-node binaries for other platforms, and the CUDA/TensorRT
-#     providers (a container with no GPU runs the CPU provider)
+#   * package-manager caches, the apt indexes (the next apt run refreshes them)
+#     and rustup docs
+#   * Nix store paths no generation reaches (build inputs the cache sent)
 #   * Mesa's GPU driver and its LLVM (libgbm1, which chrome-headless-shell links,
 #     depends on them, but libgbm loads the driver only to open a GPU device;
 #     the shell renders with its own bundled SwiftShader).
 #     `sudo apt-get install --reinstall mesa-libgallium libllvm21` restores them
-#   * symbol tables in the rustup toolchain and the npm tools' native addons.
-#     The release binaries under tools/ keep their bytes: the installer checks
-#     their SHA-256 again on every run
+# The Nix store keeps its bytes: a store path is read-only and its hash covers it.
 RUN set -eux; \
-    share="${CREWSHIP_HOME}/.local/share/crewship"; \
     sudo rm -rf /var/lib/apt/lists/* /usr/lib/*/libLLVM*.so* /usr/lib/*/libgallium-*.so \
         /usr/lib/*/dri/*_drv_video.so /usr/lib/*/gbm/dri_gbm.so; \
-    rm -rf "${CREWSHIP_HOME}/.npm" "${CREWSHIP_HOME}/.cache/uv" \
+    rm -rf "${CREWSHIP_HOME}/.npm" "${CREWSHIP_HOME}/.cache/uv" "${CREWSHIP_HOME}/.cache/nix" \
         "${CREWSHIP_HOME}/.bun/install/cache" "${CREWSHIP_HOME}/.cache/pip" \
         "${CREWSHIP_HOME}/.cargo/registry" "${CREWSHIP_HOME}/.cargo/git" \
-        "${CREWSHIP_HOME}"/.rustup/toolchains/*/share/doc \
-        "${share}"/tools/node/*/*/*/include \
-        "${share}"/omp/*/node_modules/onnxruntime-web \
-        "${share}"/omp/*/node_modules/@oh-my-pi/pi-natives-*/pi_natives.*-modern.node; \
-    find "${share}"/*/[0-9]*/node_modules -type f \( -name '*.map' -o \
-        \( \( -name '*.d.ts' -o -name '*.d.mts' -o -name '*.d.cts' \) ! -path '*/@oh-my-pi/*' \) \) -delete; \
-    case "$(uname -m)" in x86_64) arch=x64 ;; aarch64) arch=arm64 ;; *) arch= ;; esac; \
-    if [ -n "${arch}" ]; then \
-        find "${share}" -type d -path '*/onnxruntime-node/bin/napi-v*' -prune -print | \
-        while read -r dir; do \
-            find "${dir}" -mindepth 1 -maxdepth 1 ! -name linux -exec rm -rf {} +; \
-            find "${dir}/linux" -mindepth 1 -maxdepth 1 ! -name "${arch}" -exec rm -rf {} + 2>/dev/null || true; \
+        "${CREWSHIP_HOME}"/.rustup/toolchains/*/share/doc; \
+    # No generation refers to the host flake's input sources, so the collection would delete them and every later
+    # switch, plan or crewship-verify build in the worker would fetch them again from GitHub.
+    /nix/var/nix/profiles/default/bin/nix flake archive --json "path:$CREWSHIP_ROOT/.local/host-flake" \
+        | jq -r '.. | objects | .path? // empty' \
+        | while read -r input; do \
+            ln -sfn "$input" "/nix/var/nix/gcroots/crewship-$(basename "$input")"; \
         done; \
-    fi; \
-    find "${share}" -path '*/onnxruntime-node/bin/*' \
-        \( -name 'libonnxruntime_providers_cuda.so*' -o -name 'libonnxruntime_providers_tensorrt.so*' \) -delete; \
-    find "${CREWSHIP_HOME}"/.rustup/toolchains "${share}"/*/[0-9]*/node_modules -type f \
-        \( -name '*.so' -o -name '*.so.*' -o -name '*.node' -o -perm -u+x \) \
-        ! -path '*/lib/rustlib/*/lib/*' -print | \
-    while read -r file; do \
-        if [ "$(head -c 4 "${file}" | tail -c 3)" = ELF ]; then \
-            strip --strip-unneeded "${file}" || true; \
-        fi; \
-    done
+    /nix/var/nix/profiles/default/bin/nix-collect-garbage
 
 # ---------------------------------------------------------------------------
 # worker: the builder's final filesystem as one layer. A file a later builder
@@ -298,9 +286,11 @@ ENV LANG=C.UTF-8 \
     CREWSHIP_USER=${CREWSHIP_USER} \
     CREWSHIP_HOME=${CREWSHIP_HOME} \
     HOME=${CREWSHIP_HOME} \
+    USER=${CREWSHIP_USER} \
     CREWSHIP_WORKSPACE=${CREWSHIP_WORKSPACE} \
     CREWSHIP_ROOT=/opt/crewship \
-    PATH=${CREWSHIP_HOME}/.local/bin:${CREWSHIP_HOME}/.bun/bin:${CREWSHIP_HOME}/.cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+    NIX_REMOTE=local \
+    PATH=${CREWSHIP_HOME}/.local/bin:/nix/var/nix/profiles/default/bin:${CREWSHIP_HOME}/.cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 
 USER ${CREWSHIP_USER}
 

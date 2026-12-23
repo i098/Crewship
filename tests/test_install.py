@@ -506,7 +506,7 @@ def terminal_install(release, responses):
 def test_terminal_install_drains_output_before_exit(release, tmp_path, status):
     assert release.install("v1.0.0").returncode == 0
     (release.crewship / "ship.sh").write_text(
-        SHIP + f'\nif [ "$1" = launch ]; then\n'
+        SHIP + f'\nif [ "$1" = switch ]; then\n'
         "  echo terminal-output\n"
         "  echo terminal-error >&2\n"
         f"  exit {status}\nfi\n"
@@ -590,15 +590,15 @@ def test_install_questions_keep_terminal_and_capture_output(release, question_st
     (release.crewship / "ship.sh").write_text(
         f"#!{sys.executable}\n"
         "import importlib.util, pathlib, sys\n"
-        "if sys.argv[1] != 'launch':\n"
+        "if sys.argv[1] != 'switch':\n"
         "    sys.exit(0)\n"
         f"spec = importlib.util.spec_from_file_location('ship', {str(ROOT / 'scripts/ship.py')!r})\n"
         "ship = importlib.util.module_from_spec(spec)\n"
         "spec.loader.exec_module(ship)\n"
-        "ship.provision = lambda document, check: 0\n"
+        "ship.switch = lambda document: 0\n"
         "ship.load_config = lambda path: ship.yaml.safe_load(path.read_text())\n"
         "config = pathlib.Path(__file__).parent / '.local/host.yml'\n"
-        "sys.argv = [sys.argv[0], 'launch', '--config', str(config)]\n"
+        "sys.argv = [sys.argv[0], 'switch', '--config', str(config)]\n"
         "sys.exit(ship.main())\n"
     )
     result = terminal_install(release, {b"Choose a host name: ": b"test-host\n"})
@@ -699,7 +699,7 @@ def test_install_preserves_legacy_state_and_cache_during_migration(release, tmp_
     )
     (release.crewship / "ship.sh").write_text(
         SHIP + "\ncase $1 in\n"
-        "  launch) set -- ;;\n"
+        "  switch) set -- ;;\n"
         "  *) exit 0 ;;\n"
         "esac\n"
         f'exec "{Path(sys.executable).parent / "ansible-playbook"}"'
@@ -729,41 +729,58 @@ def test_install_preserves_legacy_state_and_cache_during_migration(release, tmp_
     assert "changed=0" in install_log(repeated).read_text()
 
 
-@pytest.mark.parametrize("password_required", [False, True])
-def test_install_routes_apply_output(release, tmp_path, password_required):
+@pytest.mark.parametrize("terminal", [False, True])
+def test_install_routes_switch_output_to_the_log(release, tmp_path, terminal):
+    """The switch's build and activation output goes to the install log only; sudo asks on the terminal itself."""
     assert release.install("v1.0.0").returncode == 0
+    fake_root = tmp_path / "fake-root"
+    (fake_root / "blueprint/nix").mkdir(parents=True)
+    bootstrap = fake_root / "blueprint/nix/bootstrap.sh"
+    bootstrap.write_text(
+        "#!/bin/sh\n"
+        'printf \'%s\\n\' "$*" >>"$HOME/bootstrap-args"\n'
+        "echo switch-details\n"
+        "echo switch-diagnostic >&2\n"
+    )
+    bootstrap.chmod(0o755)
     (release.crewship / "ship.sh").write_text(
         f"#!{sys.executable}\n"
-        "import importlib.util, os, sys\n"
-        "if sys.argv[1] != 'launch':\n"
+        "import importlib.util, os, pathlib, sys\n"
+        "if sys.argv[1] != 'switch':\n"
         "    sys.exit(0)\n"
         f"spec = importlib.util.spec_from_file_location('ship', {str(ROOT / 'scripts/ship.py')!r})\n"
         "ship = importlib.util.module_from_spec(spec)\n"
         "spec.loader.exec_module(ship)\n"
+        f"ship.ROOT = pathlib.Path({str(fake_root)!r})\n"
+        "ship.HOST_FLAKE = ship.ROOT / '.local/host-flake'\n"
         "ship.os.geteuid = lambda: 1000\n"
-        "ship.sys.stdin.isatty = lambda: True\n"
-        "sys.exit(ship.provision({'crewship': {'home': os.environ['HOME']}}, False))\n"
+        f"ship.sys.stdin.isatty = lambda: {terminal}\n"
+        "ship.write_host_flake = lambda document, source: 'test-host'\n"
+        "ship.source_flake = lambda: 'path:/src'\n"
+        "ship.nix_ready = lambda: True\n"
+        "ship.nix_environment = lambda: dict(os.environ)\n"
+        "ship.has_systemd = lambda: True\n"
+        "sys.exit(ship.switch({'crewship': {'home': os.environ['HOME'], 'user': 'crew'}}))\n"
     )
     bin_dir = tmp_path / "bin"
-    (bin_dir / "sudo").write_text(f"#!/bin/sh\nexit {int(password_required)}\n")
+    (bin_dir / "sudo").write_text('#!/bin/sh\nprintf \'%s\\n\' "$*" >>"$HOME/sudo-args"\n[ "$1" != -n ] || shift\nexec "$@"\n')
     (bin_dir / "sudo").chmod(0o755)
-    ansible = bin_dir / "ansible-playbook"
-    ansible.write_text(
-        f"#!{sys.executable}\n"
-        "import os, sys\n"
-        "assert ('--ask-become-pass' in sys.argv) == (os.environ['PASSWORD_REQUIRED'] == '1')\n"
-        "print('apply-details')\n"
-        "print('apply-diagnostic', file=sys.stderr)\n"
-    )
-    ansible.chmod(0o755)
-    release.env["PASSWORD_REQUIRED"] = str(int(password_required))
+    (bin_dir / "nix").write_text('#!/bin/sh\nprintf \'%s\\n\' "$*" >>"$HOME/nix-args"\n')
+    (bin_dir / "nix").chmod(0o755)
     result = release.install("v1.0.0")
     log = install_log(result).read_text()
     assert result.returncode == 0, log
-    for stream in ("details", "diagnostic"):
-        message = f"apply-{stream}"
+    for message in ("switch-details", "switch-diagnostic"):
         assert log.count(message) == 1
-        assert (message in result.stdout + result.stderr) == password_required
+        assert message not in result.stdout + result.stderr
+    assert (release.home / "nix-args").read_text() == "flake update crewship --flake path:" + str(
+        fake_root / ".local/host-flake"
+    ) + "\n"
+    assert (release.home / "bootstrap-args").read_text() == (
+        f"--user crew --allow-build --flake path:{fake_root / '.local/host-flake'}#test-host\n"
+    )
+    # Without a terminal sudo must not wait for a password nobody can type.
+    assert (release.home / "sudo-args").read_text().startswith("-n ") is not terminal
 
 
 @pytest.mark.parametrize("failure", ["lock", "timeout", "frontend-timeout", "package"])
@@ -804,7 +821,7 @@ def test_package_failures_wait_only_for_locks(release, tmp_path, failure):
     if failure == "lock":
         assert result.returncode == 0, result.stderr
         assert len(calls) == 3
-        assert (release.home / "calls").read_text().split()[-1] == "launch"
+        assert (release.home / "calls").read_text().split()[-1] == "switch"
     else:
         assert result.returncode == 100
         assert not release.crewship.exists()
@@ -1116,7 +1133,7 @@ def test_failed_link_migration_stops_before_reapplying(release, tmp_path):
     result = release.install("v1.1.0")
     assert result.returncode == 73
     assert link.is_symlink()
-    assert (release.home / "calls").read_text().split().count("launch") == 1
+    assert (release.home / "calls").read_text().split().count("switch") == 1
 
 
 def test_update_installs_the_newest_release_and_passes_options_to_dock(release):

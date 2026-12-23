@@ -3,12 +3,12 @@
 ## Decision
 
 Host setup is moving to Nix (`system-manager` and Home Manager) for the native Ubuntu host, with Docker Compose for isolated workloads.
-Ansible is kept for `ship.sh launch` during the transition until the remaining run-time steps are ported and Ansible is removed.
+New hosts install with Nix: `ship.sh switch` switches the host flake. Ansible stays only for the pre-rename migration and the takeover undo (`CREWSHIP_TAKEOVER_UNDO=1 ship.sh launch`) until it is removed.
 
 | Candidate | Fit here | Decision |
 | --- | --- | --- |
 | Nix + Home Manager | Declarative package closure and system/user units on Ubuntu via `system-manager` and `home-manager` | Target configuration management (live on `agents` since Dec 9) |
-| Ansible | Existing Ubuntu machines, apt, users, files, SSH, systemd | Transitional (`ship.sh launch` kept until Nix migration completes) |
+| Ansible | Existing Ubuntu machines, apt, users, files, SSH, systemd | Transitional: new installs use Nix; kept for the pre-rename migration and the takeover undo |
 | Docker / Compose | Bounded project processes, reproducible tool image, named data volumes | Optional worker and backing-service layer |
 | chezmoi | Dotfile templates and per-machine configuration | Not selected: does not replace host package, user-manager, and service provisioning; a second template owner is unnecessary |
 | OpenTofu | Cloud instances, networks, DNS, resource lifecycle | Add when a provider/resource contract is chosen; no pretend provider configuration is shipped |
@@ -29,7 +29,7 @@ Use a Linux host for the native recipe. macOS and other client devices can reach
 
 ### Docker worker
 
-The Dockerfile's `worker` target is an isolated, non-root, devcontainer-style image built by the same recipe. It runs `./ship.sh launch --config blueprint/containers/crewship.container.yml`, which sets `start_services: false` and `enable_linger: false` and turns off the `docker`, `tailscale`, `desktop`, `firstmate`, `chat`, and `gateway` profiles and the browser pruner. The image carries the agent and development toolchain and the rendered agent configs, with no systemd services, linger, or Docker-in-Docker. Compose and CI use this image.
+The Dockerfile's `worker` target is an isolated, non-root, devcontainer-style image built by the same recipe. It runs `./ship.sh switch --config blueprint/containers/crewship.container.yml`, which sets `start_services: false` and `enable_linger: false` and turns off the `docker`, `tailscale`, `desktop`, `firstmate`, `chat`, and `gateway` profiles and the browser pruner. The image carries the agent and development toolchain and the rendered agent configs, with no systemd services, linger, or Docker-in-Docker. Compose and CI use this image.
 
 The devcontainer uses the `builder` stage, with the same provisioned filesystem and non-root user before the final layer merge.
 The build requires Docker Buildx because the Dockerfile uses BuildKit secret mounts.
@@ -206,7 +206,7 @@ Code PRs run all heavy jobs.
 A PR that changes only `apps/imessage/` plus documentation (`scope=imessage`) runs only the iMessage tests and the core tests (changelog, instructions, README, skills) in the Python step; every other change and every push runs the whole suite.
 Pushes to `main` and manual runs execute heavy jobs except the quality gate, which runs only on pull requests and merge queue groups.
 
-Every action is pinned to the commit SHA of its latest release (Dependabot moves the pins weekly), and the CI token is read-only. uv and Bun are their latest releases, the same as `./onboard.sh` and `./ship.sh launch` install; only the desk tests use the pinned Bun of the Nix package.
+Every action is pinned to the commit SHA of its latest release (Dependabot moves the pins weekly), and the CI token is read-only. uv and Bun are their latest releases, the same as `./onboard.sh` installs (a host gets the Nix pins); only the desk tests use the pinned Bun of the Nix package.
 
 `.github/workflows/npm-publish.yml` runs when a `v*` GitHub release is published.
 See [Release channels and steps](../../CONTRIBUTING.md#changelog-and-releases) for version checks and publication rules.

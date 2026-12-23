@@ -1,7 +1,7 @@
 # Crewship configuration document for container builds.
 #
 # Validated by `./ship.sh inspect --config blueprint/containers/crewship.container.yml`
-# against blueprint/schemas/crewship.schema.json, then consumed by `./ship.sh launch` during
+# against blueprint/schemas/crewship.schema.json, then consumed by `./ship.sh switch` during
 # the Dockerfile `worker` stage. It differs from blueprint/config/default.yml only where a
 # container genuinely cannot host a native capability:
 #
