@@ -2129,3 +2129,33 @@ def test_host_flake_refuses_a_machine_the_nix_packages_are_not_built_for(tmp_pat
     with pytest.raises(SystemExit, match="x86_64 only; this host is aarch64"):
         ship.write_host_flake({"crewship": {"user": "crew", "home": "/home/crew"}}, "path:/unused")
     assert not (tmp_path / "host-flake").exists()
+
+
+def test_switch_refuses_a_host_that_ansible_manages(tmp_path, monkeypatch, capsys):
+    """Intent (captain's choice on the review of the Nix installer): switch refuses on an Ansible server and names the
+    takeover step; after takeover.sh it switches."""
+    home = tmp_path / "home"
+    system_units = tmp_path / "etc/systemd/system"
+    system_units.mkdir(parents=True)
+    monkeypatch.setattr(ship, "SYSTEM_UNITS", system_units)
+    monkeypatch.setattr(ship, "ANSIBLE_BACKUP", tmp_path / "var/lib/crewship/ansible-backup")
+    monkeypatch.setattr(ship, "write_host_flake", lambda document, source: pytest.fail("switch wrote a host flake"))
+    rendered = _ansible(
+        tmp_path, "ansible", "localhost", "-i", "localhost,", "-c", "local", "-m", "ansible.builtin.template",
+        "-a", json.dumps({
+            "src": str(ROOT / "blueprint/ansible/templates/fm-agents.slice.j2"),
+            "dest": str(system_units / "fm-agents.slice"),
+        }),
+        "-e", json.dumps({"crewship_worker_caps_agents_swap_mib": 0}),
+    )
+    assert rendered.returncode == 0, rendered.stdout + rendered.stderr
+    document = {"crewship": {"user": "crew", "home": str(home)}}
+    assert ship.switch(document) == 1
+    assert "agent-host-move.md#take-over-an-ansible-host-with-nix" in capsys.readouterr().err
+
+    (tmp_path / "var/lib/crewship/ansible-backup").mkdir(parents=True)
+    monkeypatch.setattr(ship, "write_host_flake", lambda document, source: "after-takeover")
+    monkeypatch.setattr(ship, "source_flake", lambda: "path:/unused")
+    monkeypatch.setattr(ship, "has_systemd", lambda: False)
+    monkeypatch.setattr(ship, "switch_home_only", lambda config, name: name == "after-takeover" and 0)
+    assert ship.switch(document) == 0

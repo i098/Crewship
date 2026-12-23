@@ -131,6 +131,9 @@ If the selected release is already installed, the full installer skips the relea
 The bootstrap still downloads and verifies its installer.
 Edits to other files in a release directory are not carried across; put host settings in `.local/host.yml` or the private directories.
 
+A host that an Ansible apply set up (its unit files start with `# Ansible managed`) does not update this way: `./ship.sh switch` refuses and names the takeover.
+Take the host over with Nix first, as [Take over an Ansible host with Nix](agent-host-move.md#take-over-an-ansible-host-with-nix) says; after that, updates work as above.
+
 ## Prerelease opt-in
 
 The default installer and `update` follow GitHub's latest stable release, never a prerelease.

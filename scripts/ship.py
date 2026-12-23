@@ -577,6 +577,25 @@ def has_systemd():
     return Path("/run/systemd/system").is_dir()
 
 
+SYSTEM_UNITS = Path("/etc/systemd/system")
+# takeover.sh moves the Ansible files here; the units it only disables stay behind with their header.
+ANSIBLE_BACKUP = Path("/var/lib/crewship/ansible-backup")
+
+
+def ansible_unit(home):
+    """A unit file an Ansible apply wrote on a host that takeover.sh has not taken over, or None."""
+    if ANSIBLE_BACKUP.exists():
+        return None
+    for folder in (SYSTEM_UNITS, Path(home) / ".config/systemd/user"):
+        for unit in sorted(folder.iterdir()) if folder.is_dir() else []:
+            # Every Ansible unit template starts with {{ ansible_managed | comment }}; Nix units are store links.
+            if unit.is_file() and not unit.is_symlink():
+                with unit.open(encoding="utf-8", errors="replace") as text:
+                    if "Ansible managed" in text.read(200):
+                        return unit
+    return None
+
+
 def oneshot_units(units_dir):
     """The enabled Type=oneshot user units of a home generation as (name, conditions, commands), After= order first."""
     wants = units_dir / "default.target.wants"
@@ -678,6 +697,14 @@ def switch_home_only(config, name):
 def switch(document):
     """Write the host flake, then bootstrap.sh switches it: system, home, then crewship-verify (a failure rolls back)."""
     config = document["crewship"]
+    unit = ansible_unit(config["home"])
+    if unit:
+        print(
+            f"ship.sh switch: Ansible manages this host ({unit}). Take it over with Nix first: "
+            "docs/agent-host-move.md#take-over-an-ansible-host-with-nix",
+            file=sys.stderr,
+        )
+        return 1
     name = write_host_flake(document, source_flake())
     if not has_systemd():
         return switch_home_only(config, name)
