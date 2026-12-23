@@ -1410,10 +1410,10 @@ def test_bootstrap_undoes_a_first_switch(tmp_path: Path, fail: str | None) -> No
     state = tmp_path / "first-switch"
     # Live finding on agents: takeover.sh had moved the account's Ansible .profile and disabled an Ansible unit, and
     # the undo left both, so the account lost the file and takeover.sh refused a rerun.
-    backup = tmp_path / "ansible-backup"
+    backup = tmp_path / "crewship/ansible-backup"
     (backup / "home").mkdir(parents=True)
     (backup / "home/.profile").write_text("ansible profile\n", encoding="utf-8")
-    (tmp_path / "ansible-backup.units").write_text("crew-ansible-thing.service\n", encoding="utf-8")
+    (tmp_path / "crewship/ansible-backup.units").write_text("crew-ansible-thing.service\n", encoding="utf-8")
     run_env.update(
         CREWSHIP_BOOTSTRAP_ETC=str(tmp_path / "etc"),
         CREWSHIP_FIRST_SWITCH_STATE=str(state),
@@ -1450,6 +1450,6 @@ def test_bootstrap_undoes_a_first_switch(tmp_path: Path, fail: str | None) -> No
     assert not (tmp_path / "etc/crewship").exists()
     assert (home_dir / "notes.txt").read_text(encoding="utf-8") == "the account's own file\n"
     assert (home_dir / ".profile").read_text(encoding="utf-8") == "ansible profile\n"
-    assert not backup.exists() and not (tmp_path / "ansible-backup.units").exists()
+    assert not (tmp_path / "crewship").exists()
     assert "systemctl:enable --now crew-ansible-thing.service" in events
     assert events.index("deactivate:sys") < events.index("systemctl:enable --now crew-ansible-thing.service")
