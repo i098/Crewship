@@ -1407,7 +1407,8 @@ def test_bootstrap_undoes_a_first_switch(tmp_path: Path, fail: str | None) -> No
     (tmp_path / "home-gen-2/home-files/.bashrc").write_text("nix bashrc\n", encoding="utf-8")
     (home_dir / ".bashrc").symlink_to("/nix/store/0aw7n1c-home-manager-files/.bashrc")
     (home_dir / ".bashrc.crewship-bak").write_text("own bashrc\n", encoding="utf-8")
-    state = tmp_path / "first-switch"
+    # As on agents: the undo's state and the takeover's backup share /var/lib/crewship.
+    state = tmp_path / "crewship/first-switch"
     # Live finding on agents: takeover.sh had moved the account's Ansible .profile and disabled an Ansible unit, and
     # the undo left both, so the account lost the file and takeover.sh refused a rerun.
     backup = tmp_path / "crewship/ansible-backup"

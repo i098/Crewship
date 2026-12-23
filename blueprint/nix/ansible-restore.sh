@@ -20,6 +20,6 @@ for u in $units; do
   systemctl enable $now "$u" || echo "ansible-restore: could not enable $u" >&2
 done
 rm -rf "$backup" "$backup.units"
-# takeover.sh made the parent before first-switch-undo.sh --save ran, so --save does not list it as new.
+# takeover.sh --undo: nothing else of Crewship's is left in the parent. first-switch-undo.sh removes it after its state.
 rmdir "$(dirname "$backup")" 2>/dev/null || true
 echo "ansible-restore: put back the files and units takeover.sh moved aside"

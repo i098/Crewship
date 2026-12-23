@@ -74,5 +74,6 @@ systemctl daemon-reload
 systemctl restart nix-daemon
 dirs=$(cat "$state/new-dirs" 2>/dev/null || true)
 rm -rf "$state"
-for d in $dirs; do rmdir "$d" 2>/dev/null || true; done
+# takeover.sh makes /var/lib/crewship for its backup before --save runs, so --save cannot list it as new.
+for d in $dirs "$(dirname "$state")"; do rmdir "$d" 2>/dev/null || true; done
 echo "first-switch-undo: done"
