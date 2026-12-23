@@ -1,0 +1,1 @@
+The flake exports `lib.hostContract`, the Rex unit files and activation step every host gets, so a fleet repository can check its hosts against it; the `host-contract` check keeps Crewship's own homes meeting it.
