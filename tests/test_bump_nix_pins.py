@@ -592,15 +592,54 @@ def test_refresh_npm_lock_passes_before_cutoff(tmp_path: Path) -> None:
     assert lock["bins"] == {"gh-axi": "node_modules/gh-axi/dist/cli.js"}
 
 
-def test_firstmate_bump_rejects_candidate_when_patch_layer_conflicts(tmp_path: Path) -> None:
-    """Firstmate pin stays at verified revision and errors when carried patches no longer apply."""
-    import io
-    import tarfile as tf_mod
+def _git(repo: Path, *args: str) -> str:
+    return subprocess.run(
+        ["git", "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false",
+         "-C", str(repo), *args],
+        check=True, capture_output=True, text=True,
+    ).stdout.strip()
 
+
+@pytest.fixture
+def firstmate_upstream(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, object]:
+    """A local Firstmate upstream at the old pin, with one carried patch written on that pin.
+
+    The bump clones it in place of GitHub and writes refit patches to its patch directory.
+    """
+    upstream = tmp_path / "firstmate"
+    upstream.mkdir()
+    _git(upstream, "init", "-q", "-b", "main")
+    lines = [f"line {n}" for n in range(1, 41)]
+    (upstream / "watch.sh").write_text("".join(f"{x}\n" for x in lines))
+    _git(upstream, "add", "watch.sh")
+    _git(upstream, "commit", "-q", "-m", "upstream: initial")
+    old_rev = _git(upstream, "rev-parse", "HEAD")
+    _git(upstream, "checkout", "-q", "-b", "fix")
+    patched = list(lines)
+    patched[4] = "line 5 patched"
+    (upstream / "watch.sh").write_text("".join(f"{x}\n" for x in patched))
+    _git(upstream, "commit", "-q", "-am", "fix: carried")
+    patches = tmp_path / "patches"
+    _git(upstream, "format-patch", "-q", "-o", str(patches), "main..fix")
+    _git(upstream, "checkout", "-q", "main")
+    monkeypatch.setattr(bmp, "FIRSTMATE_PATCH_DIR", patches)
+    monkeypatch.setattr(bmp, "GIT_CLONE_URL", str(upstream))
+    return {"repo": upstream, "lines": lines, "old_rev": old_rev, "patches": patches}
+
+
+def _bump_firstmate_to(tmp_path: Path, up: dict[str, object], lines: list[str]) -> tuple[str, dict]:
+    """Push <lines> upstream as a mature commit and run the Firstmate bump against it."""
+    repo = up["repo"]
+    (repo / "watch.sh").write_text("".join(f"{x}\n" for x in lines))
+    _git(repo, "commit", "-q", "-am", "upstream: edit")
+    new_rev = _git(repo, "rev-parse", "HEAD")
+    archive = subprocess.run(
+        ["git", "-C", str(repo), "archive", "--format=tar.gz", f"--prefix=firstmate-{new_rev}/", new_rev],
+        check=True, capture_output=True,
+    ).stdout
     now = dt.datetime(2026, 12, 15, 12, 0, 0, tzinfo=UTC)
     old_ts = (now - dt.timedelta(hours=100)).isoformat().replace("+00:00", "Z")
-    old_rev = "a" * 40
-    new_rev = "b" * 40
+    old_rev = up["old_rev"]
     pins_file = tmp_path / "pins.json"
     pins_file.write_text(
         json.dumps(
@@ -623,14 +662,6 @@ def test_firstmate_bump_rejects_candidate_when_patch_layer_conflicts(tmp_path: P
         )
     )
 
-    buf = io.BytesIO()
-    with tf_mod.open(fileobj=buf, mode="w:gz") as tar:
-        info = tf_mod.TarInfo("firstmate-broken/bin/fm-watch.sh")
-        content = b"#!/usr/bin/env bash\n# conflicting upstream rewrite\n"
-        info.size = len(content)
-        tar.addfile(info, io.BytesIO(content))
-    bad_archive = buf.getvalue()
-
     def fake_fetch(url: str, what: str) -> bytes:
         if "/activity?" in url:
             return json.dumps(
@@ -638,73 +669,88 @@ def test_firstmate_bump_rejects_candidate_when_patch_layer_conflicts(tmp_path: P
             ).encode()
         if "/compare/" in url:
             return _compare_reading(url, [old_rev, new_rev])
-        return bad_archive
+        return archive
 
     with mock.patch.object(provisions, "fetch", side_effect=fake_fetch):
         res = bmp.bump_pins(pins_file, now=now, only=["firstmate"], min_age_hours=72.0)
+    return new_rev, res
+
+
+def test_firstmate_bump_rejects_candidate_when_patch_layer_conflicts(
+    tmp_path: Path, firstmate_upstream: dict
+) -> None:
+    """The pin and the patches stay when upstream rewrote the line a carried patch changes."""
+    patch = next(firstmate_upstream["patches"].glob("*.patch"))
+    before = patch.read_text()
+    lines = list(firstmate_upstream["lines"])
+    lines[4] = "line 5 rewritten upstream"
+
+    _, res = _bump_firstmate_to(tmp_path, firstmate_upstream, lines)
 
     assert res["changed"] == []
     assert len(res["errors"]) == 1
     assert "patch layer no longer applies" in res["errors"][0]["error"]
-    saved = json.loads(pins_file.read_text(encoding="utf-8"))
-    assert saved["tools"]["firstmate"]["rev"] == old_rev
+    saved = json.loads((tmp_path / "pins.json").read_text(encoding="utf-8"))
+    assert saved["tools"]["firstmate"]["rev"] == firstmate_upstream["old_rev"]
+    assert patch.read_text() == before
 
 
-def test_firstmate_bump_promotes_candidate_when_patch_layer_fits(tmp_path: Path) -> None:
-    """Firstmate pin advances cleanly when scripts/firstmate-patch-layer.sh check passes."""
-    import io
-    import tarfile as tf_mod
+def test_firstmate_bump_promotes_candidate_when_patch_layer_fits(
+    tmp_path: Path, firstmate_upstream: dict
+) -> None:
+    """An upstream change away from every patch moves the pin and rewrites no patch."""
+    patch = next(firstmate_upstream["patches"].glob("*.patch"))
+    before = patch.read_text()
+    lines = list(firstmate_upstream["lines"])
+    lines[30] = "line 31 edited upstream"
 
-    now = dt.datetime(2026, 12, 15, 12, 0, 0, tzinfo=UTC)
-    old_ts = (now - dt.timedelta(hours=100)).isoformat().replace("+00:00", "Z")
-    old_rev = "a" * 40
-    new_rev = "d" * 40
-    pins_file = tmp_path / "pins.json"
-    pins_file.write_text(
-        json.dumps(
-            {
-                "schema_version": 1,
-                "min_age_hours": 72,
-                "platform": "linux-x86_64",
-                "tools": {
-                    "firstmate": {
-                        "kind": "git",
-                        "repo": "kunchenguid/firstmate",
-                        "version": old_rev[:12],
-                        "rev": old_rev,
-                        "published_at": old_ts,
-                        "url": f"https://github.com/kunchenguid/firstmate/archive/{old_rev}.tar.gz",
-                        "sha256": "c" * 64,
-                    }
-                },
-            }
-        )
-    )
-
-    buf = io.BytesIO()
-    with tf_mod.open(fileobj=buf, mode="w:gz") as tar:
-        info = tf_mod.TarInfo("firstmate-clean/README.md")
-        content = b"# Clean candidate where carried patches fit\n"
-        info.size = len(content)
-        tar.addfile(info, io.BytesIO(content))
-    good_archive = buf.getvalue()
-
-    def fake_fetch(url: str, what: str) -> bytes:
-        if "/activity?" in url:
-            return json.dumps(
-                [{"activity_type": "pr_merge", "after": new_rev, "timestamp": old_ts}]
-            ).encode()
-        if "/compare/" in url:
-            return _compare_reading(url, [old_rev, new_rev])
-        return good_archive
-
-    with mock.patch.object(provisions, "fetch", side_effect=fake_fetch):
-        res = bmp.bump_pins(pins_file, now=now, only=["firstmate"], min_age_hours=72.0)
+    new_rev, res = _bump_firstmate_to(tmp_path, firstmate_upstream, lines)
 
     assert res["errors"] == []
-    assert res["changed"] == [{"tool": "firstmate", "from": old_rev[:12], "to": new_rev[:12]}]
-    saved = json.loads(pins_file.read_text(encoding="utf-8"))
+    assert res["changed"] == [
+        {"tool": "firstmate", "from": firstmate_upstream["old_rev"][:12], "to": new_rev[:12]}
+    ]
+    assert res["refit"] == []
+    saved = json.loads((tmp_path / "pins.json").read_text(encoding="utf-8"))
     assert saved["tools"]["firstmate"]["rev"] == new_rev
+    assert "_patch_refits" not in saved["tools"]["firstmate"]
+    assert patch.read_text() == before
+
+
+def test_firstmate_bump_refits_a_patch_that_drifted_with_the_pin(
+    tmp_path: Path, firstmate_upstream: dict
+) -> None:
+    """The bump carries the patch layer to the new pin.
+
+    Upstream edits a context line of the carried patch. The patch file no longer
+    fits the new revision's archive as written, so before this change the bump
+    errored and the patches were refit by hand. Now the bump moves the pin and
+    rewrites the patch against the new revision in the same change.
+    """
+    patch = next(firstmate_upstream["patches"].glob("*.patch"))
+    lines = list(firstmate_upstream["lines"])
+    lines[2] = "line 3 edited upstream"
+
+    new_rev, res = _bump_firstmate_to(tmp_path, firstmate_upstream, lines)
+
+    assert res["errors"] == []
+    assert res["changed"] == [
+        {"tool": "firstmate", "from": firstmate_upstream["old_rev"][:12], "to": new_rev[:12]}
+    ]
+    assert res["refit"] == [patch.name]
+    saved = json.loads((tmp_path / "pins.json").read_text(encoding="utf-8"))
+    assert saved["tools"]["firstmate"]["rev"] == new_rev
+    assert "_patch_refits" not in saved["tools"]["firstmate"]
+    refit = patch.read_text()
+    assert "Subject: [PATCH] fix: carried" in refit
+    assert " line 3 edited upstream" in refit
+    assert "+line 5 patched" in refit
+    # The refit file fits the history-less archive Nix builds from the new pin.
+    archive = subprocess.run(
+        ["git", "-C", str(firstmate_upstream["repo"]), "archive", "--format=tar.gz", "--prefix=x/", new_rev],
+        check=True, capture_output=True,
+    ).stdout
+    bmp._check_firstmate_patch_layer(archive, new_rev)
 
 
 def test_firstmate_pin_newer_than_mature_commit_is_kept(tmp_path: Path) -> None:

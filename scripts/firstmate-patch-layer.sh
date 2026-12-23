@@ -1,14 +1,19 @@
 #!/usr/bin/env bash
-# Keep a Firstmate checkout on branch main at the target revision (`origin/main`,
-# or the verified revision when the layer no longer fits it) plus the
-# patch layer in blueprint/patches/firstmate/ (docs/dependencies.md#firstmate-patch-layer).
+# Keep a Firstmate checkout on branch main at the target revision (the pin in
+# nix/pkgs/pins.json) plus the patch layer in blueprint/patches/firstmate/
+# (docs/dependencies.md#firstmate-patch-layer).
 #
 # usage: firstmate-patch-layer.sh [--local] apply|check|verify <checkout> <target> <patch-dir>
+#        firstmate-patch-layer.sh refit <checkout> <target> <patch-dir>
 #        firstmate-patch-layer.sh undo <checkout>
 #   apply   move main to <target> + layer when needed; the last line is
 #           "changed" or "unchanged"
 #   check   the same decisions and refusals as apply, but move nothing
 #   verify  exit 0 only when main is exactly <target> + layer
+#   refit   build the layer on <target> like check, and rewrite each patch file
+#           that applies there only three-way as the exact patch of its layer
+#           commit, so the layer fits a <target> archive that has no history.
+#           A refit file prints "refit: <name>". The checkout does not move.
 #   undo    move the checkout back under the layer commits at its tip, the
 #           ones with a Crewship-Patch trailer; nothing else is dropped
 #   --local layer on the checkout's own HEAD (pass HEAD as <target>) and move
@@ -91,6 +96,8 @@ for patch in "${patches[@]}"; do
     echo "skip $name: $gone is not in this checkout"
     continue
   fi
+  exact=1
+  gi read-tree "$layer" && gi apply --cached --check "$patch" 2>/dev/null || exact=0
   if tree=$(apply_on "$layer" "$patch") && [ "$tree" != "$(g rev-parse "$layer^{tree}")" ]; then
     info=$(g mailinfo "$tmp/msg" /dev/null <"$patch")
     field() { sed -n "s/^$1: //p" <<<"$info"; }
@@ -99,12 +106,21 @@ for patch in "${patches[@]}"; do
     GIT_AUTHOR_NAME=$(field Author) GIT_COMMITTER_NAME=$GIT_AUTHOR_NAME
     GIT_AUTHOR_EMAIL=$(field Email) GIT_COMMITTER_EMAIL=$GIT_AUTHOR_EMAIL
     GIT_AUTHOR_DATE=$(field Date) GIT_COMMITTER_DATE=$GIT_AUTHOR_DATE
-    layer=$({
+    message() {
       field Subject
       if [ -s "$tmp/msg" ]; then
         echo
         cat "$tmp/msg"
       fi
+    }
+    if [ "$mode" = refit ] && [ "$exact" = 0 ]; then
+      # The patch file gets the commit without the trailer, which apply adds.
+      plain=$(message | g commit-tree --no-gpg-sign "$tree" -p "$layer")
+      g format-patch -1 --stdout "$plain" >"$patch"
+      echo "refit: $name"
+    fi
+    layer=$({
+      message
       printf '\nCrewship-Patch: %s\n' "$name"
     } | g commit-tree --no-gpg-sign "$tree" -p "$layer")
     echo "applied: $name"
@@ -121,6 +137,11 @@ done
 
 branch=$(g symbolic-ref -q --short HEAD || true)
 where=${branch:-detached HEAD}
+
+if [ "$mode" = refit ]; then
+  echo "$layer"
+  exit 0
+fi
 
 if [ "$mode" = verify ]; then
   [ "$head" = "$layer" ] && { [ "$local" = 1 ] || [ "$branch" = main ]; } ||

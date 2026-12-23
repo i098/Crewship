@@ -330,7 +330,7 @@
         - crewship_cfg.profiles.agents | bool
         - crewship_cfg.browser_prune.enabled | bool
 
-    # --- Firstmate is on main at the revision this run resolved + patches ----
+    # --- Firstmate is on main at the pinned revision + patches ---------------
 
     - name: Assert this run resolved a Firstmate target revision
       ansible.builtin.assert:
@@ -338,9 +338,8 @@
           - crewship_firstmate_target is defined
         fail_msg: >-
           No Firstmate target revision was resolved in this run, so there is
-          nothing to verify against. tasks/firstmate.yml resolves it (origin/main,
-          or the verified revision when the patch layer no longer fits it);
-          verify as part of a full apply, or with
+          nothing to verify against. tasks/firstmate.yml resolves it (the pin in
+          nix/pkgs/pins.json); verify as part of a full apply, or with
           `--tags firstmate,verify`.
         quiet: true
       when: crewship_cfg.profiles.firstmate | bool
@@ -396,9 +395,8 @@
         msg: >-
           Firstmate in {{ crewship_firstmate_dir }} is on main at
           {{ crewship_verify_fm_head.stdout | trim }}: {{ crewship_firstmate_target }},
-          the revision this run installed from {{ crewship_cfg.firstmate.url }}
-          (origin/main, or the verified revision when the patch layer no longer
-          fits it), plus the patch layer in blueprint/patches/firstmate/.
+          the pinned revision this run installed from {{ crewship_cfg.firstmate.url }},
+          plus the patch layer in blueprint/patches/firstmate/.
       when: crewship_cfg.profiles.firstmate | bool
 
     # --- runtime state, only where services are managed ---------------------

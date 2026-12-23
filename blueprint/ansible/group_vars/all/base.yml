@@ -156,8 +156,11 @@ crewship_home_layout_paths: >-
      + ([crewship_instagram_desk_dir]
         if crewship_cfg.profiles.firstmate | bool and crewship_instagram_dm_operator | length > 0 else []) }}
 crewship_firstmate_dir: "{{ crewship_cfg.workspace }}/firstmate"
-# One local commit per patch on top of origin/main (tasks/firstmate.yml).
+# One local commit per patch on top of the pinned revision (tasks/firstmate.yml).
 crewship_firstmate_patch_dir: "{{ crewship_blueprint }}/patches/firstmate"
+# The one Firstmate base: the revision nix/pkgs/firstmate.nix builds, moved only
+# by the pin-bump pull request.
+crewship_firstmate_pin: "{{ (lookup('ansible.builtin.file', crewship_repo ~ '/nix/pkgs/pins.json') | from_json).tools.firstmate.rev }}"
 crewship_vnc_dir: "{{ crewship_cfg.home }}/.vnc"
 # Exactly one persistent Chrome profile for the VNC desktop. Never seeded,
 # copied, cloned or duplicated (docs/security.md).
