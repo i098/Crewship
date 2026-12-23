@@ -7,6 +7,7 @@ from html import unescape
 from pathlib import Path
 
 TEMPLATE = Path(__file__).resolve().parents[1] / ".github/PULL_REQUEST_TEMPLATE.md"
+ANSWERS = "pr.d/**/*.md"
 CLOSING_KEYWORD = re.compile(
     r"\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\b:?[ \t]+(?:[\w.-]+/[\w.-]+)?#[0-9]+", re.I
 )
@@ -171,11 +172,11 @@ def shows_screenshots(lines):
 
 def check_screenshots(actual):
     matches = [lines for name, lines in actual if name == "Review evidence"]
-    if len(matches) != 1:
+    if len(matches) > 1:
         return ["Include exactly one ## Review evidence section."]
-    evidence = [line for line, kind in matches[0] if not kind]
-    # A batch of one change carries that change's template, then its story. Infinitary uploads the
-    # pictures only when it opens the batch, so only the story's views hold them, often in HTML.
+    evidence = [line for line, kind in matches[0] if not kind] if matches else []
+    # Infinitary uploads a batch's pictures only when it opens the batch, so only each change's
+    # story views hold them, often in HTML. A batch of several holds one such section per change.
     story = "\n".join(
         line
         for name, lines in actual
@@ -185,6 +186,8 @@ def check_screenshots(actual):
     )
     if shows_screenshots(evidence) or shows_screenshots(view_evidence([story])):
         return []
+    if not matches:
+        return ["Include exactly one ## Review evidence section."]
     return [
         "Embed distinct GitHub Before and After screenshots in ## Review evidence. "
         "For a new view, replace the Before screenshot with: Before: none, new view"
@@ -251,10 +254,72 @@ def check_issue_reference(body):
     return errors
 
 
-def check_body(body, template, *, ui=False):
-    errors = check_issue_reference(body)
+def checklist_errors(lines, template_lines):
+    items = [CHECKBOX.fullmatch(line) for line, code in lines if not code]
+    items = [item for item in items if item]
+    errors = []
+    for line, code in template_lines:
+        required = CHECKBOX.fullmatch(line) if not code else None
+        if not required:
+            continue
+        label = required[2]
+        found = [item for item in items if item[2] == label or item[2].startswith(label + " ")]
+        if len(found) != 1:
+            errors.append(f"Keep exactly one checklist item: {label}")
+        elif found[0][1] == " ":
+            reason = re.fullmatch(
+                r"Not applicable:(.*)", found[0][2][len(label):].strip(), flags=re.I
+            )
+            if not reason or not has_content([(reason[1].strip(), False)]):
+                errors.append(f"Check the completed item or add Not applicable: <reason>: {label}")
+    return errors
 
+
+def answers_file_errors(text, template):
+    """An answers file holds the opening issue reference and the template's checklist."""
+    checklist = dict(sections(template))["Checklist"]
+    return check_issue_reference(text) + checklist_errors(body_lines(text), checklist)
+
+
+def answers_errors(base, head, template, *, each_commit=False):
+    """Check the answers files that base..head adds or changes; with each_commit, require one in
+    every commit."""
+    spec = f":(top,glob){ANSWERS}"
+    paths = git(
+        "diff", "--name-only", "--no-renames", "--no-relative", "--diff-filter=AM",
+        f"{base}...{head}", "--", spec,
+    ).split()
+    errors = []
+    for path in paths:
+        text = git("show", f"{head}:{path}")
+        errors += [f"{path}: {error}" for error in answers_file_errors(text, template)]
+    if each_commit:
+        # A batch merges one commit for each change, so each commit must answer for its change.
+        answered = set(git(
+            "log", "--no-merges", "--diff-filter=AM", "--format=%H", f"{base}..{head}", "--", spec
+        ).split())
+        # Changes queued before the rule merged carry no answers file. The batch builder rewrites
+        # author dates, so a date cannot tell them apart; the rule binds only once it is on base.
+        try:
+            in_force = f'ANSWERS = "{ANSWERS}"' in git("show", f"{base}:scripts/check_pr_body.py")
+        except subprocess.CalledProcessError:
+            in_force = False
+        if not in_force:
+            return errors
+        log = git("log", "--no-merges", "--format=%H %s", f"{base}..{head}")
+        for line in log.splitlines():
+            commit, subject = line.split(" ", 1)
+            if commit not in answered:
+                errors.append(f"{subject}: this commit adds no {ANSWERS} answers file.")
+    return errors
+
+
+def check_body(body, template, *, ui=False, answered=False):
+    """Check the body; with answered, an answers file holds the reference and checklist."""
     actual = sections(body)
+    if answered:
+        return check_screenshots(actual) if ui else []
+    errors = check_issue_reference(body)
     for heading, template_lines in sections(template):
         if not heading or heading == "Review evidence":
             continue
@@ -265,22 +330,7 @@ def check_body(body, template, *, ui=False):
         lines = matches[0]
         if not has_content(lines):
             errors.append(f"Fill the ## {heading} section.")
-        items = [CHECKBOX.fullmatch(line) for line, code in lines if not code]
-        items = [item for item in items if item]
-        for line, code in template_lines:
-            required = CHECKBOX.fullmatch(line) if not code else None
-            if not required:
-                continue
-            label = required[2]
-            found = [item for item in items if item[2] == label or item[2].startswith(label + " ")]
-            if len(found) != 1:
-                errors.append(f"Keep exactly one checklist item: {label}")
-            elif found[0][1] == " ":
-                reason = re.fullmatch(
-                    r"Not applicable:(.*)", found[0][2][len(label):].strip(), flags=re.I
-                )
-                if not reason or not has_content([(reason[1].strip(), False)]):
-                    errors.append(f"Check the completed item or add Not applicable: <reason>: {label}")
+        errors += checklist_errors(lines, template_lines)
     if ui:
         errors.extend(check_screenshots(actual))
     return errors
@@ -292,8 +342,14 @@ def main():
     parser.add_argument("--base", help="detect UI changes against this Git revision")
     parser.add_argument("--head", default="HEAD", help="Git revision to check for UI changes")
     parser.add_argument("--title", default="", help="pull request title to check")
+    parser.add_argument(
+        "--each-commit", action="store_true",
+        help=f"with --base, a batch: every commit adds a {ANSWERS} answers file, which the body "
+        "then need not repeat",
+    )
     args = parser.parse_args()
     body = sys.stdin.read() if args.body_file == "-" else Path(args.body_file).read_text()
+    template = TEMPLATE.read_text()
     try:
         ui = bool(args.base) and changes_ui(args.base, head=args.head)
         commit_errors = (
@@ -303,10 +359,18 @@ def main():
             if args.base
             else []
         )
+        errors = check_body(body, template, ui=ui)
+        # A batch body that holds a filled template answers for itself; otherwise each commit's
+        # answers file does.
+        batch = args.each_commit and bool(args.base) and bool(errors)
+        if batch:
+            errors = check_body(body, template, ui=ui, answered=True)
+        if args.base:
+            errors += answers_errors(args.base, args.head, template, each_commit=batch)
     except subprocess.CalledProcessError as error:
         print(error.stderr.strip() or f"git failed for base {args.base}", file=sys.stderr)
         return 2
-    errors = check_body(body, TEMPLATE.read_text(), ui=ui) + commit_errors
+    errors += commit_errors
     errors += closing_keyword_errors([args.title], "Title")
     if errors:
         print("\n".join(errors), file=sys.stderr)

@@ -100,5 +100,10 @@ sudo -u "$user" -H sh -c '. "$5" && NIX_CONFIG="max-jobs = $4" exec nix run "$1#
   sh "$ref" "$user" "$host" "$hjobs" "$nix_daemon_sh" || rollback "the home switch failed"
 # The home switch's activation reloads the user manager and starts the enabled sockets and timers (nix/home/crew.nix).
 
+# crewship-sysctl loads its files only at boot or when they change, but a hand-run `ufw enable` loads
+# /etc/ufw/sysctl.conf (log_martians 0) behind systemd: load them again, so verify sees the declared values.
+if systemctl is-active --quiet crewship-sysctl.service && ! systemctl restart crewship-sysctl.service; then
+  rollback "crewship-sysctl failed"
+fi
 # Run post-switch verification; roll back both generations if crewship-verify fails.
 systemctl start crewship-verify.service || rollback "crewship-verify failed"

@@ -172,7 +172,7 @@
         - crewship_cfg.browser_prune.enabled | bool
       tags: [agents, prune]
 
-    - name: Firstmate checkout tracking origin/main and dispatch settings
+    - name: Firstmate checkout at the pinned revision and dispatch settings
       ansible.builtin.import_tasks: tasks/firstmate.yml
       become: "{{ crewship_become_target | bool }}"
       become_user: "{{ crewship_cfg.user }}"

@@ -615,13 +615,36 @@ def _resolve_npm_tool(
     }
 
 
-def _check_firstmate_patch_layer(archive_bytes: bytes, rev: str) -> None:
-    """Verify blueprint/patches/firstmate/ still applies cleanly to a candidate Firstmate archive."""
-    patch_script = ROOT / "scripts/firstmate-patch-layer.sh"
-    patch_dir = ROOT / "blueprint/patches/firstmate"
-    git = shutil.which("git")
+FIRSTMATE_PATCH_DIR = ROOT / "blueprint/patches/firstmate"
+PATCH_REFITS = "_patch_refits"
+GIT_CLONE_URL = "https://github.com/{repo}.git"
+
+
+def _layer(*args: str | Path) -> subprocess.CompletedProcess[str]:
     bash = shutil.which("bash")
-    if not git or not bash:
+    if not bash or not shutil.which("git"):
+        raise RuntimeError("git and bash are required to check the Firstmate patch layer")
+    return subprocess.run(
+        [bash, str(ROOT / "scripts/firstmate-patch-layer.sh"), *map(str, args)],
+        capture_output=True,
+        text=True,
+    )
+
+
+def _layer_error(rev: str, res: subprocess.CompletedProcess[str]) -> ValueError:
+    detail = (res.stderr or res.stdout).strip().splitlines()[-1:]
+    return ValueError(
+        f"firstmate {rev[:12]}: carried patch layer no longer applies "
+        f"({detail[0] if detail else 'check failed'})"
+    )
+
+
+def _check_firstmate_patch_layer(
+    archive_bytes: bytes, rev: str, patch_dir: Path | None = None
+) -> None:
+    """Verify the patches in patch_dir apply as written to a candidate Firstmate archive."""
+    git = shutil.which("git")
+    if not git:
         raise RuntimeError("git and bash are required to check the Firstmate patch layer")
     with tempfile.TemporaryDirectory(prefix="cs-fm-check-") as tmp:
         tmp_path = Path(tmp)
@@ -642,17 +665,43 @@ def _check_firstmate_patch_layer(archive_bytes: bytes, rev: str) -> None:
         subprocess.run([git, "config", "user.email", "crewship@localhost"], cwd=src, check=True)
         subprocess.run([git, "add", "-A"], cwd=src, check=True)
         subprocess.run([git, "commit", "-q", "-m", f"firstmate {rev}"], cwd=src, check=True)
-        res = subprocess.run(
-            [bash, str(patch_script), "check", str(src), "HEAD", str(patch_dir)],
-            capture_output=True,
-            text=True,
-        )
+        res = _layer("check", src, "HEAD", patch_dir or FIRSTMATE_PATCH_DIR)
         if res.returncode != 0:
-            detail = (res.stderr or res.stdout).strip().splitlines()[-1:]
-            raise ValueError(
-                f"firstmate {rev[:12]}: carried patch layer no longer applies "
-                f"({detail[0] if detail else 'check failed'})"
-            )
+            raise _layer_error(rev, res)
+
+
+def _refit_firstmate_patch_layer(archive_bytes: bytes, rev: str, repo: str) -> dict[str, str]:
+    """Rebase the carried patch layer onto candidate rev and return the refit patch files.
+
+    The bump is the only step that moves the Firstmate base, so it carries the
+    layer with it: each patch is applied three-way on a clone with history at rev,
+    and a patch that fits only three-way is rewritten against rev. The refit layer
+    must then apply as written to the history-less archive Nix builds.
+    Returns {file name: new text} for each rewritten patch.
+    """
+    git = shutil.which("git")
+    if not git:
+        raise RuntimeError("git and bash are required to check the Firstmate patch layer")
+    with tempfile.TemporaryDirectory(prefix="cs-fm-refit-") as tmp:
+        tmp_path = Path(tmp)
+        clone = tmp_path / "clone"
+        subprocess.run(
+            [git, "clone", "-q", "--no-checkout", GIT_CLONE_URL.format(repo=repo), str(clone)],
+            check=True,
+            capture_output=True,
+        )
+        patches = tmp_path / "patches"
+        shutil.copytree(FIRSTMATE_PATCH_DIR, patches, ignore=shutil.ignore_patterns("README.md"))
+        res = _layer("refit", clone, rev, patches)
+        if res.returncode != 0:
+            raise _layer_error(rev, res)
+        _check_firstmate_patch_layer(archive_bytes, rev, patches)
+        return {
+            name: (patches / name).read_text(encoding="utf-8")
+            for line in res.stdout.splitlines()
+            if line.startswith("refit: ")
+            for name in [line.removeprefix("refit: ")]
+        }
 
 
 def _is_commit_on_branch(repo: str, sha: str, ref: str, tool: str) -> bool:
@@ -888,8 +937,7 @@ def _resolve_git_source(
         return existing
     tarball_url = f"https://github.com/{repo}/archive/{rev}.tar.gz"
     data = provisions.fetch(tarball_url, f"{tool} archive {rev}")
-    if tool == "firstmate":
-        _check_firstmate_patch_layer(data, rev)
+    refits = _refit_firstmate_patch_layer(data, rev, repo) if tool == "firstmate" else None
     sha256 = hashlib.sha256(data).hexdigest()
     entry: dict[str, Any] = {
         "kind": "git",
@@ -907,6 +955,9 @@ def _resolve_git_source(
         entry["tslp_bundle"] = _resolve_sgrep_tslp_bundle(
             data, now, min_age_hours, (existing or {}).get("tslp_bundle")
         )
+    if refits:
+        # Not a pin field: bump_pins writes these patch files and drops the key.
+        entry[PATCH_REFITS] = refits
     return entry
 
 
@@ -1181,8 +1232,13 @@ def bump_pins(
 
     with ThreadPoolExecutor(max_workers=4) as pool:
         results = list(pool.map(_worker, targets))
+    refits = {
+        name: res.pop(PATCH_REFITS) for name, res, _ in results if res and PATCH_REFITS in res
+    }
 
     report = _record_resolved(results, tools_map, min_age_hours)
+    moved = {c["tool"] for c in report["changed"]}
+    refit_files = refits.get("firstmate", {}) if "firstmate" in moved else {}
     new_doc: dict[str, Any] = {
         "schema_version": 1,
         "min_age_hours": int(min_age_hours),
@@ -1201,9 +1257,12 @@ def bump_pins(
             pins_path.parent / "locks",
             now - dt.timedelta(hours=min_age_hours),
         )
+        for name, text in refit_files.items():
+            (FIRSTMATE_PATCH_DIR / name).write_text(text, encoding="utf-8")
 
     return {
         "changed": report["changed"],
+        "refit": sorted(refit_files),
         "unchanged": sorted(report["unchanged"]),
         "skipped": report["skipped"],
         "errors": report["errors"],

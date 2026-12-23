@@ -251,9 +251,10 @@ Keep iMessage off by omitting `imessage`; omit `imessage.cards` to keep only the
 - `rex` accepts only `channel: stable` and a lowercase DNS label for `tailnet_hostname`.
 
 The Nix Firstmate package (`nix/pkgs/firstmate.nix`) pins upstream Firstmate to a commit SHA and archive hash in `nix/pkgs/pins.json` and applies the [Firstmate patch layer](dependencies.md#firstmate-patch-layer) at build time.
-The daily pin-bump workflow moves that commit pin once a GitHub repository activity entry (`push` or `pr_merge`) on `main` is at least 3 days (72 hours) old, is confirmed still reachable on `main` via GitHub's compare API (skipping commits removed by a later force push), and passes `scripts/firstmate-patch-layer.sh check`; if no eligible entry exists or the patch layer conflicts, the bump errors and keeps the previous pin.
+The daily pin-bump workflow moves that commit pin once a GitHub repository activity entry (`push` or `pr_merge`) on `main` is at least 3 days (72 hours) old, is confirmed still reachable on `main` via GitHub's compare API (skipping commits removed by a later force push), and the carried patch layer can be rebased onto it (`scripts/firstmate-patch-layer.sh refit`); the same pull request carries any refit patch files. If no eligible entry exists or a patch conflicts, the bump errors and keeps the previous pin and patches.
 When the pin is already newer than that entry and still on `main`, such as a commit a reviewed pull request pinned with the patch layer refit to it, the bump keeps the pin.
-During the transition, legacy `./ship.sh launch` still fetches `origin/main` and puts `main` at that revision plus the [Firstmate patch layer](dependencies.md#firstmate-patch-layer) (falling back to the verified revision when the layer no longer fits).
+During the transition, legacy `./ship.sh launch` still fetches `crewship.firstmate.url` and puts `main` at the same pinned revision plus the [Firstmate patch layer](dependencies.md#firstmate-patch-layer).
+An upstream push does not reach a host until the pin bump moves the pin.
 To track a fork with legacy `./ship.sh launch`, set `firstmate.url` in `.local/host.yml`.
 The URL applies to a fresh clone; verification fails when an existing checkout's `origin` is a different URL, and provisioning never changes it for you.
 To switch an existing checkout, run `git -C <workspace>/firstmate remote set-url origin <url>` and `git -C <workspace>/firstmate fetch origin`, reconcile any local commits on `main` with `origin/main` by hand, then run `./ship.sh launch`.

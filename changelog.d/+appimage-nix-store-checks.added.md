@@ -1,0 +1,1 @@
+The Nix host guide and the crew instructions give a tested route for `nix store verify`, `nix-store --export` and `nix copy` of the system glibc inside an `appimage-run` worker, where the sandbox view makes those commands report a false hash change.

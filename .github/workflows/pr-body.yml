@@ -19,9 +19,6 @@ jobs:
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-24.04
     timeout-minutes: 2
-    permissions:
-      contents: read
-      pull-requests: write
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -32,28 +29,13 @@ jobs:
       - name: Test the body checker
         run: python3 -m unittest discover -s tests -p test_pr_body.py
 
-      # Infinitary opens a batch on an infinitary-batch branch and writes its description itself.
-      # A batch of several, or a batch of one without its filled template, needs the template filled.
-      # An edit made with this token starts no workflow run, so this run checks the new text.
-      - name: Fill the template for an Infinitary batch
-        id: batch
-        if: startsWith(github.event.pull_request.body, 'This pull request carries ') || startsWith(github.event.pull_request.head.ref, 'infinitary-batch/')
-        env:
-          GH_TOKEN: ${{ github.token }}
-          DESCRIPTION: ${{ github.event.pull_request.body }}
-          PR_TITLE: ${{ github.event.pull_request.title }}
-          PULL: repos/${{ github.repository }}/pulls/${{ github.event.pull_request.number }}
-        run: |
-          body="$RUNNER_TEMP/batch-body.md"
-          end="$(openssl rand -hex 16)"
-          printf '%s' "$DESCRIPTION" | python3 scripts/batch_pr_body.py --title="$PR_TITLE" > "$body"
-          gh api --silent --method PATCH "$PULL" -F body=@"$body"
-          { echo "body<<$end"; cat "$body"; echo "$end"; } >> "$GITHUB_OUTPUT"
-
       - name: Check the pull request body
         env:
-          PR_BODY: ${{ steps.batch.outputs.body || github.event.pull_request.body }}
+          PR_BODY: ${{ github.event.pull_request.body }}
           PR_TITLE: ${{ github.event.pull_request.title }}
           PR_BASE: ${{ github.event.pull_request.base.sha }}
           PR_HEAD: ${{ github.event.pull_request.head.sha }}
-        run: printf '%s' "$PR_BODY" | python3 scripts/check_pr_body.py --base "$PR_BASE" --head "$PR_HEAD" --title="$PR_TITLE"
+          # Infinitary writes a batch's description itself, so each change's commit carries its
+          # answers in pr.d/ (CONTRIBUTING.md#changes-that-merge-in-a-batch).
+          EACH_COMMIT: ${{ startsWith(github.event.pull_request.head.ref, 'infinitary-batch/') && '--each-commit' || '' }}
+        run: printf '%s' "$PR_BODY" | python3 scripts/check_pr_body.py --base "$PR_BASE" --head "$PR_HEAD" --title="$PR_TITLE" $EACH_COMMIT

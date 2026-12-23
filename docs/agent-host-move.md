@@ -99,6 +99,7 @@ The one live host (`agents`; `ci`, `agent`, `edge`, and `photon` are role views 
 3. As root, run `blueprint/nix/takeover.sh --flake <fleet>#<name> --user <account>`.
    It installs Nix with `blueprint/nix/bootstrap.sh --nix-only` and fetches both configs from the cache with `max-jobs 0`, so a cache miss stops it before it changes anything.
    Then it stops and disables each Ansible unit that the system config replaces (a slice such as `runnerup.slice` is only disabled, so its running jobs keep going and get the Nix limits at the reload), moves each Ansible file that a config replaces to `/var/lib/crewship/ansible-backup/` (`etc/` and `home/`), and switches system and home with `bootstrap.sh`.
+   Before `crewship-verify`, `bootstrap.sh` restarts `crewship-sysctl` when it is active, so the declared sysctl values are in force even after a hand-run `ufw enable`.
 4. Check the host: the same names as in `/root/units.before` are active, the data disk hash is unchanged, and `herdr agent list` shows one copy of each home.
    A new agent session reads its global instructions (`~/.claude/CLAUDE.md`) from links into `/nix/store`, and its skills and rules (`~/.omp/agent/skills/`, `~/.claude/skills/`, `~/.omp/agent/rules/`) from the `crewship-skills-setup` unit (the four pinned skills `kun`, `vision`, `security-audit`, and `api-anything` are linked directly from `/nix/store`, so a private skill with one of those four names does not override them on a Nix host).
 
@@ -115,6 +116,8 @@ The home switch has no `sd-switch`: its first run stopped every active user unit
 Instead, each home activation manages only the unit files of the home generation (`nix/home/crew.nix`); its own `default.target.wants`, `timers.target.wants` and `sockets.target.wants` folders say which units it enables.
 It first stops managed units that left the generation or are no longer enabled, and only then reloads the user manager (`systemctl --user daemon-reload`), because a reload first makes systemd fail a removed timer instead of stopping it.
 Then it starts enabled sockets (`rex.socket`), whose service starts on the first connection, and then starts enabled timers and new oneshot setup units together (so `After=`/`Wants=` ordering holds), and restarts enabled oneshot and long-running services whose unit text or `X-Restart-Triggers` changed.
+The flake exports what every host gets as `lib.hostContract` (`nix/host-contract.nix`): the Rex unit files, the `sockets.target.wants/rex.socket` link and the `manageUserUnits` activation step that starts them.
+A fleet repository checks its hosts with `hostContract.problems`, and the `host-contract` flake check fails when a Crewship home stops meeting it.
 It never restarts `crewship-vnc.service`, which would end the review desktop session, or `fm-imessage.service`: after the units step, it rolls out the iMessage bridge with `imessage-deploy.ts` when a staged build differs.
 A stopped timer stops before its service, so a running usage export or token report, also one started by hand, ends and does not start again.
 Before it starts a timer that requires a check unit (the token suggestions receipt check), it runs the check again when the timer is stopped or the check changed; a refused check keeps the timer stopped and does not fail the switch.
@@ -161,6 +164,32 @@ A pull runs the `crewship-pull` of the system generation from before it. A copy 
 To go back by hand after a good switch, as root first keep the path of the Nix `nft` with `nft_bin=$(readlink -f /run/system-manager/sw/bin/nft)`, because the older generation may not have it. Then run `nix-env -p /nix/var/nix/profiles/system-manager-profiles/system-manager --rollback`, `/nix/var/nix/profiles/system-manager-profiles/system-manager/bin/activate` and `CREWSHIP_NFT_BIN="$nft_bin" blueprint/maintenance/crewship-firewall-release --if-unmanaged`, which starts UFW again when that generation has no Nix firewall. As the account, run `G=$(readlink -f ~/.local/state/nix/profiles/home-manager); NIX_CONFIG='max-jobs = 1' "$G/crewship-home-rollback" "$G" <old generation>`, because the old generation's `nix-env` builds the user environment again when the store no longer has it.
 The pull does not retry a commit it handled, so push a fixed commit to `release` to move on.
 To leave Nix and go back to Ansible, use the undo step above.
+
+### Nix store checks inside an appimage-run worker
+
+On a host where the Infinitary worker runs under `appimage-run`, every crew shell runs inside the worker's bubblewrap sandbox (nixpkgs `build-fhsenv-bubblewrap`).
+That sandbox mounts a tmpfs over the system glibc's `etc/` and adds the links `ld.so.conf` and `ld.so.cache`, so the sandbox shows two files that the store path does not hold.
+The store on disk stays intact, and builds are not affected, because the Nix daemon reads the real store.
+A Nix client hashes the path itself, so inside the sandbox it hashes the changed view:
+
+- `nix store verify` and `nix-store --verify-path` report `was modified`.
+- `nix-store --export` stops with `hash of path ... has changed`, so a closure export that holds this glibc fails.
+- `nix copy` to a file cache (`file://`) exits 0, but the cache holds the changed bytes and fails its own verify.
+
+Do not run `nix-store --repair-path` for this: it writes the same bytes again, and the sandbox view stays the same.
+Run the client in the user service manager instead, which is outside the sandbox, and verify every copy destination:
+
+```bash
+p=/nix/store/<hash>-glibc-<version>   # or any closure that holds it
+systemd-run --user --pipe --wait --collect --quiet -- nix store verify --no-trust "$p"
+systemd-run --user --pipe --wait --collect --quiet -- nix-store --export $(nix-store -qR "$p") > closure.export
+systemd-run --user --pipe --wait --collect --quiet -- nix copy --to "file://$PWD/cache" "$p"
+systemd-run --user --pipe --wait --collect --quiet -- nix store verify --no-trust --store "file://$PWD/cache" "$p"
+```
+
+`--pipe` passes standard input and output through, so a redirect such as `> closure.export` works, and the unit returns the command's exit code.
+Give absolute paths, as `$PWD` does above, because the unit does not start in the current folder.
+To see whether a shell is inside the sandbox, list the `etc/` folder of the glibc path that the error names: `ld.so.conf` there means the sandbox view.
 
 ### Host module options
 
