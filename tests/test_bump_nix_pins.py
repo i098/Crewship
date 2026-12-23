@@ -16,13 +16,13 @@ from pathlib import Path
 from unittest import mock
 
 import pytest
+from host_path import host_path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "scripts"))
 
 import bump_nix_pins as bmp  # noqa: E402
 import provisions  # noqa: E402
-from host_path import host_path  # noqa: E402
 
 PINS_PATH = ROOT / "nix/pkgs/pins.json"
 NPM_LOCKS_DIR = ROOT / "nix/pkgs/locks/npm"

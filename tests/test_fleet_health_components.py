@@ -5,11 +5,11 @@ import sys
 from pathlib import Path
 
 import pytest
+from host_path import host_path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 import provisions  # noqa: E402
-from host_path import host_path  # noqa: E402
 
 TOOL = ROOT / "tools/fleet-health"
 
