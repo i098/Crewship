@@ -1068,6 +1068,18 @@ EOF
   agentSessionPkg = agentSessionPkgOf agentSys;
   agentProxySessionPkg = agentSessionPkgOf
     (mkSystem { } { crewship.lockdown.agentUser.hostWebProxy = true; }).config;
+  idmapSys = (mkSystem { profiles.firstmate = true; } {
+    crewship.lockdown.agentUser.firstmateIdmap = true;
+  }).config;
+  idmapNoProjectsSys = (mkSystem { profiles.firstmate = true; } {
+    crewship.lockdown.agentUser.firstmateIdmap = true;
+    crewship.lockdown.agentUser.shareProjects = false;
+  }).config;
+  offlineIdmapSys = (mkSystem { profiles.firstmate = true; start_services = false; } {
+    crewship.lockdown.agentUser.firstmateIdmap = true;
+  }).config;
+  idmapSessionPkg = agentSessionPkgOf idmapSys;
+  idmapNoProjectsSessionPkg = agentSessionPkgOf idmapNoProjectsSys;
 
   blazeExecStarts = lib.concatStringsSep "\n" (
     lib.flatten (
@@ -1226,6 +1238,60 @@ EOF
       echo "with start_services false a Blaze unit is wanted by system-manager.target, which every switch starts" >&2
       exit 1
     fi
+
+    # Firstmate ID-mapped mounts: default off, 4 dirs when shareProjects=true, 3 when false,
+    # staged with no system-manager.target.wants when start_services=false, and ro store bind in launcher.
+    idmap_etc=${idmapSys.build.etc.staticEnv}/systemd/system
+    for d in state config data projects; do
+      unit="home-crew-Dev-firstmate-$d.mount"
+      test -f "$idmap_etc/$unit"
+      grep -Fq "What=/srv/crew-worktrees/agent-firstmate/$d" "$idmap_etc/$unit"
+      grep -Fq "Where=/home/crew/Dev/firstmate/$d" "$idmap_etc/$unit"
+      grep -Fq 'Options=bind,nosuid,nodev,noexec,noatime,nosymfollow,X-mount.idmap=u:1000:999:1\040g:1000:986:1' "$idmap_etc/$unit"
+      grep -Fq 'RequiresMountsFor=/srv/crew-worktrees' "$idmap_etc/$unit"
+      grep -Fq 'Requires=crewship-firstmate-mount-dirs.service' "$idmap_etc/$unit"
+      grep -Fq 'After=crewship-firstmate-mount-dirs.service' "$idmap_etc/$unit"
+    done
+    test -f "$idmap_etc/crewship-firstmate-mount-dirs.service"
+    test ! -e "${idmapNoProjectsSys.build.etc.staticEnv}/systemd/system/home-crew-Dev-firstmate-projects.mount"
+
+    idmap_staged=${offlineIdmapSys.build.etc.staticEnv}/systemd/system
+    test -f "$idmap_staged/crewship-firstmate-mount-dirs.service"
+    for d in state config data projects; do
+      unit="home-crew-Dev-firstmate-$d.mount"
+      test -f "$idmap_staged/$unit"
+      test -e "$idmap_staged/multi-user.target.wants/$unit"
+    done
+    if ls "$idmap_staged"/system-manager.target.wants/ 2>/dev/null | grep -q firstmate; then
+      echo "with start_services false a Firstmate ID-map unit is wanted by system-manager.target" >&2
+      exit 1
+    fi
+
+    # Launcher binds for ID-mapped Firstmate (4 dirs vs 3 dirs, default unchanged).
+    if grep -Fq 'crewship-firstmate-agent-root' "${agentSessionPkg}/bin/crewship-agent-session"; then
+      echo "default launcher must not bind Firstmate when firstmateIdmap is false" >&2
+      exit 1
+    fi
+    PATH="$TMPDIR/stubs:$PATH" LAUNCHER_SELF_UID=1111 LAUNCHER_AGENT_UID=4242 LAUNCHER_ARGS="$TMPDIR/idmap.args" \
+      "${idmapSessionPkg}/bin/crewship-agent-session" ${pkgs.bash}/bin/bash -c 'true'
+    ro_line="$(grep -E '^BindReadOnlyPaths=.+crewship-firstmate-agent-root:/srv/agent/work/firstmate$' "$TMPDIR/idmap.args")"
+    ro_src="''${ro_line#BindReadOnlyPaths=}"
+    ro_src="''${ro_src%:/srv/agent/work/firstmate}"
+    test -d "$ro_src/bin"
+    test ! -e "$ro_src/.git"
+    test ! -e "$ro_src/desk-scripts"
+    for d in state config data projects; do
+      test -d "$ro_src/$d"
+      grep -Fx -- "BindPaths=/srv/crew-worktrees/agent-firstmate/$d:/srv/agent/work/firstmate/$d" "$TMPDIR/idmap.args"
+    done
+    PATH="$TMPDIR/stubs:$PATH" LAUNCHER_SELF_UID=1111 LAUNCHER_AGENT_UID=4242 LAUNCHER_ARGS="$TMPDIR/idmap3.args" \
+      "${idmapNoProjectsSessionPkg}/bin/crewship-agent-session" ${pkgs.bash}/bin/bash -c 'true'
+    if grep -Fq '/srv/agent/work/firstmate/projects' "$TMPDIR/idmap3.args"; then
+      echo "launcher must not bind projects when shareProjects is false" >&2
+      exit 1
+    fi
+    grep -Fq 'crewship-firstmate-idmap/UNDO' ${pkgs.writeText "idmap-tmpfiles" (lib.concatStringsSep "\n" idmapSys.systemd.tmpfiles.rules)}
+    grep -Fq 'check_dir "$backing_root" "0:0:755"' ${pkgs.writeText "idmap-preact" idmapSys.system-manager.preActivationAssertions.crewshipFirstmateIdmap.script}
 
     # 3. Verify moved units exist in golden home-files with expected content.
     grep -q -- 'chrome-autoprune-python' "${agentHome.home-files}/.config/systemd/user/chrome-autoprune.service"
