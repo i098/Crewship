@@ -4,6 +4,18 @@
 let
   inherit (cs.doc) home workspace data_dir;
   guardsOn = cs.on "fleet_guards";
+  firstmateOn = cs.on "firstmate";
+
+  # ID-mapped Firstmate mount guards (CREW-229 Part 2): match Part 1's agentUser.enable gate.
+  agentUserCfg = (cs.lockdown or { }).agentUser or { };
+  firstmateIdmapOn =
+    firstmateOn
+    && (agentUserCfg.enable or true)
+    && (agentUserCfg.firstmateIdmap or false);
+  fmMountPreLines = dirs:
+    lib.optionalString firstmateIdmapOn (
+      lib.concatMapStrings (d: "ExecStartPre=/usr/bin/mountpoint -q -- ${firstmateDir}/${d}\n    ") dirs
+    );
 
   fleetDoctorDir = "${home}/oss-fleet/doctor";
   firstmateDir = "${workspace}/firstmate";
@@ -95,7 +107,7 @@ let
     Environment=STORAGE_REPEAT_MIN=30
     Environment=STORAGE_CRIT_REMIND_MIN=1440
     Environment=WORKTREE_PRUNE_AGE_DAYS=7
-    ExecStart=${fleetDoctorDir}/storage-guard.sh
+    ${fmMountPreLines [ "state" ]}ExecStart=${fleetDoctorDir}/storage-guard.sh
     TimeoutStartSec=3600
     Nice=5
     IOSchedulingClass=best-effort
@@ -131,7 +143,7 @@ let
     Environment="STORAGE_DATA_DIR=${data_dir}"
     Environment=PRESSURE_PCT=70
     Environment=PRESSURE_REPEAT_MIN=30
-    ExecStart=${fleetDoctorDir}/pressure-guard.sh
+    ${fmMountPreLines [ "state" ]}ExecStart=${fleetDoctorDir}/pressure-guard.sh
     TimeoutStartSec=1800
     Nice=5
     IOSchedulingClass=best-effort

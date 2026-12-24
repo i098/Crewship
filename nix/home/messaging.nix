@@ -9,6 +9,17 @@ let
   signal = cs.doc.signal or null;
   signalOn = signal != null;
 
+  # ID-mapped Firstmate mount guards (CREW-229 Part 2): match Part 1's agentUser.enable gate.
+  agentUserCfg = (cs.lockdown or { }).agentUser or { };
+  firstmateIdmapOn =
+    firstmateOn
+    && (agentUserCfg.enable or true)
+    && (agentUserCfg.firstmateIdmap or false);
+  fmMountPreLines = dirs:
+    lib.optionalString firstmateIdmapOn (
+      lib.concatMapStrings (d: "ExecStartPre=/usr/bin/mountpoint -q -- ${firstmateDir}/${d}\n    ") dirs
+    );
+
   # Host variables crewship_instagram_* (crewship.vars) tune the Instagram desk.
   igOperator = cs.vars.crewship_instagram_dm_operator or "";
   igOn = firstmateOn && igOperator != "";
@@ -183,11 +194,11 @@ let
     StateDirectory=fm-imessage
     StateDirectoryMode=0700
     UMask=0077
+    ${fmMountPreLines [ "state" "config" "data" ]}ExecStartPre=/bin/sh -c 'exec "${bunPkg}/bin/bun" selfheal.ts start'
     ExecStart=/bin/sh -c 'set -a; . "$$HOME/super.env"; set +a; exec "${bunPkg}/bin/bun" bridge.ts'
     WatchdogSec=300
     WatchdogSignal=SIGTERM
     NotifyAccess=all
-    ExecStartPre=/bin/sh -c 'exec "${bunPkg}/bin/bun" selfheal.ts start'
     ExecStartPost=-/bin/sh -c 'exec systemctl --user start --no-block fm-imessage.service'
     KillMode=mixed
     TimeoutStopSec=10
@@ -212,7 +223,7 @@ let
     StateDirectory=fm-imessage
     StateDirectoryMode=0700
     UMask=0077
-    ExecStart="${bunPkg}/bin/bun" "${localBin}/imessage-selfheal.ts" failed
+    ${fmMountPreLines [ "state" "config" "data" ]}ExecStart="${bunPkg}/bin/bun" "${localBin}/imessage-selfheal.ts" failed
   '';
 
   fmCardsTunnelService = ''
@@ -289,7 +300,7 @@ let
     StateDirectory=instagram-desk
     StateDirectoryMode=0700
     UMask=0077
-    ExecStart=${bunPkg}/bin/bun instagram-desk.ts
+    ${fmMountPreLines [ "state" ]}ExecStart=${bunPkg}/bin/bun instagram-desk.ts
     KillMode=mixed
     TimeoutStopSec=10
     Restart=always
@@ -325,7 +336,7 @@ let
     StateDirectory=instagram-agent
     StateDirectoryMode=0700
     UMask=0077
-    ExecStart=${bunPkg}/bin/bun ${igDeskDir}/instagram-thread-agent.ts
+    ${fmMountPreLines [ "state" ]}ExecStart=${bunPkg}/bin/bun ${igDeskDir}/instagram-thread-agent.ts
     Restart=always
     RestartSec=15
 
@@ -354,7 +365,7 @@ let
     Environment="INSTAGRAM_DM_NOTIFY=${igNotify}"
     Environment=INSTAGRAM_DM_INTERVAL=${toString igInterval}
     EnvironmentFile=-${igSessionDir}/dm.env
-    ExecStart=${uvPkg}/bin/uv run --no-project --isolated --quiet --with instagrapi --with 'certifi>=2026.10.19' python ${igScript} listen
+    ${fmMountPreLines [ "state" ]}ExecStart=${uvPkg}/bin/uv run --no-project --isolated --quiet --with instagrapi --with 'certifi>=2026.10.19' python ${igScript} listen
     Restart=on-failure
     RestartSec=30
 
@@ -379,7 +390,7 @@ let
     Environment="INSTAGRAM_DM_NOTIFY=${igNotify}"
     Environment=INSTAGRAM_DM_INTERVAL=${toString igInterval}
     EnvironmentFile=-${igSessionDir}/dm.env
-    ExecStart=${uvPkg}/bin/uv run --no-project --isolated --quiet --with instagrapi --with 'certifi>=2026.10.19' python ${igScript} poll
+    ${fmMountPreLines [ "state" ]}ExecStart=${uvPkg}/bin/uv run --no-project --isolated --quiet --with instagrapi --with 'certifi>=2026.10.19' python ${igScript} poll
   '';
 
   igPollTimer = ''
@@ -410,7 +421,7 @@ let
     Environment=INSTAGRAM_DM_DIR=${igState}
     EnvironmentFile=-${igSessionDir}/dm.env
     UMask=0077
-    ExecStart=${bunPkg}/bin/bun instagram-graph.ts refresh
+    ${fmMountPreLines [ "state" ]}ExecStart=${bunPkg}/bin/bun instagram-graph.ts refresh
   '';
 
   igGraphRefreshTimer = ''
@@ -450,7 +461,7 @@ let
     Environment=INSTAGRAM_DM_INTERVAL=${toString igInterval}
     Environment=CURATOR_CONFIG=${igCuratorConfig}
     Environment=CURATOR_LOG=${igCuratorLog}
-    ExecStart=${uvPkg}/bin/uv run --no-project --isolated --quiet --with instagrapi --with 'certifi>=2026.10.19' python ${igCuratorScript} run
+    ${fmMountPreLines [ "state" ]}ExecStart=${uvPkg}/bin/uv run --no-project --isolated --quiet --with instagrapi --with 'certifi>=2026.10.19' python ${igCuratorScript} run
   '';
 
   igCuratorTimer = ''

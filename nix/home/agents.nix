@@ -25,6 +25,18 @@ let
   chatOn = on "chat";
   projectDbOn = on "project_databases";
 
+  # ID-mapped Firstmate mount guards (CREW-229 Part 2): match Part 1's agentUser.enable gate.
+  agentUserCfg = (cs.lockdown or { }).agentUser or { };
+  firstmateIdmapOn =
+    firstmateOn
+    && (agentUserCfg.enable or true)
+    && (agentUserCfg.firstmateIdmap or false);
+  shareProjects = agentUserCfg.shareProjects or true;
+  fmMountPreAttrs = dirs:
+    lib.optionalAttrs firstmateIdmapOn {
+      ExecStartPre = map (d: "/usr/bin/mountpoint -q -- ${firstmateDir}/${d}") dirs;
+    };
+
   instructionsMode = doc.instructions_mode or "append";
   instructionsBlock = t:
     if instructionsMode == "overwrite" then t
@@ -950,7 +962,7 @@ in
           Type = "oneshot";
           RemainAfterExit = true;
           ExecStart = "${firstmateCheckoutScript}";
-        };
+        } // fmMountPreAttrs [ "config" ];
         Install.WantedBy = [ "default.target" ];
       };
       crewship-firstmate-config-setup = {
@@ -963,7 +975,7 @@ in
           Type = "oneshot";
           RemainAfterExit = true;
           ExecStart = "${firstmateConfigScript}";
-        };
+        } // fmMountPreAttrs [ "config" ];
         Install.WantedBy = [ "default.target" ];
       };
       # dead_man_switch
@@ -986,7 +998,7 @@ in
             "DRY_HOURS=24"
           ];
           ExecStart = "${home}/.local/bin/fm-main-dead-man-switch";
-        };
+        } // fmMountPreAttrs [ "state" ];
       };
     }
     # gh_replies: ordered after Firstmate checkout; installs regular 0700 check file and registers it.
@@ -1002,7 +1014,7 @@ in
           Type = "oneshot";
           RemainAfterExit = true;
           ExecStart = "${ghRepliesRegisterScript}";
-        };
+        } // fmMountPreAttrs [ "state" ];
         Install.WantedBy = [ "default.target" ];
       };
     }
@@ -1135,7 +1147,7 @@ in
           TimeoutStartSec = "10min";
           Nice = 10;
           UMask = "0077";
-        };
+        } // fmMountPreAttrs [ "state" "data" ];
       };
     }
     # board
@@ -1188,7 +1200,7 @@ in
           Type = "oneshot";
           RemainAfterExit = true;
           ExecStart = "${projectDbSetupScript}";
-        };
+        } // lib.optionalAttrs shareProjects (fmMountPreAttrs [ "projects" ]);
         Install.WantedBy = [ "default.target" ];
       };
       crewship-postgres-env-seed = {
@@ -1201,7 +1213,7 @@ in
           Environment = [ "PATH=%h/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin" ];
           ExecStart = "${home}/.local/bin/crewship-db --seed";
           TimeoutStartSec = 300;
-        };
+        } // lib.optionalAttrs shareProjects (fmMountPreAttrs [ "projects" ]);
       };
     }
     # blaze_xfs: seeds Blaze cargo config once ~/.cargo/config.toml exists after home switch.
