@@ -16,8 +16,8 @@ in
           no sudo or container groups, one writable work folder) and the `crewship-agent-session`
           sandbox launcher. Start Rex crewmate sessions through that launcher, which copies the crew
           account's harness configuration into the work folder and runs the command as `agent` there.
-          Firstmate stays on the crew account: its inbox, reply and message services write its live
-          state there.
+          By default (`firstmateIdmap = false`), Firstmate stays on the crew account: its inbox,
+          reply and message services write its live state there.
         '';
       };
       hostWebProxy = mkOption {
@@ -34,6 +34,28 @@ in
         type = types.str;
         default = "/srv/agent/work";
         description = "Single writable work folder bound into sandboxed agent sessions (mode 0700).";
+      };
+      firstmateIdmap = mkOption {
+        type = types.bool;
+        default = false;
+        description = ''
+          Share Firstmate's live data folders (`state`, `config`, `data`, and `projects` when
+          `shareProjects` is true) between the unprivileged `agent` account and the crew account
+          using ID-mapped bind mounts. Backing folders live under a root-owned `0755` parent
+          (`/srv/crew-worktrees/agent-firstmate`) outside `workDir`, with each child owned
+          `0700 agent:agent`. Crew mounts use `bind,nosuid,nodev,noexec,noatime,nosymfollow` and
+          map `999:986` (`agent:agent`) to the crew account's UID and GID. The pinned Firstmate
+          checkout is bound read-only into `crewship-agent-session`, keeping `.git/`, `bin/`, and
+          `desk-scripts/` outside agent write access.
+        '';
+      };
+      shareProjects = mkOption {
+        type = types.bool;
+        default = true;
+        description = ''
+          When `firstmateIdmap` is enabled, also share `projects/` via an ID-mapped bind mount
+          so `crewship-db` and `agent` sessions share one live `projects/` tree.
+        '';
       };
     };
 

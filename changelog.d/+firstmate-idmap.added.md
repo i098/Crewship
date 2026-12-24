@@ -1,0 +1,1 @@
+Agent-area hosts can now opt into `crewship.lockdown.agentUser.firstmateIdmap` (and `shareProjects`) to share Firstmate state, config, data, and projects between the agent account and crew account over ID-mapped bind mounts with read-only sandbox code binds.

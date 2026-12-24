@@ -14,6 +14,84 @@ let
 
   agentUser = "agent";
   agentHome = "/srv/agent";
+  agentUid = 999;
+  agentGid = 986;
+  crewUid = cs.host.uid;
+  crewGid = cs.host.gid or cs.host.uid;
+
+  normalizePath = p:
+    let trimmed = lib.removeSuffix "/" p; in
+    if trimmed == "" then "/" else trimmed;
+  firstmateDir = "${cs.doc.workspace}/firstmate";
+  firstmateBackingRoot = "/srv/crew-worktrees/agent-firstmate";
+  firstmateBackingRootNorm = normalizePath firstmateBackingRoot;
+  agentWorkDirNorm = normalizePath agentCfg.workDir;
+  firstmateSharedDirs = [ "state" "config" "data" ] ++ lib.optionals agentCfg.shareProjects [ "projects" ];
+  firstmateIdmapOn = agentCfg.enable && agentCfg.firstmateIdmap && (cs.on "firstmate");
+  firstmateIdmapStaged = firstmateIdmapOn && !cs.doc.start_services;
+  # systemd-escape --path replaces '-' with '\x2d' and '/' with '-'.
+  escapeMountPath = p:
+    "${builtins.replaceStrings [ "-" "/" ] [ "\\x2d" "-" ] (lib.removePrefix "/" p)}.mount";
+  firstmateMountUnits = map (d: escapeMountPath "${firstmateDir}/${d}") firstmateSharedDirs;
+  firstmateIdmapUnits = [ "crewship-firstmate-mount-dirs.service" ] ++ firstmateMountUnits;
+  # Verified on systemd 259 / util-linux 2.41.3: mount -o requires a literal space (not \040, which fails
+  # with EINVAL) and u:<fsUid>:<mountUid>:1 g:<fsGid>:<mountGid>:1 so on-disk 999:986 appears as crewUid:crewGid.
+  firstmateIdmapMountOptions =
+    "bind,nosuid,nodev,noexec,noatime,nosymfollow,X-mount.idmap=u:${toString agentUid}:${toString crewUid}:1 g:${toString agentGid}:${toString crewGid}:1";
+  firstmateAgentDir = "/srv/firstmate";
+  # Build a read-only Firstmate tree with empty mountpoint dirs for shared folders so
+  # systemd-run can bind them onto the root-owned /srv/firstmate target without touching workDir
+  # or exposing .git/ or desk-scripts/.
+  firstmateAgentRoot = pkgs.runCommand "crewship-firstmate-agent-root" { } ''
+    mkdir -p $out
+    cp -a ${localPkgs.firstmate}/share/crewship/firstmate/. $out/
+    chmod u+w $out
+    mkdir -p ${lib.concatMapStringsSep " " (d: ''"$out/${d}"'') firstmateSharedDirs}
+  '';
+  firstmateMountDirsScript = pkgs.writeShellScript "crewship-firstmate-mount-dirs" ''
+    set -euo pipefail
+    home_dir=${lib.escapeShellArg home}
+    workspace_dir=${lib.escapeShellArg cs.doc.workspace}
+    parent=${lib.escapeShellArg firstmateDir}
+    for ancestor in "$home_dir" "$workspace_dir"; do
+      if [ -L "$ancestor" ]; then
+        echo "refusing symlink at $ancestor" >&2
+        exit 1
+      fi
+      if [ ! -d "$ancestor" ]; then
+        echo "expected existing directory at $ancestor" >&2
+        exit 1
+      fi
+    done
+    if [ -L "$parent" ]; then
+      echo "refusing symlink at $parent" >&2
+      exit 1
+    fi
+    if [ -e "$parent" ]; then
+      if [ ! -d "$parent" ]; then
+        echo "expected directory at $parent" >&2
+        exit 1
+      fi
+      got="$(stat -c '%u:%g' "$parent")"
+      if [ "$got" != "${toString crewUid}:${toString crewGid}" ]; then
+        echo "expected $parent owner ${toString crewUid}:${toString crewGid}, got $got" >&2
+        exit 1
+      fi
+    else
+      ${pkgs.util-linux}/bin/runuser -u ${lib.escapeShellArg user} -- ${pkgs.coreutils}/bin/mkdir -m 0700 "$parent"
+    fi
+  '';
+  firstmateIdmapUndo = pkgs.writeText "crewship-firstmate-idmap-undo" ''
+    # Managed by Crewship (Nix): undo steps for Firstmate ID-mapped mounts.
+    # 1. Persistent undo (survives system-manager switches):
+    #    Set `crewship.lockdown.agentUser.firstmateIdmap = false;` in the host Nix config and switch.
+    # 2. Stop Firstmate user units, then unmount each shared folder on the host:
+    ${lib.concatMapStringsSep "\n" (d: "umount ${lib.escapeShellArg "${firstmateDir}/${d}"}") firstmateSharedDirs}
+    # 3. Clean up empty root:root 0700 mountpoint dirs created by DirectoryMode=0700 (or chown if non-empty):
+    ${lib.concatMapStringsSep "\n" (d: "rmdir ${lib.escapeShellArg "${firstmateDir}/${d}"} 2>/dev/null || chown ${lib.escapeShellArg "${user}:${group}"} ${lib.escapeShellArg "${firstmateDir}/${d}"}") firstmateSharedDirs}
+    # 4. Backing folders remain intact under ${firstmateBackingRoot}. To copy data back for non-idmap Firstmate:
+    ${lib.concatMapStringsSep "\n" (d: "#    cp -aT ${lib.escapeShellArg "${firstmateBackingRoot}/${d}"} ${lib.escapeShellArg "${firstmateDir}/${d}"} && chown -R ${lib.escapeShellArg "${user}:${group}"} ${lib.escapeShellArg "${firstmateDir}/${d}"}") firstmateSharedDirs}
+  '';
 
   runnerUp = cs.doc.runner_up or { };
   blazeXfsMount = runnerUp.blaze_xfs_mount or "";
@@ -48,7 +126,8 @@ let
   stagedUnitNames =
     lib.optionals blazeStaged blazeUnits
     ++ lib.optionals tmpInodeGuardStaged tmpInodeGuardUnits
-    ++ lib.optionals blazeRamStaged blazeRamUnits;
+    ++ lib.optionals blazeRamStaged blazeRamUnits
+    ++ lib.optionals firstmateIdmapStaged firstmateIdmapUnits;
   stagedUnits = pkgs.runCommand "crewship-agents-staged-units" { } (
     ''
       d=$out/lib/systemd/system
@@ -194,6 +273,12 @@ let
       -p ProtectSystem=strict \
       -p ProtectHome=tmpfs \
       -p BindPaths=${lib.escapeShellArg agentCfg.workDir} \
+      ${lib.optionalString firstmateIdmapOn (
+        lib.concatStringsSep " " (
+          [ "-p BindReadOnlyPaths=${lib.escapeShellArg "${firstmateAgentRoot}:${firstmateAgentDir}"}" ]
+          ++ map (d: "-p BindPaths=${lib.escapeShellArg "${firstmateBackingRoot}/${d}:${firstmateAgentDir}/${d}"}") firstmateSharedDirs
+        )
+      )} \
       ${lib.optionalString pkgGuard.enable "-p ReadOnlyPaths=${lib.escapeShellArg "${agentHome}/.npmrc"} -p ReadOnlyPaths=${lib.escapeShellArg "${agentHome}/.config/uv/uv.toml"}"} \
       -p PrivateTmp=yes \
       ${lib.optionalString cs.rustRamDisk.enable "-p ReadWritePaths=-${lib.escapeShellArg cs.rustRamDisk.mountPoint}"} \
@@ -224,8 +309,26 @@ in
 {
   crewship.tmpInodeGuard.enable = lib.mkDefault (cs.on "agents");
 
+  assertions = [
+    {
+      assertion = !agentCfg.firstmateIdmap || agentCfg.enable;
+      message = "crewship.lockdown.agentUser.firstmateIdmap requires crewship.lockdown.agentUser.enable = true.";
+    }
+    {
+      assertion = !agentCfg.firstmateIdmap || (cs.on "firstmate");
+      message = "crewship.lockdown.agentUser.firstmateIdmap requires profiles.firstmate = true.";
+    }
+    {
+      assertion = !agentCfg.firstmateIdmap
+        || !(firstmateBackingRootNorm == agentWorkDirNorm
+          || lib.hasPrefix "${agentWorkDirNorm}/" firstmateBackingRootNorm
+          || lib.hasPrefix "${firstmateBackingRootNorm}/" agentWorkDirNorm);
+      message = "Firstmate ID-map backing root (${firstmateBackingRootNorm}) and agent-writable workDir (${agentWorkDirNorm}) must not overlap or nest inside each other.";
+    }
+  ];
+
   users.groups = lib.mkIf agentCfg.enable {
-    ${agentUser} = { };
+    ${agentUser} = lib.optionalAttrs firstmateIdmapOn { gid = agentGid; };
   };
 
   users.users = lib.mkIf agentCfg.enable {
@@ -236,7 +339,7 @@ in
       createHome = true;
       shell = "/bin/bash";
       extraGroups = [ ];
-    };
+    } // lib.optionalAttrs firstmateIdmapOn { uid = agentUid; };
   };
 
   environment.systemPackages = lib.optionals agentCfg.enable [ agentSessionWrapper ];
@@ -266,6 +369,17 @@ in
       "L+ ${agentHome}/.npmrc - ${agentUser} ${agentUser} - /etc/crewship/agent-npmrc"
       "L+ ${agentHome}/.config/uv/uv.toml - ${agentUser} ${agentUser} - /etc/crewship/agent-uv.toml"
     ]
+    ++ lib.optionals firstmateIdmapOn (
+      [
+        "d /srv/crew-worktrees 0755 root root -"
+        "d ${firstmateBackingRoot} 0755 root root -"
+        "d ${firstmateAgentDir} 0755 root root -"
+        "d ${firstmateDir} 0700 ${user} ${group} -"
+        "d /usr/local/share/crewship-firstmate-idmap 0755 root root -"
+        "L+ /usr/local/share/crewship-firstmate-idmap/UNDO - root root - ${firstmateIdmapUndo}"
+      ]
+      ++ map (d: "d ${firstmateBackingRoot}/${d} 0700 ${agentUser} ${agentUser} -") firstmateSharedDirs
+    )
     ++ lib.optionals tmpInodeGuardCfg.enable [
       "L+ /usr/local/sbin/tmp-inode-guard - root root - ${tmpInodeGuardBin}"
       "d /usr/local/share/tmp-inode-guard 0755 root root -"
@@ -310,9 +424,127 @@ in
     '';
   };
 
+  # Refuse switching when Firstmate ID-map backing paths or parent ownership violate the trust boundary.
+  system-manager.preActivationAssertions.crewshipFirstmateIdmap = lib.mkIf firstmateIdmapOn {
+    enable = true;
+    script = ''
+      set -euo pipefail
+      backing_root=${lib.escapeShellArg firstmateBackingRoot}
+      agent_fm_dir=${lib.escapeShellArg firstmateAgentDir}
+      work_dir=${lib.escapeShellArg agentCfg.workDir}
+      workspace_dir=${lib.escapeShellArg cs.doc.workspace}
+      firstmate_dir=${lib.escapeShellArg firstmateDir}
+      backing_root="''${backing_root%/}"
+      work_dir="''${work_dir%/}"
+      case "$backing_root" in
+        "$work_dir"|"$work_dir"/*)
+          echo "Firstmate backing root $backing_root must not sit inside agent workDir $work_dir." >&2
+          exit 1
+          ;;
+      esac
+      case "$work_dir" in
+        "$backing_root"|"$backing_root"/*)
+          echo "Agent workDir $work_dir must not sit inside Firstmate backing root $backing_root." >&2
+          exit 1
+          ;;
+      esac
+      if id -u ${lib.escapeShellArg agentUser} >/dev/null 2>&1; then
+        actual_uid="$(id -u ${lib.escapeShellArg agentUser})"
+        actual_gid="$(id -g ${lib.escapeShellArg agentUser})"
+        if [ "$actual_uid" != "${toString agentUid}" ] || [ "$actual_gid" != "${toString agentGid}" ]; then
+          echo "Expected ${agentUser} UID:GID ${toString agentUid}:${toString agentGid}, got $actual_uid:$actual_gid." >&2
+          exit 1
+        fi
+      fi
+      check_dir() {
+        local path=$1 want=$2
+        if [ -L "$path" ]; then
+          echo "Refusing symlink at $path." >&2
+          exit 1
+        fi
+        [ -e "$path" ] || return 0
+        if [ ! -d "$path" ]; then
+          echo "Expected directory at $path." >&2
+          exit 1
+        fi
+        local got
+        got="$(stat -c '%u:%g:%a' "$path")"
+        if [ "$got" != "$want" ]; then
+          echo "Expected $path owner:mode $want, got $got." >&2
+          exit 1
+        fi
+      }
+      check_dir "/srv/crew-worktrees" "0:0:755"
+      check_dir "$backing_root" "0:0:755"
+      check_dir "$agent_fm_dir" "0:0:755"
+      for d in ${lib.concatMapStringsSep " " lib.escapeShellArg firstmateSharedDirs}; do
+        check_dir "$backing_root/$d" "${toString agentUid}:${toString agentGid}:700"
+      done
+      if [ -L "$workspace_dir" ]; then
+        echo "Refusing symlink at $workspace_dir." >&2
+        exit 1
+      fi
+      if [ -e "$workspace_dir" ] && [ ! -d "$workspace_dir" ]; then
+        echo "Expected directory at $workspace_dir." >&2
+        exit 1
+      fi
+      if [ -L "$firstmate_dir" ]; then
+        echo "Refusing symlink at $firstmate_dir." >&2
+        exit 1
+      fi
+      if [ -e "$firstmate_dir" ]; then
+        if [ ! -d "$firstmate_dir" ]; then
+          echo "Expected directory at $firstmate_dir." >&2
+          exit 1
+        fi
+        got_fm="$(stat -c '%u:%g' "$firstmate_dir")"
+        if [ "$got_fm" != "${toString crewUid}:${toString crewGid}" ]; then
+          echo "Expected $firstmate_dir owner ${toString crewUid}:${toString crewGid}, got $got_fm." >&2
+          exit 1
+        fi
+      fi
+    '';
+  };
+
   systemd.packages = lib.optional (stagedUnitNames != [ ]) stagedUnits;
 
+  systemd.mounts = lib.optionals firstmateIdmapOn (
+    map (d: {
+      enable = !firstmateIdmapStaged;
+      description = "ID-mapped bind mount for Firstmate ${d} (Crewship managed)";
+      what = "${firstmateBackingRoot}/${d}";
+      where = "${firstmateDir}/${d}";
+      type = "none";
+      options = firstmateIdmapMountOptions;
+      mountConfig.DirectoryMode = "0700";
+      requires = [ "crewship-firstmate-mount-dirs.service" ];
+      after = [ "crewship-firstmate-mount-dirs.service" ];
+      unitConfig.RequiresMountsFor = [ "/srv/crew-worktrees" ];
+      # When staged (start_services = false), use multi-user.target instead of local-fs.target:
+      # system-manager-units links staged target.wants directories straight from the read-only store,
+      # so a staged local-fs.target.wants collides with managed local-fs.target mounts such as rust-ram-disk.
+      wantedBy = if firstmateIdmapStaged then [ "multi-user.target" ] else [ "local-fs.target" "system-manager.target" ];
+    }) firstmateSharedDirs
+  );
+
   systemd.services = lib.mkMerge [
+    (lib.mkIf firstmateIdmapOn {
+      crewship-firstmate-mount-dirs = {
+        enable = !firstmateIdmapStaged;
+        description = "Ensure Firstmate parent directory exists with crew ownership (Crewship managed)";
+        after = [ "local-fs-pre.target" ];
+        before = firstmateMountUnits;
+        unitConfig = {
+          DefaultDependencies = false;
+          RequiresMountsFor = [ home cs.doc.workspace ];
+        };
+        serviceConfig = {
+          Type = "oneshot";
+          RemainAfterExit = true;
+          ExecStart = "${firstmateMountDirsScript}";
+        };
+      };
+    })
     (lib.mkIf blazeXfsEnabled {
       # Never restarted on switch: a restart terminates in-flight builds (docs/runner-up.md).
       blaze-pinned = {
