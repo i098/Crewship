@@ -25,16 +25,13 @@ let
   chatOn = on "chat";
   projectDbOn = on "project_databases";
 
-  # ID-mapped Firstmate mount guards (CREW-229 Part 2): accept either an attrset
-  # { enable, shareProjects } or a boolean firstmateIdmap with sibling shareProjects.
+  # ID-mapped Firstmate mount guards (CREW-229 Part 2): match Part 1's agentUser.enable gate.
   agentUserCfg = (cs.lockdown or { }).agentUser or { };
-  fmIdmapCfg = agentUserCfg.firstmateIdmap or false;
   firstmateIdmapOn =
     firstmateOn
-    && (if builtins.isAttrs fmIdmapCfg then (fmIdmapCfg.enable or false) else fmIdmapCfg == true);
-  shareProjects =
-    if builtins.isAttrs fmIdmapCfg then (fmIdmapCfg.shareProjects or true)
-    else (agentUserCfg.shareProjects or true);
+    && (agentUserCfg.enable or true)
+    && (agentUserCfg.firstmateIdmap or false);
+  shareProjects = agentUserCfg.shareProjects or true;
   fmMountPreAttrs = dirs:
     lib.optionalAttrs firstmateIdmapOn {
       ExecStartPre = map (d: "/usr/bin/mountpoint -q -- ${firstmateDir}/${d}") dirs;

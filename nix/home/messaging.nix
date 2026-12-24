@@ -9,13 +9,12 @@ let
   signal = cs.doc.signal or null;
   signalOn = signal != null;
 
-  # ID-mapped Firstmate mount guards (CREW-229 Part 2): accept either an attrset
-  # { enable, shareProjects } or a boolean firstmateIdmap.
+  # ID-mapped Firstmate mount guards (CREW-229 Part 2): match Part 1's agentUser.enable gate.
   agentUserCfg = (cs.lockdown or { }).agentUser or { };
-  fmIdmapCfg = agentUserCfg.firstmateIdmap or false;
   firstmateIdmapOn =
     firstmateOn
-    && (if builtins.isAttrs fmIdmapCfg then (fmIdmapCfg.enable or false) else fmIdmapCfg == true);
+    && (agentUserCfg.enable or true)
+    && (agentUserCfg.firstmateIdmap or false);
   fmMountPreLines = dirs:
     lib.optionalString firstmateIdmapOn (
       lib.concatMapStrings (d: "ExecStartPre=/usr/bin/mountpoint -q -- ${firstmateDir}/${d}\n    ") dirs

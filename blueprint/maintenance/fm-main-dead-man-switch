@@ -123,11 +123,11 @@ printf 'seen_head=%s\nfirst_seen=%s\nlast_run=%s\n' "$head" "$first_seen" "$now"
 pid=$(cat "$FM_HOME/state/.lock" 2>/dev/null)
 beat=$(stat -c %Y "$FM_HOME/state/.last-watcher-beat" 2>/dev/null)
 lock_live=
-if [ -n "$pid" ]; then
+if [[ "$pid" =~ ^[1-9][0-9]*$ ]]; then
   if [ "${LOCK_PID_CHECK:-1}" = 0 ]; then
     lock_live=1
   else
-    kill_err=$(kill -0 "$pid" 2>&1)
+    kill_err=$(LC_ALL=C kill -0 "$pid" 2>&1)
     kill_rc=$?
     if [ "$kill_rc" -eq 0 ] || [[ "$kill_err" == *"Operation not permitted"* ]]; then
       lock_live=1
