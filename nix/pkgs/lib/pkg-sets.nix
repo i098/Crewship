@@ -1,6 +1,5 @@
-# Nixpkgs equivalents for the apt package sets in blueprint/ansible/group_vars/all/packages.yml,
-# docker.yml, tailscale.yml, and fleet-browsers.yml. Area modules import the sets they own
-# when they switch off Ansible.
+# Nixpkgs package sets for every host (base, development) and for the areas that import
+# the sets they own (docker, tailscale, fleet browsers).
 pkgs: with pkgs; {
   base = [
     curl

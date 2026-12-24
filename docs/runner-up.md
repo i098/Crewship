@@ -94,7 +94,7 @@ sudo docker inspect runner-up-<place> --format '{{.HostConfig.CgroupParent}}'   
 
 ## Build gate
 
-One host-wide job pool keeps Cargo builds from piling up: `build-gate <command...>` (from `blueprint/maintenance/build-gate`, installed as `~/.local/bin/build-gate`). It waits, and never fails, while `/sdc-disk` is above 85% or `/proc/pressure/io` `full` avg60 is above 40. Then it takes one `flock` slot in `/tmp/build-gate` and holds it until the command ends. Every caller reads the one slot count from `~/.local/share/build-gate/slots` (`BUILD_GATE_SLOTS_FILE`; it survives a reboot; build-gate fails when the file is missing; set `build_gate_slots` under `runner_up`; the Ansible default is `total_slots` plus one per `repos` entry; apply fails with a lower value). Never set it below the jobs runner-up can place: the gate holds a runner that already has a job, and runner-up removes a runner that gets no job in time, so the job waits again and its places go offline. `BUILD_GATE=off` skips the gate; `BUILD_GATE_DISK_PATH`, `BUILD_GATE_DISK_PCT`, `BUILD_GATE_IO_PCT` and `BUILD_GATE_DIR` change the limits. A command that runs under the gate does not wait again.
+One host-wide job pool keeps Cargo builds from piling up: `build-gate <command...>` (from `blueprint/maintenance/build-gate`, installed as `~/.local/bin/build-gate`). It waits, and never fails, while `/sdc-disk` is above 85% or `/proc/pressure/io` `full` avg60 is above 40. Then it takes one `flock` slot in `/tmp/build-gate` and holds it until the command ends. Every caller reads the one slot count from `~/.local/share/build-gate/slots` (`BUILD_GATE_SLOTS_FILE`; it survives a reboot; build-gate fails when the file is missing; set `build_gate_slots` under `runner_up`; the default is `total_slots` plus one per `repos` entry; apply fails with a lower value). Never set it below the jobs runner-up can place: the gate holds a runner that already has a job, and runner-up removes a runner that gets no job in time, so the job waits again and its places go offline. `BUILD_GATE=off` skips the gate; `BUILD_GATE_DISK_PATH`, `BUILD_GATE_DISK_PCT`, `BUILD_GATE_IO_PCT` and `BUILD_GATE_DIR` change the limits. A command that runs under the gate does not wait again.
 
 Set `build_gate: true` under `runner_up` to install the pool on a host:
 
@@ -239,7 +239,7 @@ Podman with its Docker socket is also a drop-in, but it would save only dockerd 
 
 Use Ubuntu 24.04 with [Sysbox 0.7.2 or later](https://github.com/nestybox/sysbox/releases/tag/v0.7.2).
 Register `sysbox-runc` with Docker.
-Apply and launch reject all other releases, including Ubuntu 26.04.
+A switch rejects all other releases, including Ubuntu 26.04.
 Keep the host's default Docker runtime unchanged.
 Use Docker with the systemd cgroup driver.
 Check the runtime and driver with `sudo docker info --format '{{json .Runtimes}} {{.CgroupDriver}}'`.
@@ -317,16 +317,6 @@ Limits: sccache caches only builds that run `rustc` through the wrapper, with th
 | `/etc/systemd/system/crewship-blaze-xfs-clean.{service,timer}` | The daily target clean-up and `fstrim`, with `blaze_xfs_mount`. |
 | `~/.local/share/runner-up/` | The docker shim and the image recipe. |
 | `~/.local/bin/runner-up-maintain` | The image build and the cleanup. |
-
-A hand install on the host (without the playbook) copies these repository files:
-
-| Source in the repository | Target on the host |
-| --- | --- |
-| `blueprint/fleet/doctor/pressure-guard.sh` | `{{ crewship_fleet_doctor_dir }}/pressure-guard.sh` (the path in `crewship-pressure-guard.service`) |
-| `blueprint/maintenance/runner-up-maintain` | `~/.local/bin/runner-up-maintain` |
-| `blueprint/ansible/templates/runner-up-image-boot.service.j2` (render it) | `~/.config/systemd/user/runner-up-image-boot.service` |
-
-Then run `systemctl --user daemon-reload` and `systemctl --user enable runner-up-image-boot.service`. Do not edit these files on the host: a host-only change is lost, or breaks, at the next install.
 
 ## See what runs
 

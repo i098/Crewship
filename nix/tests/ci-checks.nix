@@ -183,7 +183,7 @@ let
     { name = "runner-up-dind-on-2604"; expect = "requires Ubuntu 24.04"; doc = { profiles.docker = true; runner_up.repos = [ { repo = "a/b"; slots = 1; labels = [ "ci" ]; docker = "dind"; } ]; }; facts = baseFacts // { distribution_version = "26.04"; }; ci = { }; }
   ];
 
-  # Fixed expected runner-up config for i098/crewship matching Ansible's runner-up.config.json.j2
+  # Fixed expected runner-up config for i098/crewship
   # plus the SSH credential options injected for remote machine `mac` and the logKeepDays = 14 override.
   expectedCrewshipRuJson = {
     stateDir = "/var/lib/runner-up/i098-crewship";

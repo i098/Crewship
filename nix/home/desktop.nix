@@ -1,5 +1,5 @@
-# Home-manager half of the desktop area: VNC/noVNC user units and scripts (desktop.yml),
-# and the fleet browser ladder (fleet-browsers.yml: obscura, chrome, voxl, sync, gc, cookie seed, env).
+# Home-manager half of the desktop area: VNC/noVNC user units and scripts (desktop),
+# and the fleet browser ladder (fleet-browsers: obscura, chrome, voxl, sync, gc, cookie seed, env).
 { lib, pkgs, cs, ... }:
 let
   inherit (cs.doc) home;

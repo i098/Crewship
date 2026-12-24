@@ -1,5 +1,0 @@
----
-# --- Workspace guard (crewship.fleet.workspace_guard, docs/fleet-guards.md#workspace-guard) ---
-# Opt-in. The guard sizes its per-task caps from the filesystem that holds /.
-crewship_workspace_guard_enabled: "{{ crewship_cfg.fleet.workspace_guard.enabled | default(false) | bool }}"
-crewship_workspace_guard_bin: /usr/local/bin/fm-workspace-guard

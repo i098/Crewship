@@ -14,7 +14,7 @@ in
     "crewship/fm-agent-scope".source = ../../blueprint/fleet/host/fm-agent-scope;
   };
 
-  # Ansible installs these into /usr/local/bin; Nix links the same path so
+  # Earlier releases installed these into /usr/local/bin; Nix links the same path so
   # Firstmate's default PATH finds them without a second copy.
   systemd.tmpfiles.rules = lib.optionals workerCapsOn [
     "L+ /usr/local/bin/fm-job - root root - /etc/crewship/fm-job"

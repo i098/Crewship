@@ -1,8 +1,8 @@
 # Native home-manager module for the agent area:
-# rex.yml, chat.yml, agents.yml, usage.yml, token_suggestions.yml,
-# browser_prune.yml, firstmate.yml, dead_man_switch.yml, gh_webhook.yml,
-# token_accel.yml, gh_replies.yml, github_board.yml, board.yml,
-# project_databases.yml, and user-side blaze_xfs cargo-config seeding.
+# rex, chat, agents, usage, token_suggestions,
+# browser_prune, firstmate, dead_man_switch, gh_webhook,
+# token_accel, gh_replies, github_board, board,
+# project_databases, and user-side blaze_xfs cargo-config seeding.
 #
 # nix/home/crew.nix manages user unit starts, X-Restart-Triggers restarts, and
 # removal stops on every switch without sd-switch. First-write-only configs use
@@ -495,10 +495,8 @@ let
   rexFleetScript = pkgs.writeTextFile {
     name = "rex-fleet";
     executable = true;
-    text = builtins.replaceStrings
-      [ "{{ ansible_managed | comment }}" "{{ crewship_firstmate_dir }}" ]
-      [ "# Crewship managed (Nix)" firstmateDir ]
-      (builtins.readFile ../../blueprint/ansible/templates/rex-fleet.j2);
+    text = builtins.replaceStrings [ "@firstmate_dir@" ] [ firstmateDir ]
+      (builtins.readFile ../../blueprint/maintenance/rex-fleet);
   };
   rexSocket = ''
     # Crewship managed (Nix)
@@ -562,7 +560,7 @@ let
   skillsSetupScript = pkgs.writeShellScript "crewship-skills-setup" ''
     set -euo pipefail
     stage="$HOME/.local/share/crewship/skills-repo"
-    # An Ansible manifest can list the upstream skills as its own; dropping the pinned names that home.file links
+    # A pre-Nix manifest can list the upstream skills as its own; dropping the pinned names that home.file links
     # keeps scripts/skills.py from replacing or removing those links.
     manifest="$HOME/.local/share/crewship/skills.json"
     if [ -f "$manifest" ]; then
@@ -635,7 +633,7 @@ in
       }
     ];
 
-  # Like the Ansible apply, refuse a missing or root-backed usage mount before the switch links export (docs/usage.md).
+  # Refuse a missing or root-backed usage mount before the switch links export (docs/usage.md).
   home.activation.checkUsageStorage = lib.mkIf usageEnabled (lib.hm.dag.entryBefore [ "writeBoundary" ] ''
     ${pkgs.python3}/bin/python3 -I ${../../scripts/usage.py} --data-dir ${lib.escapeShellArg usageState} --mount ${lib.escapeShellArg usageCfg.mount} check > /dev/null
   '');
@@ -694,7 +692,7 @@ in
     ++ lib.optionals boardOn [ localPkgs.crewboard ];
 
   home.file =
-    # rex.yml: pinned rex binary in ~/.local/bin for scripts referencing %h/.local/bin/rex
+    # rex: pinned rex binary in ~/.local/bin for scripts referencing %h/.local/bin/rex
     {
       ".local/bin/rex" = {
         source = "${localPkgs.rex}/bin/rex";
@@ -714,14 +712,14 @@ in
       ".config/systemd/user/rex.service.d/60-crewship-limits.conf".text = memoryCapsLib.terminalLimitsDropIn memoryCaps;
       ".config/systemd/user/rex.service.d/61-crewship-memory.conf".text = memoryCapsLib.terminalMemoryDropIn memoryCaps;
     }
-    # chat.yml: headless discord script
+    # chat: headless discord script
     // lib.optionalAttrs chatOn {
       ".local/bin/discord" = {
         source = ../../blueprint/maintenance/discord;
         executable = true;
       };
     }
-    # agents.yml: global instructions, maintenance scripts, omp extensions, omp-as-pi.
+    # agents: global instructions, maintenance scripts, omp extensions, omp-as-pi.
     # Public and private skills/rules are installed uniformly by crewship-skills-setup (scripts/skills.py).
     // lib.optionalAttrs (on "agent_instructions" && instructionsMode != "skip") {
       ".claude/CLAUDE.md".text = instructionsBlock instructionsText;
@@ -778,7 +776,7 @@ in
         Environment="PI_CONFIG_FILES=${home}/.no-mistakes/omp-config.yml"
       '';
     }
-    # usage.yml: usage card scripts + optional export assets
+    # usage: usage card scripts + optional export assets
     // lib.optionalAttrs firstmateOn {
       ".local/bin/fm-usage-brief" = { source = ../../blueprint/maintenance/fm-usage-brief; executable = true; };
       ".local/bin/fm-usage-remind" = { source = ../../blueprint/maintenance/fm-usage-remind; executable = true; };
@@ -793,44 +791,44 @@ in
       ".local/share/crewship/usage/usage.patch".source = ../../blueprint/patches/omp/usage.patch;
       ".local/share/crewship/usage/capture.env".text = usageCaptureEnv;
     }
-    # token_suggestions.yml
+    # token_suggestions
     // lib.optionalAttrs tsConfigured {
       ".local/share/crewship/token-suggestions/token_suggestions.py".source = "${tsScripts}/token_suggestions.py";
       ".local/share/crewship/token-suggestions/token_suggestions_sources.py".source = "${tsScripts}/token_suggestions_sources.py";
       ".local/share/crewship/token-suggestions/usage.py".source = "${tsScripts}/usage.py";
       ".local/share/crewship/token-suggestions/config.json".source = tsConfigFile;
     }
-    # browser_prune.yml
+    # browser_prune
     // lib.optionalAttrs browserPruneOn {
       ".local/bin/chrome-autoprune.py" = {
         source = ../../blueprint/maintenance/chrome-autoprune.py;
         executable = true;
       };
     }
-    # gh_webhook.yml & token_accel.yml
+    # gh_webhook & token_accel
     // lib.optionalAttrs (firstmateOn && devOn) {
       ".local/bin/fm-gh-webhook".source = "${localPkgs.fm-gh-webhook}/bin/fm-gh-webhook";
       ".local/bin/fm-token-accel".source = "${localPkgs.fm-token-accel}/bin/fm-token-accel";
     }
-    # gh_replies.yml (script only; state/gh-replies.check.sh is installed as a regular 0700 file by crewship-gh-replies-register)
+    # gh_replies (script only; state/gh-replies.check.sh is installed as a regular 0700 file by crewship-gh-replies-register)
     // lib.optionalAttrs ghRepliesOn {
       ".local/bin/fm-gh-replies" = {
         source = ../../blueprint/maintenance/fm-gh-replies;
         executable = true;
       };
     }
-    # github_board.yml
+    # github_board
     // lib.optionalAttrs ghBoardOn {
       ".local/bin/github-board.py" = {
         source = ../../blueprint/maintenance/github-board.py;
         executable = true;
       };
     }
-    # board.yml
+    # board
     // lib.optionalAttrs boardOn {
       ".local/bin/crewboard".source = "${localPkgs.crewboard}/bin/crewboard";
     }
-    # project_databases.yml
+    # project_databases
     // lib.optionalAttrs projectDbOn {
       ".local/bin/crewship-db" = {
         source = ../../blueprint/fleet/bin/crewship-db;
@@ -840,7 +838,7 @@ in
 
   systemd.user.services =
     { }
-    # chat.yml: one-time config seeds
+    # chat: one-time config seeds
     // lib.optionalAttrs chatOn {
       crewship-seed-chat-concord = mkSeedUnit {
         name = "chat-concord";
@@ -859,7 +857,7 @@ in
         fileMode = "0644";
       };
     }
-    # agents.yml: first-write seeds, api-anything, rtk Claude hook, no-mistakes agent
+    # agents: first-write seeds, api-anything, rtk Claude hook, no-mistakes agent
     // lib.optionalAttrs agentsOn {
       crewship-seed-omp-config = mkSeedUnit {
         name = "omp-config";
@@ -941,7 +939,7 @@ in
         Install.WantedBy = [ "default.target" ];
       };
     }
-    # firstmate.yml: pinned git checkout updater, per-file dispatch config seed, dead-man switch
+    # firstmate: pinned git checkout updater, per-file dispatch config seed, dead-man switch
     // lib.optionalAttrs firstmateOn {
       crewship-firstmate-checkout = {
         Unit = {
@@ -968,7 +966,7 @@ in
         };
         Install.WantedBy = [ "default.target" ];
       };
-      # dead_man_switch.yml
+      # dead_man_switch
       fm-main-dead-man-switch = {
         Unit = {
           Description = "Alert when the main Firstmate session stalls (Crewship managed)";
@@ -991,7 +989,7 @@ in
         };
       };
     }
-    # gh_replies.yml: ordered after Firstmate checkout; installs regular 0700 check file and registers it.
+    # gh_replies: ordered after Firstmate checkout; installs regular 0700 check file and registers it.
     // lib.optionalAttrs ghRepliesOn {
       crewship-gh-replies-register = {
         Unit = {
@@ -1008,7 +1006,7 @@ in
         Install.WantedBy = [ "default.target" ];
       };
     }
-    # usage.yml
+    # usage
     // lib.optionalAttrs usageEnabled {
       crewship-usage = {
         Unit = {
@@ -1027,7 +1025,7 @@ in
         };
       };
     }
-    # token_suggestions.yml: the report itself has no gate, so the first manual cycle runs. Only the schedule needs a
+    # token_suggestions: the report itself has no gate, so the first manual cycle runs. Only the schedule needs a
     # completed cycle for these exact inputs: the timer requires the check unit, which reruns when the inputs change and
     # each time the user's systemd starts, so a failed latest cycle then keeps the timer stopped (docs/usage.md).
     // lib.optionalAttrs tsConfigured {
@@ -1062,7 +1060,7 @@ in
         Install.WantedBy = [ "default.target" ];
       };
     }
-    # browser_prune.yml
+    # browser_prune
     // lib.optionalAttrs browserPruneOn {
       chrome-autoprune = {
         Unit = {
@@ -1081,7 +1079,7 @@ in
         };
       };
     }
-    # gh_webhook.yml & token_accel.yml
+    # gh_webhook & token_accel
     // lib.optionalAttrs (firstmateOn && devOn) {
       fm-gh-webhook = {
         Unit = {
@@ -1123,7 +1121,7 @@ in
         Install.WantedBy = [ "default.target" ];
       };
     }
-    # github_board.yml
+    # github_board
     // lib.optionalAttrs ghBoardOn {
       github-board = {
         Unit = {
@@ -1140,7 +1138,7 @@ in
         };
       };
     }
-    # board.yml
+    # board
     // lib.optionalAttrs boardOn {
       crewboard = {
         Unit = {
@@ -1179,7 +1177,7 @@ in
         Install.WantedBy = [ "default.target" ];
       };
     }
-    # project_databases.yml: re-runs when projects directory or helper changes.
+    # project_databases: re-runs when projects directory or helper changes.
     // lib.optionalAttrs projectDbOn {
       crewship-project-databases-setup = {
         Unit = {
@@ -1206,7 +1204,7 @@ in
         };
       };
     }
-    # blaze_xfs.yml: seeds Blaze cargo config once ~/.cargo/config.toml exists after home switch.
+    # blaze_xfs: seeds Blaze cargo config once ~/.cargo/config.toml exists after home switch.
     // lib.optionalAttrs blazeXfsEnabled {
       crewship-blaze-xfs-cargo-config = {
         Unit = {

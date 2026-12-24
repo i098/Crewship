@@ -5,77 +5,17 @@ scratch state directory. The stand-in shares the test's own cgroup, which is nev
 provably its own, so the guard reports it and freezes nothing.
 """
 
-import getpass
-import grp
-import json
 import os
 import shutil
 import subprocess
-import sys
 import time
 import uuid
 from pathlib import Path
 
 import pytest
-import yaml
 
 ROOT = Path(__file__).parents[1]
 GUARD = ROOT / "blueprint/fleet/host/fm-workspace-guard"
-
-
-def apply(tmp_path, *flags):
-    home = tmp_path / "home"
-    (home / ".config/systemd/user").mkdir(parents=True, exist_ok=True)
-    if not (tmp_path / "templates").exists():
-        (tmp_path / "templates").symlink_to(ROOT / "blueprint/ansible/templates")
-    playbook = tmp_path / "guard.yml"
-    playbook.write_text(
-        yaml.safe_dump(
-            [
-                {
-                    "hosts": "localhost",
-                    "connection": "local",
-                    "gather_facts": False,
-                    "vars_files": [str(f) for f in sorted((ROOT / "blueprint/ansible/group_vars/all").glob("*.yml"))],
-                    "tasks": [{"ansible.builtin.import_tasks": str(ROOT / "blueprint/ansible/tasks/workspace_guard.yml")}],
-                    "handlers": [
-                        {"name": "user", "ansible.builtin.debug": {"msg": "x"}, "listen": "reload user systemd"},
-                        {"name": "guard", "ansible.builtin.debug": {"msg": "x"}, "listen": "restart workspace guard"},
-                    ],
-                }
-            ]
-        )
-    )
-    variables = {
-        "ansible_become": False,
-        "crewship_repo": str(ROOT),
-        "crewship_blueprint": str(ROOT / "blueprint"),
-        "crewship_become_target": False,
-        "crewship_group": grp.getgrgid(os.getgid()).gr_name,
-        "crewship_workspace_guard_bin": str(tmp_path / "fm-workspace-guard"),
-        "ansible_managed": "Crewship managed",
-        "crewship": {"user": getpass.getuser(), "home": str(home), "start_services": False,
-                     "fleet": {"workspace_guard": {"enabled": True}}},
-    }
-    result = subprocess.run(
-        [Path(sys.executable).parent / "ansible-playbook", "-i", "localhost,", str(playbook),
-         "--extra-vars", json.dumps(variables), *flags],
-        capture_output=True, text=True, cwd=tmp_path,
-    )
-    assert result.returncode == 0, result.stdout + result.stderr
-    return int(result.stdout.rsplit("changed=", 1)[1].split()[0]), home
-
-
-def test_the_guard_and_its_enabled_unit_install_and_a_second_apply_changes_nothing(tmp_path):
-    assert apply(tmp_path, "--check")[0] > 0
-    assert not (tmp_path / "fm-workspace-guard").exists()
-    changed, home = apply(tmp_path)
-    assert changed > 0
-    assert (tmp_path / "fm-workspace-guard").read_bytes() == GUARD.read_bytes()
-    units = home / ".config/systemd/user"
-    assert f"ExecStart={tmp_path}/fm-workspace-guard watch" in (units / "fm-workspace-guard.service").read_text()
-    assert (units / "default.target.wants/fm-workspace-guard.service").resolve() == units / "fm-workspace-guard.service"
-    assert apply(tmp_path)[0] == 0
 
 
 @pytest.fixture

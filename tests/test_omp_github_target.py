@@ -5,6 +5,7 @@ import importlib.util
 import io
 import json
 import os
+import re
 import shlex
 import shutil
 import subprocess
@@ -656,19 +657,21 @@ print(json.dumps(answer))
 """
 
 
-def rendered_board_service(tmp_path, home, repo):
-    spec = importlib.util.spec_from_file_location("github_board_apply", ROOT / "tests/test_github_board.py")
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    module._apply(tmp_path, home, {"repo": repo, "project": 3})
-    env, command = {}, None
-    for line in (home / ".config/systemd/user/github-board.service").read_text().splitlines():
-        key, _, value = line.replace("%h", str(home)).partition("=")
-        if key == "Environment":
-            env.update(word.split("=", 1) for word in shlex.split(value))
-        elif key == "ExecStart":
-            command = shlex.split(value)
-    return env, command
+def rendered_board_service(home, repo):
+    """The github-board unit's PATH and command as nix/home/agents.nix writes them, with the board's repo and
+    project 3 filled in and python3 from this interpreter."""
+    text = (ROOT / "nix/home/agents.nix").read_text()
+    unit = text[text.index("github-board = {"):]
+    path = re.search(r'Environment = \[ "PATH=([^"]+)" \];', unit).group(1)
+    exec_start = re.search(r'ExecStart = "(.+)";\n', unit).group(1)
+    exec_start = (
+        exec_start.replace("${pkgs.python3}/bin/python3", sys.executable)
+        .replace('\\"${firstmateDir}\\"', str(home / "Dev/firstmate"))
+        .replace("${doc.github_board.repo}", repo)
+        .replace("${toString doc.github_board.project}", "3")
+    )
+    assert "${" not in exec_start, exec_start
+    return {"PATH": path.replace("%h", str(home))}, shlex.split(exec_start.replace("%h", str(home)))
 
 
 def test_the_rendered_board_service_syncs_its_repo_through_the_guard(tmp_path):
@@ -677,9 +680,11 @@ def test_the_rendered_board_service_syncs_its_repo_through_the_guard(tmp_path):
     real.parent.mkdir(parents=True)
     real.write_text(BOARD_STUB)
     real.chmod(0o755)
-    env, command = rendered_board_service(tmp_path, home, CONTRACT)
+    env, command = rendered_board_service(home, CONTRACT)
     assert env["PATH"].split(":")[0] == str(home / ".local/bin")
     provisions.install_gh_guard(home, real)
+    assert command[1] == str(home / ".local/bin/github-board.py")
+    shutil.copy(ROOT / "blueprint/maintenance/github-board.py", command[1])
     calls = tmp_path / "board-calls.jsonl"
     env.update(HOME=str(home), GH_NO_CACHE="1", BOARD_STUB_CALLS=str(calls), BOARD_STUB_STATE=str(tmp_path / "project-item.json"))
     firstmate = Path(command[2])

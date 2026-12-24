@@ -1,5 +1,4 @@
 # Golden roles: the system and home configs of two example hosts, and checks that:
-# - the remaining rendered unit list, /etc tree, and unported steps (nix/tests/golden.py) equal nix/tests/golden/<role>
 # - each role's home generation, and the one with every agent-area profile, builds
 # - native Nix agent-area units, every ExecStart/ExecStartPre store binary, the store paths each user unit names (all in
 #   its own home's closure), moved unit text, private-skills setup, lockdown toggles, and Blaze XFS settings build and pass
@@ -7,21 +6,11 @@
 # - a home switch that removes token suggestions stops their schedule first, or refuses with service management off
 # - a home rollback to a generation without the unit step stops what the failed switch started
 # - worker caps install root-owned launchers and both slices only when the opt-in is enabled
-# The container proof runs the same listing with --live on a switched host. These roles are test fixtures with fake
-# release pins and facts: never a host's config, and never pushed to the cache.
+# These roles are test fixtures with fake release pins and facts: never a host's config, and never pushed to the cache.
 { pkgs, system-manager, home-manager }:
 let
   lib = pkgs.lib;
   localPkgs = import ../pkgs/lib/local-pkgs.nix pkgs;
-  # Pinned releases stand in for the run-time `crewship_latest` lookup.
-  latest = {
-    rex.version = "1.0.1";
-    omp = "14.0.0";
-    psutil = { version = "7.0.0"; sha256 = [ "0000000000000000000000000000000000000000000000000000000000000000" ]; };
-  } // lib.genAttrs [ "obscura" "voxl" ] (_: {
-    version = "1.0.0";
-    assets.linux-x86_64 = { url = "https://example.invalid/asset"; sha256 = "0000000000000000000000000000000000000000000000000000000000000000"; };
-  });
   roles = {
     # blueprint/config/default.yml as it is: an agent host.
     agent = { };
@@ -40,7 +29,6 @@ let
   hostWithFacts = facts: doc: {
     crewship = {
       config = doc;
-      vars.crewship_latest = latest;
       facts = facts;
     };
   };
@@ -435,7 +423,7 @@ EOF
   igHomeFiles = igHome.config.home-files;
   rexPackages = lib.filter (p: (p.pname or p.name or "") == "rex")
     homeConfigurations.agent.config.home.packages;
-  # nix/home/tools.nix: the commands tools.yml put in ~/.local/bin are the pinned packages (CREW-16 found omp missing,
+  # nix/home/tools.nix: the commands in ~/.local/bin are the pinned packages (CREW-16 found omp missing,
   # so the omp-as-pi preflight failed on a fresh Nix host). This runs that preflight on the agent home's own links,
   # with no other omp on PATH, and runs the gh guard through its link.
   toolsOnPathCheck = pkgs.runCommand "crewship-tools-on-path" { } ''
@@ -633,39 +621,6 @@ PY
         touch $out
       ''
     else throw "workspace-guard check failed: /usr/local/bin/fm-workspace-guard tmpfiles rule must match the enabled setting";
-  # The checked-in manifest (nix/render-manifest.json) feeds Nix evaluation so it never builds
-  # the renderer (no IFD). This check verifies the rendered trees produce exactly those entries.
-  missingManifestEntries = lib.concatMap (role:
-    let
-      linked = homeConfigurations.${role}.config.home.file;
-      etc = systemConfigs.${role}.config.environment.etc;
-      expectedHome = lib.filter (e: !(linked ? ${e}))
-        homeConfigurations.${role}.config.crewship.renderedHomeEntries;
-      expectedEtc = lib.filter (p: !(etc ? ${p}))
-        systemConfigs.${role}.config.crewship.renderedSystemEtc;
-    in map (e: "${role}: home ${e}") expectedHome ++ map (p: "${role}: etc ${p}") expectedEtc
-  ) (lib.attrNames roles);
-  renderManifestCheck =
-    if missingManifestEntries != [ ] then
-      throw "render manifest entries are not linked by Nix: ${lib.concatStringsSep ", " missingManifestEntries}"
-    else
-      pkgs.runCommand "crewship-render-manifest-check" { } ''
-        set -eu
-        ${lib.concatMapStringsSep "\n" (role: ''
-          home_manifest=$(dirname ${homeConfigurations.${role}.config.crewship.rendered})/manifest.json
-          ${pkgs.jq}/bin/jq -e --argjson expected '${builtins.toJSON homeConfigurations.${role}.config.crewship.renderedHomeEntries}' '.entries == $expected' "$home_manifest"
-          (cd ${homeConfigurations.${role}.config.crewship.rendered} && find . -mindepth 1 -maxdepth 1 -printf '%f\n' | LC_ALL=C sort) > actual-home-entries
-          ${pkgs.jq}/bin/jq -r '.entries[]' "$home_manifest" | LC_ALL=C sort > manifest-home-entries
-          diff -u actual-home-entries manifest-home-entries
-          sys_manifest=$(dirname ${systemConfigs.${role}.config.crewship.rendered})/manifest.json
-          ${pkgs.jq}/bin/jq -e --argjson expected '${builtins.toJSON systemConfigs.${role}.config.crewship.renderedSystemEtc}' '.etc == $expected' "$sys_manifest"
-          (if [ -d ${systemConfigs.${role}.config.crewship.rendered}/etc ]; then cd ${systemConfigs.${role}.config.crewship.rendered}/etc && find . -type f -printf '%P\n' | grep -v '^systemd/system/' || true; fi) | LC_ALL=C sort > actual-system-etc
-          ${pkgs.jq}/bin/jq -r '.etc[]' "$sys_manifest" | LC_ALL=C sort > manifest-system-etc
-          diff -u actual-system-etc manifest-system-etc
-        '') (lib.attrNames roles)}
-        touch $out
-      '';
-
   # Fixtures for lockdown toggle grid, Blaze XFS, and all optional agent-area features.
   mkSystem = doc: extra: system-manager.lib.makeSystemConfig {
     modules = [ ../system/base.nix (host doc) extra ];
@@ -1057,10 +1012,10 @@ EOF
     (assertTrue (!(allHome.systemd.user.services.crewship-skills-setup.Service ? RemainAfterExit)) "skills-setup must not set RemainAfterExit so every switch refreshes skills")
     (assertTrue (!(allHome.home.file ? ".omp/agent/skills/break-it")) "public skills must not be in home.file (skills.py owns them uniformly)")
     (assertTrue (!(pubSkillsHome.home.file ? ".omp/agent/skills/break-it")) "public skills must not be in home.file even without private_source")
-    (assertTrue (allHome.home.file.".local/bin/rex".force == true) ".local/bin/rex must set force = true to replace Ansible symlinks")
+    (assertTrue (allHome.home.file.".local/bin/rex".force == true) ".local/bin/rex must set force = true to replace pre-Nix symlinks")
     (assertTrue (!(allHome.home.file ? ".local/bin/rex-fleet")) "rex-fleet is opt-in with crewship.rex")
     (assertTrue (rexConfiguredHome.config.home.file ? ".local/bin/rex-fleet") "crewship.rex must install rex-fleet")
-    (assertTrue (allHome.home.file.".local/share/crewship/compact-adviser/current".force == true) "compact-adviser/current must set force = true to replace Ansible symlinks")
+    (assertTrue (allHome.home.file.".local/share/crewship/compact-adviser/current".force == true) "compact-adviser/current must set force = true to replace pre-Nix symlinks")
     # #1738: no firstmate/state/* symlink in home.file
     (assertTrue (!(lib.any (k: lib.hasInfix "firstmate/state/" k) (lib.attrNames allHome.home.file))) "firstmate/state/* must not be in home.file")
   ];
@@ -1265,7 +1220,7 @@ EOF
       exit 1
     fi
 
-    # 4. Run the built crewship-skills-setup script starting from an Ansible-seeded home with a hand-placed
+    # 4. Run the built crewship-skills-setup script starting from a pre-Nix home with a hand-placed
     # private skill (`mine`) and rule (`mine.md`), plus a private source override + executable public script + grouped skills,
     # then run the public-only crewship-skills-setup (simulating private_source removal) and verify private_source items are
     # cleaned up while hand-placed private items survive and public break-it is restored.
@@ -1287,7 +1242,7 @@ EOF
     ln -s priv-grp/alpha "$fake_home/.claude/skills/alpha"
     ln -s priv-grp/beta "$fake_home/.claude/skills/beta"
     printf '# Hand-placed private rule\n' > "$fake_home/.omp/agent/rules/mine.md"
-    # An Ansible manifest can list a pinned skill, which home.file links (here a folder stands in for the link).
+    # A pre-Nix manifest can list a pinned skill, which home.file links (here a folder stands in for the link).
     mkdir -p "$fake_home/.claude/skills/vision"
     printf '# Pinned vision skill\n' > "$fake_home/.claude/skills/vision/SKILL.md"
     printf '{"skills/private":[],"rules/private":[],".omp/agent/skills":["alpha","beta","mine","priv-grp"],".claude/skills":["alpha","beta","mine","priv-grp","vision"],".omp/agent/rules":["mine.md"]}\n' \
@@ -1366,7 +1321,7 @@ EOF
     if switch offline.sh 2> err; then echo "offline removal went ahead while the record said the timer may run" >&2; exit 1; fi
     echo '{"crewship-token-suggestions.timer": {"wanted": false}}' > "$record"
     switch offline.sh
-    # A config.json that no generation linked, as Ansible wrote it, is the takeover's to move.
+    # A config.json that no generation linked, as a pre-Nix release wrote it, is moved aside.
     rm "$ts/config.json" "$SCTL_LOG"
     echo '{}' > "$ts/config.json"
     switch managed.sh
@@ -1464,7 +1419,7 @@ EOF
     ${managed} "$PWD/failed" "$PWD/main"
     test ! -e "$SCTL_LOG"
 
-    # Review finding: as imessage.yml, an imessage-deploy.ts needed result other than 0 or 3 fails the units step, so a
+    # Review finding: an imessage-deploy.ts needed result other than 0 or 3 fails the units step, so a
     # broken check never lets a switch pass without the staged bridge. The stand-in bun runs the script with sh.
     mkdir -p "$HOME/.local/bin" "$HOME/.local/share/crewship/imessage/stage"
     printf '#!/bin/sh\n[ "$1" = needed ] && exit "$NEEDED_RC"\necho deployed > "$TMPDIR/deployed"\n' > "$HOME/.local/bin/imessage-deploy.ts"
@@ -1686,7 +1641,6 @@ in
     workspace-guard-check = workspaceGuardCheck;
     infinitary-update-right = infinitaryUpdateRightCheck;
     gnu-sha256sum = gnuSha256sumCheck;
-    render-manifest-check = renderManifestCheck;
     rex-activation-check = rexActivationCheck;
     rex-configured-check = rexConfiguredCheck;
     host-contract = hostContractCheck;
@@ -1698,11 +1652,6 @@ in
     tmp-inode-guard = tmpInodeGuardCheck;
     blaze-ram-cache = blazeCheck;
   } // lib.mapAttrs' (role: _: lib.nameValuePair "golden-${role}" (pkgs.runCommand "golden-${role}" { } ''
-    ${pkgs.python3}/bin/python3 ${./golden.py} ${systemConfigs.${role}.config.crewship.rendered} \
-      ${homeConfigurations.${role}.config.crewship.rendered} > listing
-    diff -u ${./golden + "/${role}"} listing
-    # Every rendered JSON config parses (a template header once leaked into the runner-up config, #1727).
-    find ${homeConfigurations.${role}.config.crewship.rendered} -name '*.json' -exec ${pkgs.jq}/bin/jq empty {} +
     # No firstmate/state file is a home.file link: the Firstmate watcher refuses a symlink check (#1738).
     [ -z "$(find ${homeConfigurations.${role}.config.home-files} -path '*/firstmate/state/*')" ]
     # The home generation a switch activates builds (its home.packages buildEnv fails when two packages carry the

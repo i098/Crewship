@@ -1,15 +1,13 @@
-"""tasks/firstmate.yml keeps the checkout at the pinned revision plus
+"""scripts/firstmate-patch-layer.sh keeps the checkout at the pinned revision plus
 blueprint/patches/firstmate/.
 
 The pin in nix/pkgs/pins.json is the one base: live upstream
 main never reaches a host, and only the pin bump moves the base.
-Patch-layer tests drive the real task file with ansible-playbook against
-throwaway repositories and two generated patches.
+Patch-layer tests drive the real script against throwaway repositories and
+generated patches.
 Crew board tests apply the carried patch to an exported upstream checkout.
 """
 
-import getpass
-import grp
 import json
 import os
 import shutil
@@ -20,13 +18,11 @@ import tempfile
 from pathlib import Path
 
 import pytest
-import yaml
 from host_path import host_path
 
 ROOT = Path(__file__).parents[1]
 SCRIPT = ROOT / "scripts/firstmate-patch-layer.sh"
 GIT = ["git", "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"]
-OLD_NAME = yaml.safe_load((ROOT / "blueprint/ansible/tasks/rename.yml").read_text())[0]["vars"]["crewship_renamed_word"]
 
 
 def git(repo, *args):
@@ -72,57 +68,6 @@ def host(tmp_path):
     }
 
 
-def apply(host, **firstmate):
-    playbook = host["tmp"] / "firstmate.yml"
-    playbook.write_text(
-        yaml.safe_dump(
-            [
-                {
-                    "hosts": "localhost",
-                    "connection": "local",
-                    "gather_facts": False,
-                    "tasks": [
-                        {"ansible.builtin.import_tasks": str(ROOT / "blueprint/ansible/tasks/firstmate.yml")}
-                    ],
-                }
-            ]
-        )
-    )
-    variables = {
-        **yaml.safe_load((ROOT / "blueprint/ansible/group_vars/all/agent_config.yml").read_text()),
-        # The dispatch-settings tasks ask for root; nothing here needs it.
-        "ansible_become": False,
-        "crewship_repo": str(ROOT), "crewship_blueprint": str(ROOT / "blueprint"),
-        "crewship_path_checker": str(ROOT / "scripts/check_paths.py"),
-        "crewship_become_target": False,
-        "crewship_user_env": {},
-        "crewship_group": grp.getgrgid(os.getgid()).gr_name,
-        "crewship_firstmate_dir": str(host["checkout"]),
-        "crewship_firstmate_patch_dir": str(host["patches"]),
-        "crewship_firstmate_pin": host["pin"],
-        "crewship_cfg": {
-            "user": getpass.getuser(),
-            "firstmate": {"url": str(host["upstream"]), **firstmate},
-        },
-    }
-    result = subprocess.run(
-        [
-            Path(sys.executable).parent / "ansible-playbook",
-            "-i",
-            "localhost,",
-            str(playbook),
-            "--extra-vars",
-            json.dumps(variables),
-        ],
-        cwd=host["tmp"],
-        capture_output=True,
-        text=True,
-    )
-    recap = result.stdout.rsplit("changed=", 1)
-    changed = int(recap[1].split()[0]) if len(recap) == 2 else None
-    return result, changed
-
-
 def push_upstream(host, path, lines, message):
     commit(host["dev"], path, lines, message)
     git(host["dev"], "push", "-q", "origin", "HEAD:main")
@@ -140,143 +85,6 @@ def verify(host):
         capture_output=True,
         text=True,
     )
-
-
-def test_fresh_clone_gets_the_layer_and_a_second_apply_changes_nothing(host):
-    result, changed = apply(host)
-    assert result.returncode == 0, result.stdout
-    assert changed > 0
-    checkout = host["checkout"]
-    assert git(checkout, "rev-parse", "HEAD~2") == host["pin"]
-    assert layer(host, 2) == ["fix: first", "fix: second"]
-    assert git(checkout, "rev-parse", "--abbrev-ref", "HEAD") == "main"
-    assert git(checkout, "rev-parse", "--abbrev-ref", "main@{upstream}") == "origin/main"
-    assert git(checkout, "status", "--porcelain") == ""
-    assert verify(host).returncode == 0
-    head = git(checkout, "rev-parse", "HEAD")
-
-    result, changed = apply(host)
-    assert result.returncode == 0, result.stdout
-    assert changed == 0
-    assert git(checkout, "rev-parse", "HEAD") == head
-
-
-@pytest.mark.parametrize("backend", [None, "tmux", "zellij", "orca", "cmux", "paseo", "rex"])
-def test_new_checkout_seeds_the_selected_backend_once(host, backend):
-    selected = {} if backend is None else {"backend": backend}
-    result, _ = apply(host, **selected)
-    assert result.returncode == 0, result.stdout
-    destination = host["checkout"] / "config/backend"
-    assert destination.read_text() == f"{backend or 'rex'}\n"
-    result, changed = apply(host, backend="tmux" if backend != "tmux" else "herdr")
-    assert result.returncode == 0, result.stdout
-    assert changed == 0
-    assert destination.read_text() == f"{backend or 'rex'}\n"
-
-
-@pytest.mark.parametrize("backend", [None, "", "herdr\n", "tmux\n", "zellij\n", "orca\n", "cmux\n", "paseo\n", "rex\n"])
-def test_existing_checkout_preserves_explicit_and_implicit_backends(host, backend):
-    git(host["tmp"], "clone", "-q", str(host["upstream"]), str(host["checkout"]))
-    destination = host["checkout"] / "config/backend"
-    destination.parent.mkdir()
-    if backend is not None:
-        destination.write_text(backend)
-    result, _ = apply(host, backend="herdr")
-    assert result.returncode == 0, result.stdout
-    if backend is None:
-        assert not destination.exists()
-    else:
-        assert destination.read_text() == backend
-    result, changed = apply(host, backend="herdr")
-    assert result.returncode == 0, result.stdout
-    assert changed == 0
-
-
-@pytest.mark.parametrize("backend", [None, "zellij"])
-def test_failed_fresh_setup_keeps_the_backend_on_retry(host, backend):
-    selected = {} if backend is None else {"backend": backend}
-    patch = host["first"].read_bytes()
-    host["first"].write_text("invalid patch\n")
-    result, _ = apply(host, **selected)
-    assert result.returncode != 0
-    destination = host["checkout"] / "config/backend"
-    assert destination.read_text() == f"{backend or 'rex'}\n"
-    host["first"].write_bytes(patch)
-    result, _ = apply(host, **selected)
-    assert result.returncode == 0, result.stdout
-    assert destination.read_text() == f"{backend or 'rex'}\n"
-
-
-def test_upstream_advance_leaves_the_host_on_the_pin(host):
-    """An upstream push never reaches a host: only a pin bump moves the base."""
-    assert apply(host)[0].returncode == 0
-    head = git(host["checkout"], "rev-parse", "HEAD")
-    push_upstream(host, "other.sh", ["echo new"], "upstream: unrelated")
-    lines = [f"line {n}" for n in range(1, 41)]
-    lines[4] = "line 5 rewritten upstream"
-    push_upstream(host, "watch.sh", lines, "upstream: conflicting edit")
-
-    result, changed = apply(host)
-    assert result.returncode == 0, result.stdout + result.stderr
-    assert changed == 0
-    assert git(host["checkout"], "rev-parse", "HEAD") == head
-    assert verify(host).returncode == 0
-
-
-def test_a_pin_bump_rebuilds_the_layer_on_the_new_pin(host):
-    assert apply(host)[0].returncode == 0
-    old = git(host["checkout"], "rev-parse", "HEAD")
-    host["pin"] = push_upstream(host, "other.sh", ["echo new"], "upstream: unrelated")
-
-    result, changed = apply(host)
-    assert result.returncode == 0, result.stdout
-    assert changed > 0
-    assert git(host["checkout"], "rev-parse", "HEAD~2") == host["pin"]
-    assert layer(host, 3) == ["upstream: unrelated", "fix: first", "fix: second"]
-    assert git(host["checkout"], "branch", "--contains", old) == ""
-    assert verify(host).returncode == 0
-
-
-def test_a_patch_upstream_already_has_is_skipped(host):
-    assert apply(host)[0].returncode == 0
-    git(host["dev"], "am", "-q", str(host["first"]))
-    git(host["dev"], "push", "-q", "origin", "HEAD:main")
-    host["pin"] = git(host["dev"], "rev-parse", "HEAD")
-
-    result, changed = apply(host)
-    assert result.returncode == 0, result.stdout
-    assert f"skipped, upstream already has it: {host['first'].name}" in result.stdout
-    assert changed > 0
-    assert git(host["checkout"], "rev-parse", "HEAD~1") == host["pin"]
-    assert layer(host, 1) == ["fix: second"]
-    assert verify(host).returncode == 0
-
-
-def test_a_patch_that_no_longer_applies_to_the_pin_stops_and_leaves_the_checkout_as_it_was(host):
-    assert apply(host)[0].returncode == 0
-    before = git(host["checkout"], "rev-parse", "HEAD")
-    lines = [f"line {n}" for n in range(1, 41)]
-    lines[4] = "line 5 rewritten upstream"
-    host["pin"] = push_upstream(host, "watch.sh", lines, "upstream: conflicting edit")
-
-    result, _ = apply(host)
-    assert result.returncode != 0
-    message = result.stdout + result.stderr
-    assert f"{host['first'].name} no longer applies" in message
-    assert host["pin"] in message
-    assert git(host["checkout"], "rev-parse", "HEAD") == before
-    assert git(host["checkout"], "status", "--porcelain") == ""
-
-
-def test_a_pin_the_clone_lacks_stops_and_leaves_the_checkout_as_it_was(host):
-    assert apply(host)[0].returncode == 0
-    before = git(host["checkout"], "rev-parse", "HEAD")
-    host["pin"] = "0" * 40
-
-    result, _ = apply(host)
-    assert result.returncode != 0
-    assert f"has no commit {host['pin']}" in result.stdout
-    assert git(host["checkout"], "rev-parse", "HEAD") == before
 
 
 def archive_check(host, revision, patches):
@@ -315,76 +123,6 @@ def test_refit_rewrites_a_patch_that_fits_only_three_way_so_the_archive_takes_it
     assert "Crewship-Patch" not in refit
     assert archive_check(host, pin, host["patches"]).returncode == 0
     assert git(clone, "rev-parse", "HEAD") == head
-
-
-def test_an_unknown_local_commit_is_still_refused(host):
-    assert apply(host)[0].returncode == 0
-    commit(host["checkout"], "mine.txt", ["local work"], "local: unpushed")
-    before = git(host["checkout"], "rev-parse", "HEAD")
-    push_upstream(host, "other.sh", ["echo new"], "upstream: unrelated")
-
-    result, _ = apply(host)
-    assert result.returncode != 0
-    assert "Crewship-Patch" in result.stdout
-    assert "--local apply" in result.stdout
-    assert git(host["checkout"], "rev-parse", "HEAD") == before
-    assert (host["checkout"] / "mine.txt").exists()
-
-
-def test_a_layer_built_before_the_rename_is_rebuilt(host):
-    assert apply(host)[0].returncode == 0
-    checkout = host["checkout"]
-    tip = git(checkout, "rev-parse", "HEAD~2")
-    for sha in git(checkout, "rev-list", "--reverse", "HEAD~2..HEAD").splitlines():
-        message = git(checkout, "log", "-1", "--format=%B", sha)
-        old = message.replace("Crewship-Patch:", f"{OLD_NAME.title()}-Patch:")
-        tip = subprocess.run(
-            [*GIT, "-C", str(checkout), "commit-tree", f"{sha}^{{tree}}", "-p", tip],
-            input=old, check=True, capture_output=True, text=True,
-        ).stdout.strip()
-    git(checkout, "reset", "-q", "--hard", tip)
-
-    result, changed = apply(host)
-    assert result.returncode == 0, result.stdout
-    assert changed > 0
-    assert layer(host, 2) == ["fix: first", "fix: second"]
-    assert verify(host).returncode == 0
-
-
-def test_an_edited_patch_rebuilds_the_layer_on_a_host_that_has_the_old_one(host):
-    assert apply(host)[0].returncode == 0
-    old = git(host["checkout"], "rev-parse", "HEAD")
-    dev = host["dev"]
-    git(dev, "checkout", "-q", "-b", "edit")
-    lines = [f"line {n}" for n in range(1, 41)]
-    lines[4] = "line 5 edited"
-    commit(dev, "watch.sh", lines, "fix: first v2")
-    edited = Path(git(dev, "format-patch", "-1", "-o", str(host["tmp"] / "edit")))
-    git(dev, "checkout", "-q", "main")
-    git(dev, "branch", "-q", "-D", "edit")
-    host["first"].write_text(edited.read_text())
-
-    result, changed = apply(host)
-    assert result.returncode == 0, result.stdout
-    assert changed > 0
-    assert layer(host, 2) == ["fix: first v2", "fix: second"]
-    assert git(host["checkout"], "branch", "--contains", old) == ""
-    assert verify(host).returncode == 0
-    assert apply(host)[1] == 0
-
-
-def test_a_dropped_patch_rebuilds_the_layer_on_a_host_that_has_the_old_one(host):
-    assert apply(host)[0].returncode == 0
-    next(host["patches"].glob("0002-*.patch")).unlink()
-
-    result, changed = apply(host)
-    assert result.returncode == 0, result.stdout
-    assert changed > 0
-    assert git(host["checkout"], "rev-parse", "HEAD~1") == git(
-        host["upstream"], "rev-parse", "main"
-    )
-    assert layer(host, 1) == ["fix: first"]
-    assert verify(host).returncode == 0
 
 
 def fork(host, *, detached):

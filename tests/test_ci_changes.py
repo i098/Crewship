@@ -95,7 +95,7 @@ def test_changed_paths(tmp_path, old, new, expected):
     (("apps/imessage/bridge.ts", "scripts/ship.py"), "all"),
     (("apps/imessage/bridge.ts", "blueprint/config/default.yml"), "all"),
     (("apps/imessage/bridge.ts", "tests/conftest.py"), "all"),
-    (("apps/imessage/bridge.ts", "blueprint/ansible/site.yml"), "all"),
+    (("apps/imessage/bridge.ts", "nix/home/messaging.nix"), "all"),
     (("apps/imessage/bridge.ts", "pyproject.toml"), "all"),
     (("apps/imessage/bridge.ts", ".github/workflows/ci.yml"), "all"),
     (("apps/imessage/bridge.ts", "site/public/harbor.js"), "all"),

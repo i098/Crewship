@@ -57,7 +57,7 @@ if [ "$ok" = 1 ]; then
   # Home needs one local job: home-manager builds files that no cache serves (hm-news.json, allowSubstitutes = false),
   # and its activation's nix-env builds the user-environment. home-manager's --max-jobs reaches only its own nix build,
   # and nix-env reads nix.conf (max-jobs = 0 on fleet hosts); NIX_CONFIG outranks nix.conf for both.
-  # -b backs up pre-existing Ansible-managed ~/.profile and ~/.bashrc so home-manager can take them over cleanly.
+  # -b backs up pre-existing ~/.profile and ~/.bashrc so home-manager can take them over cleanly.
   runuser -u "$user" -- env NIX_CONFIG='max-jobs = 1' nix run "$src#home-manager" -- switch -b crewship-bak --flake "$src#$user@$host" || ok=0
 fi
 if [ "$ok" = 1 ]; then

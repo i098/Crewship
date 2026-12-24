@@ -7,21 +7,9 @@
 let
   pkgs = nixpkgs.legacyPackages.x86_64-linux;
   lib = pkgs.lib;
-  pinFile = lib.importJSON ./pkgs/pins.json;
-  pins = pinFile.tools;
-  asset = pin: { version = pin.version; assets.${pinFile.platform} = { inherit (pin) url sha256; }; };
-  # The unported templates still read crewship_latest (Ansible's run-time release lookup); a Nix host has the pins.
-  latest = {
-    rex.version = pins.rex.version;
-    omp = pins.omp.version;
-    spectrum-ts = pins.spectrum-ts.version;
-    # The pruner's psutil comes from nixpkgs (nix/pkgs/chrome-autoprune-python.nix); no wheel digests are fetched.
-    psutil = { version = pkgs.python3.pkgs.psutil.version; sha256 = [ ]; };
-  } // lib.mapAttrs (_: asset) { inherit (pins) obscura voxl koncreet forgejo; };
   host = {
     crewship = {
-      inherit config facts;
-      vars = { crewship_latest = latest; } // vars;
+      inherit config facts vars;
     };
   };
 in

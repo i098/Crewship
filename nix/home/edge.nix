@@ -1,5 +1,5 @@
-# Home-manager half of the edge area: password gateway + Cloudflare Quick Tunnel (gateway.yml),
-# optional `ssh mac` key + Host block (mac_ssh.yml), and optional Dia cookie sync (dia_cookies.yml).
+# Home-manager half of the edge area: password gateway + Cloudflare Quick Tunnel (gateway),
+# optional `ssh mac` key + Host block (mac_ssh), and optional Dia cookie sync (dia_cookies).
 { lib, pkgs, config, cs, ... }:
 let
   inherit (cs.doc) user home;
@@ -13,9 +13,17 @@ let
   gatewayPort = 20240;
   gatewayMetrics = "127.0.0.1:20241";
   allowHours = (cs.doc.gateway or { }).allow_hours or 24;
-  # Keep the exact Ansible/docs key path (~/.ssh/id_ed25519_mac) so existing `ssh mac` trust is preserved.
+  # Keep the documented key path (~/.ssh/id_ed25519_mac) so existing `ssh mac` trust is preserved.
   macSshKey = "${home}/.ssh/id_ed25519_mac";
   diaCookiesBin = "${localBin}/dia-cookies";
+  # dia-cookies encrypts with cryptography.fernet, which the host python3 need not have, so both the timer and a
+  # hand-run `dia-cookies list|get|import-fleet` start it with this Python.
+  diaCookiesPython = pkgs.python3.withPackages (p: [ p.cryptography ]);
+  diaCookiesScript = pkgs.runCommand "dia-cookies" { } ''
+    substitute ${../../tools/dia-cookies/dia-cookies} $out \
+      --replace-fail "#!/usr/bin/env python3" "#!${diaCookiesPython}/bin/python3"
+    chmod +x $out
+  '';
   tailnetIp = if cs.host.tailnetAddress != null then cs.host.tailnetAddress else "<this host tailnet IP>";
 
   cloudflaredPkg = cs.callPkg ../pkgs/cloudflared.nix { };
@@ -110,10 +118,7 @@ in
         cs.mkLink "crewship-tunnel" "${userUnits}/crewship-tunnel.service";
     }
     // lib.optionalAttrs diaCookiesOn {
-      ".local/bin/dia-cookies" = {
-        source = ../../tools/dia-cookies/dia-cookies;
-        executable = true;
-      };
+      ".local/bin/dia-cookies".source = diaCookiesScript;
       ".config/systemd/user/dia-cookies.service".text = diaCookiesService;
       ".config/systemd/user/dia-cookies.timer".text = diaCookiesTimer;
       ".config/systemd/user/timers.target.wants/dia-cookies.timer".source =

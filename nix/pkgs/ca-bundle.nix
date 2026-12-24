@@ -1,5 +1,5 @@
 # Filtered Mozilla CA bundle with the four compromised emSign roots removed
-# (GHSA-6q48-6c7w-9gw2, matching blueprint/ansible/tasks/preflight.yml).
+# (GHSA-6q48-6c7w-9gw2).
 { lib, stdenvNoCC, cacert, python3 }:
 stdenvNoCC.mkDerivation {
   pname = "crewship-ca-bundle";

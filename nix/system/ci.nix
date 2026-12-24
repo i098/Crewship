@@ -1,4 +1,4 @@
-# CI area shared options, ported task declarations, and build-time assertions.
+# CI area shared options and build-time assertions.
 # Imported by nix/system/host.nix (both system-manager and home-manager).
 # System-manager units/users live in nix/system/ci-system.nix; home-manager files live in nix/home/ci.nix.
 { lib, config, cs, ... }:
@@ -60,15 +60,6 @@ in
       description = "Optional encrypted credential path for forgejo-github-push HTTPS authentication to GitHub.";
     };
   };
-
-  # Stop nix/render.py from reading these task files, which Nix modules replace; they stay on disk for ship.sh launch.
-  config.crewship.ported = [
-    "ci_pool_retired.yml"
-    "retire_dispatcher.yml"
-    "runner_up.yml"
-    "docker.yml"
-    "forgejo.yml"
-  ];
 
   config.assertions =
     ciLib.runnerUpAssertions {
