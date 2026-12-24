@@ -337,7 +337,7 @@ in
       group = agentUser;
       home = agentHome;
       createHome = true;
-      shell = "/bin/bash";
+      shell = cs.paths.bash;
       extraGroups = [ ];
     } // lib.optionalAttrs firstmateIdmapOn { uid = agentUid; };
   };

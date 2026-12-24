@@ -77,7 +77,8 @@ if [ -n "$sshd_bin" ]; then
     echo "crewship-firewall: refusing to load ruleset because $sshd_bin -T failed: $sshd_cfg" >&2
     exit 1
   fi
-  cfg_ports=$(printf '%s\n' "$sshd_cfg" | awk '$1 == "port" { print $2 }')
+  # OpenSSH 10.6 prints keywords as written (`Port 22`); earlier releases print them in lower case.
+  cfg_ports=$(printf '%s\n' "$sshd_cfg" | awk 'tolower($1) == "port" { print $2 }')
   if [ -z "$cfg_ports" ]; then
     echo "crewship-firewall: refusing to load ruleset because $sshd_bin -T returned no ports" >&2
     exit 1

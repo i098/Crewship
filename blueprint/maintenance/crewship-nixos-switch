@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+# crewship-nixos-switch: switch a NixOS host to a built system generation, check health, and on failure roll back.
+# Usage (as root): crewship-nixos-switch <toplevel store path>. crewship-pull runs it on NixOS hosts.
+# The generation holds the crew home too (home-manager as a NixOS module), so one profile rollback takes both back.
+# Exit 0 healthy; exit 1 after a rollback to the generation from before.
+# Env: CREWSHIP_NIXOS_PROFILE (/nix/var/nix/profiles/system), CREWSHIP_HEALTH_SETTLE (20 s).
+set -euo pipefail
+new=${1:?usage: crewship-nixos-switch <toplevel>}
+P=${CREWSHIP_NIXOS_PROFILE:-/nix/var/nix/profiles/system}
+libexec=$(dirname "${BASH_SOURCE[0]}")
+old=$(readlink -f "$P")
+ok=1
+nix-env -p "$P" --set "$new"
+"$new/bin/switch-to-configuration" switch || ok=0
+if [ "$ok" = 1 ] && why=$("$libexec/crewship-health"); then echo "crewship-nixos-switch: healthy"; exit 0; fi
+echo "crewship-nixos-switch: unhealthy${why:+: $why}; rolling back to $old" >&2
+nix-env -p "$P" --rollback
+[ "$(readlink -f "$P")" = "$old" ] || { echo "crewship-nixos-switch: rollback did not reach $old" >&2; exit 1; }
+"$old/bin/switch-to-configuration" switch || echo "crewship-nixos-switch: old generation switched with errors" >&2
+exit 1

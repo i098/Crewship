@@ -1,0 +1,1 @@
+Crewship now builds full NixOS hosts from its modules, with the crew home in the same generation, a switch that rolls back an unhealthy generation, and a NixOS VM test in `nix flake check` as the release gate.
