@@ -1,0 +1,83 @@
+name: fresh-install
+
+# The installer on a fresh GitHub-hosted Ubuntu VM: dock, inspect and `./ship.sh switch` (Nix install, host flake,
+# bootstrap.sh, crewship-verify), then a second switch that must keep both generations. The release download is
+# covered by tests/test_install.py; here the branch's own artifact is put in place, so the installer takes its
+# already-installed path and runs every step after it for real.
+on:
+  pull_request:
+    paths:
+      - "install.sh"
+      - "ship.sh"
+      - "onboard.sh"
+      - "scripts/install.sh"
+      - "scripts/ship.py"
+      - "scripts/provisions.py"
+      - "blueprint/nix/**"
+      - "blueprint/config/default.yml"
+      - "nix/**"
+      - "flake.*"
+      - ".github/workflows/fresh-install.yml"
+  push:
+    branches: [main]
+    paths:
+      - "scripts/install.sh"
+      - "scripts/ship.py"
+      - "blueprint/nix/**"
+      - "nix/**"
+      - "flake.*"
+      - ".github/workflows/fresh-install.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fresh-install-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  install:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      TAG: v0.0.0-ci
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Put the branch's release artifact in place
+        run: |
+          scripts/build-release-artifact.sh "$TAG" "$RUNNER_TEMP/release" HEAD
+          releases="$HOME/.local/share/crewship/releases"
+          mkdir -p "$releases/$TAG"
+          tar -xzf "$RUNNER_TEMP/release/crewship-$TAG.tar.gz" -C "$releases/$TAG" --strip-components=1
+          ln -sfn "$releases/$TAG" "$HOME/Crewship"
+      - name: Install (dock, inspect, switch, crewship-verify)
+        run: CREWSHIP_REF="$TAG" bash scripts/install.sh --with none </dev/null
+      - name: Show the install log
+        if: always()
+        run: tail -n 200 "$HOME"/.local/state/crewship-install/install-*.log || true
+      - name: crewship-verify passes
+        run: sudo systemctl start crewship-verify.service && journalctl -u crewship-verify.service --no-pager -n 20
+      - name: A second switch keeps both generations
+        run: |
+          system=/nix/var/nix/profiles/system-manager-profiles/system-manager
+          home="$HOME/.local/state/nix/profiles/home-manager"
+          before="$(readlink -f "$system") $(readlink -f "$home")"
+          cd "$HOME/Crewship" && ./ship.sh switch </dev/null
+          after="$(readlink -f "$system") $(readlink -f "$home")"
+          echo "before: $before"
+          echo "after:  $after"
+          test "$before" = "$after"
+      - name: launch and chart name their replacement
+        run: |
+          cd "$HOME/Crewship"
+          for cmd in launch chart; do
+            rc=0; out=$(./ship.sh "$cmd" 2>&1) || rc=$?
+            echo "$out"
+            test "$rc" = 2
+            grep -q replaced <<<"$out"
+          done
+      # An update reruns the installer over a switched host, where the Nix home config owns ~/.local/bin.
+      - name: A rerun of the installer updates the switched host
+        run: |
+          CREWSHIP_REF="$TAG" bash scripts/install.sh </dev/null
+          sudo systemctl start crewship-verify.service

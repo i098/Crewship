@@ -35,7 +35,7 @@ crewship:
   #   machines: []              # other machines; see "Other machines"
 ```
 
-`./ship.sh launch` installs the latest runner-up release (checksum verified, see [Dependencies](dependencies.md#latest-releases)), writes the configs and the units, and starts one coordinator for each repository (`runner-up@<repo>`).
+`./ship.sh switch` installs the runner-up release pinned in `nix/pkgs/pins.json` (checksum verified, see [Dependencies](dependencies.md)), writes the configs and the units, and starts one coordinator for each repository (`runner-up@<repo>`).
 A second apply changes nothing.
 It needs the `docker` profile.
 

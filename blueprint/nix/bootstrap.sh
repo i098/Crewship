@@ -126,6 +126,10 @@ fi
 switch || { timeout 600 sh -c 'while [ -n "$(systemctl list-jobs --no-legend)" ]; do sleep 5; done'; switch; }
 systemctl restart nix-daemon
 release
+# logind reads its linger folder only at boot, so an account that this switch created gets no user manager from the
+# tmpfiles linger file, and the home switch and verify find no user bus. enable-linger starts it now.
+linger=${CREWSHIP_BOOTSTRAP_LINGER_DIR:-/var/lib/systemd/linger}
+[ ! -e "$linger/$user" ] || loginctl enable-linger "$user" || rollback "loginctl enable-linger $user failed"
 # Fetch the home under the same max-jobs first. The switch then builds one thing: nix-env's user-environment,
 # which never comes from a cache (allowSubstitutes = false), so it gets one local job.
 nix build --max-jobs "$maxjobs" --no-link "$ref#homeConfigurations.\"$user@$host\".activationPackage" "$ref#home-manager" ||

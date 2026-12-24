@@ -35,7 +35,10 @@ if [ "$mode" = save ]; then
   for f in passwd group shadow gshadow; do [ ! -e "$etc/$f" ] || cp -p "$etc/$f" "$state/$f"; done
   # A home from before this run stays: the undo then removes only the system switch. Otherwise the undo deletes what
   # the switch added beside its links (files the activation writes, ~/.nix-profile), so it keeps a list of what is there.
-  if [ -e "$home_dir/.local/state/nix/profiles/home-manager" ]; then : > "$state/home-kept"; else
+  # An account that the switch creates (a root install, install.sh --user) has no home yet: its list holds no path,
+  # so the undo deletes what the switch put in that home.
+  if [ -z "$home_dir" ]; then printf '%s\n' "$skip" > "$state/home-paths"
+  elif [ -e "$home_dir/.local/state/nix/profiles/home-manager" ]; then : > "$state/home-kept"; else
     { printf '%s\n' "$skip"; set -f; find "$home_dir" -xdev $skip -o -print; set +f; } > "$state/home-paths"
   fi
   exit 0
