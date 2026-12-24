@@ -1741,17 +1741,6 @@ EOF
     '';
   firstmateIdmapGuardsCheck =
     let
-      hasIdmapOpts = (evalHost { }).options.crewship.lockdown.agentUser ? firstmateIdmap;
-      idmapOptStub = lib.optional (!hasIdmapOpts) {
-        options.crewship.lockdown.agentUser.firstmateIdmap = lib.mkOption {
-          type = lib.types.bool;
-          default = false;
-        };
-        options.crewship.lockdown.agentUser.shareProjects = lib.mkOption {
-          type = lib.types.bool;
-          default = true;
-        };
-      };
       idmapHomeDoc = {
         profiles = {
           agents = true;
@@ -1773,21 +1762,19 @@ EOF
       };
       mkIdmapHome = extra: home-manager.lib.homeManagerConfiguration {
         inherit pkgs;
-        modules = [ ../home/crew.nix (host idmapHomeDoc) idmapVars ] ++ idmapOptStub ++ [ extra ];
+        modules = [ ../home/crew.nix (host idmapHomeDoc) idmapVars extra ];
       };
       idmap4Home = mkIdmapHome { crewship.lockdown.agentUser.firstmateIdmap = true; crewship.lockdown.agentUser.shareProjects = true; };
       idmap3Home = mkIdmapHome { crewship.lockdown.agentUser.firstmateIdmap = true; crewship.lockdown.agentUser.shareProjects = false; };
       idmapOffHome = mkIdmapHome { crewship.lockdown.agentUser.firstmateIdmap = false; };
       idmapNoAgentHome = mkIdmapHome { crewship.lockdown.agentUser.enable = false; crewship.lockdown.agentUser.firstmateIdmap = true; };
-      idmapSystemExtra = lib.optionalAttrs hasIdmapOpts {
-        cfg4 = mkSystem { profiles.agents = true; profiles.firstmate = true; } {
-          crewship.lockdown.agentUser.firstmateIdmap = true;
-          crewship.lockdown.agentUser.shareProjects = true;
-        };
-        cfg3 = mkSystem { profiles.agents = true; profiles.firstmate = true; } {
-          crewship.lockdown.agentUser.firstmateIdmap = true;
-          crewship.lockdown.agentUser.shareProjects = false;
-        };
+      idmap4Sys = mkSystem { profiles.agents = true; profiles.firstmate = true; } {
+        crewship.lockdown.agentUser.firstmateIdmap = true;
+        crewship.lockdown.agentUser.shareProjects = true;
+      };
+      idmap3Sys = mkSystem { profiles.agents = true; profiles.firstmate = true; } {
+        crewship.lockdown.agentUser.firstmateIdmap = true;
+        crewship.lockdown.agentUser.shareProjects = false;
       };
       expectedUnitDirs = {
         "crewship-firstmate-checkout.service" = [ "config" ];
@@ -1814,14 +1801,14 @@ EOF
         off = idmapOffHome.config.home-files;
         noAgent = idmapNoAgentHome.config.home-files;
       };
-      systemMountChecks = lib.optionalString hasIdmapOpts ''
+      systemMountChecks = ''
         for d in state config data projects; do
           unit="home-crew-Dev-firstmate-$d.mount"
-          test -f "${idmapSystemExtra.cfg4.build.etc.staticEnv}/systemd/system/$unit"
+          test -f "${idmap4Sys.config.build.etc.staticEnv}/systemd/system/$unit"
           grep -Fq 'Options=bind,nosuid,nodev,noexec,noatime,nosymfollow,X-mount.idmap=u:999:1000:1 g:986:1000:1' \
-            "${idmapSystemExtra.cfg4.build.etc.staticEnv}/systemd/system/$unit"
+            "${idmap4Sys.config.build.etc.staticEnv}/systemd/system/$unit"
         done
-        test ! -e "${idmapSystemExtra.cfg3.build.etc.staticEnv}/systemd/system/home-crew-Dev-firstmate-projects.mount"
+        test ! -e "${idmap3Sys.config.build.etc.staticEnv}/systemd/system/home-crew-Dev-firstmate-projects.mount"
       '';
     in
     pkgs.runCommand "crewship-firstmate-idmap-guards-check" { } ''
