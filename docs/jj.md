@@ -11,7 +11,7 @@ crewship:
     jj: true
 ```
 
-Run `./ship.sh chart` to preview, then `./ship.sh launch` to apply.
+Run `./ship.sh plan` to preview, then `./ship.sh switch` to apply.
 Apply installs the latest jj release as `~/.local/bin/jj`, which agents already have on `PATH`.
 It resolves the release at apply time, checks the download against the SHA-256 that GitHub lists for the release asset, and refuses a release without one.
 Nothing is pinned, so each apply moves jj to the newest release.

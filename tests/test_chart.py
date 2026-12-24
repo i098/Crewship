@@ -841,6 +841,53 @@ def test_onboarding_uses_the_uv_project_environment(tmp_path, location):
             assert not (project / ".venv").exists()
 
 
+def test_onboarding_keeps_the_uv_that_nix_links(tmp_path):
+    """An update reruns onboard.sh on a switched host, where nix/home/tools.nix links ~/.local/bin/uv.
+
+    The live update proof failed with "unmanaged command exists: ~/.local/bin/uv" before this.
+    """
+    project = tmp_path / "project"
+    (project / "scripts").mkdir(parents=True)
+    shutil.copy2(ROOT / "onboard.sh", project / "onboard.sh")
+    shutil.copy2(ROOT / "scripts/provisions.py", project / "scripts/provisions.py")
+    (project / "pyproject.toml").write_text(
+        '[project]\nname = "onboard-regression"\nversion = "0.0.0"\n'
+        'requires-python = ">=3.12"\ndependencies = []\n[tool.uv]\npackage = false\n'
+    )
+    home = tmp_path / "home"
+    commands = home / ".local/bin"
+    commands.mkdir(parents=True)
+    # The home generation's link; bash skips it when its store path is absent and finds the
+    # runner's uv later on PATH.
+    nix_uv = "/nix/store/7hc1m0bq3fxa0r5ad7hp7xg1hxhz44ra-uv-0.13.15/bin/uv"
+    (commands / "uv").symlink_to(nix_uv)
+    python = commands / "python3"
+    python.write_text(
+        '#!/bin/sh\n'
+        'if [ "${4-}" = "--tools" ]; then echo "provisions ran --tools $5" >&2; exit 1; fi\n'
+        f'exec {shlex.quote(sys.executable)} "$@"\n'
+    )
+    python.chmod(0o755)
+    uv = shutil.which("uv")
+    environment = {
+        **os.environ, "HOME": str(home),
+        "PATH": os.pathsep.join([str(commands), str(Path(uv).parent), os.environ["PATH"]]),
+        "UV_PYTHON": sys.executable, "UV_OFFLINE": "1",
+        "UV_PYTHON_DOWNLOADS": "never", "UV_CACHE_DIR": str(tmp_path / "cache"),
+    }
+    for key in ("VIRTUAL_ENV", "UV_PROJECT_ENVIRONMENT", "UV_NO_PROJECT", "PYTHONPATH"):
+        environment.pop(key, None)
+    subprocess.run([uv, "lock", "--project", str(project)], env=environment, check=True,
+                   capture_output=True)
+    result = subprocess.run(
+        ["bash", str(project / "onboard.sh")], cwd=tmp_path, env=environment,
+        capture_output=True, text=True,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert os.readlink(commands / "uv") == nix_uv
+    assert (project / ".venv/bin/python").exists()
+
+
 def test_cargo_config_is_created_once_and_names_the_data_disk_cache(tmp_path):
     home = tmp_path / "home"
     home.mkdir()

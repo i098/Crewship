@@ -22,7 +22,7 @@ The [Firstmate patch layer](dependencies.md#firstmate-patch-layer) adds the opti
        max_msg_kb: 64   # largest message
    ```
 
-3. Run `./ship.sh launch`.
+3. Run `./ship.sh switch`.
 
 The new-host questions also ask, one time, whether to turn the board on, when `.local/host.yml` has no `board` block. See [New-host questions](configuration.md#new-host-questions).
 
@@ -46,7 +46,7 @@ crewship:
 `topics` defaults to `[fleet]`; a trailing `*` selects a topic prefix.
 `interval` defaults to 300 seconds and must be at least 60 seconds.
 Authenticate `gh` as the operator account before starting the service.
-Run `./ship.sh launch` to install, enable, and start `crewboard-github-sink.service` after the board.
+Run `./ship.sh switch` to install, enable, and start `crewboard-github-sink.service` after the board.
 The unit uses `Restart=on-failure`.
 With `start_services: false`, apply writes and enables the unit without starting it.
 Remove `github_sink` and apply to stop and remove only the sink.
@@ -128,7 +128,7 @@ With the board off, no process starts and no file is written.
 
 ## Turn it off
 
-Remove the `board` block from `.local/host.yml` and run `./ship.sh launch`. Apply stops `crewboard.service`, and removes the unit, `~/.local/bin/crewboard` and `~/.local/share/crewship/crewboard`. The socket goes away when the service stops.
+Remove the `board` block from `.local/host.yml` and run `./ship.sh switch`. Apply stops `crewboard.service`, and removes the unit, `~/.local/bin/crewboard` and `~/.local/share/crewship/crewboard`. The socket goes away when the service stops.
 See [sink removal](#copy-messages-to-github) for the optional GitHub service.
 
 ## Troubleshooting

@@ -2,16 +2,16 @@
 
 ## How it works
 
-Host setup is moving from Ansible (`scripts/ship.py` and `blueprint/ansible/`) to Nix (`flake.nix` and `nix/`).
-During the transition, `nix/render.py` renders file tasks from `blueprint/ansible/`, while run-time steps still run in Ansible until ported to `nix/system/`, `nix/home/`, and `nix/pkgs/`.
+Nix (`flake.nix` and `nix/`) sets up every host. `./ship.sh switch` writes a host flake from `.local/host.yml` and switches it; see [Install](docs/install.md#host-flake).
+`nix/render.py` still renders file tasks from `blueprint/ansible/`, which stays as their source until they are ported to `nix/system/`, `nix/home/`, and `nix/pkgs/`.
 The source of truth is:
 
 - `flake.nix` and `nix/` - Nix system-manager modules (`nix/system/`), home-manager modules (`nix/home/`), pinned packages (`nix/pkgs/`), task renderer (`nix/render.py`), and golden checks (`nix/tests/`)
 - `blueprint/config/default.yml` - ship defaults (every field the schema requires)
 - `blueprint/schemas/crewship.schema.json` - JSON Schema for the host config
-- `blueprint/ansible/` - legacy playbook tasks, templates, and vars still being ported to Nix
+- `blueprint/ansible/` - legacy task, template, and vars sources that `nix/render.py` reads
 - `scripts/ship.py` - CLI; see [Commands](docs/configuration.md#commands)
-- `scripts/provisions.py` - latest-release tool installer (idempotent)
+- `scripts/provisions.py` - run-time steps of the home switch (`--nix`) and the repository tooling
 - `blueprint/fleet/` - runtime scripts deployed to `~/oss-fleet/` on the target host
 - `blueprint/config/` - per-tool config templates deployed to Firstmate homes
 
@@ -22,11 +22,9 @@ New host behavior goes in `nix/` modules (`nix/system/` or `nix/home/`) and pack
 `nix/tests/golden.py` includes each golden role's `<out>/unported` list, so `tests/test_nix_golden.py` (in the required `configuration and python checks` job) and `nix flake check` (when `nix/` or `flake.*` changes) fail on any change to the unported list; a pull request that changes the list updates `nix/tests/golden/` in the same pull request, and a new line is accepted only when Nix already has the step.
 
 Every task is idempotent.
-An unchanged `launch` reports `changed=0` when no upstream tool has published a new release or source update since the last apply.
-A newer release or source update shows as an expected change in the toolchain step.
+A second `./ship.sh switch` with no change keeps the same generation; a new pin from the bump-nix-pins job is the expected change.
 
-Keep existing Ansible tasks check-mode safe while they remain; follow the [`chart` contract](docs/configuration.md#commands).
-Remote-source copies need existing parent directories even in check mode.
+`./ship.sh plan` builds without a switch and lists the units and files that would change; see [Commands](docs/configuration.md#commands).
 
 Follow [Dependencies](docs/dependencies.md) for tool release selection, download verification, and exceptions.
 Host tool releases are pinned in `nix/pkgs/pins.json` (updated after a 3-day cooldown by `.github/workflows/bump-nix-pins.yml`), alongside the repository's own lockfiles (`flake.lock`, `uv.lock`, `apps/crewboard/Cargo.lock`, and `site/deploy/bun.lock` for the website's deploy tool).
@@ -56,7 +54,7 @@ You need Ubuntu 24.04 or 26.04 on x86_64 or aarch64 with systemd, a non-root acc
    cd Crewship
    ```
 
-3. Install the repository tooling (the latest uv, then the locked Python environment with Ansible):
+3. Install the repository tooling (the latest uv, then the locked Python environment):
 
    ```bash
    ./onboard.sh
@@ -70,18 +68,18 @@ You need Ubuntu 24.04 or 26.04 on x86_64 or aarch64 with systemd, a non-root acc
    ```
 
 5. Validate the config and preview the changes.
-   `chart` uses Ansible check mode; the first config read can rewrite old keys and keep a backup:
+   `plan` builds the host flake without a switch; the first config read can rewrite old keys and keep a backup:
 
    ```bash
    ./ship.sh inspect
-   ./ship.sh chart
+   ./ship.sh plan
    ```
 
-6. Run `launch` to provision the host; it may ask for your sudo password.
+6. Run `switch` to set up the host; the first run installs Nix, and it may ask for your sudo password.
    Follow [New-host questions](docs/configuration.md#new-host-questions) for the setup requirements:
 
    ```bash
-   ./ship.sh launch
+   ./ship.sh switch
    ```
 
 7. Check [setup readiness](docs/configuration.md#commands):
@@ -147,12 +145,12 @@ A test or smoke must never send a call to that session.
 
 ## Adding a new tool
 
-1. Register the release source in `scripts/bump_nix_pins.py` (or `scripts/provisions.py` when `ship.sh launch` also installs it) and run `uv run python scripts/bump_nix_pins.py --only <tool>` to add its pinned version, URL, `published_at` timestamp, and publisher SHA-256 to `nix/pkgs/pins.json`.
+1. Register the release source in `scripts/bump_nix_pins.py` (or `scripts/provisions.py` for a run-time step of the home switch) and run `uv run python scripts/bump_nix_pins.py --only <tool>` to add its pinned version, URL, `published_at` timestamp, and publisher SHA-256 to `nix/pkgs/pins.json`.
    Every new pin must be at least 72 hours old and verified against a publisher checksum (or a locked `Cargo.lock`, `bun.lock`, or `nix/pkgs/locks/npm/<tool>.json` for source and JS builds).
 2. Add `nix/pkgs/<tool>.nix` using `nix/pkgs/lib/mk-pinned.nix` (for prebuilt binaries or npm packages) or `rustPlatform.buildRustPackage` (for Rust crates).
    Wire it into `nix/system/` or `nix/home/`, and use `ca-bundle` for any tool that makes TLS connections.
 3. Verify the package builds cleanly with `nix build .#<tool>` and passes `nix flake check`.
-4. While `ship.sh launch` remains, do not add new run-time Ansible steps that Nix lacks; see the unported freeze rule above.
+4. Do not add new Ansible steps; see the unported freeze rule above.
 5. Update `docs/dependencies.md` with the tool's source, pin policy, and verification method, and update `docs/architecture.md` if the tool changes the host's architecture.
 6. Add or update tests in `tests/`.
 
@@ -243,7 +241,7 @@ The script applies the form's label and rejects missing required fields or commi
 - Tests pass (`uv run pytest`).
 - Lint clean (`uv run ruff check`).
 - Ansible syntax clean (`--syntax-check`).
-- Idempotent: an unchanged second `launch` reports `changed=0` when no upstream tool has published a new release or source update since the last apply.
+- Idempotent: a second `./ship.sh switch` with no change keeps the same generation.
   A newer release or source update shows as an expected change in the toolchain step.
 - Running `/no-mistakes` on the branch when the PR work is done is welcome but optional. You may open a direct PR without it; a maintainer then runs `/no-mistakes` on that PR.
 - Describe what changed and why in the PR body.

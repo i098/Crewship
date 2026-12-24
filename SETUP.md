@@ -94,7 +94,7 @@ See [Launcher prerequisites](docs/install.md#install); do not clone the reposito
 
 See [Install, update and migrate](docs/install.md#install) for release selection, installation steps, and optional preview.
 `--with` applies to a new host only.
-Sign in and apply again in the later steps.
+Sign in and switch again in the later steps.
 
 Read the log file at the printed path if installation fails.
 Remove private data before showing the log's last lines to the user.
@@ -175,29 +175,28 @@ It must print no error. If it names a key, fix that key and run it again.
 ## 4. Preview the change
 
 ```bash
-"$HOME/Crewship/ship.sh" chart
+"$HOME/Crewship/ship.sh" plan
 ```
 
-Follow the [`chart` contract](docs/configuration.md#commands) for preview behavior and side effects.
+`plan` builds the host flake without a switch and lists the units and files that would change; see [Commands](docs/configuration.md#commands).
 Tell the user what it would change, in a few lines.
 
-- STOP: ask the user to approve the launch.
+- STOP: ask the user to approve the switch.
 
-## 5. Apply again
+## 5. Switch again
 
-The installer already applied the default profiles. This run applies your changes and the new sign-ins.
+The installer already switched the host to the default profiles. This run switches it to your changes and the new sign-ins.
 
 ```bash
-"$HOME/Crewship/ship.sh" launch
+"$HOME/Crewship/ship.sh" switch
 ```
 
 - It may ask for the sudo password. STOP and let the user type it. Never store or echo it.
-- Run `"$HOME/Crewship/ship.sh" launch` in an interactive terminal and follow [New-host questions](docs/configuration.md#new-host-questions).
+- Run `"$HOME/Crewship/ship.sh" switch` in an interactive terminal and follow [New-host questions](docs/configuration.md#new-host-questions).
   Relay each question to the user and pass on the answer.
-- Follow the [command checks](docs/configuration.md#commands) if `launch` reports a failure.
-- Check: the command exits successfully, with no failed task.
-  An unchanged `"$HOME/Crewship/ship.sh" launch` reports `changed=0` when no upstream tool has published a new release or source update since the last apply.
-  A newer release or source update shows as an expected change in the toolchain step.
+- Follow the [command checks](docs/configuration.md#commands) if `switch` reports a failure.
+- Check: the command exits successfully and ends with `crewship-verify: ok`.
+  If the switch fails, `bootstrap.sh` rolls the host back to its last generation.
 
 ## 6. Verify and report
 

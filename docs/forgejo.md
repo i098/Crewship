@@ -14,7 +14,7 @@ crewship:
     forgejo: true
 ```
 
-Run `./ship.sh chart` to preview, then `./ship.sh launch` to apply.
+Run `./ship.sh plan` to preview, then `./ship.sh switch` to apply.
 When you set the profile to `false`, apply stops changes to Forgejo.
 The service, its data and its secrets stay on the host.
 

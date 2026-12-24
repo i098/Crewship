@@ -16,7 +16,7 @@ body:
       description: The commands you ran, in order.
       placeholder: |
         1. ./ship.sh inspect
-        2. ./ship.sh launch
+        2. ./ship.sh switch
     validations:
       required: true
   - type: input
