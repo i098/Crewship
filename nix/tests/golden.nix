@@ -196,7 +196,9 @@ EOF
         PATH='${pkg}/bin':"$fake":"$orig_path"
         export PATH
         [ "$(command -v sha256sum)" = '${pkg}/bin/sha256sum' ]
-        sha256sum --version | grep -q 'GNU coreutils'
+        # grep reads a captured string: under pipefail, grep -q closing a pipe early
+        # kills sha256sum with SIGPIPE (exit 141) whenever it has not finished writing.
+        grep -q 'GNU coreutils' <<<"$(sha256sum --version)"
         [ "$(sha256sum "$sample")" = "$expected  $sample" ]
         [ "$(printf 'abc' | sha256sum)" = "$expected  -" ]
       ''
