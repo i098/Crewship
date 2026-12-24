@@ -1,6 +1,6 @@
 # Firstmate patches
 
-Fixes for upstream [Firstmate](https://github.com/kunchenguid/firstmate) that upstream does not have yet. Each apply puts the Firstmate checkout on the revision pinned in `nix/pkgs/pins.json` plus one local commit per file here, in file-name order (`scripts/firstmate-patch-layer.sh`, called from `nix/pkgs/firstmate.nix`).
+Fixes for upstream [Firstmate](https://github.com/kunchenguid/firstmate) that upstream does not have yet. Each apply puts the Firstmate checkout on the revision pinned in `nix/pkgs/pins.json` plus one local commit per file here, in file-name order (`scripts/firstmate-patch-layer.sh`). `nix/pkgs/firstmate.nix` runs it to build the Firstmate package, and the `crewship-firstmate-checkout` unit (`nix/home/agents.nix`) puts the home on that package.
 
 To add a patch, commit the fix on top of the pinned revision in a Firstmate clone, run `git format-patch -1`, and save the file here as `<next number>-<short name>.patch`. Keep the `From:` line generic: the commit on each host takes its author, date, and message from the file.
 
