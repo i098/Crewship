@@ -685,6 +685,91 @@ def test_crewship_verify_finds_the_default_update_rights_script_beside_itself(
     assert "update-rights/check.sh as crew did not print ok" in bad.stderr
 
 
+def _find_gnu_sha256sum() -> str:
+    for name in ("gnusha256sum", "sha256sum"):
+        path = shutil.which(name)
+        if not path:
+            continue
+        res = subprocess.run([path, "--version"], capture_output=True, text=True, check=False)
+        if "GNU coreutils" in res.stdout:
+            return path
+    raise AssertionError("no GNU coreutils sha256sum binary found on host")
+
+
+def test_crewship_verify_requires_gnu_coreutils_sha256sum(tmp_path: Path) -> None:
+    """sha256sum must be GNU coreutils, print the file name, and hash stdin."""
+    root, cfg_path, stub_bin = _setup_valid_root(tmp_path)
+    sw_bin = root / "run/system-manager/sw/bin"
+    sw_bin.mkdir(parents=True)
+    nix_profile_bin = root / "home/crew/.nix-profile/bin"
+    # Stand-in matching bazelisk-1.31.0/bin/sha256sum: hash only, rejects --version and stdin.
+    _write_exe(
+        nix_profile_bin / "sha256sum",
+        "#!/bin/sh\n"
+        'if [ "$#" -ne 1 ]; then echo "Usage: $0 <file>" >&2; exit 1; fi\n'
+        'if [ "$1" = "--version" ]; then echo "open --version: no such file" >&2; exit 1; fi\n'
+        "printf 'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad\\n'\n",
+    )
+
+    # Missing sw/bin/sha256sum lets bazelisk in ~/.nix-profile/bin win.
+    missing = _run_verify(root, cfg_path, stub_bin)
+    assert missing.returncode == 1
+    assert "not GNU coreutils" in missing.stderr
+
+    gnu_bin = _find_gnu_sha256sum()
+    sw_sha = sw_bin / "sha256sum"
+    sw_sha.symlink_to(gnu_bin)
+    ok = _run_verify(root, cfg_path, stub_bin)
+    assert ok.returncode == 0, ok.stderr
+
+    # uutils prints the filename, but reports uutils coreutils rather than GNU coreutils.
+    sw_sha.unlink()
+    _write_exe(
+        sw_sha,
+        "#!/bin/sh\n"
+        'if [ "$1" = "--version" ]; then echo "sha256sum (uutils coreutils) 0.10.0"; exit 0; fi\n'
+        'printf "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad  %s\\n" "$1"\n',
+    )
+    uutils = _run_verify(root, cfg_path, stub_bin)
+    assert uutils.returncode == 1
+    assert "not GNU coreutils" in uutils.stderr
+
+    # Claims GNU coreutils, but omits the file name.
+    _write_exe(
+        sw_sha,
+        "#!/bin/sh\n"
+        'if [ "$1" = "--version" ]; then echo "sha256sum (GNU coreutils) 9.7"; exit 0; fi\n'
+        "printf 'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad\\n'\n",
+    )
+    no_name = _run_verify(root, cfg_path, stub_bin)
+    assert no_name.returncode == 1
+    assert "file output mismatch" in no_name.stderr
+
+    # Prints the file name on file args, but fails on stdin.
+    _write_exe(
+        sw_sha,
+        "#!/bin/sh\n"
+        'if [ "$1" = "--version" ]; then echo "sha256sum (GNU coreutils) 9.7"; exit 0; fi\n'
+        'if [ "$#" -eq 0 ]; then echo "stdin unsupported" >&2; exit 1; fi\n'
+        'printf "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad  %s\\n" "$1"\n',
+    )
+    bad_stdin = _run_verify(root, cfg_path, stub_bin)
+    assert bad_stdin.returncode == 1
+    assert "stdin check failed" in bad_stdin.stderr
+
+    # Prints something wrong on stdin without exiting non-zero.
+    _write_exe(
+        sw_sha,
+        "#!/bin/sh\n"
+        'if [ "$1" = "--version" ]; then echo "sha256sum (GNU coreutils) 9.7"; exit 0; fi\n'
+        'if [ "$#" -eq 0 ]; then printf "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad\\n"; exit 0; fi\n'
+        'printf "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad  %s\\n" "$1"\n',
+    )
+    bad_stdin_fmt = _run_verify(root, cfg_path, stub_bin)
+    assert bad_stdin_fmt.returncode == 1
+    assert "stdin output mismatch" in bad_stdin_fmt.stderr
+
+
 def _setup_pull_env(
     tmp_path: Path,
     verify_rc: int,
