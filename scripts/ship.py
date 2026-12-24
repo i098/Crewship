@@ -1290,7 +1290,7 @@ def main():
     if args.command == "dock":
         initialize(args)
         return 0
-    # takeover.sh --undo returns a host to Ansible and needs launch for that until Ansible is deleted.
+    # The legacy Ansible path stays reachable for a host returned to Ansible, until Ansible is deleted.
     undo = args.command == "launch" and os.environ.get("CREWSHIP_TAKEOVER_UNDO") == "1"
     if args.command in REPLACED and not undo:
         print(

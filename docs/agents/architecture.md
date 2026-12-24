@@ -3,12 +3,12 @@
 ## Decision
 
 Host setup is moving to Nix (`system-manager` and Home Manager) for the native Ubuntu host, with Docker Compose for isolated workloads.
-New hosts install with Nix: `ship.sh switch` switches the host flake. Ansible stays only for the pre-rename migration and the takeover undo (`CREWSHIP_TAKEOVER_UNDO=1 ship.sh launch`) until it is removed.
+New hosts install with Nix: `ship.sh switch` switches the host flake. Ansible stays only for the pre-rename migration and the legacy path (`CREWSHIP_TAKEOVER_UNDO=1 ship.sh launch`) until it is removed.
 
 | Candidate | Fit here | Decision |
 | --- | --- | --- |
 | Nix + Home Manager | Declarative package closure and system/user units on Ubuntu via `system-manager` and `home-manager` | Target configuration management (live on `agents` since Dec 9) |
-| Ansible | Existing Ubuntu machines, apt, users, files, SSH, systemd | Transitional: new installs use Nix; kept for the pre-rename migration and the takeover undo |
+| Ansible | Existing Ubuntu machines, apt, users, files, SSH, systemd | Transitional: new installs use Nix; kept for the pre-rename migration and the legacy path |
 | Docker / Compose | Bounded project processes, reproducible tool image, named data volumes | Optional worker and backing-service layer |
 | chezmoi | Dotfile templates and per-machine configuration | Not selected: does not replace host package, user-manager, and service provisioning; a second template owner is unnecessary |
 | OpenTofu | Cloud instances, networks, DNS, resource lifecycle | Add when a provider/resource contract is chosen; no pretend provider configuration is shipped |
