@@ -1,0 +1,1 @@
+Crewship's Nix modules now package prebuilt Blaze 0.20261105.4 with its pinned `nightly-2026-10-27` Rust toolchain, mount a 16 GiB `ConditionMemory=>=240G` RAM-backed XFS (`reflink=1`) cache at `~/.cache/blaze`, link the offline toolchain at boot, and prune stale cache entries hourly via `blaze cache gc`.
