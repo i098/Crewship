@@ -1332,7 +1332,7 @@ EOF
     grep -Fq 'umount /home/crew/Dev/firstmate/state' ${idmapUndoFile}
     grep -Fq 'rmdir /home/crew/Dev/firstmate/state' ${idmapUndoFile}
     grep -Fq 'chown crew:crew /home/crew/Dev/firstmate/state' ${idmapUndoFile}
-    grep -Fq 'cp -a /srv/crew-worktrees/agent-firstmate/state' ${idmapUndoFile}
+    grep -Fq 'cp -aT /srv/crew-worktrees/agent-firstmate/state' ${idmapUndoFile}
     grep -Fq 'check_dir "/srv/crew-worktrees" "0:0:755"' ${pkgs.writeText "idmap-preact" idmapSys.system-manager.preActivationAssertions.crewshipFirstmateIdmap.script}
     grep -Fq 'check_dir "$backing_root" "0:0:755"' ${pkgs.writeText "idmap-preact" idmapSys.system-manager.preActivationAssertions.crewshipFirstmateIdmap.script}
     grep -Fq 'check_dir "$agent_fm_dir" "0:0:755"' ${pkgs.writeText "idmap-preact" idmapSys.system-manager.preActivationAssertions.crewshipFirstmateIdmap.script}

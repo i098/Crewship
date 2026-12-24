@@ -88,7 +88,7 @@ let
     # 3. Clean up empty root:root 0700 mountpoint dirs created by DirectoryMode=0700 (or chown if non-empty):
     ${lib.concatMapStringsSep "\n" (d: "rmdir ${lib.escapeShellArg "${firstmateDir}/${d}"} 2>/dev/null || chown ${lib.escapeShellArg "${user}:${group}"} ${lib.escapeShellArg "${firstmateDir}/${d}"}") firstmateSharedDirs}
     # 4. Backing folders remain intact under ${firstmateBackingRoot}. To copy data back for non-idmap Firstmate:
-    ${lib.concatMapStringsSep "\n" (d: "#    cp -a ${lib.escapeShellArg "${firstmateBackingRoot}/${d}"} ${lib.escapeShellArg "${firstmateDir}/${d}"} && chown -R ${lib.escapeShellArg "${user}:${group}"} ${lib.escapeShellArg "${firstmateDir}/${d}"}") firstmateSharedDirs}
+    ${lib.concatMapStringsSep "\n" (d: "#    cp -aT ${lib.escapeShellArg "${firstmateBackingRoot}/${d}"} ${lib.escapeShellArg "${firstmateDir}/${d}"} && chown -R ${lib.escapeShellArg "${user}:${group}"} ${lib.escapeShellArg "${firstmateDir}/${d}"}") firstmateSharedDirs}
   '';
 
   runnerUp = cs.doc.runner_up or { };
