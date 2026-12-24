@@ -118,9 +118,19 @@ fi
 printf 'seen_head=%s\nfirst_seen=%s\nlast_run=%s\n' "$head" "$first_seen" "$now" > "$STATE_DIR/queue"
 
 # Trigger 2: the session lock process lives and the watcher beat is old. A missing record is no signal.
+# Under /proc hidepid=2 (hidepid=invisible), kill -0 returns EPERM for a live cross-account PID and ESRCH
+# for a dead one, so LC_ALL=C EPERM counts as alive without reading /proc/<pid>.
 pid=$(cat "$FM_HOME/state/.lock" 2>/dev/null)
 beat=$(stat -c %Y "$FM_HOME/state/.last-watcher-beat" 2>/dev/null)
-if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null && [ -n "$beat" ] && [ "$((now - beat))" -gt $((BEAT_MIN * 60)) ]; then
+lock_live=
+if [[ "$pid" =~ ^[1-9][0-9]*$ ]]; then
+  kill_err=$(LC_ALL=C kill -0 "$pid" 2>&1)
+  kill_rc=$?
+  if [ "$kill_rc" -eq 0 ] || [[ "$kill_err" == *"Operation not permitted"* ]]; then
+    lock_live=1
+  fi
+fi
+if [ -n "$lock_live" ] && [ -n "$beat" ] && [ "$((now - beat))" -gt $((BEAT_MIN * 60)) ]; then
   incident watcher-silent "$(((now - beat) / 60))"
 else
   end watcher-silent
