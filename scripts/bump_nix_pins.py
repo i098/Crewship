@@ -41,6 +41,12 @@ TSLP_REPO = "xberg-io/tree-sitter-language-pack"
 DEFAULT_MIN_AGE_HOURS = 72.0
 DEFAULT_PLATFORM = "linux-x86_64"
 BLAZE_PINNED_TAG = "v0.20261105.4"
+BLAZE_OFFLINE_REPO = "indexable-inc/blaze"
+BLAZE_OFFLINE_ASSET = "blaze-v{v}-x86_64-unknown-linux-gnu.tar.gz"
+# Tools bumped only by their own workflow lane (--only), each in a pull request of its own:
+# a new Blaze release can change its archive layout, and a failing build there must not hold
+# back the other pins.
+OWN_LANE = {"blaze-offline"}
 
 # Extra GitHub release binaries beyond provisions.GITHUB_LATEST (Nix-only pins, not legacy Ansible).
 EXTRA_GITHUB_TOOLS = {
@@ -424,6 +430,73 @@ def _resolve_github_tool(
     }
     if pin_locked:
         entry["pin_locked"] = True
+    return entry
+
+
+def _resolve_blaze_offline(now: dt.datetime, min_age_hours: float) -> dict[str, Any] | None:
+    """The newest mature Blaze release, prereleases included, that ships an x86-64 Linux archive.
+
+    Most Blaze releases ship no x86-64 Linux archive, so releases without one are passed over
+    rather than failing the run. The archive's line in SHA256SUMS must match GitHub's digest.
+    """
+    releases = _fetch_json(
+        f"{provisions.GITHUB_API.format(BLAZE_OFFLINE_REPO)}?per_page=30", "blaze releases"
+    )
+
+    def _asset_name(rel: dict[str, Any]) -> str:
+        return BLAZE_OFFLINE_ASSET.format(v=rel["tag_name"].removeprefix("v"))
+
+    with_archive = [
+        rel
+        for rel in releases
+        if any(a.get("name") == _asset_name(rel) for a in rel.get("assets", []))
+    ]
+    release = select_eligible_github_release(
+        with_archive, now, prerelease=True, min_age_hours=min_age_hours, asset_name_fn=_asset_name
+    )
+    if release is None:
+        return None
+    version = release["tag_name"].removeprefix("v")
+    name = _asset_name(release)
+    assets = {a["name"]: a for a in release.get("assets", [])}
+    asset = assets[name]
+    sums = assets.get("SHA256SUMS")
+    if not sums:
+        raise ValueError(f"blaze-offline {version} publishes no SHA256SUMS")
+    text = provisions.fetch(sums["browser_download_url"], "blaze-offline SHA256SUMS").decode()
+    match = re.search(rf"^([0-9a-f]{{64}})  {re.escape(name)}$", text, re.M)
+    checksum = match[1] if match else ""
+    digest = (asset.get("digest") or "").removeprefix("sha256:")
+    if not is_valid_sha256(checksum) or (digest and digest != checksum):
+        raise ValueError(
+            f"blaze-offline {version}: SHA256SUMS line {checksum!r} does not match "
+            f"GitHub digest {digest!r} for {name}"
+        )
+    entry: dict[str, Any] = {
+        "kind": "github",
+        "repo": BLAZE_OFFLINE_REPO,
+        "version": version,
+        "published_at": _effective_github_timestamp(release, asset)
+        .isoformat()
+        .replace("+00:00", "Z"),
+        "url": asset["browser_download_url"],
+        "sha256": checksum,
+        "asset": name,
+    }
+    # Releases up to 0.20261202 ship the standard-library source the package bundles for offline
+    # use; SHA256SUMS does not list it, so GitHub's digest is the publisher checksum.
+    library = next(
+        (a for n, a in assets.items() if n.startswith("library-") and n.endswith(".tar.xz")), None
+    )
+    if library:
+        lib_sha = (library.get("digest") or "").removeprefix("sha256:")
+        if not is_valid_sha256(lib_sha):
+            raise ValueError(f"blaze-offline {version} has no SHA-256 for {library['name']}")
+        entry["library"] = {
+            "url": library["browser_download_url"],
+            "sha256": lib_sha,
+            "asset": library["name"],
+        }
     return entry
 
 
@@ -1025,6 +1098,7 @@ def all_tool_names() -> list[str]:
     names = list(provisions.GITHUB_LATEST.keys())
     names += list(EXTRA_GITHUB_TOOLS.keys())
     names += ["rex", "node", "forgejo", "rustup-init"]
+    names += sorted(OWN_LANE)
     names += list(provisions.NPM_LATEST.keys())
     names += list(EXTRA_NPM_PACKAGES.keys())
     names += list(GIT_SOURCES.keys())
@@ -1046,6 +1120,8 @@ def resolve_one(
         return _resolve_github_tool(
             tool, now, platform_key, min_age_hours, existing, ignore_pin_lock
         )
+    if tool == "blaze-offline":
+        return _resolve_blaze_offline(now, min_age_hours)
     if tool == "rex":
         return _resolve_rex(now, platform_key, min_age_hours)
     if tool == "node":
@@ -1212,7 +1288,7 @@ def bump_pins(
         }
 
     tools_map: dict[str, Any] = dict(doc.get("tools") or {})
-    targets = only if only else all_tool_names()
+    targets = only if only else [n for n in all_tool_names() if n not in OWN_LANE]
 
     def _worker(name: str) -> tuple[str, dict[str, Any] | None, str | None]:
         try:

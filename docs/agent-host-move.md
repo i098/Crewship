@@ -256,4 +256,6 @@ When crew sessions run under a separate worker account (such as `infworker`, uid
 Set `crewship.blaze.enable = false` to opt out on a host; `aarch64` hosts default it to `false`.
 
 Update path: `blaze-offline` is a pinned Nix package in `nix/pkgs/blaze-offline.nix` distributed to hosts via Crewship's Nix binary cache and `crewship-pull`.
-Once upstream ships a newer complete `x86_64-unknown-linux-gnu` release (`indexable-inc/blaze#3407`), update `nix/pkgs/blaze-offline.nix` to package that release; a scheduled bump job for `nix/pkgs/blaze-offline.nix` is tracked in a follow-up task.
+Its release archive and standard-library archive are pinned in `nix/pkgs/pins.json` under `blaze-offline`.
+The `blaze` lane of `.github/workflows/bump-nix-pins.yml` moves that pin daily to the newest Blaze release (prereleases included) that ships an `x86_64-unknown-linux-gnu` archive, is at least 72 hours old, and whose `SHA256SUMS` line matches GitHub's digest; it opens its own pull request on `chore/bump-blaze`.
+Releases from `0.20261222.0` on publish no standard-library archive and drop `blaze cache gc` and the `toolchain` command, and on Linux they do not run C build scripts, so such a bump fails evaluation with a message until the package and `nix/system/blaze.nix` are ported to that layout.
