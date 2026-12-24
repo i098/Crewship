@@ -157,6 +157,50 @@ let
         "echo 'ok: golden ${role} assertions passed'"
     ) roles) + "\ntouch $out\n"
   );
+  # GNU coreutils sha256sum only in /run/system-manager/sw/bin beats bazelisk's
+  # hash-only sha256sum (no file name, no stdin) and Ubuntu's uutils default
+  # without replacing other coreutils such as timeout.
+  gnuSha256sumCheck = pkgs.runCommand "crewship-gnu-sha256sum-check" { } ''
+    set -euo pipefail
+    fake="$TMPDIR/fake-bazelisk"
+    sample="$TMPDIR/sample.txt"
+    expected="ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+    mkdir -p "$fake"
+    cat > "$fake/sha256sum" <<'EOF'
+#!/bin/sh
+if [ "$#" -ne 1 ]; then echo "Usage: $0 <file>" >&2; exit 1; fi
+if [ "$1" = "--version" ]; then echo "open --version: no such file or directory" >&2; exit 1; fi
+printf '%s\n' "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+EOF
+    chmod +x "$fake/sha256sum"
+    printf 'abc' > "$sample"
+    orig_path=$PATH
+
+    ${lib.concatMapStringsSep "\n" (role:
+      let
+        matches = lib.filter (p: (p.name or "") == "crewship-gnu-sha256sum")
+          systemConfigs.${role}.config.environment.systemPackages;
+        pkg =
+          if lib.length matches != 1 then
+            throw "expected exactly one crewship-gnu-sha256sum in ${role} systemPackages, got ${toString (lib.length matches)}"
+          else
+            lib.head matches;
+      in
+      ''
+        # Only sha256sum is linked so timeout and other coreutils stay untouched.
+        PATH="$orig_path"
+        export PATH
+        [ "$(ls -A '${pkg}/bin')" = "sha256sum" ]
+        PATH='${pkg}/bin':"$fake":"$orig_path"
+        export PATH
+        [ "$(command -v sha256sum)" = '${pkg}/bin/sha256sum' ]
+        sha256sum --version | grep -q 'GNU coreutils'
+        [ "$(sha256sum "$sample")" = "$expected  $sample" ]
+        [ "$(printf 'abc' | sha256sum)" = "$expected  -" ]
+      ''
+    ) (lib.attrNames roles)}
+    touch $out
+  '';
   infinitaryUpdateRightCheck =
     let
       etc = systemConfigs.agent.config.environment.etc;
@@ -1370,6 +1414,7 @@ in
     native-units-check = nativeUnitsCheck;
     workspace-guard-check = workspaceGuardCheck;
     infinitary-update-right = infinitaryUpdateRightCheck;
+    gnu-sha256sum = gnuSha256sumCheck;
     render-manifest-check = renderManifestCheck;
     rex-activation-check = rexActivationCheck;
     rex-configured-check = rexConfiguredCheck;

@@ -1,0 +1,1 @@
+System-manager hosts now install GNU coreutils `sha256sum` in `/run/system-manager/sw/bin` ahead of `~/.nix-profile/bin` and `/usr/bin`, so `bazelisk`'s hash-only `sha256sum` and Ubuntu's uutils default never shadow it, and both `nix flake check` and `crewship-verify` fail when `sha256sum` is not GNU coreutils printing the file name and hashing stdin.
