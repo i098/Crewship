@@ -34,8 +34,10 @@ let
     "${builtins.replaceStrings [ "-" "/" ] [ "\\x2d" "-" ] (lib.removePrefix "/" p)}.mount";
   firstmateMountUnits = map (d: escapeMountPath "${firstmateDir}/${d}") firstmateSharedDirs;
   firstmateIdmapUnits = [ "crewship-firstmate-mount-dirs.service" ] ++ firstmateMountUnits;
+  # Verified on systemd 259 / util-linux 2.41.3: mount -o requires a literal space (not \040, which fails
+  # with EINVAL) and u:<fsUid>:<mountUid>:1 g:<fsGid>:<mountGid>:1 so on-disk 999:986 appears as crewUid:crewGid.
   firstmateIdmapMountOptions =
-    "bind,nosuid,nodev,noexec,noatime,nosymfollow,X-mount.idmap=u:${toString crewUid}:${toString agentUid}:1\\040g:${toString crewGid}:${toString agentGid}:1";
+    "bind,nosuid,nodev,noexec,noatime,nosymfollow,X-mount.idmap=u:${toString agentUid}:${toString crewUid}:1 g:${toString agentGid}:${toString crewGid}:1";
   firstmateAgentDir = "/srv/firstmate";
   # Build a read-only Firstmate tree with empty mountpoint dirs for shared folders so
   # systemd-run can bind them onto the root-owned /srv/firstmate target without touching workDir

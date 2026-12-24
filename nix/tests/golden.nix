@@ -1279,7 +1279,7 @@ EOF
       test -f "$idmap_etc/$unit"
       grep -Fq "What=/srv/crew-worktrees/agent-firstmate/$d" "$idmap_etc/$unit"
       grep -Fq "Where=/home/crew/Dev/firstmate/$d" "$idmap_etc/$unit"
-      grep -Fq 'Options=bind,nosuid,nodev,noexec,noatime,nosymfollow,X-mount.idmap=u:1000:999:1\040g:1000:986:1' "$idmap_etc/$unit"
+      grep -Fq 'Options=bind,nosuid,nodev,noexec,noatime,nosymfollow,X-mount.idmap=u:999:1000:1 g:986:1000:1' "$idmap_etc/$unit"
       grep -Fq 'RequiresMountsFor=/srv/crew-worktrees' "$idmap_etc/$unit"
       grep -Fq 'Requires=crewship-firstmate-mount-dirs.service' "$idmap_etc/$unit"
       grep -Fq 'After=crewship-firstmate-mount-dirs.service' "$idmap_etc/$unit"
