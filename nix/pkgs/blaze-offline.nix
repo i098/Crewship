@@ -1,7 +1,8 @@
-# Prebuilt Blaze 0.20261105.4 (x86-64 Linux) packaged with its pinned nightly-2026-10-27 Rust
-# toolchain (laid out to match blaze-cargo/src/toolchain/own.rs) and standard-library source
-# archive ($out/share/blaze/library) for offline execution on worker hosts until upstream ships
-# a newer complete x86-64 Linux release (indexable-inc/blaze#3407, #3588).
+# Prebuilt Blaze (x86-64 Linux) packaged with its pinned nightly-2026-10-27 Rust toolchain (laid
+# out to match blaze-cargo/src/toolchain/own.rs) and standard-library source archive
+# ($out/share/blaze/library) for offline execution on worker hosts. The release archive and
+# library pins live in pins.json under blaze-offline, moved by the blaze lane of
+# .github/workflows/bump-nix-pins.yml.
 {
   lib,
   stdenv,
@@ -11,21 +12,21 @@
   zlib,
 }:
 let
-  version = "0.20261105.4";
+  pin = (builtins.fromJSON (builtins.readFile ./pins.json)).tools.blaze-offline;
+  inherit (pin) version;
   toolchainDate = "2026-10-27";
   toolchainName = "nightly-${toolchainDate}-x86_64-unknown-linux-gnu";
-  libraryDigest = "7583968753f8b40892d4906a9627af6870a73eb90525c9f0712cd843cc621691";
 
-  blazeTarball = fetchurl {
-    url = "https://github.com/indexable-inc/blaze/releases/download/v${version}/blaze-v${version}-x86_64-unknown-linux-gnu.tar.gz";
-    hash = "sha256-qLjzs2tzl2cdOlvPc55eFAfllB7iNFqvXcKwho1E2OY=";
-  };
+  blazeTarball = fetchurl { inherit (pin) url sha256; };
 
-  # Standard-library source archive compiled by Blaze 0.20261105.4 (blaze-cargo/src/toolchain/library.rs).
-  libraryTarball = fetchurl {
-    url = "https://github.com/indexable-inc/blaze/releases/download/v${version}/library-${libraryDigest}.tar.xz";
-    hash = "sha256-QKE+DWbIr9uGrqs65snUdHfJ+pphefM5JKkMsv02yA8=";
-  };
+  # Standard-library source archive compiled by Blaze (blaze-cargo/src/toolchain/library.rs).
+  # Releases from 0.20261222.0 on fetch their library at run time and publish none, so a pin
+  # without one fails evaluation here instead of building a package that cannot run offline.
+  libraryTarball =
+    assert lib.assertMsg (pin ? library)
+      "blaze-offline ${version} publishes no standard-library archive; package its native-compiler layout first";
+    fetchurl { inherit (pin.library) url sha256; };
+  libraryDigest = lib.removeSuffix ".tar.xz" (lib.removePrefix "library-" pin.library.asset);
 
   # Pinned nightly-2026-10-27 Rust toolchain components and channel manifest checked by
   # blaze-cargo/src/toolchain/own.rs (whole() / complete()).
