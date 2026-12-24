@@ -1048,6 +1048,7 @@ def _setup_bootstrap_env(
     new_firewall: bool,
     old_env_in_store: bool = True,
     home_rc: int = 0,
+    daemon_rc: int = 0,
 ) -> tuple[dict[str, str], Path, Path, Path]:
     stub_bin = tmp_path / "bin"
     log_file = tmp_path / "bootstrap.log"
@@ -1137,6 +1138,13 @@ if [ "$1" = "start" ] && [ "$2" = "crewship-verify.service" ]; then
   echo 'verify:{verify_rc}' >> {_q(log_file)}
   exit {verify_rc}
 fi
+if [ "$1" = "restart" ] && [ "$2" = "nix-daemon" ]; then
+  echo 'restart:nix-daemon' >> {log_file}
+  exit {daemon_rc}
+fi
+if [ "$1" = "enable" ]; then
+  echo "systemctl:$*" >> {log_file}
+fi
 exit 0
 """,
     )
@@ -1146,11 +1154,49 @@ exit 0
         "PATH": f"{stub_bin}:{os.environ['PATH']}",
         "CREWSHIP_BOOTSTRAP_OS_RELEASE": str(os_release),
         "CREWSHIP_BOOTSTRAP_NIX_STORE": str(nix_store),
+        "CREWSHIP_BOOTSTRAP_NIX_CONF": str(tmp_path / "etc-nix.conf"),
         "CREWSHIP_BOOTSTRAP_NIX_PROFILE": str(nix_profile),
         "CREWSHIP_BOOTSTRAP_SYSTEM_PROFILE": str(sys_profile),
         **fw_env,
     }
     return env, sys_profile, home_profile, log_file
+
+
+@pytest.mark.parametrize("daemon_rc", [0, 1])
+def test_bootstrap_adds_fleet_cache_to_existing_nix(tmp_path: Path, daemon_rc: int) -> None:
+    """A host with Nix from older tooling (the rebuilt agents box) gets the fleet cache of nix/cache.nix
+    before its first max-jobs 0 switch; a nix-daemon that does not restart stops the bootstrap."""
+    env, sys_profile, _, log_file = _setup_bootstrap_env(
+        tmp_path, verify_rc=0, new_firewall=False, daemon_rc=daemon_rc
+    )
+    conf = tmp_path / "etc-nix.conf"
+    conf.write_text("substituters = https://cache.nixos.org\n", encoding="utf-8")
+    res = subprocess.run(
+        ["sh", str(BOOTSTRAP_BIN), "--flake", "path:/tmp/fake#test-host", "--user", "crew"],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    cache_nix = (ROOT / "nix/cache.nix").read_text(encoding="utf-8")
+    url = re.search(r'substituters = \[ "([^"]+)" \]', cache_nix)[1]
+    keys = " ".join(re.findall(r'"(crewship-nix-cache-\d+:[^"]+)"', cache_nix))
+    assert conf.read_text(encoding="utf-8").splitlines() == [
+        "substituters = https://cache.nixos.org",
+        "experimental-features = nix-command flakes",
+        f"extra-substituters = {url}",
+        f"extra-trusted-public-keys = {keys}",
+    ]
+    events = log_file.read_text(encoding="utf-8").splitlines()
+    assert "restart:nix-daemon" in events
+    if daemon_rc:
+        assert res.returncode == 1
+        assert "nix-daemon did not restart" in res.stderr
+        assert "switch:system" not in events
+        assert sys_profile.resolve().name == "sys-gen-1"
+    else:
+        assert res.returncode == 0, res.stdout + res.stderr
+        assert events.index("restart:nix-daemon") < events.index("switch:system")
 
 
 def test_bootstrap_runs_verify_and_keeps_generation_on_pass(tmp_path: Path) -> None:
@@ -1324,3 +1370,87 @@ def test_bootstrap_rolls_back_the_home_through_the_failed_generation(tmp_path: P
     assert f"home-rollback:{(tmp_path / 'home-gen-2').resolve()} {(tmp_path / 'home-gen-1').resolve()}" in events
     assert "activate:home-old" not in events
 
+
+
+@pytest.mark.parametrize("fail", ["verify", "home-switch", None])
+def test_bootstrap_undoes_a_first_switch(tmp_path: Path, fail: str | None) -> None:
+    """Review finding: on a host with no system-manager or Home Manager generation (the rebuilt agents box), a failed
+    first switch had nothing to roll back to and kept the switched config. bootstrap.sh now runs
+    first-switch-undo.sh: deactivate (which puts back nix.conf), the account files from before, and the home's links
+    and crewship-bak files; a verify that passes keeps the switch and stops the undo timer."""
+    run_env, sys_profile, home_profile, log_file = _setup_bootstrap_env(
+        tmp_path, verify_rc=1 if fail == "verify" else 0, new_firewall=True, home_rc=1 if fail == "home-switch" else 0
+    )
+    sys_profile.unlink()
+    home_profile.unlink()
+    unit = Path(run_env["CREWSHIP_FIREWALL_UNIT"])
+    accounts = tmp_path / "etc/passwd"
+    accounts.write_text("crew:x:1000:1000::/home/crew:/bin/bash\n", encoding="utf-8")
+    _write_exe(
+        tmp_path / "sys-gen-2/bin/deactivate",
+        f"#!/bin/sh\nrm -f {unit}\necho 'crew:x:1000:1000::/home/crew:/usr/sbin/nologin' > {accounts}\n"
+        f"echo 'deactivate:sys' >> {log_file}\n",
+    )
+    # The home activation writes files that are no links, such as ~/.cargo/config.toml, and a switch makes /etc/crewship.
+    switch_writes = f"mkdir -p {tmp_path}/home/.cargo {tmp_path}/etc/crewship; echo 'target-dir' > {tmp_path}/home/.cargo/config.toml"
+    stub_bin = tmp_path / "bin"
+    _write_exe(
+        stub_bin / "nix-env",
+        f'#!/bin/sh\ncase $1 in -e) echo "erase:$2" >> {log_file} ;; -i) echo "install:$(basename "$2")" >> {log_file} ;; esac\n',
+    )
+    _write_exe(stub_bin / "systemd-run", f'#!/bin/sh\necho "systemd-run:$*" >> {log_file}\n')
+    nix_stub = (stub_bin / "nix").read_text(encoding="utf-8")
+    (stub_bin / "nix").write_text(nix_stub.replace("    echo 'switch:system'", f"    {switch_writes}\n    echo 'switch:system'"), encoding="utf-8")
+    home_dir = tmp_path / "home"
+    (home_dir / "notes.txt").write_text("the account's own file\n", encoding="utf-8")
+    (tmp_path / "home-gen-2/home-files").mkdir()
+    (tmp_path / "home-gen-2/home-files/.bashrc").write_text("nix bashrc\n", encoding="utf-8")
+    (home_dir / ".bashrc").symlink_to("/nix/store/0aw7n1c-home-manager-files/.bashrc")
+    (home_dir / ".bashrc.crewship-bak").write_text("own bashrc\n", encoding="utf-8")
+    # As on agents: the undo's state and the takeover's backup share /var/lib/crewship.
+    state = tmp_path / "crewship/first-switch"
+    # Live finding on agents: takeover.sh had moved the account's Ansible .profile and disabled an Ansible unit, and
+    # the undo left both, so the account lost the file and takeover.sh refused a rerun.
+    backup = tmp_path / "crewship/ansible-backup"
+    (backup / "home").mkdir(parents=True)
+    (backup / "home/.profile").write_text("ansible profile\n", encoding="utf-8")
+    (tmp_path / "crewship/ansible-backup.units").write_text("crew-ansible-thing.service\n", encoding="utf-8")
+    run_env.update(
+        CREWSHIP_BOOTSTRAP_ETC=str(tmp_path / "etc"),
+        CREWSHIP_FIRST_SWITCH_STATE=str(state),
+        CREWSHIP_TAKEOVER_BACKUP=str(backup),
+    )
+
+    res = subprocess.run(
+        ["sh", str(BOOTSTRAP_BIN), "--flake", "path:/tmp/fake#test-host", "--user", "crew"],
+        env=run_env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    events = log_file.read_text(encoding="utf-8").splitlines()
+    timer = [e for e in events if e.startswith("systemd-run:")]
+    assert len(timer) == 1 and timer[0].endswith("first-switch-undo.sh --user crew")
+    assert events.index(timer[0]) < events.index("switch:system")
+    assert not state.exists()
+    if fail is None:
+        assert res.returncode == 0, res.stdout + res.stderr
+        assert "deactivate:sys" not in events
+        assert sys_profile.resolve().name == "sys-gen-2"
+        assert (backup / "home/.profile").is_file()
+        return
+    assert res.returncode == 1
+    assert "first-switch-undo: done" in res.stdout
+    assert events.index("erase:home-manager-path") < events.index("deactivate:sys")
+    _assert_firewall_released(tmp_path, events, "deactivate:sys")
+    assert not sys_profile.exists() and not sys_profile.is_symlink()
+    assert not home_profile.exists() and not home_profile.is_symlink()
+    assert (home_dir / ".bashrc").read_text(encoding="utf-8") == "own bashrc\n"
+    assert accounts.read_text(encoding="utf-8") == "crew:x:1000:1000::/home/crew:/bin/bash\n"
+    assert not (home_dir / ".cargo").exists()
+    assert not (tmp_path / "etc/crewship").exists()
+    assert (home_dir / "notes.txt").read_text(encoding="utf-8") == "the account's own file\n"
+    assert (home_dir / ".profile").read_text(encoding="utf-8") == "ansible profile\n"
+    assert not (tmp_path / "crewship").exists()
+    assert "systemctl:enable --now crew-ansible-thing.service" in events
+    assert events.index("deactivate:sys") < events.index("systemctl:enable --now crew-ansible-thing.service")

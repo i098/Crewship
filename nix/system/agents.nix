@@ -14,8 +14,20 @@ in
         description = ''
           Provision the dedicated unprivileged `agent` system account (home `/srv/agent`,
           no sudo or container groups, one writable work folder) and the `crewship-agent-session`
-          sandbox launcher. Rex and Firstmate sessions remain on the crew account until the
-          host switchover moves them.
+          sandbox launcher. Start Rex crewmate sessions through that launcher, which copies the crew
+          account's harness configuration into the work folder and runs the command as `agent` there.
+          Firstmate stays on the crew account: its inbox, reply and message services write its live
+          state there.
+        '';
+      };
+      hostWebProxy = mkOption {
+        type = types.bool;
+        default = false;
+        description = ''
+          The host sends the `agent` account's web traffic through a local proxy by UID (nftables
+          redirect to a local Squid). When true, the launcher drops its `IPAddressDeny=any` filter,
+          because that filter runs before the redirect and blocks the proxied connection. When false,
+          sessions reach only localhost.
         '';
       };
       workDir = mkOption {
