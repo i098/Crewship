@@ -1565,7 +1565,7 @@ EOF
         && assertUnit (lib.hasInfix "infinitary-blaze-mount-ram-xfs" systemConfigs.agent.config.systemd.units."infinitary-blaze-ram-xfs.service".text) "default blaze RAM XFS service missing mount helper"
         && assertUnit (lib.hasInfix "User=1000" systemConfigs.agent.config.systemd.units."infinitary-blaze-seed.service".text) "default blaze seed missing User=1000"
         && assertUnit (lib.hasInfix "Environment=HOME=/home/crew" systemConfigs.agent.config.systemd.units."infinitary-blaze-seed.service".text) "default blaze seed missing HOME"
-        && assertUnit (lib.hasInfix "nightly-2026-10-27-x86_64-unknown-linux-gnu" systemConfigs.agent.config.systemd.units."infinitary-blaze-seed.service".text) "default blaze seed missing pinned toolchain link"
+        && assertUnit (lib.hasInfix "infinitary-blaze-seed-toolchain" systemConfigs.agent.config.systemd.units."infinitary-blaze-seed.service".text) "default blaze seed missing toolchain helper"
         && assertUnit (lib.hasInfix "blaze toolchain --json" systemConfigs.agent.config.systemd.units."infinitary-blaze-seed.service".text) "default blaze seed missing offline toolchain check"
         && assertUnit (lib.hasInfix "User=1000" systemConfigs.agent.config.systemd.units."infinitary-blaze-prune.service".text) "default blaze prune missing User=1000"
         && assertUnit (lib.hasInfix "blaze cache gc" systemConfigs.agent.config.systemd.units."infinitary-blaze-prune.service".text) "default blaze prune missing blaze cache gc"
@@ -1609,8 +1609,10 @@ EOF
       grep -q 'User=1000' "$seed_svc"
       grep -q 'NoNewPrivileges=true' "$seed_svc"
       grep -q 'Environment=HOME=/home/crew' "$seed_svc"
-      grep -q -- 'ln -sfn' "$seed_svc"
-      grep -q -- 'nightly-2026-10-27-x86_64-unknown-linux-gnu' "$seed_svc"
+      seed_helper=$(sed -n 's/^ExecStartPre=//p' "$seed_svc")
+      test -x "$seed_helper"
+      grep -q -- 'ln -sfn' "$seed_helper"
+      grep -q -- 'nightly-2026-10-27-x86_64-unknown-linux-gnu' "$seed_helper"
       grep -q -- 'blaze toolchain --json' "$seed_svc"
       test -L '${defaultUnits}/system-manager.target.wants/infinitary-blaze-seed.service'
 

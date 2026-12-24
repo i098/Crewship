@@ -26,42 +26,49 @@ let
   # Blaze 0.20261105.4 requires FICLONE reflinks on ~/.cache/blaze, which bare tmpfs does not
   # support (EOPNOTSUPP). Format a 16 GiB sparse XFS (reflink=1) image inside a 17 GiB tmpfs
   # (1 GiB headroom for sparse metadata) and loopback-mount it at ~/.cache/blaze on boot.
+  # Resolve ~/.cache symlinks (e.g. /srv/crew-cache/...) instead of using systemd-tmpfiles,
+  # which rejects non-directory symlinks under a user home.
   mountRamXfs = pkgs.writeShellScript "infinitary-blaze-mount-ram-xfs" ''
     set -eu
+    home_cache=${lib.escapeShellArg "${b.home}/.cache"}
     cache_dir=${lib.escapeShellArg cachePath}
     img=${lib.escapeShellArg ramImagePath}
+    if [ ! -e "$home_cache" ] && [ ! -L "$home_cache" ]; then
+      ${pkgs.coreutils}/bin/install -d -m 0755 -o ${lib.escapeShellArg (toString b.uid)} -g ${lib.escapeShellArg b.group} "$home_cache"
+    fi
     ${pkgs.coreutils}/bin/mkdir -p "$cache_dir"
-    if [ "$(${pkgs.util-linux}/bin/findmnt -n -o FSTYPE --mountpoint "$cache_dir" 2>/dev/null || true)" != "xfs" ]; then
+    real_cache="$(${pkgs.coreutils}/bin/readlink -f "$cache_dir")"
+    if [ "$(${pkgs.util-linux}/bin/findmnt -n -o FSTYPE --mountpoint "$real_cache" 2>/dev/null || true)" != "xfs" ]; then
       ${pkgs.coreutils}/bin/rm -f "$img"
       ${pkgs.coreutils}/bin/truncate -s 16G "$img"
       ${pkgs.xfsprogs}/bin/mkfs.xfs -q -m reflink=1,crc=1 "$img"
-      ${pkgs.util-linux}/bin/mount -o loop,nosuid,nodev "$img" "$cache_dir"
+      ${pkgs.util-linux}/bin/mount -o loop,nosuid,nodev "$img" "$real_cache"
     fi
-    ${pkgs.coreutils}/bin/chown ${lib.escapeShellArg "${toString b.uid}:${b.group}"} "$cache_dir"
-    ${pkgs.coreutils}/bin/chmod 0700 "$cache_dir"
-    ${pkgs.coreutils}/bin/install -m 0644 -o ${lib.escapeShellArg (toString b.uid)} -g ${lib.escapeShellArg b.group} ${gcSettingsFile} "$cache_dir/gc.json"
+    ${pkgs.coreutils}/bin/chown ${lib.escapeShellArg "${toString b.uid}:${b.group}"} "$real_cache"
+    ${pkgs.coreutils}/bin/chmod 0700 "$real_cache"
+    ${pkgs.coreutils}/bin/install -m 0644 -o ${lib.escapeShellArg (toString b.uid)} -g ${lib.escapeShellArg b.group} ${gcSettingsFile} "$real_cache/gc.json"
   '';
 
   unmountRamXfs = pkgs.writeShellScript "infinitary-blaze-unmount-ram-xfs" ''
     set -eu
     cache_dir=${lib.escapeShellArg cachePath}
     img=${lib.escapeShellArg ramImagePath}
-    if ${pkgs.util-linux}/bin/findmnt -n --mountpoint "$cache_dir" >/dev/null 2>&1; then
-      ${pkgs.util-linux}/bin/umount "$cache_dir"
+    real_cache="$(${pkgs.coreutils}/bin/readlink -f "$cache_dir" 2>/dev/null || printf '%s' "$cache_dir")"
+    if ${pkgs.util-linux}/bin/findmnt -n --mountpoint "$real_cache" >/dev/null 2>&1; then
+      ${pkgs.util-linux}/bin/umount "$real_cache"
     fi
     ${pkgs.coreutils}/bin/rm -f "$img"
+  '';
+
+  seedBlazeToolchain = pkgs.writeShellScript "infinitary-blaze-seed-toolchain" ''
+    set -eu
+    ${pkgs.coreutils}/bin/mkdir -p -m 0700 ${lib.escapeShellArg "${b.home}/.blaze"} ${lib.escapeShellArg toolchainsDir}
+    ${pkgs.coreutils}/bin/ln -sfn ${blazePkg}/share/blaze/toolchains/${toolchainName} ${lib.escapeShellArg "${toolchainsDir}/${toolchainName}"}
   '';
 in
 {
   config = lib.mkIf b.enable {
     environment.systemPackages = [ blazePkg ];
-
-    systemd.tmpfiles.rules = [
-      "d ${b.home}/.blaze 0700 ${toString b.uid} ${b.group} -"
-      "d ${toolchainsDir} 0700 ${toString b.uid} ${b.group} -"
-      "d ${b.home}/.cache 0755 ${toString b.uid} ${b.group} -"
-      "d ${cachePath} 0700 ${toString b.uid} ${b.group} -"
-    ];
 
     systemd.mounts = [
       {
@@ -104,7 +111,7 @@ in
         Group = b.group;
         NoNewPrivileges = true;
         Environment = "HOME=${b.home}";
-        ExecStartPre = "${pkgs.coreutils}/bin/ln -sfn ${blazePkg}/share/blaze/toolchains/${toolchainName} ${lib.escapeShellArg "${toolchainsDir}/${toolchainName}"}";
+        ExecStartPre = "${seedBlazeToolchain}";
         ExecStart = "${blazePkg}/bin/blaze toolchain --json";
       };
     };
