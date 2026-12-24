@@ -124,6 +124,12 @@ RUN set -eux; \
         apt-get update --error-on=any; \
     fi; \
     apt-get ${apt_options} install -y --no-install-recommends "$@"; \
+    # Ubuntu 26.04 defaults to uutils coreutils. A host gets GNU sha256sum from its system-manager
+    # generation, which a container has none of, and crewship-verify fails on the uutils one.
+    # Only sha256sum moves, as on a host: swapping in coreutils-from-gnu would remove build-essential,
+    # which depends on coreutils-from-uutils. 24.04 has no gnusha256sum and is GNU already.
+    if [ -x /usr/bin/gnusha256sum ]; then ln -s /usr/bin/gnusha256sum /usr/local/bin/sha256sum; fi; \
+    sha256sum --version | grep -q 'GNU coreutils'; \
     rm -rf /tmp/snapshot-sources /var/lib/apt/lists/*
 
 # Ubuntu 24.04 ships an "ubuntu" account on uid/gid 1000. Release the id before
