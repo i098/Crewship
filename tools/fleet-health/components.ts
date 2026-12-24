@@ -1,5 +1,5 @@
 // Every component Crewship installs, mirrored from scripts/provisions.py
-// (GITHUB_LATEST, NPM_LATEST, OMP_PLUGINS) plus the sources Ansible or provisions.py
+// (GITHUB_LATEST, NPM_LATEST, OMP_PLUGINS) plus the sources Nix packages or provisions.py
 // install themselves. tests/test_fleet_health_components.py fails when the two drift.
 import { existsSync, readdirSync, readFileSync, readlinkSync, realpathSync, statSync } from "node:fs"
 import { basename, join } from "node:path"

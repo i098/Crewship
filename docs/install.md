@@ -131,8 +131,8 @@ If the selected release is already installed, the full installer skips the relea
 The bootstrap still downloads and verifies its installer.
 Edits to other files in a release directory are not carried across; put host settings in `.local/host.yml` or the private directories.
 
-A host that an Ansible apply set up (its unit files start with `# Ansible managed`) does not update this way: `./ship.sh switch` refuses and names the takeover.
-Take the host over with Nix first, as [Take over an Ansible host with Nix](agent-host-move.md#take-over-an-ansible-host-with-nix) says; after that, updates work as above.
+A host that a 0.4 release set up (its unit files start with `# Ansible managed`) does not update this way: `./ship.sh switch` refuses and names the way back.
+Reinstall it with the Nix installer, as [Upgrade a host from a 0.4 release](recovery.md#upgrade-a-host-from-a-04-release) says; after that, updates work as above.
 
 ## Prerelease opt-in
 
@@ -175,8 +175,6 @@ A path that is not in the cache builds on the host itself.
 
 `./ship.sh plan` builds the same flake without a switch and lists the changed units and files.
 On a host with no systemd, such as the worker image, `switch` switches only the home and then runs `crewship-verify`.
-
-`./ship.sh launch` and `./ship.sh chart` print that `switch` and `plan` replace them.
 
 ## Settings
 

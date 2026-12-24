@@ -1,20 +1,16 @@
 
 import ctypes
 import errno
-import getpass
 import hashlib
 import importlib.machinery
 import importlib.util
 import itertools
-import json
 import os
 import subprocess
-import sys
 import time
 from pathlib import Path
 
 import pytest
-import yaml
 from host_path import host_path
 
 MAINTENANCE = Path(__file__).parents[1] / "blueprint/maintenance"
@@ -148,102 +144,6 @@ def test_clean_does_nothing_when_the_image_is_not_mounted(host):
     assert done.returncode == 1
     assert orphan.exists()
     assert "fstrim" not in done.stdout
-
-
-def apply(tmp, home, mount, *flags):
-    """Run tasks/blaze_xfs.yml against a throwaway home: stub findmnt and io_uring probe, no root, no systemd."""
-    root = Path(__file__).parents[1]
-    (tmp / "templates").mkdir(exist_ok=True)
-    for template in (root / "blueprint/ansible/templates").glob("*blaze*.j2"):
-        (tmp / "templates" / template.name).write_text(template.read_text())
-    uring_stub = tmp / "bin/blaze-uring-check"
-    if not uring_stub.exists():
-        stub(uring_stub, "exit 0")
-    playbook = tmp / "play.yml"
-    playbook.write_text(
-        yaml.safe_dump(
-            [
-                {
-                    "hosts": "localhost",
-                    "connection": "local",
-                    "gather_facts": False,
-                    "vars_files": [str(f) for f in sorted((root / "blueprint/ansible/group_vars/all").glob("*.yml"))],
-                    "tasks": [{"ansible.builtin.import_tasks": str(root / "blueprint/ansible/tasks/blaze_xfs.yml")}],
-                    "handlers": [{"name": "x", "ansible.builtin.debug": {"msg": "x"}, "listen": "reload system systemd"}],
-                }
-            ]
-        )
-    )
-    variables = {
-        "ansible_become": False,
-        "crewship_repo": str(root),
-        "crewship_become_target": False,
-        "crewship_group": subprocess.run(["id", "-gn"], capture_output=True, text=True).stdout.strip(),
-        "crewship_blaze_xfs_unit_dir": str(tmp / "units"),
-        "crewship_blaze_xfs_clean_bin": str(tmp / "libexec/crewship-blaze-xfs-clean"),
-        "crewship_blaze_xfs_uring_check": str(uring_stub),
-        "crewship": {
-            "user": getpass.getuser(),
-            "home": str(home),
-            "start_services": False,
-            "runner_up": {"build_gate": True, "blaze_xfs_mount": str(mount)},
-        },
-    }
-    result = subprocess.run(
-        [Path(sys.executable).parent / "ansible-playbook", "-i", "localhost,", str(playbook), "--extra-vars", json.dumps(variables), *flags],
-        cwd=tmp,
-        env={**os.environ, "PATH": f"{tmp / 'bin'}:{os.environ['PATH']}"},
-        capture_output=True,
-        text=True,
-    )
-    assert result.returncode == 0, result.stdout + result.stderr
-    return int(result.stdout.rsplit("changed=", 1)[1].split()[0])
-
-
-def test_apply_writes_the_settings_cargo_home_and_units_and_a_second_run_changes_nothing(host):
-    tmp, mount, _ = host
-    home = tmp / "home"
-    (home / ".cargo").mkdir(parents=True)
-    (tmp / "units").mkdir()
-    (tmp / "libexec").mkdir()
-    (home / ".cargo/config.toml").write_text(
-        '[build]\nrustc-workspace-wrapper = "/x/ra-jit-rustc"\nrustc-wrapper = "/x/sccache"\njobs = 24\n\n'
-        '[target.x86_64-unknown-linux-gnu]\nrustflags = ["-C", "link-arg=-fuse-ld=mold"]\n'
-    )
-    stub(tmp / "bin/findmnt", "echo xfs")
-    assert apply(tmp, home, mount) > 0
-    cargo_home = home / ".local/share/crewship/tools/blaze/cargo-home"
-    assert (cargo_home / "config.toml").read_text() == (
-        '[build]\njobs = 24\n\n[target.x86_64-unknown-linux-gnu]\nrustflags = ["-C", "link-arg=-fuse-ld=mold"]\n'
-    )
-    assert (cargo_home / "registry").readlink() == home / ".cargo/registry"
-    assert (home / ".config/blaze/xfs.env").read_text() == (
-        f"BLAZE_XFS_MOUNT={mount}\nBLAZE_HOME={mount}/blaze-home\nXDG_CACHE_HOME={mount}/cache\nCARGO_HOME={cargo_home}\n"
-    )
-    for directory in ("blaze-home", "cache", "targets"):
-        assert (mount / directory).is_dir()
-    service = (tmp / "units/blaze-pinned.service").read_text()
-    assert f"RequiresMountsFor={mount}" in service
-    assert "ExecStartPre=" in service and "/blaze-bin toolchain" in service
-    assert "TimeoutStartSec=300" in service
-    assert "Restart=on-failure" in service
-    assert (tmp / "libexec/crewship-blaze-xfs-clean").stat().st_mode & 0o111
-    assert apply(tmp, home, mount) == 0
-
-
-def test_apply_refuses_a_mount_that_is_not_xfs(host):
-    tmp, mount, _ = host
-    stub(tmp / "bin/findmnt", "echo ext4")
-    with pytest.raises(AssertionError, match="must be an XFS mount"):
-        apply(tmp, tmp / "home", mount)
-
-
-def test_apply_refuses_an_incompatible_io_uring_kernel(host):
-    tmp, mount, _ = host
-    stub(tmp / "bin/findmnt", "echo xfs")
-    stub(tmp / "bin/blaze-uring-check", "echo 'linux-image-generic-hwe-24.04' >&2; exit 1")
-    with pytest.raises(AssertionError, match="linux-image-generic-hwe-24.04"):
-        apply(tmp, tmp / "home", mount)
 
 
 def _assert_setup_error(mod, setup_err: int, kernel: str) -> None:

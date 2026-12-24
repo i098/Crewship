@@ -1,5 +1,5 @@
-# Home-manager half of the guards area: fleet doctor scripts (fleet_guards.yml)
-# and their systemd user units and timers (fleet_units.yml).
+# Home-manager half of the guards area: fleet doctor scripts (fleet_guards)
+# and their systemd user units and timers (fleet_units).
 { lib, cs, ... }:
 let
   inherit (cs.doc) home workspace data_dir;
@@ -12,7 +12,7 @@ let
   fleetCfg = cs.doc.fleet or { };
   workspaceGuardOn = (fleetCfg.workspace_guard or { }).enabled or false;
   dockerStoppedHours = (fleetCfg.docker_guard or { }).stopped_hours or 24;
-  # Match blueprint/ansible/group_vars/all/runner_up.yml so storage/pressure prune keeps real CI images.
+  # The runner-up image names (nix/system/ci-lib.nix), so storage/pressure prune keeps real CI images.
   runnerUpImage = cs.vars.crewship_runner_up_image or "crewship-ci-runner:latest";
   runnerUpDindImage = cs.vars.crewship_runner_up_dind_image or "crewship-ci-runner-dind:latest";
 

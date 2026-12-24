@@ -5,7 +5,6 @@ import importlib.util
 import json
 import os
 import re
-import shlex
 import struct
 import subprocess
 import time
@@ -13,7 +12,6 @@ import zlib
 from html.parser import HTMLParser
 from pathlib import Path
 
-import jinja2
 import pytest
 
 MAINT = Path(__file__).parents[1] / "blueprint/maintenance"
@@ -318,23 +316,6 @@ def test_chrome_falls_back_to_omp_puppeteer(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(tmp_path / "none"))
     with pytest.raises(SystemExit):
         card.chrome()
-
-
-def test_stall_nudge_service_runs_usage_remind_after_nudge_failure():
-    env = jinja2.Environment(loader=jinja2.FileSystemLoader(MAINT.parents[1] / "blueprint/ansible/templates"))
-    env.filters["comment"] = lambda s: "# " + s
-    unit = env.get_template("fm-main-stall-nudge.service.j2")
-    text = unit.render(
-        ansible_managed="", crewship_stall_nudge_script="/bin/nudge", crewship_local_bin="/bin", crewship_herdr_bin="h",
-        crewship_stall_nudge_session="s", crewship_firstmate_dir="f", crewship_stall_nudge_note_max=1,
-        crewship_stall_nudge_wake_max=1, crewship_stall_nudge_board_max=1, crewship_stall_nudge_gap=1,
-        crewship_stall_nudge_pane="p", crewship_usage_remind_every=1, crewship_usage_disks=["/", "/data"],
-    )
-    execs = [line.partition("=")[2] for line in text.splitlines() if line.startswith("ExecStart=")]
-    assert execs == ["-/bin/nudge", "-/bin/fm-usage-remind"]
-    # systemd splits an Environment= line on unquoted whitespace, so a multi-disk value must survive that split.
-    env_vars = dict(a.split("=", 1) for line in text.splitlines() if line.startswith("Environment=") for a in shlex.split(line.partition("=")[2]))
-    assert env_vars["USAGE_DISKS"] == "/ /data"
 
 
 def test_remind_deletes_card_even_when_send_fails(host):

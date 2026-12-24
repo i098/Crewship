@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-{{ ansible_managed | comment }}
+# Crewship managed (Nix)
 # rex-fleet - build the "fleet" Rex session (docs/rex.md#server).
 #   workers: the Herdr workspace, interactive (open any worker and type to it)
 #   status:  one plain line per Firstmate task, newest first
@@ -7,7 +7,7 @@
 # Usage: rex-fleet            create the session if it is missing
 #        rex-fleet --rebuild  kill and recreate it
 set -eu
-FM=${FM_HOME:-{{ crewship_firstmate_dir }}}
+FM=${FM_HOME:-@firstmate_dir@}
 S=fleet
 
 if [ "${1:-}" = --rebuild ]; then rex kill "$S" >/dev/null 2>&1 || true; fi

@@ -8,7 +8,7 @@
   //
   // Not provided, by design: systemd, user-manager linger, SSH server, Tailscale
   // and the XFCE/TigerVNC/noVNC desktop. Those are native host capabilities
-  // provisioned by blueprint/ansible/**.
+  // provisioned by the Nix system config (nix/system).
   "name": "Crewship worker",
   "build": {
     "context": "..",

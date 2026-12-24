@@ -1,6 +1,6 @@
 # Crewship
 
-> Crewship sets up cloud hosts for coding agents with Ansible, omp, and Firstmate.
+> Crewship sets up cloud hosts for coding agents with Nix, omp, and Firstmate.
 
 crewship.si publishes the repository guides as readable HTML, alongside a walkable text harbor.
 The documentation is rebuilt from the repository README, SETUP guide, and docs directory.

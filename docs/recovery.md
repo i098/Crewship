@@ -4,7 +4,7 @@
 
 1. Start with a supported Ubuntu installation and working SSH/sudo access. `blueprint/cloud-init/user-data.yaml` installs initial OS prerequisites; it does not create credentials, log in to services, or clone this private repository.
 2. Install Crewship and complete setup through the [Quick start](../README.md#quick-start).
-3. Confirm Herdr's user service and executable agree. Both resolve to the versioned release that apply resolved and installed (see [Latest releases](dependencies.md#latest-releases)).
+3. Confirm Herdr's user service and executable agree. Both resolve to the versioned release that the switch installed (see [Latest releases](dependencies.md#latest-releases)).
 4. Authenticate agent/provider CLIs under the configured operator account (for omp, see [Sign in](omp.md#sign-in)). Confirm the configured models exist for that account. Recreate per-project approval/trust choices instead of copying a global auto-approval list.
 5. If selected, authenticate Tailscale as a new device and review its ACL/SSH policy. Installation alone does not authorize incoming connections.
 6. If selected, open the desktop through an SSH tunnel and sign in using the one persistent browser profile. Never transfer a cookie database or copy the old browser directory.
@@ -16,13 +16,13 @@ Do not point two machines at the same live session, task registry, browser profi
 
 ```bash
 ./ship.sh survey    # actionable diagnostics
-./ship.sh plan      # preview what apply would change
+./ship.sh plan      # preview what a switch would change
 ```
 
 - **`fleet guards require the docker and firstmate profiles`**: enable both profiles in `.local/host.yml`.
 - **Spawn refused by the memory floor**: follow the [memory check guidance](configuration.md#commands).
   To change the floor, edit this repository's `blueprint/config/spawn-memory-floor-mb` and rerun `./ship.sh switch`.
-  Every apply rewrites the Firstmate checkout's copy, so an edit made only there is reverted.
+  Every switch rewrites the Firstmate checkout's copy, so an edit made only there is reverted.
 
 ### Decision dispatch stops
 
@@ -42,7 +42,7 @@ The handoff does not grant a waiver or change the validation checks.
 
 ## Desktop access
 
-The desktop is opt-in, loopback-only, and password-authenticated. After the first apply installs its packages and creates `~/.vnc`, configure the credential as the operator with `tigervncpasswd ~/.vnc/passwd`, set mode `0600`, and rerun apply. Missing or unsafe credentials stop provisioning before listeners are enabled. With the default `novnc_port: 6080`, forward the port from your client:
+The desktop is opt-in, loopback-only, and password-authenticated. After the first switch installs its packages and creates `~/.vnc`, configure the credential as the operator with `tigervncpasswd ~/.vnc/passwd`, set mode `0600`, and rerun apply. Missing or unsafe credentials stop provisioning before listeners are enabled. With the default `novnc_port: 6080`, forward the port from your client:
 
 ```bash
 ssh -L 6080:127.0.0.1:6080 operator@host
@@ -80,31 +80,27 @@ See [Updating an existing host](omp.md#updating-an-existing-host) for omp prefer
 A second `./ship.sh switch` with no change keeps the same generation.
 Runtime application activity, deliberate self-updates, and changed package indexes can create real drift; investigate it rather than weakening the check or forcing a reset.
 
-### Upgrade from a pre-rename install
+### Upgrade a host from a 0.4 release
 
-A host installed before the Crewship rename gets this migration from an Ansible apply, once, before it moves to Nix ([Move an agent host](agent-host-move.md)). `./ship.sh switch` does not run it.
-It stops the old desktop units and deletes their files and links.
-When legacy paths exist, it also stops `herdr-spaces.timer` and `herdr-spaces.service` before moving data.
-It stops the chrome-devtools-axi bridges that run from the old install directory, because the browser timer cannot stop them after the move.
-It checks for collisions again after shutdown to catch paths recreated while the writers stop.
-It skips missing legacy paths.
-It moves existing legacy paths to their new names, for example `~/.local/share/crewship`, and points command links and user unit files at the new paths.
-It restarts each running user service whose unit file or drop-in it changed, except the no-mistakes daemon.
-Restart that daemon by hand when no pipeline run is active.
-The desktop tasks then install and enable `crewship-vnc.service` and `crewship-novnc.service`.
-[`blueprint/ansible/tasks/rename.yml`](../blueprint/ansible/tasks/rename.yml) holds the full old-to-new table.
-Run that apply when no agent session is active.
-Running tools lose their old paths.
-Do not run `./onboard.sh` before that apply.
-If an old path and its new name both exist, the apply stops before moving data.
-Merge or remove one by hand and run it again.
-The one exception is the share directory when the new one holds only what `install.sh` and `onboard.sh` create (`releases`, `tools`, `.install.lock`).
-The old directory then merges into it.
-If an entry differs in both, the apply stops and leaves both share directories unchanged.
-A second apply reports `changed=0`.
+A 0.4 release set up its host with an Ansible playbook.
+Its unit files start with `# Ansible managed`.
+Releases after 0.4 do not include that playbook, so `./ship.sh switch` stops on such a host and shows a link to this section.
 
-Migration skips an absent user unit directory or SSH directory.
-It still updates unit paths and SSH block markers when those directories are symbolic links.
+Reinstall the host with the Nix installer on a clean Ubuntu installation. Do these steps in this sequence:
+
+1. Stop each agent session. Make sure that no pipeline run is active.
+2. Back up `~/Crewship/.local/`, `~/Crewship/blueprint/skills/private/`, `~/Crewship/blueprint/rules/private/`, and the project data that the [App and fleet state](#app-and-fleet-state) list names.
+3. Install a supported Ubuntu release on the host, or on a new host.
+4. Run the [curl installer](install.md#install). Then copy the backed-up files back into `~/Crewship` and run `./ship.sh switch` again.
+5. Run `./ship.sh survey`. Make sure that `crewship-verify: ok` shows.
+
+If a step of the first switch fails, the switch undoes itself, as [Undo a first switch](agent-host-move.md#undo-a-first-switch) says.
+To move the agent homes to the new host, follow [Moving the agents to a new host](agent-host-move.md).
+
+The v0.4.12 tag keeps the old in-place way: its `blueprint/nix/takeover.sh` moved the playbook's files aside and switched the same host to Nix.
+
+A host installed before the Crewship rename (`code-factory`) must first do the rename migration with its 0.4 release.
+The v0.4.12 tag has that migration and its full old-to-new table in `blueprint/ansible/tasks/rename.yml`.
 
 The Compose project is now `crewship`, so Compose and the devcontainer use new volume names. The old volumes stay; copy their data by hand if you need it. The containers of the project under the old name keep their ports, so stop them before the first `up` under the new name: run `docker compose ls` to find the old project name, then run `docker compose -p <old project> down`.
 

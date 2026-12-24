@@ -290,7 +290,7 @@ in
       "L+ ${blazeXfsCargoHome}/git - ${user} ${group} - ${home}/.cargo/git"
     ];
 
-  # Like the Ansible apply's assert (docs/runner-up.md), refuse the switch before tmpfiles creates folders on the mount:
+  # Refuse the switch (docs/runner-up.md) before tmpfiles creates folders on the mount:
   # RequiresMountsFor alone passes when nothing is mounted there.
   system-manager.preActivationAssertions.crewshipBlazeXfsMount = lib.mkIf blazeXfsEnabled {
     enable = true;

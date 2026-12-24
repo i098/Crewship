@@ -1,4 +1,4 @@
-// Installed by Crewship from blueprint/config/herdr-sidebar.ts; `./ship.sh launch`
+// Installed by Crewship 0.4 releases from blueprint/config/herdr-sidebar.ts; their apply
 // overwrites it. Feeds the Herdr Agents sidebar layout described in
 // docs/herdr.md:
 //   - terminal title: the bare session topic, without omp's "π" and spinner;

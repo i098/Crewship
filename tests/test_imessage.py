@@ -26,92 +26,9 @@ from pathlib import Path
 
 import pytest
 import yaml
-from jinja2 import Environment
 
 ROOT = Path(__file__).parents[1]
 SEND = ROOT / "apps/imessage/fm-imessage"
-
-
-@pytest.mark.parametrize("backend", ["instagrapi", "graph"])
-@pytest.mark.parametrize("desk_v2", [None, False, True])
-@pytest.mark.parametrize("desk_session", [None, False, True])
-@pytest.mark.parametrize("rex_alerts", [None, False, True])
-@pytest.mark.parametrize("unit,binary,args", [
-    ("fm-imessage@", "bun", ["bridge.ts"]),
-    ("fm-cards-tunnel", "cloudflared", [
-        "tunnel", "--config", "/dev/null", "--no-autoupdate", "--metrics", "127.0.0.1:20242", "run",
-    ]),
-])
-def test_service_loads_shell_secrets_without_systemd_parsing(tmp_path, unit, binary, args, backend, desk_v2, desk_session,
-                                                             rex_alerts):
-    home = tmp_path / "home with spaces"
-    local_bin = home / ".local/bin"
-    local_bin.mkdir(parents=True)
-    (home / "super.env").write_text("export EXPORTED_SECRET='fake export value'\nCARD_TOKEN='fake token value'\n")
-    executable = local_bin / binary
-    executable.write_text(
-        "#!/usr/bin/env python3\n"
-        "import json, os, sys\n"
-        "print(json.dumps([os.environ.get('EXPORTED_SECRET'), os.environ.get('CARD_TOKEN'), "
-        "os.environ.get('TUNNEL_TOKEN'), sys.argv[1:]]))\n"
-    )
-    executable.chmod(0o755)
-    env = Environment()
-    env.filters["comment"] = lambda text: "# " + text
-    env.filters["dirname"] = os.path.dirname
-    env.filters["ternary"] = lambda value, yes, no: yes if value else no
-    rendered = env.from_string(
-        (ROOT / f"blueprint/ansible/templates/{unit}.service.j2").read_text()
-    ).render(
-        ansible_managed="test",
-        crewship_cfg={"imessage": {"owner": "", "cards": {"url": "https://cards.example.com"},
-                                   **({} if desk_v2 is None else {"desk_v2": desk_v2}),
-                                   **({} if desk_session is None else {"desk_session": desk_session}),
-                                   **({} if rex_alerts is None else {"rex_alerts": rex_alerts})}},
-        crewship_local_bin=str(local_bin), crewship_imessage_dir=str(home),
-        crewship_firstmate_dir=str(home), crewship_imessage_desk_provider="omp",
-        crewship_imessage_desk_model="test", crewship_imessage_desk_reasoning="off",
-        crewship_imessage_supervisor_model="", crewship_imessage_owner_name="the owner",
-        crewship_instagram_dm_backend=backend, crewship_imessage_card_port=8767,
-        crewship_instagram_dm_session="/example/instagram/session.json",
-        crewship_instagram_dm_operator="test",
-        crewship_instagram_dm_log="/example/instagram/dm.log",
-        crewship_instagram_dm_notify="",
-        crewship_imessage_card_tunnel_token_env="CARD_TOKEN",
-        crewship_imessage_card_metrics="127.0.0.1:20242",
-    )
-    environment_files = []
-    for line in rendered.splitlines():
-        directive, separator, value = line.partition("=")
-        if separator and directive.strip() == "EnvironmentFile":
-            environment_files.extend(
-                Path(path.removeprefix("-")) for path in shlex.split(value)
-            )
-    assert all(path.name != "super.env" for path in environment_files)
-    assert environment_files == (
-        [Path("/example/instagram/dm.env")]
-        if unit == "fm-imessage@" and backend == "graph" else []
-    )
-    command = next(line.removeprefix("ExecStart=") for line in rendered.splitlines()
-                   if line.startswith("ExecStart="))
-    result = subprocess.run(
-        shlex.split(command.replace("$$", "$")), env={**os.environ, "HOME": str(home)},
-        capture_output=True, text=True, check=True,
-    )
-    assert json.loads(result.stdout) == [
-        "fake export value", "fake token value",
-        "fake token value" if binary == "cloudflared" else None, args,
-    ]
-    assert result.stderr == ""
-    if unit == "fm-imessage@":
-        assert f'Environment="FM_IMESSAGE_DESK_V2={str(bool(desk_v2)).lower()}"' in rendered
-        expected_session = "true" if desk_session is None else str(desk_session).lower()
-        assert f'Environment="FM_IMESSAGE_DESK_SESSION={expected_session}"' in rendered
-        assert f'Environment="FM_IMESSAGE_REX_ALERTS={str(bool(rex_alerts)).lower()}"' in rendered
-        assert 'Environment="FM_IMESSAGE_LOCATION_FEATURES=false"' in rendered
-        assert "Environment=FM_IMESSAGE_DESK_SANDBOX=1" in rendered
-        assert f'Environment="FM_IMESSAGE_DIR={home}"' in rendered
-        assert f'Environment="FM_IMESSAGE_DEPLOY_TOOL={local_bin}/imessage-deploy.ts"' in rendered
 
 
 def send(tmp_path, *args):
@@ -1579,7 +1496,6 @@ done({{ first, again, gone: [gone.message, permanent(gone)], down: [down.message
     assert result["down"] == ["no relay is reachable", "HTTP 503", False]  # the queue tries again later
 
 
-
 @pytest.mark.skipif(not shutil.which("bun"), reason="needs bun")
 def test_bluebubbles_a_404_is_final_only_when_every_relay_answered_it():
     """A relay that is down, or whose body was cut off, may still have the file, so the queue must retry."""
@@ -1817,7 +1733,6 @@ for (let i = 0; i < 3; i++) {{ await bb.catchUp(); await Bun.sleep(20); }}
 done({{ got }});
 """)
     assert result["got"] == ["m1", "m1"]
-
 
 
 def load_ship():
@@ -2438,25 +2353,6 @@ def fake_bridge(tmp_path, test_mode=True, probe=False, *, env_overrides=None):
         return result.stdout
 
     return fake, state, notes, err, start, inbound, cli, text
-
-@pytest.mark.skipif(not (shutil.which("bun") and shutil.which("curl")), reason="needs bun and curl")
-def test_installed_bridge_sends_owner_messages(tmp_path):
-    fake, _, _, _, start, inbound, cli, text = fake_bridge(tmp_path)
-    tasks = yaml.safe_load((ROOT / "blueprint/ansible/tasks/imessage.yml").read_text())
-    installed = next(task["loop"] for task in tasks if task["name"] == "Install the iMessage bridge service")
-    for file in (tmp_path / "app").iterdir():
-        if file.is_file() and file.name not in installed:
-            file.unlink()
-    bridge = start(1)
-    try:
-        inbound("installed", text="What is the current status?")
-        cli("The installed bridge is ready.")
-        wait_for(lambda: text(fake / "sent"), "the installed bridge reply")
-        assert text(fake / "sent").splitlines() == ["send The installed bridge is ready."]
-    finally:
-        bridge.terminate()
-        bridge.wait(10)
-
 
 
 @pytest.mark.skipif(not (shutil.which("bun") and shutil.which("curl")), reason="needs bun and curl")

@@ -1,9 +1,9 @@
 #!/bin/sh
-# Bootstrap a systemd host onto a fleet flake (docs/agent-host-move.md#take-over-an-ansible-host-with-nix):
+# Bootstrap a systemd host onto a fleet flake (docs/agent-host-move.md):
 # base tools, multi-user Nix with the fleet cache, then the system-manager and home-manager switches.
 # Usage (as root): bootstrap.sh --flake <ref>#<host> --user <name> [--allow-build] [--nix-only]
 # --allow-build drops `max-jobs 0` (a host without the cache builds its own config).
-# --nix-only stops after the Nix install; takeover.sh moves the Ansible files aside before the switches.
+# --nix-only stops after the Nix install; ship.sh switch needs Nix to lock the host flake before the switches.
 set -eu
 flake='' user='' maxjobs=0 nixonly=''
 while [ $# -gt 0 ]; do

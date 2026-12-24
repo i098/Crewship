@@ -105,7 +105,7 @@ class Rig:
         self.cgroup_file.write_text(f"0::/user.slice/user-1000.slice/user@1000.service/{path}\n")
 
     def stage(self, plant=None):
-        """Copies the bridge into <dir>/stage the way the Ansible role does."""
+        """Copies the bridge into <dir>/stage the way a switch does."""
         stage = self.dir / "stage"
         shutil.rmtree(stage, ignore_errors=True)
         shutil.copytree(ROOT / "apps/imessage", stage, ignore=shutil.ignore_patterns("fm-*", "*.test.ts", "bluebubbles-relay"))
@@ -363,61 +363,6 @@ def test_rollback_respects_the_old_slots_start_budget(rig, spent):
     assert_each_text_went_out_once(rig, results)
 
 
-@pytest.mark.parametrize("failed_slot, alerts", [("green", True), ("blue", False)])
-def test_heal_unit_reports_only_the_active_slot_with_installed_code(tmp_path, failed_slot, alerts):
-    """Run the rendered ExecStart while the active slot still has an old self-heal script."""
-    import shlex
-
-    from jinja2 import Environment
-    jinja = Environment()
-    jinja.filters["comment"] = lambda text: "# " + text
-    dir_, state, bin_dir = tmp_path / "imessage", tmp_path / "state", tmp_path / "bin"
-    for d in (dir_ / "green", state, bin_dir):
-        d.mkdir(parents=True)
-    (dir_ / "green/selfheal.ts").write_text('throw new Error("used the rollback slot");')
-    (state / "active").write_text("green\n")
-    (bin_dir / "bun").symlink_to(shutil.which("bun"))
-    shutil.copyfile(ROOT / "apps/imessage/selfheal.ts", bin_dir / "imessage-selfheal.ts")
-    shutil.copyfile(ROOT / "apps/imessage/ownership.ts", bin_dir / "ownership.ts")
-    unit = jinja.from_string((ROOT / "blueprint/ansible/templates/fm-imessage-heal@.service.j2").read_text()).render(
-        ansible_managed="test", crewship_imessage_dir=str(dir_), crewship_local_bin=str(bin_dir), crewship_firstmate_dir=str(tmp_path))
-    start = next(line.removeprefix("ExecStart=") for line in unit.splitlines() if line.startswith("ExecStart="))
-    slot_env = next(line.removeprefix("Environment=") for line in unit.splitlines()
-                    if line.startswith("Environment=FM_IMESSAGE_SLOT="))
-    slot_key, slot_value = slot_env.split("=", 1)
-    out = tmp_path / "out"
-    env = {**os.environ, "STATE_DIRECTORY": str(state), "FM_IMESSAGE_SEND": "false",
-           "FM_IMESSAGE_PORT": "1", "FM_IMESSAGE_ALERT_STATUS": str(out), slot_key: slot_value.replace("%i", failed_slot)}
-    for _ in range(2):
-        subprocess.run(shlex.split(start), cwd=dir_, env=env, check=True)
-    assert out.exists() == alerts
-    if alerts:
-        [line] = out.read_text().splitlines()
-        assert "iMessage slot green exhausted its retries" in line
-
-
-@pytest.mark.parametrize("mainpid, stops", [("", False), ("4242", True)])
-def test_the_front_unit_stops_the_slots_only_when_it_is_stopped_on_purpose(tmp_path, mainpid, stops):
-    """ExecStop as rendered, with systemd's ${MAINPID} substitution applied (it is empty when the process exited on its own)."""
-    import shlex
-
-    from jinja2 import Environment
-    jinja = Environment()
-    jinja.filters["comment"] = lambda text: "# " + text
-    bin_dir = tmp_path / "bin"
-    bin_dir.mkdir()
-    (bin_dir / "bun").write_text('#!/bin/bash\necho "$*" >> "$OUT"\n')
-    (bin_dir / "bun").chmod(0o755)
-    unit = jinja.from_string((ROOT / "blueprint/ansible/templates/fm-imessage.service.j2").read_text()).render(
-        ansible_managed="test", crewship_imessage_dir=str(tmp_path), crewship_local_bin=str(bin_dir))
-    stop = next(line.removeprefix("ExecStop=") for line in unit.splitlines() if line.startswith("ExecStop="))
-    out = tmp_path / "out"
-    subprocess.run(shlex.split(stop.replace("${MAINPID}", mainpid)), env={**os.environ, "OUT": str(out)}, check=True)
-    assert out.exists() == stops
-    if stops:
-        assert out.read_text().strip().endswith("imessage-deploy.ts stop-all")
-
-
 def test_an_sdk_upgrade_that_breaks_the_gate_leaves_the_old_slot_on_its_own_modules(rig):
     rig.legacy()
     rig.stage(plant_after_handover)
@@ -504,21 +449,6 @@ def test_front_does_not_stay_down_when_the_active_slot_was_stopped(rig):
         wait_for(rig.health, "the restarted front to start the slot", timeout=20)
     finally:
         restarted.kill()
-
-
-def test_every_start_of_a_slot_starts_the_front_unit(tmp_path):
-    """ExecStartPost of the unit file (it has no template variable): systemd runs it on each start of a slot, including its own Restart=."""
-    import shlex
-
-    bin_dir = tmp_path / "bin"
-    bin_dir.mkdir()
-    (bin_dir / "systemctl").write_text('#!/bin/bash\necho "$*" >> "$OUT"\n')
-    (bin_dir / "systemctl").chmod(0o755)
-    unit = (ROOT / "blueprint/ansible/templates/fm-imessage@.service.j2").read_text()
-    post = next(line.removeprefix("ExecStartPost=-") for line in unit.splitlines() if line.startswith("ExecStartPost=-"))
-    out = tmp_path / "out"
-    subprocess.run(shlex.split(post), env={**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}", "OUT": str(out)}, check=True)
-    assert out.read_text().split() == ["--user", "start", "--no-block", "fm-imessage.service"]
 
 
 def test_the_usage_line_names_the_file_that_a_host_has(rig):
@@ -630,26 +560,6 @@ def test_a_failed_deploy_on_a_downed_line_preserves_the_previous_slot(rig, exhau
         assert start_limit.exists() and not rig.alive("blue")
     else:
         wait_for(rig.health, "the previous slot serving again")
-
-
-def test_a_host_chosen_desk_model_is_rendered_as_vetted():
-    """Issue 1655: an install renders the config's desk model into the unit and vets it, so the bridge keeps it."""
-    from jinja2 import Environment
-
-    jinja = Environment()
-    jinja.filters.update(comment=lambda t: "# " + t, dirname=os.path.dirname, ternary=lambda v, y, n: y if v else n)
-    template = jinja.from_string((ROOT / "blueprint/ansible/templates/fm-imessage@.service.j2").read_text())
-
-    def render(imessage):
-        return template.render(
-            ansible_managed="x", crewship_cfg={"imessage": {"owner": "", **imessage}}, crewship_local_bin="/b",
-            crewship_imessage_dir="/d", crewship_firstmate_dir="/f", crewship_imessage_desk_provider=imessage.get("desk_provider", "omp"),
-            crewship_imessage_desk_model=imessage.get("desk_model", "claude-haiku-5-5"), crewship_imessage_desk_reasoning="off",
-            crewship_imessage_supervisor_model="", crewship_imessage_owner_name="o", crewship_instagram_dm_backend="",
-        )
-
-    assert 'Environment="FM_IMESSAGE_DESK_VETTED=wafer Some-Model"' in render({"desk_provider": "wafer", "desk_model": "Some-Model"})
-    assert "DESK_VETTED" not in render({})
 
 
 def _chmod_tree(root, dir_mode, file_mode):

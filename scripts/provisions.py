@@ -97,7 +97,7 @@ GITHUB_LATEST = {
         {"uv": "uv-*/uv", "uvx": "uv-*/uvx"},
     ),
     # Linked as btop-bin: ~/.local/bin/btop is the launcher that fits it to the
-    # pane (blueprint/maintenance/btop.sh, installed by blueprint/ansible/tasks/btop.yml).
+    # pane (blueprint/maintenance/btop.sh, installed by nix/home/tools.nix).
     "btop": (
         "aristocratos/btop",
         "v",
@@ -147,17 +147,17 @@ GITHUB_LATEST = {
         {"concord": "concord-*/concord"},
     ),
     "slk": ("gammons/slk", "v", "slk_{v}_linux_{goreleaser}.tar.gz", {"slk": "slk"}),
-    # Resolved for the fleet browser ladder (blueprint/ansible/tasks/fleet-browsers.yml), not installed here.
+    # Resolved for the fleet browser ladder (nix/pkgs/obscura.nix), not installed here.
     "obscura": (
         "h4ckf0r0day/obscura",
         "v",
         "obscura-{gnu}-linux.tar.gz",
         {"obscura": "obscura", "obscura-worker": "obscura-worker"},
     ),
-    # Resolved for the fleet browser ladder's voxl tier (blueprint/ansible/tasks/fleet-browsers.yml):
-    # releases publish only the crate, which Ansible builds with cargo.
+    # Resolved for the fleet browser ladder's voxl tier (nix/pkgs/voxl.nix):
+    # releases publish only the crate, which Nix builds with cargo.
     "voxl": ("tembo/voxl", "v", "voxl-server-{v}.crate", {}),
-    # Resolved for host hardening (blueprint/ansible/tasks/koncreet.yml), installed there as root.
+    # Resolved for host hardening (nix/pkgs/koncreet.nix), installed by the system config.
     "koncreet": ("jimididit/koncreet", "v", "koncreet.tar.gz", {"koncreet": "koncreet/koncreet"}),
     # Jujutsu for the opt-in jj profile (docs/jj.md); one static musl binary per release.
     "jj": (
@@ -505,8 +505,8 @@ def resolve_release_group(key, names, blaze_version):
             binaries,
         )
     if "forgejo" in names:
-        # Installed by Ansible itself (blueprint/ansible/tasks/forgejo.yml), which also
-        # checks the release signature against the Forgejo release key.
+        # Built by nix/pkgs/forgejo.nix; the pin keeps the release signature, which is
+        # checked against the Forgejo release key.
         releases = json.loads(fetch(FORGEJO_RELEASES, "forgejo release"))
         release = max(
             releases, key=lambda r: tuple(int(n) for n in re.findall(r"\d+", r["tag_name"]))
@@ -534,12 +534,12 @@ def resolve_release_group(key, names, blaze_version):
     for tool, package in NPM_LATEST.items():
         if tool in names:
             latest[tool] = npm_latest(package)
-    # Installed by Ansible itself for the iMessage bridge.
+    # Installed by nix/pkgs/imessage-deps.nix for the iMessage bridge.
     for package in ("spectrum-ts",):
         if package in names:
             latest[package] = npm_latest(package)
     if "psutil" in names:
-        # The Chrome pruner's runtime, installed by Ansible with uv --require-hashes.
+        # The Chrome pruner's runtime (nix/pkgs/chrome-autoprune-python.nix).
         pypi = json.loads(fetch("https://pypi.org/pypi/psutil/json", "psutil release"))
         hashes = [file["digests"]["sha256"] for file in pypi["urls"]]
         if not hashes or not all(re.fullmatch(r"[0-9a-f]{64}", h) for h in hashes):
@@ -1175,7 +1175,7 @@ def main():
     parser.add_argument(
         "--also",
         default="",
-        help="comma-separated extra sources to resolve that Ansible installs itself: "
+        help="comma-separated extra sources to resolve that Nix packages install: "
         "obscura, voxl, psutil, koncreet, forgejo",
     )
     parser.add_argument(

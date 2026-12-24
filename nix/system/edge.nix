@@ -1,5 +1,4 @@
-# Edge area: ported to native Nix (edge-system.nix and nix/home/edge.nix).
-# The legacy Ansible task files stay on disk for ship.sh launch; nix/render.py skips them.
+# Edge area assertions; the area itself is in edge-system.nix and nix/home/edge.nix.
 { lib, config, cs, ... }:
 let
   fw = config.crewship.lockdown.firewall;
@@ -8,15 +7,6 @@ let
   tailscaleOn = cs.on "tailscale";
 in
 {
-  crewship.ported = [
-    "gateway.yml"
-    "tailscale.yml"
-    "firewall.yml"
-    "mac_ssh.yml"
-    "dia_cookies.yml"
-    "koncreet.yml"
-  ];
-
   assertions = [
     {
       assertion = (!fw.enable) || (sshPorts != [ ] && lib.all (p: builtins.isInt p && p >= 1 && p <= 65535) sshPorts);

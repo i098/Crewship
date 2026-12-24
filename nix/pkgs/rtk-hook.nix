@@ -1,5 +1,5 @@
 # Pre-generated rtk command-rewrite hooks for Claude Code and omp, produced offline
-# from the pinned rtk binary (blueprint/ansible/tasks/agents.yml).
+# from the pinned rtk binary (nix/home/agents.nix).
 { lib, stdenvNoCC, rtk }:
 stdenvNoCC.mkDerivation {
   pname = "rtk-hook";

@@ -421,19 +421,16 @@ def initialize(args):
     )
 
 HOST_FLAKE = ROOT / ".local/host-flake"
-# Where Ansible's `data_dir: auto` looked: mounted ext4/xfs/btrfs disks of 100 GiB or more outside the system paths.
+# Where `data_dir: auto` looks: mounted ext4/xfs/btrfs disks of 100 GiB or more outside the system paths.
 DATA_MIN_BYTES = 100 * 1024**3
 DATA_FSTYPES = {"ext4", "xfs", "btrfs"}
 SYSTEM_MOUNT = re.compile(r"^/(boot|snap|usr|var|home|media|run|tmp|etc)(/|$)")
 BULK_TMPDIR = re.compile(r"(?m)^TMPDIR=\$\{TMPDIR:-(/.*)/tmp\}$")
-REPLACED = {
-    "launch": "switch",
-    "chart": "plan",
-}
 
 
 def resolve_data_dir(config):
-    """Ansible's `data_dir: auto` (tasks/data_dir.yml), resolved once when the host flake is written."""
+    """`data_dir: auto`, resolved once when the host flake is written: the disk an earlier release recorded, or the
+    largest data disk."""
     if config.get("data_dir", "auto") != "auto":
         return config["data_dir"]
     home = Path(config["home"])
@@ -466,7 +463,7 @@ def resolve_data_dir(config):
 
 
 def host_facts():
-    """The facts the unported templates still read (nix/system/host.nix `facts`)."""
+    """The host facts the Nix modules read (nix/system/host.nix `facts`)."""
     release = dict(
         line.split("=", 1) for line in Path("/etc/os-release").read_text().splitlines() if "=" in line
     )
@@ -578,20 +575,21 @@ def has_systemd():
 
 
 SYSTEM_UNITS = Path("/etc/systemd/system")
-# takeover.sh moves the Ansible files here; the units it only disables stay behind with their header.
-ANSIBLE_BACKUP = Path("/var/lib/crewship/ansible-backup")
+# The header every unit file of a 0.4 release starts with; Nix units are store links.
+PRE_NIX_HEADER = "Ansible managed"
+# Earlier releases' takeover moved the old files here; a host with it switched to Nix already.
+TAKEOVER_BACKUP = Path("/var/lib/crewship/ansible-backup")
 
 
-def ansible_unit(home):
-    """A unit file an Ansible apply wrote on a host that takeover.sh has not taken over, or None."""
-    if ANSIBLE_BACKUP.exists():
+def pre_nix_unit(home):
+    """A unit file that a 0.4 release wrote on a host that never switched to Nix, or None."""
+    if TAKEOVER_BACKUP.exists():
         return None
     for folder in (SYSTEM_UNITS, Path(home) / ".config/systemd/user"):
         for unit in sorted(folder.iterdir()) if folder.is_dir() else []:
-            # Every Ansible unit template starts with {{ ansible_managed | comment }}; Nix units are store links.
             if unit.is_file() and not unit.is_symlink():
                 with unit.open(encoding="utf-8", errors="replace") as text:
-                    if "Ansible managed" in text.read(200):
+                    if PRE_NIX_HEADER in text.read(200):
                         return unit
     return None
 
@@ -697,11 +695,11 @@ def switch_home_only(config, name):
 def switch(document):
     """Write the host flake, then bootstrap.sh switches it: system, home, then crewship-verify (a failure rolls back)."""
     config = document["crewship"]
-    unit = ansible_unit(config["home"])
+    unit = pre_nix_unit(config["home"])
     if unit:
         print(
-            f"ship.sh switch: Ansible manages this host ({unit}). Take it over with Nix first: "
-            "docs/agent-host-move.md#take-over-an-ansible-host-with-nix",
+            f"ship.sh switch: a 0.4 release set up this host ({unit}). Reinstall it with the Nix installer: "
+            "docs/recovery.md#upgrade-a-host-from-a-04-release",
             file=sys.stderr,
         )
         return 1
@@ -803,48 +801,6 @@ def plan(document):
     print("\n".join(lines) if lines else "No change: a switch keeps every unit and file.")
     print(f"{len(lines)} changes; ship.sh switch applies them.")
     return 0
-
-
-def provision(document, check):
-    home = Path(document["crewship"]["home"])
-    if (home / RETIRED_STACK).exists():
-        print(
-            "Existing Supabase stack remains untouched: to remove it manually, stop the "
-            "crewship-/flotilla-shared-supabase and worktree-env-seed user units, run "
-            "~/oss-fleet/shared-supabase/node_modules/.bin/supabase stop --workdir "
-            "~/oss-fleet/shared-supabase, then remove those units, the CLI shim and scripts; "
-            "keep all Docker volumes. Use docs/project-databases.md for the replacement."
-        )
-    environment = {**os.environ, "ANSIBLE_CONFIG": str(ROOT / "blueprint/ansible/ansible.cfg")}
-    install_log = os.environ.get("CREWSHIP_INSTALL_LOG")
-    argv = [
-        "ansible-playbook",
-        "-i",
-        str(ROOT / "blueprint/ansible/inventory.yml"),
-        str(ROOT / "blueprint/ansible/site.yml"),
-        "--extra-vars",
-        json.dumps(document),
-    ]
-    if check:
-        argv.append("--check")
-    if (
-        os.geteuid() != 0
-        and subprocess.run(
-            ["sudo", "-n", "true"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
-        ).returncode
-    ):
-        if not sys.stdin.isatty():
-            raise ValueError(
-                "sudo access required; run interactively to supply the become password"
-            )
-        argv.append("--ask-become-pass")
-        install_log = None
-    if install_log:
-        with open(install_log, "a") as output:
-            return subprocess.run(
-                argv, cwd=ROOT, env=environment, stdout=output, stderr=subprocess.STDOUT
-            ).returncode
-    return subprocess.run(argv, cwd=ROOT, env=environment).returncode
 
 
 def firstmate_memory_ready(config):
@@ -1019,15 +975,15 @@ def firstmate_checks(config, environment):
     return pending
 
 
-def firstmate_recovery_command(pending, launch):
+def firstmate_recovery_command(pending, switch_command):
     if "Rex socket" not in pending:
-        return launch
+        return switch_command
     runtime = f"/run/user/{os.getuid()}"
     start_service = (
         f"XDG_RUNTIME_DIR={runtime} DBUS_SESSION_BUS_ADDRESS=unix:path={runtime}/bus "
         "systemctl --user start rex.socket"
     )
-    return f"{launch} && {start_service}" if len(pending) > 1 else start_service
+    return f"{switch_command} && {start_service}" if len(pending) > 1 else start_service
 
 
 def setup_status(document, config_path):
@@ -1276,8 +1232,6 @@ def main():
             "switch",
             "write the host flake from the host config, switch it with Nix and run crewship-verify",
         ),
-        ("chart", "replaced by plan"),
-        ("launch", "replaced by switch"),
         ("survey", "check expected tools; old config keys are rewritten once"),
         (
             "setup",
@@ -1290,15 +1244,6 @@ def main():
     if args.command == "dock":
         initialize(args)
         return 0
-    # The legacy Ansible path stays reachable for a host returned to Ansible, until Ansible is deleted.
-    undo = args.command == "launch" and os.environ.get("CREWSHIP_TAKEOVER_UNDO") == "1"
-    if args.command in REPLACED and not undo:
-        print(
-            f"ship.sh {args.command} is replaced: Crewship installs with Nix now. Run "
-            f"{shlex.join([str(ROOT / 'ship.sh'), REPLACED[args.command]])} instead (docs/install.md).",
-            file=sys.stderr,
-        )
-        return 2
     path = args.config or (
         ROOT / ".local/host.yml"
         if args.command == "setup" or (ROOT / ".local/host.yml").exists()
@@ -1331,7 +1276,7 @@ def main():
         )
     if args.command == "plan":
         return plan(document)
-    result = provision(document, False) if undo else switch(document)
+    result = switch(document)
     config = document["crewship"]
     if config["profiles"]["firstmate"]:
         if config["firstmate"]["url"] == STALE_FIRSTMATE_URL:

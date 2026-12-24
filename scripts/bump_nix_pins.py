@@ -42,7 +42,7 @@ DEFAULT_MIN_AGE_HOURS = 72.0
 DEFAULT_PLATFORM = "linux-x86_64"
 BLAZE_PINNED_TAG = "v0.20261105.4"
 
-# Extra GitHub release binaries beyond provisions.GITHUB_LATEST (Nix-only pins, not legacy Ansible).
+# Extra GitHub release binaries beyond provisions.GITHUB_LATEST (Nix-only pins).
 EXTRA_GITHUB_TOOLS = {
     "ratchet": (
         "itsthecsguy/ratchet",
@@ -52,7 +52,7 @@ EXTRA_GITHUB_TOOLS = {
     ),
 }
 
-# Extra npm packages beyond provisions.NPM_LATEST that Ansible installs at run time.
+# Extra npm packages beyond provisions.NPM_LATEST that Nix packages install.
 EXTRA_NPM_PACKAGES = {
     "spectrum-ts": "spectrum-ts",
     "tz-lookup": "tz-lookup",
@@ -1092,8 +1092,6 @@ def format_bump_pr_body(changed: list[dict[str, str]], tracking_issue: int) -> s
         "- [x] The title uses the commit format, for example `fix(provisions): check the digest before install`.\n"
         "- [ ] Tests pass (`uv run pytest`). Not applicable: CI runs the full pytest suite on this pull request.\n"
         "- [ ] Lint clean (`uv run ruff check`). Not applicable: no Python files changed in this pin bump.\n"
-        "- [ ] Ansible syntax clean (`--syntax-check`). Not applicable: no Ansible files changed in this pin bump.\n"
-        "- [ ] Idempotent: `launch` → `launch` = `changed=0` on the second run. Not applicable: no Ansible tasks changed.\n"
         "- [x] A changelog fragment, `changelog.d/<issue>.<type>.md` (not a `CHANGELOG.md` edit), or the `no changelog` label.\n"
         "- [x] `/no-mistakes` run on the branch, or left for a maintainer to run.\n"
     )

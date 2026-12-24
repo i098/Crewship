@@ -24,7 +24,7 @@ See [Project databases](project-databases.md#worktree-environment) for the separ
 | `oss-fleet/doctor/pressure-guard.sh`                   | Every 5 minutes: above 70% disk or RAM use, prunes safe targets and alerts. See [Pressure guard](#pressure-guard).                                                                                                                                                                                                                                                                                                                                                          |
 | `oss-fleet/doctor/devtools-bridge-reaper.sh`           | Every 10 minutes: stops attached chrome-devtools-axi bridges (`CHROME_DEVTOOLS_AXI_BROWSER_URL` set) whose process tree used no CPU and whose session state files did not change for 60 min (`REAPER_IDLE_MIN`). See [Devtools-bridge reaper](#devtools-bridge-reaper).                                                                                                                                                                                                     |
 | `.config/systemd/user/crewship-*.{service,timer,path}` | `fleet_guards` enables the guard and reaper timers. Apply retires only selected `flotilla-*` guard units.                                                                                                                                                                                                                                                                                                                                                                   |
-| `/etc/docker/daemon.json`                              | `init: true` and `live-restore: true` merged in (tasks/docker.yml, any profile with docker).                                                                                                                                                                                                                                                                                                                                                                                |
+| `/etc/docker/daemon.json`                              | `init: true` and `live-restore: true` merged in (`nix/system/ci-system.nix`, any profile with docker).                                                                                                                                                                                                                                                                                                                                                                                |
 | Firstmate `config/spawn-memory-floor-mb`               | `8000`: `bin/fm-spawn.sh` refuses a fresh spawn while host `MemAvailable` is below it. Free swap is not counted - "there is swap left" is the thrash state.                                                                                                                                                                                                                                                                                                                 |
 
 ## Cleanup pool roots
@@ -51,7 +51,7 @@ looping process writing to `/var/log` can take `/` to 100%.
 `crewship-storage-guard.timer` runs `storage-guard.sh` every five minutes.
 It measures mounted block filesystems once per device, excluding pseudo filesystems and loop devices.
 It also measures the filesystems that hold `/`, `/var/log`, the home, and Docker's data root.
-Thresholds use `crewship_storage_guard_*` in `blueprint/ansible/group_vars/all/fleet.yml` for Ansible applies and `nix/home/guards.nix` for Nix-managed hosts.
+The thresholds are the `STORAGE_*` settings of the unit in `nix/home/guards.nix`.
 
 | Tier | Trigger (default)                                                        | Action                                                                                                                                                                                                                                                     |
 | ---- | ------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -145,7 +145,7 @@ remove. `tests/test_worktree_prune.py` runs it against real git repositories.
 
 The storage guard acts on the whole disk; one worker that fills its task copy or scratch directory still takes space from every other worker first.
 Set `crewship.fleet.workspace_guard.enabled: true` to cap each Firstmate task's workspace; it is off by default.
-The Ansible apply and the Nix modules install the root-owned `/usr/local/bin/fm-workspace-guard` and the user service `fm-workspace-guard.service`, which runs its `watch` loop.
+A switch installs the root-owned `/usr/local/bin/fm-workspace-guard` and the user service `fm-workspace-guard.service`, which runs its `watch` loop.
 
 - A worker is every live process of the account with `FM_TASK_ID` in its environment, grouped by task id and its Firstmate home. Only a task with a record `<home>/state/<id>.meta` is enforced.
 - Its workspace is its task copy (`worktree=` in the record) plus its scratch directories (`tasktmp=`, else `/tmp/fm-<id>`, and `/tmp/<id>`), measured with `du` at nice 19.
@@ -160,14 +160,14 @@ Scratch kept anywhere else is not counted, and `fm-job` jobs a paused worker sta
 `fm-workspace-guard status` prints each worker's use, cap and state, and `journalctl --user -u fm-workspace-guard` shows the service's log.
 `tests/test_workspace_guard.py` drives a stand-in worker over a test cap: one `blocked` line, no second line on the next check, a `resolved` line once the task record is gone, a pause and thaw in the worker's own scope, and no pause of a worker in a shared cgroup.
 
-Rollback: stop the loop first, thaw every paused worker, then remove the unit and binary. On a Nix-managed host, after the thaws set `crewship.fleet.workspace_guard.enabled` to false, apply, and remove the stale `/usr/local/bin/fm-workspace-guard` link. On an Ansible-managed host:
+Rollback: stop the loop first, then thaw every paused worker:
 
 ```bash
-systemctl --user disable --now fm-workspace-guard.service
+systemctl --user stop fm-workspace-guard.service
 for f in ~/.local/state/fm-workspace-guard/*.frozen; do [ -e "$f" ] && fm-workspace-guard thaw "$(basename "$f" .frozen | cut -d@ -f1)"; done
-rm ~/.config/systemd/user/fm-workspace-guard.service && systemctl --user daemon-reload
-sudo rm /usr/local/bin/fm-workspace-guard && rm -rf ~/.local/state/fm-workspace-guard
 ```
+
+Then set `crewship.fleet.workspace_guard.enabled` to false, run `./ship.sh switch`, and remove the stale `/usr/local/bin/fm-workspace-guard` link.
 
 ## Pressure guard
 
@@ -214,7 +214,7 @@ It names the unit instead, and the next apply writes the cap once the unit uses 
 On NixOS the check fails the switch before it links the drop-in, so the next switch writes it once the unit uses less.
 The use is read once per apply, so a unit that grows in the seconds before the cap lands can still meet it.
 The restart limit and `OOMPolicy` never end a process, so they are written regardless.
-`tests/test_memory_caps.py` and the `memory-caps` check in `nix/tests/golden.nix` check the sizes for small and large hosts, the skipped cap, and a second apply that changes nothing.
+The `memory-caps` check in `nix/tests/golden.nix` checks the sizes for small and large hosts and the skipped cap.
 
 To see a cap act without touching a real service, run an allocation in a throwaway unit with a small cap; the kernel kills it and the journal shows `oom-kill` for that unit only:
 
@@ -249,13 +249,8 @@ Three browser tiers share one cookie jar. The `fleet_browsers` profile, or
 environment in shell profiles and the Herdr unit. Sources of truth:
 `blueprint/fleet/browsers/fleet-browser` (runtime, `alive` probe),
 `blueprint/fleet/browsers/env.sh` (defaults every shell inherits),
-`blueprint/fleet/browsers/cookie-sync.ts` (jar), `blueprint/fleet/browsers/use-notice.ts` (owner notice) and the `chrome-devtools-axi` wrapper beside it, `blueprint/ansible/tasks/fleet-browsers.yml` and
-`blueprint/ansible/templates/fleet-browser-*.{service,timer}.j2` (units, cadences).
-The playbook tag `fleet_browsers` (or `fleet`) narrows a run to the ladder;
-`--skip-tags journald` also leaves out its host-wide journald cap.
-Those runs leave the Herdr unit alone. The unit gets the ladder environment
-only on a run that includes the `herdr` tag, for example
-`--tags herdr,fleet_browsers`, and that run restarts Herdr.
+`blueprint/fleet/browsers/cookie-sync.ts` (jar), `blueprint/fleet/browsers/use-notice.ts` (owner notice) and the `chrome-devtools-axi` wrapper beside it, and
+`nix/home/desktop.nix` (units, cadences).
 
 | Tier        | CDP port                                                                                | Always on?                                                                      | Use it when                                                                                                                                                                                                                                                                                  |
 | ----------- | --------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -459,7 +454,7 @@ A job or a worker at its own cap loses only its own processes, never the dashboa
 The workers' slice is smaller than eight workers at their own caps on purpose, because most agents sit far below theirs; when all workers together reach it, the kernel ends the largest process in the slice, usually the one that grew, and the dashboard stays outside it.
 No per-worker or per-slice `MemoryHigh` is set below `MemoryMax`: in a live test it held a runaway throttled for minutes, which stalls the whole worker, instead of letting the kernel end it.
 The lint profile's address-space limit sits below its `MemoryMax`, so ShellCheck stops with its own out-of-memory status, which Firstmate's `fm-lint` retries without `--external-sources`, instead of a `SIGKILL`.
-An Ansible apply or a Nix switch installs the files; the Ansible apply also reloads the user manager.
+A switch installs the files.
 A slice applies only to units placed in it, so nothing starts or restarts.
 The Nix modules are `nix/system/worker-caps-system.nix` for the launchers and `nix/home/worker-caps.nix` for the slices.
 
@@ -470,7 +465,7 @@ fm-job-selftest     # one PASS line per case: output and exit status, memory kil
 tail ~/.local/state/fm-job/jobs.tsv
 ```
 
-`tests/test_worker_caps.py` checks the Ansible install, the slice sizes, the refusals that need no user manager, and a second apply that changes nothing.
+`tests/test_worker_caps.py` checks the refusals that need no user manager.
 The `worker-caps` check in `nix/tests/golden.nix` checks the Nix install, the slice sizes and the off-by-default opt-in.
 
 Rollback: set `enabled: false`, then `sudo rm /usr/local/bin/fm-job /usr/local/bin/fm-job-selftest /usr/local/bin/fm-agent-scope` and `rm ~/.config/systemd/user/fm-jobs.slice ~/.config/systemd/user/fm-agents.slice && systemctl --user daemon-reload`.

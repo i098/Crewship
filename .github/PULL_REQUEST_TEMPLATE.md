@@ -26,7 +26,5 @@ Closes #
 - [ ] The title uses the commit format, for example `fix(provisions): check the digest before install`.
 - [ ] Tests pass (`uv run pytest`).
 - [ ] Lint clean (`uv run ruff check`).
-- [ ] Ansible syntax clean (`--syntax-check`).
-- [ ] Idempotent: `launch` → `launch` = `changed=0` on the second run.
 - [ ] A changelog fragment, `changelog.d/<issue>.<type>.md` (not a `CHANGELOG.md` edit), or the `no changelog` label.
 - [ ] `/no-mistakes` run on the branch, or left for a maintainer to run.

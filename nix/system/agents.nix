@@ -71,28 +71,4 @@ in
       description = "Minimum unchanged ctime age in minutes before an entry may be removed.";
     };
   };
-
-  # The 15 agent-area task files are ported to native Nix in nix/system/agents-system.nix and nix/home/agents.nix.
-  config = {
-    # infinitary.yml (the Infinitary update right) stays a rendered file task: nix/system/base.nix reads its sudoers
-    # file from the rendered tree.
-    crewship.tasks = [ "infinitary.yml" ];
-    # rex.yml is listed with the other ported files in nix/system/host.nix.
-    crewship.ported = [
-      "chat.yml"
-      "agents.yml"
-      "usage.yml"
-      "token_suggestions.yml"
-      "browser_prune.yml"
-      "firstmate.yml"
-      "dead_man_switch.yml"
-      "gh_webhook.yml"
-      "token_accel.yml"
-      "gh_replies.yml"
-      "github_board.yml"
-      "board.yml"
-      "project_databases.yml"
-      "blaze_xfs.yml"
-    ];
-  };
 }

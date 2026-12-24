@@ -1,15 +1,11 @@
-import grp
 import importlib.util
 import json
 import os
-import pwd
 import subprocess
 import sys
 from pathlib import Path
 
 import pytest
-import yaml
-from host_path import host_path
 
 ROOT = Path(__file__).parents[1]
 SPEC = importlib.util.spec_from_file_location("bulk_defaults", ROOT / "scripts/bulk-defaults.py")
@@ -316,49 +312,6 @@ def test_native_writer_rejects_an_unavailable_linked_parent(home):
         bulk.write_native_file(link / "pip/pip.conf", "[global]\n")
 
     assert link.is_symlink() and not target.exists()
-
-
-def test_new_bulk_directories_are_private_and_existing_modes_stay(home):
-    data = home.parent / "data"
-    (data / ".treehouse").rmdir()
-    (data / "cache").chmod(0o755)
-    tasks = [task for task in yaml.safe_load((ROOT / "blueprint/ansible/tasks/account.yml").read_text())
-             if "account's bulk directories" in task["name"]]
-    play = home.parent / "play.yml"
-    play.write_text(yaml.safe_dump([{
-        "hosts": "localhost", "connection": "local", "gather_facts": False,
-        "vars": {"crewship_data_dir": str(data), "crewship_account_ready": True,
-                 "crewship_cfg": {"user": pwd.getpwuid(os.getuid()).pw_name},
-                 "crewship_group": grp.getgrgid(os.getgid()).gr_name,
-                 "ansible_become": False, "ansible_python_interpreter": sys.executable},
-        "tasks": tasks,
-    }]))
-    environment = {"PATH": host_path(Path(sys.executable).parent), "HOME": str(home.parent),
-                   "LANG": "C.UTF-8", "ANSIBLE_LOCAL_TEMP": str(home.parent / "ansible-tmp")}
-    previous = os.umask(0)
-    try:
-        for check in (True, False):
-            result = subprocess.run(
-                [Path(sys.executable).parent / "ansible-playbook", "-i", "localhost,", str(play),
-                 *(["--check"] if check else [])],
-                env=environment, capture_output=True, text=True,
-            )
-            assert result.returncode == 0, result.stdout + result.stderr
-            assert bulk.configure(home, data, check=check)["changed"]
-            if check:
-                assert sorted(path.name for path in data.iterdir()) == ["cache"]
-                assert list((data / "cache").iterdir()) == []
-                (data / "cache/uv").mkdir(mode=0o750)
-        assert not bulk.configure(home, data)["changed"]
-    finally:
-        os.umask(previous)
-    assert (data / "cache").stat().st_mode & 0o777 == 0o755
-    assert (data / "cache/uv").stat().st_mode & 0o777 == 0o750
-    for relative in (
-        ".treehouse", "tmp", "downloads", "cache/npm", "cache/pip", "cache/bun",
-        "cache/pnpm", "cache/go-build", "cache/go-mod", "cache/deno", "cache/bun-transpiler",
-    ):
-        assert (data / relative).stat().st_mode & 0o777 == 0o700
 
 
 @pytest.mark.parametrize("check", [True, False])

@@ -551,7 +551,7 @@ To test a fault on a copy, set `STATE_DIRECTORY`, `HOME`, `FM_IMESSAGE_SEND=fals
 An install never restarts the bridge in place: a new process needs about 100 s before it listens.
 A build with broken natives can start while systemd says `active`.
 `bun ~/.local/bin/imessage-deploy.ts` rolls out the build in `<imessage dir>/stage/` beside the running one.
-The Ansible role runs it as its only upgrade step.
+A switch runs it as its only upgrade step (`nix/home/crew.nix`).
 The code is `apps/imessage/deploy.ts`, `ownership.ts` and `standby.ts`.
 A deploy refuses to start when its process runs inside the cgroup of `fm-imessage.service` or `fm-imessage@<slot>.service` (it reads `/proc/self/cgroup`): the slot units use `KillMode=mixed`, so stopping the unit would end the deploy and leave the line down.
 Run it from outside the bridge units, for example with `systemd-run --user --scope`.
@@ -575,9 +575,9 @@ Run it from outside the bridge units, for example with `systemd-run --user --sco
   The next deploy replaces that slot's directory, so the copy is the way back.
   The deploy never deletes a copy: remove old ones by hand (a slot is about 135 MB with its `node_modules`).
   It also appends one JSON line to `~/.local/state/fm-imessage/deploys.jsonl`: `time`, `slot`, `commit` and `bridge_sha256` (the sha256 of the deployed `bridge.ts`).
-  `commit` is `git rev-parse HEAD` of `FM_DEPLOY_SOURCE_DIR` (the Ansible role sets it to the Crewship checkout), or `none` when that is not a git worktree.
+  `commit` is `git rev-parse HEAD` of `FM_DEPLOY_SOURCE_DIR`, or `none` when it is unset or not a git worktree. A switch does not set it, so its deploys record `none`.
   A failed copy or record prints a warning and does not undo the deploy.
-- **Retry after a failure.** A deploy records a hash of the staged files and the rendered units in `~/.local/state/fm-imessage/deployed` only when it succeeds. The Ansible role runs `imessage-deploy.ts needed` on every apply (exit 3: not deployed) and deploys whenever it answers 3, so a failed deploy runs again at the next apply.
+- **Retry after a failure.** A deploy records a hash of the staged files and the rendered units in `~/.local/state/fm-imessage/deployed` only when it succeeds. A switch runs `imessage-deploy.ts needed` (exit 3: not deployed) and deploys whenever it answers 3, so a failed deploy runs again at the next switch.
   A rollout or rollback does not reset a slot's start limit.
   Use `recover` to reset the start limit of the active slot.
 - **No slot serving.** A deploy first waits up to 120 s (`FM_DEPLOY_SETTLE_MS`) for a slot that is starting or waiting to restart.
@@ -749,7 +749,7 @@ Older rows fill the memory but do not trigger replies.
 With no saved position, the service starts at the end of both logs.
 The desk does not show a typing indicator.
 
-Set `crewship_instagram_dm_operator`, and the playbook installs the unit with the listener. The settings are the `crewship_instagram_desk_*` variables in `blueprint/ansible/group_vars/all/instagram_dm.yml`: `model` (default `claude-haiku-5-5`), `owner_name`, `supervisor_model`, `quiet_ms`, and `reel_quiet_ms`.
+Set `crewship_instagram_dm_operator`, and a switch installs the unit with the listener. The settings are the `crewship_instagram_desk_*` keys of `crewship.vars` in the host flake: `model` (default `claude-haiku-5-5`), `owner_name`, `supervisor_model`, `quiet_ms`, and `reel_quiet_ms`.
 
 ## Set up the Photon project
 

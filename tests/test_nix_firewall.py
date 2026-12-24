@@ -640,7 +640,7 @@ def test_firewall_load_bounded_event_sequences(tmp_path: Path):
     drop_old (the same switch by an older crewship-pull, which has no release)}, each
     switch with the live SSH port either allowed or missing, with UFW enabled and running
     at the start or never enabled. sshd listens on 2222, and UFW's saved rules allow only
-    22, as on a host whose Ansible run allowed 22 before Nix moved sshd. A boot runs with
+    22, as on a 0.4 host that allowed 22 before Nix moved sshd. A boot runs with
     the port list of the last switch, because that is the unit file it starts from. A boot
     clears the kernel's rules, starts UFW when it is enabled, as ufw.service does, sets
     log_martians to 1, as crewship-sysctl.service does after ufw.service, and then runs

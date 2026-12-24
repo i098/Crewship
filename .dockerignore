@@ -118,12 +118,6 @@ tests/*
 !tests/container-smoke.sh
 
 # Retired terminal tooling is not shipped in worker images.
-blueprint/ansible/tasks/herdr*.yml
-blueprint/ansible/tasks/stall_nudge.yml
-blueprint/ansible/tasks/stuck_composer.yml
-blueprint/ansible/templates/herdr*
-blueprint/ansible/templates/fm-main-stall-nudge*
-blueprint/ansible/templates/stuck-composer.check.sh.j2
 blueprint/maintenance/herdr*
 blueprint/maintenance/fm-main-stall-nudge
 blueprint/config/herdr*

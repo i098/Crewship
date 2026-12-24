@@ -5,16 +5,11 @@ The scripts run with stub `docker` and `sudo` commands.
 """
 
 import fcntl
-import getpass
 import importlib.util
 import json
 import os
-import pwd
 import shutil
-import stat
 import subprocess
-import sys
-import tempfile
 import time
 from pathlib import Path
 
@@ -45,13 +40,6 @@ REPOS = [
     {"repo": "acme/mixed", "slots": 1, "labels": ["self-hosted", "Linux", "one", "two"]},
 ]
 # A CI pool entry with the legacy AppArmor switch.
-DIND = {
-    "repo": "acme/e2e.tests",
-    "slots": 1,
-    "labels": ["linux", "e2e"],
-    "docker": "dind",
-    "userns": True,
-}
 
 
 @pytest.fixture
@@ -69,153 +57,9 @@ def home(tmp_path):
     return home
 
 
-def validator():
-    """The real check-config when runner-up is installed; otherwise one that accepts any file."""
-    program = shutil.which("runner-up") or str(Path.home() / ".local/bin/runner-up")
-    return f"{program} check-config --config %s" if os.access(program, os.X_OK) else "true %s"
-
-
-def apply(
-    home,
-    runner_up,
-    *flags,
-    facts=None,
-    docker_stub=None,
-    user=None,
-    become_target=False,
-    extra_vars=None,
-):
-    playbook = home.parent / "runner_up.yml"
-    if not (home.parent / "templates").exists():
-        (home.parent / "templates").symlink_to(ROOT / "blueprint/ansible/templates")
-    playbook.write_text(
-        yaml.safe_dump(
-            [
-                {
-                    "hosts": "localhost",
-                    "connection": "local",
-                    "gather_facts": False,
-                    "vars_files": [
-                        str(f)
-                        for f in sorted((ROOT / "blueprint/ansible/group_vars/all").glob("*.yml"))
-                    ],
-                    "tasks": [
-                        {
-                            "ansible.builtin.import_tasks": str(
-                                ROOT / "blueprint/ansible/tasks/runner_up.yml"
-                            )
-                        }
-                    ],
-                    "handlers": [
-                        {
-                            "name": "user",
-                            "ansible.builtin.debug": {"msg": "x"},
-                            "listen": "reload user systemd",
-                        },
-                        {
-                            "name": "system",
-                            "ansible.builtin.debug": {"msg": "x"},
-                            "listen": "reload system systemd",
-                        },
-                    ],
-                }
-            ]
-        )
-    )
-    crewship = {
-        "user": user or getpass.getuser(),
-        "home": str(home),
-        "start_services": docker_stub is not None,
-        "runner_up": runner_up,
-    }
-    variables = {
-        "ansible_become": become_target,
-        "crewship_repo": str(ROOT),
-        "crewship_blueprint": str(ROOT / "blueprint"),
-        "crewship_become_target": become_target,
-        "crewship_runner_up_slice_dir": str(home.parent / "etc"),
-        "crewship_runner_up_check": validator(),
-        "ansible_facts": facts or {},
-        "crewship": crewship,
-    }
-    variables.update(extra_vars or {})
-    environment = os.environ.copy()
-    if facts and facts.get("distribution_version") == "24.04":
-        device = home.parent / "test-block-device"
-        runner_up.setdefault("io_write_device", str(device))
-        lsblk = home / ".local/bin/lsblk"
-        lsblk.write_text(
-            f'#!/bin/sh\n[ "$5" = {json.dumps(str(device))} ] || exit 1\n'
-            f"exec findmnt -rn -o MAJ:MIN -T {json.dumps(str(home))}\n"
-        )
-        lsblk.chmod(0o755)
-        environment["PATH"] = f"{lsblk.parent}:{environment['PATH']}"
-    if docker_stub:
-        socket = home.parent / "docker.sock"
-        socket.touch()
-        bin_dir, log = docker_stub
-        shutil.copy2(bin_dir / "cat", home / ".local/share/runner-up/shim/cat")
-        if (bin_dir / "dpkg").exists():
-            shutil.copy2(bin_dir / "dpkg", home / ".local/share/runner-up/shim/dpkg")
-        # The image task runs runner-up-maintain with PATH set to the shim folder, then
-        # /usr/local/sbin through /bin. A NixOS host has no flock in those folders.
-        flock = shutil.which("flock")
-        system = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
-        if flock and not shutil.which("flock", path=system):
-            link = home / ".local/share/runner-up/shim/flock"
-            link.unlink(missing_ok=True)
-            link.symlink_to(flock)
-        systemctl = home / ".local/bin/systemctl"
-        systemctl.write_text(
-            "#!/bin/sh\n"
-            f'case " $* " in *" daemon-reload "*) printf "systemctl %s\\n" "$*" >> "{log}";; esac\n'
-            'case " $* " in *" runner-up.service "*) case " $* " in\n'
-            '  *" show "*) printf "%s\\n" LoadState=not-found ActiveState=inactive; exit 0;;\n'
-            '  *" is-enabled "*) exit 1;;\n'
-            "esac;; esac\n"
-            'case " $* " in *" show "*) printf "%s\\n" '
-            "LoadState=loaded ActiveState=active UnitFileState=enabled;; esac\n"
-            "exit 0\n"
-        )
-        systemctl.chmod(0o755)
-        variables["crewship_user_runtime_dir"] = str(home.parent)
-        environment.update(
-            RUNNER_UP_DOCKER=str(bin_dir / "docker"),
-            RUNNER_UP_DOCKER_SOCK=str(socket),
-            IMAGES=str(home.parent / "images"),
-            DOCKER_CGROUP_DRIVER="systemd",
-        )
-    (home.parent / "etc").mkdir(exist_ok=True)
-    result = subprocess.run(
-        [
-            Path(sys.executable).parent / "ansible-playbook",
-            "-i",
-            "localhost,",
-            str(playbook),
-            "--extra-vars",
-            json.dumps(variables),
-            *flags,
-        ],
-        cwd=home.parent,
-        env=environment,
-        capture_output=True,
-        text=True,
-    )
-    assert result.returncode == 0, result.stdout + result.stderr
-    return int(result.stdout.rsplit("changed=", 1)[1].split()[0])
-
-
 def config(home, instance="acme-web"):
     """The setup of one repository's coordinator (runner-up@<instance>)."""
     return json.loads((home / f".config/runner-up/{instance}.json").read_text())
-
-
-def instances(home):
-    return sorted(p.stem for p in (home / ".config/runner-up").glob("*.json"))
-
-
-def units(home):
-    return home / ".config/systemd/user"
 
 
 def runner(home, **extra):
@@ -229,298 +73,6 @@ def runner(home, **extra):
         "repos": REPOS,
         **extra,
     }
-
-
-def test_config_maps_every_entry_to_its_repositorys_places_and_pools(home):
-    apply(home, runner(home))
-    # One coordinator for each repository.
-    assert instances(home) == ["acme-api", "acme-engine", "acme-mixed", "acme-web"]
-    places = {}
-    for instance, repo, pools in (
-        ("acme-web", "acme/web", ["web"]),
-        ("acme-engine", "acme/engine", ["engine", "engine-quick"]),
-        # A reserved label is no pool: runner-up refuses it, and every self-hosted runner has it.
-        ("acme-api", "acme/api", ["api"]),
-        ("acme-mixed", "acme/mixed", ["one", "two"]),
-    ):
-        cfg = config(home, instance)
-        assert cfg["github"]["repos"] == [repo]
-        # No other repository's label: a pool is global to its coordinator and opens a scale set
-        # in every repository the coordinator serves.
-        assert [p["label"] for p in cfg["pools"]] == pools
-        assert [m["name"] for m in cfg["machines"]] == ["local"]
-        places.update({p["id"]: p for p in cfg["machines"][0]["places"]})
-    assert sorted(places) == [
-        "acme-api-1",
-        "acme-engine-1",
-        "acme-engine-2",
-        "acme-mixed-1",
-        "acme-web-1",
-        "acme-web-2",
-        "acme-web-3",
-        "engine-quick-1",
-    ]
-    # A named group keeps places of its own, so quick jobs never wait behind the long ones.
-    assert places["engine-quick-1"]["pools"] == ["engine-quick"]
-    assert places["acme-engine-1"]["pools"] == ["engine"]
-    assert places["acme-mixed-1"]["pools"] == ["one", "two"]
-    assert {p["provider"] for p in places.values()} == {"docker"}
-    assert {(p["cores"], p["memoryMB"]) for p in places.values()} == {(4, 8192)}
-
-
-def test_total_slots_is_split_across_coordinators_by_their_slots_and_logs_are_kept_for_a_week(home):
-    apply(home, runner(home))
-    cfg = config(home)
-    # 6 total slots over 3+3+1+1 repository slots: web 6*3//8=2, engine 2, api and mixed 6//8=0 raised to 1.
-    shares = {
-        name: (
-            config(home, name)["machines"][0]["cores"],
-            config(home, name)["machines"][0]["memoryMB"],
-        )
-        for name in instances(home)
-    }
-    assert shares == {
-        "acme-web": (2 * 4, 2 * 8192),
-        "acme-engine": (2 * 4, 2 * 8192),
-        "acme-api": (1 * 4, 1 * 8192),
-        "acme-mixed": (1 * 4, 1 * 8192),
-    }
-    assert cfg["logKeepDays"] == 7
-    # Each coordinator keeps its own state, so two never share a session file.
-    assert cfg["stateDir"] == f"{home.parent}/data/runner-up/acme-web"
-    assert config(home, "acme-api")["stateDir"] == f"{home.parent}/data/runner-up/acme-api"
-
-
-def test_the_single_coordinator_of_the_earlier_layout_is_removed(home):
-    (units(home) / "default.target.wants").mkdir()
-    old = [
-        units(home) / "runner-up.service",
-        units(home) / "default.target.wants/runner-up.service",
-        home / ".config/runner-up/config.json",
-    ]
-    for path in old:
-        path.write_text("{}")
-    apply(home, runner(home))
-    assert not any(p.exists() or p.is_symlink() for p in old)
-    assert instances(home) == ["acme-api", "acme-engine", "acme-mixed", "acme-web"]
-
-
-def test_two_repositories_with_one_instance_name_write_nothing(home):
-    repos = [
-        {"repo": "a/b-c", "slots": 1, "labels": ["one"]},
-        {"repo": "a-b/c", "slots": 1, "labels": ["two"]},
-    ]
-    with pytest.raises(AssertionError, match="one runner-up instance name"):
-        apply(home, {"repos": repos})
-    assert instances(home) == []
-
-
-def test_another_machine_joins_with_a_hard_budget_and_serves_every_pool(home):
-    machine = {
-        "name": "laptop",
-        "ssh": ["ci@laptop"],
-        "slots": 1,
-        "job_cpus": 2,
-        "job_memory_gb": 4,
-        "cores": 2,
-        "memory_gb": 4,
-        "agent": "/opt/agent",
-    }
-    apply(home, runner(home, machines=[machine]))
-    cfg = config(home)
-    laptop = cfg["machines"][1]
-    assert (laptop["name"], laptop["ssh"], laptop["agent"]) == (
-        "laptop",
-        ["ci@laptop"],
-        "/opt/agent",
-    )
-    assert (laptop["cores"], laptop["memoryMB"]) == (2, 4096)
-    (place,) = laptop["places"]
-    assert (place["cores"], place["memoryMB"]) == (2, 4096)
-    assert place["pools"] == ["web"]  # the pools of the coordinator it joins
-    assert "image" not in place  # runner-up's own pinned runner image
-    # A machine's budget is not shared between coordinators, so no other one lists it.
-    assert [m["name"] for m in config(home, "acme-engine")["machines"]] == ["local"]
-
-
-def test_a_machine_joins_the_repository_that_the_setup_names(home):
-    machine = {
-        "name": "laptop",
-        "ssh": ["ci@laptop"],
-        "job_cpus": 2,
-        "job_memory_gb": 4,
-        "cores": 2,
-        "memory_gb": 4,
-    }
-    apply(home, runner(home, machines=[machine], machines_repo="acme/engine"))
-    assert [m["name"] for m in config(home, "acme-web")["machines"]] == ["local"]
-    laptop = config(home, "acme-engine")["machines"][1]
-    assert laptop["places"][0]["pools"] == ["engine", "engine-quick"]
-
-
-def unit_sections(path):
-    sections, current = {}, None
-    for line in path.read_text().splitlines():
-        line = line.strip()
-        if not line or line[0] in "#;":
-            continue
-        if line.startswith("[") and line.endswith("]"):
-            current = sections.setdefault(line[1:-1], {})
-        else:
-            key, _, value = line.partition("=")
-            current.setdefault(key, []).append(value)
-    return sections
-
-
-def test_the_slice_and_the_units_carry_the_caps(home):
-    apply(
-        home,
-        runner(home, cpu_weight=15, memory_max="30%", cpu_share=25),
-        facts={"processor_vcpus": 8},
-    )
-    slice_ = unit_sections(home.parent / "etc/runnerup.slice")["Slice"]
-    assert slice_["CPUWeight"] == ["15"]
-    assert slice_["IOWeight"] == ["20"]
-    assert slice_["MemoryMax"] == ["30%"]
-    # A hard cap for every coordinator together: a quarter of 8 CPUs.
-    assert slice_["CPUQuota"] == ["200%"]
-    service = unit_sections(units(home) / "runner-up@.service")["Service"]
-    assert any(
-        v.endswith("serve --config " + str(home) + "/.config/runner-up/%i.json")
-        for v in service["ExecStart"]
-    )
-    assert service["Nice"] == ["10"]
-    assert service["KillMode"] == ["process"]  # stopping the coordinator leaves running jobs alone
-    assert any(
-        v.startswith(f"PATH={home}/.local/share/runner-up/shim:") for v in service["Environment"]
-    )
-    assert service["ExecStartPre"] == [
-        f"{home}/.local/bin/runner-up-maintain start {home}/.config/runner-up/%i.json"
-    ]
-    clean = unit_sections(units(home) / "runner-up-clean.service")["Service"]
-    assert "RUNNER_UP_DISK_MAX_GB=50" in clean["Environment"]
-    assert clean["IOSchedulingClass"] == ["idle"]
-    assert (units(home) / "timers.target.wants/runner-up-clean.timer").is_symlink()
-    for instance in instances(home):
-        assert (units(home) / f"default.target.wants/runner-up@{instance}.service").is_symlink()
-    assert len(instances(home)) == 4
-
-
-def test_the_slice_caps_writes_only_when_a_disk_is_named(home):
-    path = home.parent / "etc/runnerup.slice"
-    apply(home, runner(home))
-    assert "IOWriteBandwidthMax" not in path.read_text()
-    apply(home, runner(home, io_write_device="/dev/sdc"))
-    slice_ = unit_sections(path)["Slice"]
-    assert slice_["IOWriteBandwidthMax"] == ["/dev/sdc 120M"]
-    assert slice_["IOWriteIOPSMax"] == ["/dev/sdc 600"]
-    apply(home, runner(home, io_write_device="/dev/sdc", io_write_mb=200, io_write_iops=900))
-    slice_ = unit_sections(path)["Slice"]
-    assert slice_["IOWriteBandwidthMax"] == ["/dev/sdc 200M"]
-    assert slice_["IOWriteIOPSMax"] == ["/dev/sdc 900"]
-
-
-def test_a_second_apply_changes_nothing_and_check_mode_writes_nothing(home):
-    assert apply(home, runner(home), "--check") > 0
-    assert not (home / ".config/runner-up/acme-web.json").exists()
-    assert apply(home, runner(home)) > 0
-    assert apply(home, runner(home)) == 0
-
-
-def _sudo_become_works(user):
-    if not shutil.which("sudo"):
-        return False
-    result = subprocess.run(
-        ["sudo", "-n", "-u", user, "true"], capture_output=True, timeout=30
-    )
-    return result.returncode == 0
-
-
-@pytest.mark.skipif(
-    os.geteuid() == 0,
-    reason="needs an unprivileged account that sudo can become",
-)
-def test_admin_launch_writes_runner_up_config_for_another_account():
-    """Issue #1733: an admin launch for the crew account wrote no config (EPERM)."""
-    target = "nobody"
-    if getpass.getuser() == target or not _sudo_become_works(target):
-        pytest.skip("needs passwordless sudo to an unprivileged account")
-    account = pwd.getpwnam(target)
-    base = Path(tempfile.mkdtemp(prefix="crewship-runner-up-admin-"))
-    home = base / "home"
-    for path in (
-        ".local/bin",
-        ".local/share/runner-up/shim",
-        ".config/runner-up",
-        ".config/systemd/user",
-    ):
-        (home / path).mkdir(parents=True)
-    data = base / "data"
-    data.mkdir()
-    os.chmod(base, 0o755)
-    try:
-        subprocess.run(
-            [
-                "sudo",
-                "-n",
-                "chown",
-                "-R",
-                f"{account.pw_uid}:{account.pw_gid}",
-                str(home),
-                str(data),
-            ],
-            check=True,
-        )
-        # The become account cannot read files under a private checkout home (CI), so
-        # it needs a readable copy of the blueprint sources and the system interpreter
-        # that the inventory pins. Interpreter discovery would pick the uv virtualenv.
-        blueprint = base / "blueprint"
-        shutil.copytree(ROOT / "blueprint", blueprint)
-        interpreter = shutil.which("python3", path=host_path()) or sys.executable
-        (base / "etc").mkdir()
-        apply(
-            home,
-            runner(home),
-            user=target,
-            become_target=True,
-            # The fixup for an unprivileged become needs either setfacl or world-readable temp files.
-            extra_vars={
-                "ansible_shell_allow_world_readable_temp": True,
-                "ansible_python_interpreter": interpreter,
-                "crewship_blueprint": str(blueprint),
-            },
-        )
-        assert instances(home) == ["acme-api", "acme-engine", "acme-mixed", "acme-web"]
-        for name in instances(home):
-            info = (home / f".config/runner-up/{name}.json").stat()
-            assert info.st_uid == account.pw_uid
-            assert stat.S_IMODE(info.st_mode) == 0o644
-    finally:
-        subprocess.run(["sudo", "-n", "rm", "-rf", str(base)], capture_output=True)
-
-
-def test_a_repository_that_leaves_the_list_loses_its_unit_and_config_and_the_others_stay(home):
-    apply(home, runner(home))
-    (home / ".config/runner-up/config.json").write_text("{}")  # the old single-coordinator file
-    apply(home, runner(home, repos=[r for r in REPOS if r["repo"] != "acme/api"]))
-    assert instances(home) == ["acme-engine", "acme-mixed", "acme-web"]
-    wants = units(home) / "default.target.wants"
-    assert not (wants / "runner-up@acme-api.service").exists()
-    assert not (wants / "runner-up@config.service").exists()
-    assert (wants / "runner-up@acme-web.service").is_symlink()
-
-
-def test_github_default_and_runner_up_reserved_labels_do_not_make_pools(home):
-    reserved = ["self-hosted", "Linux", "Windows", "macOS", "X64", "ARM64", "ARM", "X86"]
-    repo = {"repo": "acme/web", "slots": 1}
-    with pytest.raises(ValueError, match="needs a label besides"):
-        ship.validate_config(document(runner_up={"repos": [{**repo, "labels": reserved}]}))
-    with_pool = {**repo, "labels": [*reserved, "web"]}
-    ship.validate_config(document(runner_up={"repos": [with_pool]}))
-    apply(home, runner(home, repos=[with_pool]))
-    cfg = config(home)
-    assert [pool["label"] for pool in cfg["pools"]] == ["web"]
-    assert cfg["machines"][0]["places"][0]["pools"] == ["web"]
 
 
 # --- ship.py checks ---------------------------------------------------------
@@ -543,119 +95,6 @@ def test_inspect_accepts_the_repos_and_refuses_a_pool_without_its_own_label():
 def test_inspect_refuses_runner_up_without_repos():
     with pytest.raises(ValueError, match="runner_up needs repos"):
         ship.validate_config(document(runner_up={}))
-
-
-def test_dind_places_only_serve_their_pool_locally(home, stubs):
-    dind = {key: value for key, value in DIND.items() if key != "userns"}
-    plain = {**dind, "repo": dind["repo"].upper(), "name": "plain", "labels": ["plain"]}
-    del plain["docker"]
-    machine = {"name": "laptop", "ssh": ["ci@laptop"], "cores": 8, "memory_gb": 16}
-    settings = runner(
-        home,
-        repos=[plain, dind, REPOS[1]],
-        machines=[machine],
-        io_write_device=str(home.parent / "test-block-device"),
-        io_write_mb=200,
-        io_write_iops=500,
-    )
-    ship.validate_config(document(runner_up=settings))
-    facts = {"distribution": "Ubuntu", "distribution_version": "24.04"}
-    apply(home, settings, facts=facts, docker_stub=stubs)
-    cfg = config(home, "acme-e2e-tests")
-    assert cfg["github"]["repos"] == ["acme/e2e.tests"]
-    assert instances(home) == ["acme-e2e-tests", "acme-engine"]
-    local, remote = cfg["machines"]
-    assert local["cores"] == 12
-    by_pool = {place["pools"][0]: place["image"] for place in local["places"]}
-    assert by_pool == {
-        "e2e": "crewship-ci-runner-dind:latest",
-        "plain": "crewship-ci-runner:latest",
-    }
-    assert remote["places"][0]["pools"] == ["plain"]
-    directory = home / ".local/share/runner-up"
-    service = unit_sections(units(home) / "runner-up@.service")["Service"]
-    assert (
-        f"RUNNER_UP_DIND_DOCKERFILE={directory}/runner-up-dind.Dockerfile" in service["Environment"]
-    )
-    assert f'"RUNNER_UP_GUARD_PATH={home.parent}/data"' in service["Environment"]
-    assert (directory / "runner-up-dind.Dockerfile").is_file()
-    assert (directory / "shim/dind-image").read_text().strip() == by_pool["e2e"]
-    image_service = unit_sections(units(home) / "runner-up-image.service")["Service"]
-    assert "RUNNER_UP_REFRESH_BASE=1" in image_service["Environment"]
-    assert (units(home) / "timers.target.wants/runner-up-image.timer").is_symlink()
-    limits = unit_sections(home.parent / "etc/runnerup.slice")["Slice"]
-    assert limits["IOWriteBandwidthMax"] == [f"{settings['io_write_device']} 200M"]
-    assert limits["IOWriteIOPSMax"] == [f"{settings['io_write_device']} 500"]
-    assert apply(home, settings, facts=facts, docker_stub=stubs) == 0
-
-
-def test_apply_refuses_dind_on_ubuntu_2604(home):
-    dind = {key: value for key, value in DIND.items() if key != "userns"}
-    facts = {"distribution": "Ubuntu", "distribution_version": "26.04"}
-    with pytest.raises(AssertionError, match="Docker-in-Docker requires Ubuntu 24.04"):
-        apply(home, runner(home, repos=[dind]), facts=facts)
-    assert instances(home) == []
-
-
-@pytest.mark.parametrize("settings", [{"data_dir": ""}, {"io_write_device": "/dev/null"}])
-def test_apply_refuses_dind_without_data_on_the_capped_device(home, settings):
-    dind = {key: value for key, value in DIND.items() if key != "userns"}
-    facts = {"distribution": "Ubuntu", "distribution_version": "24.04"}
-    with pytest.raises(AssertionError, match="data_dir must be on runner_up.io_write_device"):
-        apply(home, runner(home, repos=[dind], **settings), facts=facts)
-    assert instances(home) == []
-
-
-def test_deferred_apply_does_not_publish_dind_configs(home, stubs):
-    apply(home, runner(home))
-    original = config(home)
-    existing = {**REPOS[0], "repo": "ACME/Web", "docker": "dind", "labels": ["web-dind"]}
-    new = {key: value for key, value in DIND.items() if key != "userns"}
-    facts = {"distribution": "Ubuntu", "distribution_version": "24.04"}
-    apply(home, runner(home, repos=[existing, new]), facts=facts)
-    assert config(home) == original
-    assert "acme-e2e-tests" not in instances(home)
-    wants = units(home) / "default.target.wants"
-    assert not (wants / "runner-up@acme-e2e-tests.service").exists()
-    apply(home, runner(home, repos=[REPOS[1]]))
-    assert "acme-web" not in instances(home)
-    apply(home, runner(home, repos=[existing]), facts=facts)
-    assert "acme-web" not in instances(home)
-    assert not (wants / "runner-up@acme-web.service").exists()
-    slice_file = home.parent / "etc/runnerup.slice"
-    before = slice_file.stat().st_mtime_ns
-    apply(home, runner(home, repos=[existing, new]), facts=facts, docker_stub=stubs)
-    assert config(home)["pools"][0]["label"] == "web-dind"
-    assert config(home, "acme-e2e-tests")["pools"][0]["label"] == "e2e"
-    assert slice_file.stat().st_mtime_ns == before
-    calls = stubs[1].read_text().splitlines()
-    reload = calls.index("systemctl daemon-reload")
-    assert reload < next(
-        i for i, call in enumerate(calls) if call.startswith("docker image inspect ")
-    )
-
-
-def test_inspect_and_direct_apply_reject_a_pool_shared_by_plain_and_dind_places(home):
-    dind = {key: value for key, value in DIND.items() if key != "userns"}
-    plain = {**dind, "name": "plain", "labels": ["E2E"]}
-    del plain["docker"]
-    with pytest.raises(ValueError, match="both plain and Docker-in-Docker"):
-        ship.validate_config(document(runner_up={"repos": [dind, plain]}))
-    with pytest.raises(AssertionError, match="both plain and Docker-in-Docker"):
-        apply(home, runner(home, repos=[dind, plain]))
-    assert instances(home) == []
-
-
-@pytest.mark.parametrize("field", ["docker", "io_write_device", "io_write_mb", "io_write_iops"])
-def test_direct_apply_rejects_invalid_docker_and_io_settings(home, field):
-    settings = runner(home)
-    if field == "docker":
-        settings["repos"] = [{**REPOS[0], "docker": "DinD"}]
-    else:
-        settings[field] = "invalid"
-    with pytest.raises(AssertionError, match="ValidationError"):
-        apply(home, settings)
-    assert instances(home) == []
 
 
 @pytest.mark.parametrize(
@@ -988,12 +427,6 @@ def test_the_shim_limits_cargo_jobs_to_the_job_cpus(stubs, tmp_path):
     )
 
 
-def test_the_service_passes_the_job_cpus_to_the_shim(home):
-    apply(home, runner(home))
-    service = unit_sections(units(home) / "runner-up@.service")["Service"]
-    assert "RUNNER_UP_JOB_CPUS=4" in service["Environment"]
-
-
 def test_the_shim_uses_sudo_when_the_account_cannot_write_the_docker_socket(stubs, tmp_path):
     env = {"RUNNER_UP_DOCKER_SOCK": str(tmp_path / "missing.sock")}
     calls = run_script("runner-up-docker", stubs, "run", "img", env=env)
@@ -1008,31 +441,6 @@ def test_clean_removes_stopped_place_containers_and_layers_and_caps_the_build_ca
         "docker network prune --force --filter label=runner-up.dind --filter until=1h",
         "docker image prune --force",
         "docker builder prune --force --keep-storage 7GB",
-    ]
-
-
-def test_clean_runs_every_step_when_one_fails_and_fits_the_unit_deadline(stubs, home):
-    bin_dir, log = stubs
-    timeout = bin_dir / "timeout"
-    timeout.write_text(f'#!/bin/sh\necho "timeout $1 $2" >> {log}\nshift 2\nexec "$@"\n')
-    timeout.chmod(0o755)
-    env = {"DOCKER_FAILS": "container prune"}
-    calls = run_script("runner-up-maintain", stubs, "clean", env=env, code=1)
-    apply(home, runner(home))
-    service = unit_sections(units(home) / "runner-up-clean.service")["Service"]
-    (deadline,) = service["TimeoutStartSec"]
-    limits = [call.split()[1:] for call in calls if call.startswith("timeout ")]
-    assert len(limits) == 4
-    budget = sum(
-        int(kill.removeprefix("--kill-after=").removesuffix("s")) + int(limit)
-        for kill, limit in limits
-    )
-    assert budget < int(deadline)
-    assert [c.split()[1] for c in calls if c.startswith("docker ")] == [
-        "container",
-        "network",
-        "image",
-        "builder",
     ]
 
 
@@ -1432,23 +840,6 @@ def test_io_pause_rejects_the_whole_request_before_stopping_a_coordinator(stubs,
     assert not state.exists()
 
 
-def test_the_guard_timer_is_enabled_and_sets_the_levels(home):
-    apply(home, runner(home))
-    service = unit_sections(units(home) / "runner-up-guard.service")["Service"]
-    assert "RUNNER_UP_PAUSE_PCT=80" in service["Environment"]
-    assert "RUNNER_UP_RESUME_PCT=75" in service["Environment"]
-    assert (units(home) / "timers.target.wants/runner-up-guard.timer").is_symlink()
-
-
-def test_the_guard_unit_quotes_the_instance_list_so_systemd_keeps_every_name(home):
-    apply(home, runner(home))
-    service = unit_sections(units(home) / "runner-up-guard.service")["Service"]
-    (value,) = [e for e in service["Environment"] if "RUNNER_UP_INSTANCES" in e]
-    prefix = '"RUNNER_UP_INSTANCES='
-    assert value.startswith(prefix) and value.endswith('"')
-    assert sorted(value[len(prefix) : -1].split()) == instances(home)
-
-
 def test_the_image_is_built_with_the_build_output_removed_and_old_layers_pruned(stubs, tmp_path):
     dockerfile = tmp_path / "Dockerfile"
     dockerfile.write_text("FROM scratch\n")
@@ -1532,17 +923,6 @@ def test_the_docker_stand_in_refuses_the_status_filter_that_container_prune_reje
         str(old), stubs, "image", env={"RUNNER_UP_DOCKERFILE": str(dockerfile)}, code=1
     )
     assert calls[-1] == "docker image prune --force"
-
-
-def test_the_boot_unit_builds_a_missing_image_before_the_coordinators(home):
-    apply(home, runner(home))
-    boot = unit_sections(units(home) / "runner-up-image-boot.service")
-    assert boot["Service"]["ExecStart"][0].endswith("runner-up-maintain image --ensure")
-    assert boot["Service"]["Type"] == ["oneshot"]
-    assert (units(home) / "default.target.wants/runner-up-image-boot.service").is_symlink()
-    coordinator = unit_sections(units(home) / "runner-up@.service")["Unit"]
-    assert "runner-up-image-boot.service" in coordinator["After"][0].split()
-    assert "runner-up-image-boot.service" in coordinator["Wants"][0].split()
 
 
 def test_ensure_builds_nothing_while_the_image_exists_and_a_plain_image_run_always_builds(
@@ -1903,59 +1283,6 @@ def test_the_shim_starts_jobs_through_the_build_gate_when_it_is_set(stubs, tmp_p
         "docker run --cgroup-parent runnerup.slice --pids-limit 8192 img"
     )
     assert calls[1].startswith("docker run")
-
-
-def test_the_service_sets_the_build_gate_only_when_asked(home):
-    apply(home, runner(home))
-    env = unit_sections(units(home) / "runner-up@.service")["Service"]["Environment"]
-    assert not any(v.startswith("RUNNER_UP_BUILD_GATE") for v in env)
-    apply(home, runner(home, build_gate=True))
-    env = unit_sections(units(home) / "runner-up@.service")["Service"]["Environment"]
-    assert f"RUNNER_UP_BUILD_GATE={home}/.local/bin/build-gate" in env
-
-
-def test_apply_rejects_a_build_gate_slot_count_below_the_places_runner_up_can_hold(home):
-    with pytest.raises(AssertionError, match="build_gate_slots is below"):
-        apply(home, runner(home, build_gate=True, build_gate_slots=5))
-
-
-def test_the_build_gate_count_covers_the_jobs_the_coordinators_can_place(home):
-    repos = [{"repo": f"acme/r{i}", "slots": 1, "labels": [f"r{i}"]} for i in range(9)]
-    apply(home, runner(home, build_gate=True, repos=repos))
-    slots = int((home / ".local/share/build-gate/slots").read_text())
-    placed = sum(config(home, name)["machines"][0]["cores"] // 4 for name in instances(home))
-    assert placed > 6
-    assert slots >= placed
-
-
-def test_the_build_gate_install_writes_the_worker_slots_and_the_blaze_shim(home):
-    apply(home, runner(home, build_gate=True))
-    assert int((home / ".local/share/build-gate/worker-slots").read_text()) == 4
-    assert (home / ".local/bin/blaze").exists()
-    assert os.access(home / ".local/bin/blaze", os.X_OK)
-
-
-def test_the_build_gate_install_puts_the_shims_before_rustup_in_the_shell_path(home):
-    apply(home, runner(home, build_gate=True))
-    for shell in (".profile", ".bashrc"):
-        block = (home / shell).read_text().split("# BEGIN crewship build gate", 1)[1].split(
-            "# END crewship build gate", 1
-        )[0]
-        env = {
-            "HOME": str(home),
-            "PATH": host_path(home / ".cargo/bin", home / ".cargo/bin", home / ".local/bin"),
-        }
-        out = subprocess.run(
-            ["sh", "-c", block + "\nprintf '%s' \"$PATH\"\n"],
-            env=env,
-            capture_output=True,
-            text=True,
-            check=True,
-        ).stdout
-        parts = out.split(":")
-        assert parts.index(f"{home}/.local/bin") < parts.index(f"{home}/.cargo/bin")
-        assert parts.count(f"{home}/.local/bin") == 1
-        assert parts.count(f"{home}/.cargo/bin") == 1
 
 
 def test_the_runner_image_gives_sccache_a_longer_server_startup_timeout():

@@ -1,12 +1,10 @@
 import importlib.util
 import json
 import subprocess
-import sys
 from pathlib import Path
 
 import pytest
 import yaml
-from retired_probe import GROUP_VARS, PROBE
 
 ROOT = Path(__file__).parents[1]
 
@@ -236,57 +234,3 @@ def test_a_status_option_missing_from_the_project_stops_before_any_status_change
     assert github.board() == {}
 
 
-def _apply(tmp_path, home, github_board):
-    playbook = tmp_path / "playbook.yml"
-    if not playbook.exists():
-        (tmp_path / "templates").symlink_to(ROOT / "blueprint/ansible/templates")
-        playbook.write_text(yaml.safe_dump([{
-            "hosts": "localhost",
-            "connection": "local",
-            "gather_facts": False,
-            "vars_files": GROUP_VARS,
-            "tasks": [PROBE, {"ansible.builtin.import_tasks": str(ROOT / "blueprint/ansible/tasks/github_board.yml")}],
-            "handlers": [{"name": "Reload", "ansible.builtin.debug": {"msg": "reload"},
-                          "listen": "reload user systemd"}],
-        }]))
-    crewship_cfg = {"user": "coder", "home": str(home)}
-    if github_board:
-        crewship_cfg["github_board"] = github_board
-    variables = {
-        "crewship_cfg": crewship_cfg,
-        "crewship_local_bin": str(home / ".local/bin"),
-        "crewship_user_units": str(home / ".config/systemd/user"),
-        "crewship_firstmate_dir": str(home / "Dev/firstmate"),
-        "crewship_repo": str(ROOT), "crewship_blueprint": str(ROOT / "blueprint"),
-        "crewship_manage_services": False,
-        "crewship_path_checker": str(ROOT / "scripts/check_paths.py"),
-        "crewship_user_systemd_env": {},
-    }
-    result = subprocess.run(
-        [Path(sys.executable).parent / "ansible-playbook", "-i", "localhost,", str(playbook),
-         "--extra-vars", json.dumps(variables)],
-        cwd=tmp_path, capture_output=True, text=True,
-    )
-    assert result.returncode == 0, result.stdout
-    return result.stdout
-
-
-def test_apply_is_idempotent_and_removing_the_key_removes_the_timer(tmp_path):
-    home = tmp_path / "home"
-    units = home / ".config/systemd/user"
-    files = [
-        units / "github-board.service",
-        units / "github-board.timer",
-        units / "timers.target.wants/github-board.timer",
-        home / ".local/bin/github-board.py",
-    ]
-
-    _apply(tmp_path, home, BOARD)
-    assert all(path.exists() for path in files)
-    service = (units / "github-board.service").read_text()
-    assert f'github-board.py "{home}/Dev/firstmate" owner/board 3\n' in service
-    assert "changed=0" in _apply(tmp_path, home, BOARD)
-
-    _apply(tmp_path, home, None)
-    assert not any(path.exists() or path.is_symlink() for path in files)
-    assert "changed=0" in _apply(tmp_path, home, None)

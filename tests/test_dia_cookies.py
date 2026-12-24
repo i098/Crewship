@@ -4,7 +4,6 @@ import importlib.machinery
 import importlib.util
 import json
 import os
-import re
 import subprocess
 import sys
 import time
@@ -12,7 +11,6 @@ import types
 from pathlib import Path
 
 import pytest
-import yaml
 
 ROOT = Path(__file__).parents[1]
 SPEC = importlib.util.spec_from_file_location("ship_dia", ROOT / "scripts/ship.py")
@@ -115,14 +113,6 @@ def test_refresh_exit_codes_separate_stale_profile_from_failure(tmp_path):
     assert _refresh(tmp_path, f"echo '{ok}'").returncode == 0
 
 
-def test_unit_tolerates_only_the_stale_exit_code_not_a_failed_read(tmp_path):
-    unit = (ROOT / "blueprint/ansible/templates/dia-cookies.service.j2").read_text()
-    tolerated = {int(c) for c in re.search(r"^SuccessExitStatus=(.*)$", unit, re.M).group(1).split()}
-    stale = json.dumps({"profiles": {"P1": PROFILE}, "unread": {"P2": "Home"}})
-    assert _refresh(tmp_path, f"echo '{stale}'").returncode in tolerated
-    assert _refresh(tmp_path, "echo boom >&2; exit 255").returncode not in tolerated
-
-
 def test_debug_port_404_names_the_cause(tmp_path):
     result = _refresh(tmp_path, "echo 'urllib.error.HTTPError: HTTP Error 404: Not Found' >&2; exit 1")
     assert result.returncode == 1
@@ -202,64 +192,3 @@ def test_import_fleet_keeps_other_jar_entries(tmp_path, monkeypatch):
     assert json.loads(fleet_jar.read_text()).keys() == {"c.example|/|x", "b.example|/|sid"}
 
 
-def _apply(tmp_path, home, enabled):
-    if not (tmp_path / "templates").exists():
-        (tmp_path / "templates").symlink_to(ROOT / "blueprint/ansible/templates")
-    playbook = tmp_path / "playbook.yml"
-    playbook.write_text(
-        yaml.safe_dump(
-            [
-                {
-                    "hosts": "localhost",
-                    "connection": "local",
-                    "gather_facts": False,
-                    "handlers": [
-                        {"name": "reload", "ansible.builtin.debug": {"msg": "reload"}, "listen": "reload user systemd"}
-                    ],
-                    "tasks": [
-                        {
-                            "ansible.builtin.import_tasks": str(ROOT / "blueprint/ansible/tasks/dia_cookies.yml"),
-                            "when": "crewship_cfg.mac_ssh.dia_cookies | default(false) | bool",
-                        }
-                    ],
-                }
-            ]
-        )
-    )
-    mac_ssh = {"host": "mac.example", "user": "operator", **({"dia_cookies": True} if enabled else {})}
-    variables = {
-        "crewship_cfg": {"user": "coder", "home": str(home), "mac_ssh": mac_ssh},
-        "crewship_repo": str(ROOT),
-        "crewship_dia_cookies_bin": str(home / ".local/bin/dia-cookies"),
-        "crewship_user_units": str(home / ".config/systemd/user"),
-        "crewship_manage_services": False,
-    }
-    (home / ".local/bin").mkdir(parents=True, exist_ok=True)
-    (home / ".config/systemd/user").mkdir(parents=True, exist_ok=True)
-    result = subprocess.run(
-        [str(Path(sys.executable).parent / "ansible-playbook"), "-i", "localhost,", str(playbook),
-         "--extra-vars", json.dumps(variables)],
-        cwd=tmp_path, capture_output=True, text=True,
-    )
-    assert result.returncode == 0, result.stdout + result.stderr
-    return result.stdout
-
-
-def test_declining_installs_nothing(tmp_path):
-    home = tmp_path / "home"
-    _apply(tmp_path, home, enabled=False)
-    assert not (home / ".local/bin/dia-cookies").exists()
-    assert not list((home / ".config/systemd/user").iterdir())
-
-
-def test_accepting_installs_script_and_timer_idempotently(tmp_path):
-    home = tmp_path / "home"
-    _apply(tmp_path, home, enabled=True)
-    units = home / ".config/systemd/user"
-    script = home / ".local/bin/dia-cookies"
-    assert script.stat().st_mode & 0o777 == 0o755
-    assert (units / "timers.target.wants/dia-cookies.timer").is_symlink()
-    service = (units / "dia-cookies.service").read_text()
-    assert f"ExecStart={script} refresh" in service and "UMask=0077" in service
-    assert "OnUnitActiveSec=30min" in (units / "dia-cookies.timer").read_text()
-    assert "changed=0" in _apply(tmp_path, home, enabled=True)

@@ -1,5 +1,5 @@
-# Home-manager half of the edge area: password gateway + Cloudflare Quick Tunnel (gateway.yml),
-# optional `ssh mac` key + Host block (mac_ssh.yml), and optional Dia cookie sync (dia_cookies.yml).
+# Home-manager half of the edge area: password gateway + Cloudflare Quick Tunnel (gateway),
+# optional `ssh mac` key + Host block (mac_ssh), and optional Dia cookie sync (dia_cookies).
 { lib, pkgs, config, cs, ... }:
 let
   inherit (cs.doc) user home;
@@ -13,7 +13,7 @@ let
   gatewayPort = 20240;
   gatewayMetrics = "127.0.0.1:20241";
   allowHours = (cs.doc.gateway or { }).allow_hours or 24;
-  # Keep the exact Ansible/docs key path (~/.ssh/id_ed25519_mac) so existing `ssh mac` trust is preserved.
+  # Keep the documented key path (~/.ssh/id_ed25519_mac) so existing `ssh mac` trust is preserved.
   macSshKey = "${home}/.ssh/id_ed25519_mac";
   diaCookiesBin = "${localBin}/dia-cookies";
   tailnetIp = if cs.host.tailnetAddress != null then cs.host.tailnetAddress else "<this host tailnet IP>";

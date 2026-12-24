@@ -1,7 +1,7 @@
 // Detects which subscriptions and accounts exist on this host and writes the Usage TUI provider list.
 // Reads only provider names and account counts: never a key, token, email or id. Output is deterministic, so a re-run is a no-op.
 // Usage: usage-tui-detect [--check] [--print]   (--check writes nothing; --print shows the list)
-// Exit output: "changed" or "unchanged" on stdout, which Ansible reads for changed_when.
+// Exit output: "changed" or "unchanged" on stdout, for the caller to read.
 import { Database } from "bun:sqlite"
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs"
 import { dirname } from "node:path"

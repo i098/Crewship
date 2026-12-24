@@ -6,7 +6,6 @@ import sys
 from pathlib import Path
 
 import pytest
-import yaml
 
 ROOT = Path(__file__).parents[1]
 SPEC = importlib.util.spec_from_file_location("api_anything", ROOT / "scripts/api_anything.py")
@@ -61,14 +60,6 @@ def test_other_mcp_servers_stay_and_skills_carry_the_addendum(host):
     for rel in api_anything.SKILLS:
         text = (home / rel / "SKILL.md").read_text()
         assert text.startswith("upstream skill") and "Sharing is off" in text
-
-
-def test_playbook_env_matches_the_mcp_entry():
-    vars = yaml.safe_load((ROOT / "blueprint/ansible/group_vars/all/base.yml").read_text())
-    env = vars["crewship_managed_shell_env"]
-    assert env["API_ANYTHING_BROWSER_ROOTS"] == api_anything.ENV["API_ANYTHING_BROWSER_ROOTS"]
-    assert env["API_ANYTHING_HOME"] == "{{ crewship_api_anything_home }}"
-    assert vars["crewship_api_anything_home"].endswith("/.local/state/crewship/api-anything")
 
 
 def test_call_renews_the_login_from_the_jar_once_on_auth(tmp_path):

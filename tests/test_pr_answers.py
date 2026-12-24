@@ -21,22 +21,19 @@ SECOND = "fix(firstmate): refit the patch layer to upstream main 901ede9d"
 CHECKLIST = """- [x] One concern in this PR.
 - [x] The title uses the commit format, for example `fix(provisions): check the digest before install`.
 - [x] Tests pass (`uv run pytest`).
-- [x] Lint clean (`uv run ruff check`).
-{ansible}
-- [ ] Idempotent: `launch` → `launch` = `changed=0` on the second run. Not applicable: {why}
+{lint}
 - [x] A changelog fragment, `changelog.d/<issue>.<type>.md` (not a `CHANGELOG.md` edit), or the `no changelog` label.
 - [x] `/no-mistakes` run on the branch, or left for a maintainer to run.
 """
 FIRST_ANSWERS = "Closes #1817\n\n" + CHECKLIST.format(
-    ansible="- [x] Ansible syntax clean (`--syntax-check`).", why="only a test changed."
+    lint="- [x] Lint clean (`uv run ruff check`)."
 )
 SECOND_ANSWERS = (
     "Refs #1525: installed Firstmate homes still need this patch layer deployed and tested live "
     "after the merge.\n\n"
     + CHECKLIST.format(
-        ansible="- [ ] Ansible syntax clean (`--syntax-check`). "
-        "Not applicable: no Ansible files changed.",
-        why="no provisioning task changed, only Firstmate patches and a version pin.",
+        lint="- [ ] Lint clean (`uv run ruff check`). "
+        "Not applicable: only Firstmate patches and a version pin changed.",
     )
 )
 # The same renderer's text for one changed view, as a story shows it.
@@ -145,10 +142,10 @@ def test_a_batch_passes_on_the_answers_its_commits_carry(tmp_path):
         ({"tests/test_x.py": "x\n"}, f"{SECOND}: this commit adds no pr.d/**/*.md answers file."),
         (
             {"pr.d/refit-firstmate-patches.md": SECOND_ANSWERS.replace(
-                " Not applicable: no Ansible files changed.", ""
+                " Not applicable: only Firstmate patches and a version pin changed.", ""
             )},
             "pr.d/refit-firstmate-patches.md: Check the completed item or add Not applicable: "
-            "<reason>: Ansible syntax clean",
+            "<reason>: Lint clean (`uv run ruff check`).",
         ),
         (
             {"pr.d/refit-firstmate-patches.md": SECOND_ANSWERS.partition("\n\n")[2]},

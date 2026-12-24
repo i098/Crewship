@@ -2,14 +2,14 @@
 
 ## How it works
 
-Nix (`flake.nix` and `nix/`) sets up every host. `./ship.sh switch` writes a host flake from `.local/host.yml` and switches it; see [Install](docs/install.md#host-flake).
-`nix/render.py` still renders file tasks from `blueprint/ansible/`, which stays as their source until they are ported to `nix/system/`, `nix/home/`, and `nix/pkgs/`.
+Crewship is a Nix flake with a Python CLI.
+The flake (`flake.nix` and `nix/`) sets up every host: system-manager for the system half and Home Manager for the account.
+The CLI (`./ship.sh`, which runs `scripts/ship.py`) writes a host flake from `.local/host.yml` and switches it; see [Install](docs/install.md#host-flake).
 The source of truth is:
 
-- `flake.nix` and `nix/` - Nix system-manager modules (`nix/system/`), home-manager modules (`nix/home/`), pinned packages (`nix/pkgs/`), task renderer (`nix/render.py`), and golden checks (`nix/tests/`)
+- `flake.nix` and `nix/` - Nix system-manager modules (`nix/system/`), home-manager modules (`nix/home/`), pinned packages (`nix/pkgs/`), and golden checks (`nix/tests/`)
 - `blueprint/config/default.yml` - ship defaults (every field the schema requires)
 - `blueprint/schemas/crewship.schema.json` - JSON Schema for the host config
-- `blueprint/ansible/` - legacy task, template, and vars sources that `nix/render.py` reads
 - `scripts/ship.py` - CLI; see [Commands](docs/configuration.md#commands)
 - `scripts/provisions.py` - run-time steps of the home switch (`--nix`) and the repository tooling
 - `blueprint/fleet/` - runtime scripts deployed to `~/oss-fleet/` on the target host
@@ -18,10 +18,9 @@ The source of truth is:
 ## Design rules
 
 New host behavior goes in `nix/` modules (`nix/system/` or `nix/home/`) and packages in `nix/pkgs/`.
-`blueprint/ansible` gains no step that Nix lacks.
-`nix/tests/golden.py` includes each golden role's `<out>/unported` list, so `tests/test_nix_golden.py` (in the required `configuration and python checks` job) and `nix flake check` (when `nix/` or `flake.*` changes) fail on any change to the unported list; a pull request that changes the list updates `nix/tests/golden/` in the same pull request, and a new line is accepted only when Nix already has the step.
+`nix flake check` runs the golden checks in `nix/tests/` when `nix/` or `flake.*` changes.
 
-Every task is idempotent.
+Every switch is idempotent.
 A second `./ship.sh switch` with no change keeps the same generation; a new pin from the bump-nix-pins job is the expected change.
 
 `./ship.sh plan` builds without a switch and lists the units and files that would change; see [Commands](docs/configuration.md#commands).
@@ -37,7 +36,7 @@ Do not add unconditional restarts or bare commands.
 
 ## Working on Crewship itself
 
-Users install Crewship with the one-line installers in [SETUP.md](SETUP.md). Clone the repository only to change Crewship or to run the playbook from a checkout.
+Users install Crewship with the one-line installers in [SETUP.md](SETUP.md). Clone the repository only to change Crewship or to switch a host from a checkout.
 
 You need Ubuntu 24.04 or 26.04 on x86_64 or aarch64 with systemd, a non-root account with sudo, Python 3.12+, `git`, and `gh`. [`blueprint/cloud-init/user-data.yaml`](blueprint/cloud-init/user-data.yaml) can preinstall the OS packages on first boot.
 
@@ -113,9 +112,6 @@ scripts/test-affected
 # /usr/bin:/bin. scripts/test-affected and CI put the pinned test toolset (nix build .#test-tools) in that PATH
 # through CREWSHIP_TEST_TOOLS; without Nix the host's own system programs serve.
 
-# Ansible syntax check
-uv run ansible-playbook -i blueprint/ansible/inventory.yml blueprint/ansible/site.yml --syntax-check
-
 # Optional pre-push hook: ruff and bash -n on the files you changed, about 2 s
 ln -sf "$PWD/scripts/pre-push" "$(git rev-parse --git-path hooks)/pre-push"
 ```
@@ -150,20 +146,16 @@ A test or smoke must never send a call to that session.
 2. Add `nix/pkgs/<tool>.nix` using `nix/pkgs/lib/mk-pinned.nix` (for prebuilt binaries or npm packages) or `rustPlatform.buildRustPackage` (for Rust crates).
    Wire it into `nix/system/` or `nix/home/`, and use `ca-bundle` for any tool that makes TLS connections.
 3. Verify the package builds cleanly with `nix build .#<tool>` and passes `nix flake check`.
-4. Do not add new Ansible steps; see the unported freeze rule above.
-5. Update `docs/dependencies.md` with the tool's source, pin policy, and verification method, and update `docs/architecture.md` if the tool changes the host's architecture.
-6. Add or update tests in `tests/`.
+4. Update `docs/dependencies.md` with the tool's source, pin policy, and verification method, and update `docs/architecture.md` if the tool changes the host's architecture.
+5. Add or update tests in `tests/`.
 
 ## Adding a new fleet guard
 
-Fleet guards (`blueprint/fleet/`) are runtime scripts deployed to `~/oss-fleet/` on the box. They are not Ansible modules — they are plain shell/TypeScript that systemd units run.
+Fleet guards (`blueprint/fleet/`) are runtime scripts deployed to `~/oss-fleet/` on the box. They are plain shell/TypeScript that systemd user units run.
 
 1. Write the script in `blueprint/fleet/doctor/` or `blueprint/fleet/browsers/`.
-2. Add a `.j2` unit template in `blueprint/ansible/templates/`.
-3. Wire it in `blueprint/ansible/tasks/fleet_guards.yml` (or `fleet-browsers.yml`) and in `nix/home/guards.nix` (or `nix/home/desktop.nix`) for Nix-managed hosts.
-4. Add guard units to `crewship_fleet_guard_units` and enabled units to `crewship_fleet_guard_enabled_units` in `blueprint/ansible/group_vars/all/fleet.yml`.
-   Use `crewship_fleet_browser_units` and `crewship_fleet_browser_enabled_units` for the browser ladder.
-5. Update `docs/fleet-guards.md`.
+2. Add its service and timer units in `nix/home/guards.nix` (or `nix/home/desktop.nix` for the browser ladder), with a `timers.target.wants` link for a unit that starts on its own.
+3. Update `docs/fleet-guards.md`.
 
 ## Commits and branches
 
@@ -234,13 +226,12 @@ The script applies the form's label and rejects missing required fields or commi
   Follow the [Review evidence guide](docs/review-evidence.md) for what to capture and where to put it.
   Name the commands you ran and their results under `Test evidence`; do not claim checks you did not run.
   Keep each checklist item and mark completed items with `[x]`.
-  Leave an inapplicable item unchecked and explain why beside it, such as `Not applicable: no Ansible files changed`.
+  Leave an inapplicable item unchecked and explain why beside it, such as `Not applicable: no Python files changed`.
   Use visible text in sections and reasons; comments, empty markup, link definitions, and whitespace entities alone do not count.
   Inline and fenced code can supply content.
   A commit message that quotes a closing keyword fails the check: write the keyword without an issue number, or reword the commit with `git commit --amend` or a rebase on the PR branch.
 - Tests pass (`uv run pytest`).
 - Lint clean (`uv run ruff check`).
-- Ansible syntax clean (`--syntax-check`).
 - Idempotent: a second `./ship.sh switch` with no change keeps the same generation.
   A newer release or source update shows as an expected change in the toolchain step.
 - Running `/no-mistakes` on the branch when the PR work is done is welcome but optional. You may open a direct PR without it; a maintainer then runs `/no-mistakes` on that PR.

@@ -67,15 +67,6 @@ jobs:
           echo "before: $before"
           echo "after:  $after"
           test "$before" = "$after"
-      - name: launch and chart name their replacement
-        run: |
-          cd "$HOME/Crewship"
-          for cmd in launch chart; do
-            rc=0; out=$(./ship.sh "$cmd" 2>&1) || rc=$?
-            echo "$out"
-            test "$rc" = 2
-            grep -q replaced <<<"$out"
-          done
       # An update reruns the installer over a switched host, where the Nix home config owns ~/.local/bin.
       - name: A rerun of the installer updates the switched host
         run: |
