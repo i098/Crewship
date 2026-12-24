@@ -27,6 +27,8 @@ git diff main... | ponytail-review --stdin
 
 Use `ponytail-review`, not the `/ponytail-review` slash command: the slash command is a Claude plugin and is unavailable under other harnesses, so workers on pi could not run it. The wrapper builds its prompt from the plugin's own files, so it is the same review from anywhere.
 
+The wrapper runs the review with omp. When omp is missing or has no model sign-in, it runs the same prompt with `claude -p`; `PONYTAIL_REVIEW_AGENT=omp` or `=claude` picks one.
+
 A large lean diff is fine. A small bloated one is not.
 
 ## Splitting

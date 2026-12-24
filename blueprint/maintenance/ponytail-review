@@ -26,13 +26,19 @@
 #
 # EXIT CODES
 #   0  exactly one approved positive verdict and no explicit findings
-#   1  usage, missing plugin or omp, empty diff, model refusal, or omp failure - NEVER a pass
+#   1  usage, missing plugin or agent, empty diff, model refusal, or agent failure - NEVER a pass
 #   2  explicit findings, missing verdict, or multiple verdicts: not a pass
 #
 # FAIL-CLOSED
 #   A missing plugin or agent exits 1 with a named reason. It never prints a
 #   pass it did not get: a gate that silently succeeds is worse than no gate,
 #   because it launders "not run" into "reviewed".
+#
+# AGENT
+#   omp runs the review. When omp is missing or has no model sign-in, Claude Code
+#   (`claude -p`, read-only tools, no settings) runs the same prompt instead, so a host
+#   signed in to only one of them can still review. PONYTAIL_REVIEW_AGENT=omp or
+#   =claude forces one. The plugin files still come from omp's install.
 
 set -uo pipefail
 
@@ -49,7 +55,12 @@ esac
 
 [ -f "$CMD_TOML" ] || die "plugin command not found at $CMD_TOML - the gate cannot run, do not report a pass"
 [ -f "$SKILL_MD" ] || die "plugin skill not found at $SKILL_MD - the gate cannot run, do not report a pass"
-command -v omp >/dev/null 2>&1 || die "no 'omp' binary on PATH - the gate cannot run, do not report a pass"
+agent="${PONYTAIL_REVIEW_AGENT:-}"
+if [ -z "$agent" ]; then
+  if command -v omp >/dev/null 2>&1; then agent=omp; else agent=claude; fi
+fi
+case "$agent" in omp|claude) ;; *) die "PONYTAIL_REVIEW_AGENT must be omp or claude, not '$agent'" ;; esac
+command -v "$agent" >/dev/null 2>&1 || die "no '$agent' binary on PATH - the gate cannot run, do not report a pass"
 
 # Collect the diff.
 diff_text=""
@@ -89,10 +100,28 @@ $(cat "$SKILL_MD")" \
 # A refusal is never retried: it is a real verdict about the diff.
 model="${PONYTAIL_REVIEW_MODEL:-anthropic/claude-sonnet-5}"
 tries="${PONYTAIL_REVIEW_RETRIES:-4}"
+repo=$(git rev-parse --show-toplevel 2>/dev/null || pwd)
+review() {
+  if [ "$agent" = claude ]; then
+    # Claude Code takes the bare model id; empty --setting-sources keeps the host's hooks and plugins out.
+    # The plugin prompt asks to read the callers first, so it gets read-only tools on the checkout.
+    claude -p --model "${model#*/}" --tools Read,Grep,Glob --add-dir "$repo" --append-system-prompt "The repository under review is at $repo." --no-session-persistence \
+      --disable-slash-commands --strict-mcp-config --setting-sources ""
+  else
+    omp -p --model "$model" --no-rules --no-skills --no-extensions
+  fi
+}
 attempt=0
 while :; do
   attempt=$((attempt+1))
-  out=$(cd "${TMPDIR:-/tmp}" && printf '%s' "$prompt" | omp -p --model "$model" --no-rules --no-skills --no-extensions 2>&1) && break
+  out=$(cd "${TMPDIR:-/tmp}" && printf '%s' "$prompt" | review 2>&1) && break
+  # omp exits 1 with this line when it has no credential for the model's provider.
+  if [ "$agent" = omp ] && [ -z "${PONYTAIL_REVIEW_AGENT:-}" ] && command -v claude >/dev/null 2>&1 &&
+     printf '%s' "$out" | grep -q "No API key found"; then
+    agent=claude
+    attempt=0
+    continue
+  fi
   if [ "$attempt" -lt "$tries" ] && printf '%s' "$out" | grep -qiE "concurrency|429|rate.?limit|overloaded|5[0-9][0-9] |ECONNRESET|socket hang up|timed? ?out"; then
     sleep $((attempt * 15))
     continue
@@ -103,7 +132,7 @@ while :; do
   if printf '%s' "$out" | grep -qiE "safeguard|usage polic|acceptable use|refus|declin"; then
     die "the review model ($model) refused to run this diff, which is NOT a pass. Try another model with PONYTAIL_REVIEW_MODEL=<name>, and report the refusal rather than shipping unreviewed: $(printf '%s' "$out" | head -3)"
   fi
-  die "omp failed to produce a review (model $model): $(printf '%s' "$out" | head -3)"
+  die "$agent failed to produce a review (model $model): $(printf '%s' "$out" | head -3)"
 done
 
 printf '%s\n' "$out"
