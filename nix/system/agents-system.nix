@@ -29,25 +29,50 @@ let
   # does not start, and restartIfChanged = false keeps a changed daemon running.
   blazeStaged = blazeXfsEnabled && !cs.doc.start_services;
   blazeUnits = [ "crewship-blaze-xfs-clean.service" "crewship-blaze-xfs-clean.timer" ];
-  blazeStagedUnits = pkgs.runCommand "crewship-blaze-staged-units" { } (
+
+  tmpInodeGuardCfg = config.crewship.tmpInodeGuard;
+  tmpInodeGuardStaged = tmpInodeGuardCfg.enable && !cs.doc.start_services;
+  tmpInodeGuardUnits = [ "tmp-inode-guard.service" "tmp-inode-guard.timer" ];
+
+  # system-manager links each top-level entry of systemd.packages directly, so two packages
+  # with timers.target.wants collide; merge all staged units into one derivation.
+  stagedUnitNames =
+    lib.optionals blazeStaged blazeUnits
+    ++ lib.optionals tmpInodeGuardStaged tmpInodeGuardUnits;
+  stagedUnits = pkgs.runCommand "crewship-agents-staged-units" { } (
     ''
       d=$out/lib/systemd/system
       mkdir -p $d
     ''
     + lib.concatMapStrings (
-      name:
+      unitName:
       let
-        unit = config.systemd.units.${name};
+        unit = config.systemd.units.${unitName};
       in
       ''
-        cp ${pkgs.writeText name unit.text} $d/${name}
+        cp ${pkgs.writeText unitName unit.text} $d/${unitName}
       ''
       + lib.concatMapStrings (target: ''
         mkdir -p $d/${target}.wants
-        ln -s ../${name} $d/${target}.wants/${name}
+        ln -s ../${unitName} $d/${target}.wants/${unitName}
       '') unit.wantedBy
-    ) blazeUnits
+    ) stagedUnitNames
   );
+  tmpInodeGuardBin = pkgs.writeShellScript "tmp-inode-guard" ''
+    export PATH=${lib.makeBinPath [ pkgs.coreutils pkgs.findutils pkgs.gnugrep pkgs.gawk ]}:$PATH
+    exec ${pkgs.bash}/bin/bash ${../../blueprint/maintenance/tmp-inode-guard} "$@"
+  '';
+  tmpInodeGuardUndo = pkgs.writeText "tmp-inode-guard-undo" ''
+    # Managed by Crewship (Nix): undo steps for tmp-inode-guard.
+    # Persistent undo (survives system-manager switches):
+    #   Set `crewship.tmpInodeGuard.enable = false;` in the host Nix config and switch.
+    # Immediate stop on the host:
+    systemctl disable --now tmp-inode-guard.timer
+    # Hand-installed pre-Nix cleanup (only when these paths are not Nix-managed symlinks):
+    rm -f /etc/systemd/system/tmp-inode-guard.timer /etc/systemd/system/tmp-inode-guard.service /usr/local/sbin/tmp-inode-guard
+    rm -rf /usr/local/share/tmp-inode-guard
+    systemctl daemon-reload
+  '';
 
   # Pinned harnesses and core tools live in /nix/store, which remains readable under ProtectSystem=strict
   # and ProtectHome=tmpfs, so the sandboxed agent session can launch them directly in its work folder.
@@ -186,6 +211,8 @@ let
   '';
 in
 {
+  crewship.tmpInodeGuard.enable = lib.mkDefault (cs.on "agents");
+
   users.groups = lib.mkIf agentCfg.enable {
     ${agentUser} = { };
   };
@@ -228,6 +255,11 @@ in
       "L+ ${agentHome}/.npmrc - ${agentUser} ${agentUser} - /etc/crewship/agent-npmrc"
       "L+ ${agentHome}/.config/uv/uv.toml - ${agentUser} ${agentUser} - /etc/crewship/agent-uv.toml"
     ]
+    ++ lib.optionals tmpInodeGuardCfg.enable [
+      "L+ /usr/local/sbin/tmp-inode-guard - root root - ${tmpInodeGuardBin}"
+      "d /usr/local/share/tmp-inode-guard 0755 root root -"
+      "L+ /usr/local/share/tmp-inode-guard/UNDO - root root - ${tmpInodeGuardUndo}"
+    ]
     ++ lib.optionals blazeXfsEnabled [
       # Parent directories under home listed explicitly so tmpfiles never creates them as root.
       # base.nix lists ~/.config, ~/.local, ~/.local/share and ~/.local/share/crewship with a mode it sets only on
@@ -267,65 +299,97 @@ in
     '';
   };
 
-  systemd.packages = lib.optional blazeStaged blazeStagedUnits;
+  systemd.packages = lib.optional (stagedUnitNames != [ ]) stagedUnits;
 
-  systemd.services = lib.mkIf blazeXfsEnabled {
-    # Never restarted on switch: a restart terminates in-flight builds (docs/runner-up.md).
-    blaze-pinned = {
-      description = "Pinned Blaze daemon (Crewship managed)";
-      wantedBy = [ (if blazeStaged then "default.target" else "multi-user.target") ];
-      restartIfChanged = false;
-      unitConfig = {
-        RequiresMountsFor = blazeXfsMount;
-        StartLimitIntervalSec = 900;
-        StartLimitBurst = 30;
+  systemd.services = lib.mkMerge [
+    (lib.mkIf blazeXfsEnabled {
+      # Never restarted on switch: a restart terminates in-flight builds (docs/runner-up.md).
+      blaze-pinned = {
+        description = "Pinned Blaze daemon (Crewship managed)";
+        wantedBy = [ (if blazeStaged then "default.target" else "multi-user.target") ];
+        restartIfChanged = false;
+        unitConfig = {
+          RequiresMountsFor = blazeXfsMount;
+          StartLimitIntervalSec = 900;
+          StartLimitBurst = 30;
+        };
+        serviceConfig = {
+          User = user;
+          Group = group;
+          LimitMEMLOCK = "64M";
+          MemoryMax = "32G";
+          Environment = [
+            "HOME=${home}"
+            "BLAZE_STORE_MAX_GB=12"
+          ];
+          EnvironmentFile = "/etc/crewship/blaze-xfs.env";
+          ExecStartPre = "${localPkgs.blaze}/bin/blaze-bin toolchain";
+          ExecStart = "${localPkgs.blaze}/bin/blaze-bin serve --memory-gb 24";
+          Restart = "on-failure";
+          RestartSec = "15s";
+          TimeoutStartSec = 300;
+          TimeoutStopSec = 300;
+        };
       };
-      serviceConfig = {
-        User = user;
-        Group = group;
-        LimitMEMLOCK = "64M";
-        MemoryMax = "32G";
-        Environment = [
-          "HOME=${home}"
-          "BLAZE_STORE_MAX_GB=12"
-        ];
-        EnvironmentFile = "/etc/crewship/blaze-xfs.env";
-        ExecStartPre = "${localPkgs.blaze}/bin/blaze-bin toolchain";
-        ExecStart = "${localPkgs.blaze}/bin/blaze-bin serve --memory-gb 24";
-        Restart = "on-failure";
-        RestartSec = "15s";
-        TimeoutStartSec = 300;
-        TimeoutStopSec = 300;
-      };
-    };
 
-    crewship-blaze-xfs-clean = {
-      enable = !blazeStaged;
-      description = "Blaze XFS image clean-up (Crewship managed)";
-      unitConfig = {
-        RequiresMountsFor = blazeXfsMount;
+      crewship-blaze-xfs-clean = {
+        enable = !blazeStaged;
+        description = "Blaze XFS image clean-up (Crewship managed)";
+        unitConfig = {
+          RequiresMountsFor = blazeXfsMount;
+        };
+        serviceConfig = {
+          Type = "oneshot";
+          ExecStart = "${blazeCleanBin} ${blazeXfsMount}";
+          TimeoutStartSec = 1800;
+          Nice = 19;
+          IOSchedulingClass = "idle";
+        };
       };
-      serviceConfig = {
-        Type = "oneshot";
-        ExecStart = "${blazeCleanBin} ${blazeXfsMount}";
-        TimeoutStartSec = 1800;
-        Nice = 19;
-        IOSchedulingClass = "idle";
+    })
+    (lib.mkIf tmpInodeGuardCfg.enable {
+      tmp-inode-guard = {
+        enable = !tmpInodeGuardStaged;
+        description = "Remove stale throwaway test folders from /tmp when its inodes run low";
+        serviceConfig = {
+          Type = "oneshot";
+          Environment = [
+            "THRESHOLD=${toString tmpInodeGuardCfg.thresholdPercent}"
+            "AGE_MIN=${toString tmpInodeGuardCfg.ageMinutes}"
+          ];
+          ExecStart = "${tmpInodeGuardBin}";
+          Nice = 10;
+          IOSchedulingClass = "idle";
+        };
       };
-    };
-  };
+    })
+  ];
 
-  systemd.timers = lib.mkIf blazeXfsEnabled {
-    crewship-blaze-xfs-clean = {
-      enable = !blazeStaged;
-      description = "Blaze XFS image clean-up every day (Crewship managed)";
-      wantedBy = [ "timers.target" ];
-      timerConfig = {
-        OnCalendar = "daily";
-        RandomizedDelaySec = "1h";
-        Persistent = true;
-        Unit = "crewship-blaze-xfs-clean.service";
+  systemd.timers = lib.mkMerge [
+    (lib.mkIf blazeXfsEnabled {
+      crewship-blaze-xfs-clean = {
+        enable = !blazeStaged;
+        description = "Blaze XFS image clean-up every day (Crewship managed)";
+        wantedBy = [ "timers.target" ];
+        timerConfig = {
+          OnCalendar = "daily";
+          RandomizedDelaySec = "1h";
+          Persistent = true;
+          Unit = "crewship-blaze-xfs-clean.service";
+        };
       };
-    };
-  };
+    })
+    (lib.mkIf tmpInodeGuardCfg.enable {
+      tmp-inode-guard = {
+        enable = !tmpInodeGuardStaged;
+        description = "Check /tmp inode use every 30 minutes";
+        wantedBy = [ "timers.target" ];
+        timerConfig = {
+          OnBootSec = "10min";
+          OnUnitActiveSec = "30min";
+          Unit = "tmp-inode-guard.service";
+        };
+      };
+    })
+  ];
 }
