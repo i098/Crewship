@@ -9,6 +9,13 @@ let
   startServices = cs.doc.start_services;
   enableLinger = cs.doc.enable_linger;
   crewshipVerify = pkgs.callPackage ../pkgs/crewship-verify.nix { };
+  # Install only GNU coreutils sha256sum in /run/system-manager/sw/bin (ahead of
+  # ~/.nix-profile/bin and /usr/bin) so bazelisk's hash-only binary and Ubuntu's
+  # uutils default never shadow it without replacing other tools such as timeout.
+  gnuSha256sum = pkgs.runCommand "crewship-gnu-sha256sum" { } ''
+    mkdir -p $out/bin
+    ln -s ${pkgs.coreutils}/bin/sha256sum $out/bin/sha256sum
+  '';
   infinitaryAccount =
     let configured = cs.doc.infinitary.account or "";
     in if configured == "" then user else configured;
@@ -328,7 +335,7 @@ in
   # Area modules add their own daemon and runtime sets when they switch off Ansible.
   environment.systemPackages =
     pkgSets.base
-    ++ [ crewshipVerify ]
+    ++ [ crewshipVerify gnuSha256sum ]
     ++ lib.optionals (cs.on "development") pkgSets.development;
 
   environment.etc =
