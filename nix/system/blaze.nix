@@ -105,7 +105,7 @@ in
 
     systemd.services.infinitary-blaze-seed = {
       description = "Link pinned Blaze Rust toolchain and verify offline readiness (Crewship managed)";
-      wantedBy = [ "multi-user.target" ] ++ switchWanted;
+      wantedBy = if cs.doc.start_services then [ "multi-user.target" "system-manager.target" ] else [ "default.target" ];
       after = [ "infinitary-blaze-ram-xfs.service" ];
       wants = [ "infinitary-blaze-ram-xfs.service" ];
       serviceConfig = {
@@ -135,7 +135,7 @@ in
 
     systemd.timers.infinitary-blaze-prune = {
       description = "Hourly Blaze cache prune timer (Crewship managed)";
-      wantedBy = [ "timers.target" ] ++ switchWanted;
+      wantedBy = if cs.doc.start_services then [ "timers.target" "system-manager.target" ] else [ "default.target" ];
       timerConfig = {
         OnCalendar = "hourly";
         RandomizedDelaySec = "5m";
