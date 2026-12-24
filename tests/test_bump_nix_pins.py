@@ -1403,7 +1403,7 @@ def test_property_blaze_offline_picks_newest_mature_x86_64_release() -> None:
                 expected.append((pub, tag))
 
         def fake_fetch(url: str, what: str) -> bytes:
-            if "api.github.com" in url:
+            if url.startswith("https://api.github.com/repos/indexable-inc/blaze/releases"):
                 return json.dumps(releases).encode()
             tag = url.split("/download/")[1].split("/")[0]
             rel = next(r for r in releases if r["tag_name"] == tag)
