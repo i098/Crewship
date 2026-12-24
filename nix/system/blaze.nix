@@ -65,6 +65,10 @@ let
     ${pkgs.coreutils}/bin/mkdir -p -m 0700 ${lib.escapeShellArg "${b.home}/.blaze"} ${lib.escapeShellArg toolchainsDir}
     ${pkgs.coreutils}/bin/ln -sfn ${blazePkg}/share/blaze/toolchains/${toolchainName} ${lib.escapeShellArg "${toolchainsDir}/${toolchainName}"}
   '';
+
+  # Respect cs.doc.start_services: system-manager starts system-manager.target on every switch,
+  # so hosts staged with start_services = false keep only boot targets.
+  switchWanted = lib.optionals cs.doc.start_services [ "system-manager.target" ];
 in
 {
   config = lib.mkIf b.enable {
@@ -79,13 +83,13 @@ in
         options = "size=17G,mode=0700,nosuid,nodev";
         mountConfig.DirectoryMode = "0700";
         unitConfig.ConditionMemory = ">=${b.minMemory}";
-        wantedBy = [ "local-fs.target" "system-manager.target" ];
+        wantedBy = [ "local-fs.target" ] ++ switchWanted;
       }
     ];
 
     systemd.services.infinitary-blaze-ram-xfs = {
       description = "Mount 16 GiB RAM-backed XFS (reflink=1) Blaze cache (Crewship managed)";
-      wantedBy = [ "local-fs.target" "system-manager.target" ];
+      wantedBy = [ "local-fs.target" ] ++ switchWanted;
       after = [ "systemd-tmpfiles-setup.service" ];
       unitConfig = {
         ConditionMemory = ">=${b.minMemory}";
@@ -101,7 +105,7 @@ in
 
     systemd.services.infinitary-blaze-seed = {
       description = "Link pinned Blaze Rust toolchain and verify offline readiness (Crewship managed)";
-      wantedBy = [ "multi-user.target" "system-manager.target" ];
+      wantedBy = [ "multi-user.target" ] ++ switchWanted;
       after = [ "infinitary-blaze-ram-xfs.service" ];
       wants = [ "infinitary-blaze-ram-xfs.service" ];
       serviceConfig = {
@@ -131,7 +135,7 @@ in
 
     systemd.timers.infinitary-blaze-prune = {
       description = "Hourly Blaze cache prune timer (Crewship managed)";
-      wantedBy = [ "timers.target" "system-manager.target" ];
+      wantedBy = [ "timers.target" ] ++ switchWanted;
       timerConfig = {
         OnCalendar = "hourly";
         RandomizedDelaySec = "5m";
