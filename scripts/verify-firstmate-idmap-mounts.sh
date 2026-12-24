@@ -151,9 +151,15 @@ mount_idmap() {
 echo "INFO: work_dir=$WORK_DIR dirs=${SHARED_DIRS[*]} agent=${AGENT_UID}:${AGENT_GID} crew=${CREW_UID}:${CREW_GID}"
 echo "INFO: systemd=$(systemctl --version | head -n 1)"
 
-mkdir -p "$BACKING" "$CREW_FM" "$UNMOUNTED_DIR" "$BREAK_MNT"
-chown 0:0 "$BACKING" "$WORK_DIR"
-chmod 0755 "$BACKING"
+mkdir -p "$BACKING" "$CREW_FM" "$UNMOUNTED_DIR" "$BREAK_MNT" "$WORK_DIR/bin"
+chown 0:0 "$BACKING" "$WORK_DIR" "$WORK_DIR/bin"
+chmod 0755 "$BACKING" "$WORK_DIR/bin"
+# Stage helper scripts in a root-owned 0755 folder so administrator can read and run them
+# even when the repo checkout sits inside another account's private home/worktree.
+install -m 0755 "$CREWSHIP_DB_SCRIPT" "$WORK_DIR/bin/crewship-db"
+install -m 0755 "$DEAD_MAN_SCRIPT" "$WORK_DIR/bin/fm-main-dead-man-switch"
+CREWSHIP_DB_RUN="$WORK_DIR/bin/crewship-db"
+DEAD_MAN_RUN="$WORK_DIR/bin/fm-main-dead-man-switch"
 chown "${CREW_UID}:${CREW_GID}" "$CREW_FM" "$UNMOUNTED_DIR"
 chmod 0700 "$CREW_FM" "$UNMOUNTED_DIR"
 
@@ -167,9 +173,14 @@ done
 
 # 1. Verify escaped \040 syntax fails with EINVAL on systemd 259 / util-linux while literal space succeeds.
 escaped_opts="bind,nosuid,nodev,noexec,noatime,nosymfollow,X-mount.idmap=u:${AGENT_UID}:${CREW_UID}:1\\040g:${AGENT_GID}:${CREW_GID}:1"
+MOUNTED+=("$BREAK_MNT")
 if mount -o "$escaped_opts" "$BACKING/state" "$BREAK_MNT" 2>"$WORK_DIR/escaped.err"; then
   umount "$BREAK_MNT" || true
   fail "escaped \\040 X-mount.idmap unexpectedly succeeded"
+fi
+# util-linux can leave the bind mount attached when mount_setattr() fails after creating it.
+if mountpoint -q -- "$BREAK_MNT" 2>/dev/null; then
+  umount "$BREAK_MNT" || umount -l "$BREAK_MNT" || true
 fi
 escaped_err="$(tr '\n' ' ' < "$WORK_DIR/escaped.err" | sed 's/ *$//')"
 if [[ "$escaped_err" != *"Invalid argument"* ]] && [[ "$escaped_err" != *"EINVAL"* ]]; then
@@ -311,11 +322,11 @@ if [ "$THREE_ONLY" -eq 0 ]; then
   runuser -u "$CREW_USER" -- env \
     HOME="$CREW_HOME" \
     CREWSHIP_PROJECTS_DIR="$CREW_FM/projects" \
-    python3 "$CREWSHIP_DB_SCRIPT" --apply
+    python3 "$CREWSHIP_DB_RUN" --apply
   runuser -u "$CREW_USER" -- env \
     HOME="$CREW_HOME" \
     CREWSHIP_PROJECTS_DIR="$CREW_FM/projects" \
-    python3 "$CREWSHIP_DB_SCRIPT" --apply --check
+    python3 "$CREWSHIP_DB_RUN" --apply --check
 
   runuser -u "$CREW_USER" -- bash -euo pipefail -c '
     umask 077
@@ -327,7 +338,7 @@ if [ "$THREE_ONLY" -eq 0 ]; then
 
   runuser -u "$CREW_USER" -- env \
     HOME="$CREW_HOME" \
-    CREWSHIP_DB_SCRIPT="$CREWSHIP_DB_SCRIPT" \
+    CREWSHIP_DB_SCRIPT="$CREWSHIP_DB_RUN" \
     PROJ_DIR="$CREW_FM/projects/sample-app" \
     python3 - <<'PY'
 import importlib.machinery, importlib.util, os, pathlib, stat, sys
@@ -428,7 +439,7 @@ runuser -u "$CREW_USER" -- env \
   STATE_DIR="$DM_STATE" \
   MODE=dry \
   BEAT_MIN=5 \
-  "$DEAD_MAN_SCRIPT" >"$WORK_DIR/dm-live.out" 2>&1
+  "$DEAD_MAN_RUN" >"$WORK_DIR/dm-live.out" 2>&1
 [ -f "$DM_STATE/watcher-silent" ] || \
   fail "dead-man switch did not detect live agent PID under hidepid=2 (out=$(cat "$WORK_DIR/dm-live.out"))"
 
@@ -439,7 +450,7 @@ runuser -u "$CREW_USER" -- env \
   STATE_DIR="$DM_STATE" \
   MODE=dry \
   BEAT_MIN=5 \
-  "$DEAD_MAN_SCRIPT" >"$WORK_DIR/dm-dead.out" 2>&1
+  "$DEAD_MAN_RUN" >"$WORK_DIR/dm-dead.out" 2>&1
 [ ! -f "$DM_STATE/watcher-silent" ] || fail "dead-man switch kept watcher-silent after agent PID exited"
 pass "hidepid=2 dead-man detection verified (/proc $proc_opts, hidden /proc/$agent_sleep_pid, EPERM trigger, exit clear)"
 
@@ -478,7 +489,7 @@ if [ "$BREAK_CHECKS" -eq 1 ]; then
     STATE_DIR="$DM_STATE" \
     MODE=dry \
     BEAT_MIN=5 \
-    "$DEAD_MAN_SCRIPT" >"$WORK_DIR/dm-badpid.out" 2>&1
+    "$DEAD_MAN_RUN" >"$WORK_DIR/dm-badpid.out" 2>&1
   [ ! -f "$DM_STATE/watcher-silent" ] || fail "break check: invalid PID triggered watcher-silent"
   pass "break check: invalid PID did not trigger watcher-silent (proves PID validation)"
 fi
