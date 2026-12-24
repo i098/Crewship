@@ -5,6 +5,9 @@
 # A Firstmate bump also carries the patch layer: it rebases blueprint/patches/
 # firstmate/ onto the new revision and commits each refit patch in the same PR,
 # whose CI runs the patch tests against that revision.
+# Blaze (blaze-offline) has a lane of its own with its own branch and pull request:
+# a new Blaze release can change its archive layout, and that pull request's nix
+# build must fail alone without holding back the other pins.
 #
 # Actions are pinned to the commit SHA of their latest release, with the tag
 # in a trailing comment.
@@ -29,7 +32,19 @@ concurrency:
 
 jobs:
   bump:
-    name: bump pinned nix tool releases (3-day delay)
+    name: bump ${{ matrix.lane.what }} (3-day delay)
+    strategy:
+      fail-fast: false
+      matrix:
+        lane:
+          - what: pinned nix tool releases
+            only: ""
+            branch: chore/bump-nix-pins
+            title: "chore(nix): bump pinned tool releases"
+          - what: blaze
+            only: blaze-offline
+            branch: chore/bump-blaze
+            title: "chore(nix): bump blaze"
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -57,7 +72,7 @@ jobs:
         id: bump
         env:
           GITHUB_TOKEN: ${{ steps.app-token.outputs.token }}
-          ONLY: ${{ github.event.inputs.only || '' }}
+          ONLY: ${{ matrix.lane.only || github.event.inputs.only || '' }}
           TRACKING_ISSUE: ${{ vars.BUMP_NIX_PINS_TRACKING_ISSUE }}
         run: |
           if [[ -z "$TRACKING_ISSUE" ]]; then
@@ -81,8 +96,10 @@ jobs:
         if: steps.bump.outputs.changed != '0'
         env:
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          BRANCH: ${{ matrix.lane.branch }}
+          TITLE: ${{ matrix.lane.title }}
         run: |
-          branch="chore/bump-nix-pins"
+          branch="$BRANCH"
           git config user.name "crewship-pins[bot]"
           git config user.email "crewship-pins[bot]@users.noreply.github.com"
           git checkout -B "$branch"
@@ -90,7 +107,7 @@ jobs:
           if git diff --cached --quiet; then
             exit 0
           fi
-          git commit -m "chore(nix): bump pinned tool releases"
+          git commit -m "$TITLE"
           git push --force origin "$branch"
 
           existing=$(gh pr list --head "$branch" --state open --json number --jq '.[0].number // empty')
@@ -98,7 +115,7 @@ jobs:
             gh pr edit "$existing" --body-file "$RUNNER_TEMP/pr-body.md"
           else
             gh pr create --base main --head "$branch" \
-              --title "chore(nix): bump pinned tool releases" \
+              --title "$TITLE" \
               --body-file "$RUNNER_TEMP/pr-body.md" \
               --label "no changelog"
           fi

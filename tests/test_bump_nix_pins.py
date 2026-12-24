@@ -1243,3 +1243,186 @@ def test_ratchet_bump_promotes_mature_release_for_both_linux_arches(
     assert entry["asset"] == mature_asset
     assert entry["sha256"] == new_sha
     assert entry["binaries"] == {"ratchet": "ratchet-v*/ratchet"}
+
+
+# indexable-inc/blaze's release list read on 2026-12-24, trimmed to the assets the resolver reads.
+BLAZE_RELEASES = json.loads((ROOT / "tests/blaze_releases.json").read_text(encoding="utf-8"))
+BLAZE_SUMS = {
+    "v0.20261222.2": "02a3633b38f690a1ccf3d15b8ca09e178ffd8a34b246850846384f657c2a1a7a  "
+    "blaze-v0.20261222.2-aarch64-apple-darwin.tar.gz\n"
+    "b7014a6ecfdf7ab9bfc93412be0e13b27850bb3900fe1dc3818d1cba953f67f4  "
+    "blaze-v0.20261222.2-x86_64-unknown-linux-gnu.tar.gz\n",
+    "v0.20261122.0": "45d5e42537f84a02146921f5dc8ad6ee0bea4db3cba610e597f8daef2ae0e1c9  "
+    "blaze-v0.20261122.0-x86_64-unknown-linux-gnu.tar.gz\n"
+    "c5e2437ab2b6aa40bb4528a290b257547fa632be64ab2a2d3914c2ea2c8e6f31  "
+    "blaze-v0.20261122.0-x86_64-unknown-linux-gnu.tar.xz\n",
+}
+
+
+def _blaze_fetch(sums: dict[str, str]):
+    def fake_fetch(url: str, what: str) -> bytes:
+        if url.startswith("https://api.github.com/repos/indexable-inc/blaze/releases"):
+            return json.dumps(BLAZE_RELEASES).encode()
+        tag = url.split("/download/")[1].split("/")[0]
+        assert url.endswith("/SHA256SUMS"), url
+        return sums[tag].encode()
+
+    return fake_fetch
+
+
+@pytest.mark.parametrize(
+    ("now", "version", "sha256", "library"),
+    [
+        # 0.20261222.x is under 72 hours old, so the newest mature x86-64 archive is 0.20261122.0;
+        # the releases between them ship no x86-64 archive.
+        (
+            dt.datetime(2026, 12, 24, 12, tzinfo=UTC),
+            "0.20261122.0",
+            "45d5e42537f84a02146921f5dc8ad6ee0bea4db3cba610e597f8daef2ae0e1c9",
+            "f90bbe551f640fe7fc0cb83ae77e3895912dd85e010bcaa1455f0eaa355aab6c",
+        ),
+        (
+            dt.datetime(2026, 12, 26, 8, tzinfo=UTC),
+            "0.20261222.2",
+            "b7014a6ecfdf7ab9bfc93412be0e13b27850bb3900fe1dc3818d1cba953f67f4",
+            None,
+        ),
+    ],
+)
+def test_blaze_offline_follows_newest_mature_x86_64_archive(
+    now: dt.datetime, version: str, sha256: str, library: str | None
+) -> None:
+    """d:d-71s7dk: the Blaze lane moves blaze-offline to the newest x86-64 Linux release."""
+    with mock.patch.object(provisions, "fetch", side_effect=_blaze_fetch(BLAZE_SUMS)):
+        entry = bmp.resolve_one(
+            "blaze-offline",
+            now,
+            "linux-x86_64",
+            72.0,
+            None,
+            verify_gpg=False,
+            ignore_pin_lock=False,
+        )
+    asset = f"blaze-v{version}-x86_64-unknown-linux-gnu.tar.gz"
+    assert entry["version"] == version
+    assert entry["asset"] == asset
+    assert entry["url"] == (
+        f"https://github.com/indexable-inc/blaze/releases/download/v{version}/{asset}"
+    )
+    assert entry["sha256"] == sha256
+    assert entry.get("library", {}).get("sha256") == library
+
+
+def test_blaze_offline_refuses_sha256sums_that_disagree_with_github_digest() -> None:
+    """A SHA256SUMS line that differs from GitHub's digest of the archive stops the bump."""
+    tampered = {"v0.20261222.2": BLAZE_SUMS["v0.20261222.2"].replace("b7014a6e", "00000000")}
+    with (
+        mock.patch.object(provisions, "fetch", side_effect=_blaze_fetch(tampered)),
+        pytest.raises(ValueError, match="does not match GitHub digest"),
+    ):
+        bmp.resolve_one(
+            "blaze-offline",
+            dt.datetime(2026, 12, 26, 8, tzinfo=UTC),
+            "linux-x86_64",
+            72.0,
+            None,
+            verify_gpg=False,
+            ignore_pin_lock=False,
+        )
+
+
+def test_blaze_offline_bumps_only_in_its_own_lane(tmp_path: Path) -> None:
+    """A run without --only leaves blaze-offline to its own lane and pull request."""
+    seen: list[str] = []
+
+    def fake_resolve(name: str, *args: object, **kwargs: object) -> None:
+        seen.append(name)
+
+    pins_file = tmp_path / "pins.json"
+    now = dt.datetime(2026, 12, 26, 8, tzinfo=UTC)
+    with mock.patch.object(bmp, "resolve_one", side_effect=fake_resolve):
+        bmp.bump_pins(pins_file, now=now, dry_run=True)
+        assert "blaze-offline" not in seen
+        assert "blaze" in seen
+        seen.clear()
+        bmp.bump_pins(pins_file, now=now, dry_run=True, only=["blaze-offline"])
+    assert seen == ["blaze-offline"]
+
+
+def test_property_blaze_offline_picks_newest_mature_x86_64_release() -> None:
+    """Formal-verification property test (seed=crewship-blaze-lane-v1, 400 cases).
+
+    Rule (d:d-71s7dk): the Blaze lane picks the newest non-draft release, prereleases included,
+    that is at least 72 hours old and ships the x86-64 Linux archive, or nothing when none does.
+    """
+    rng = random.Random("crewship-blaze-lane-v1")
+    now = dt.datetime(2026, 12, 26, 8, tzinfo=UTC)
+    for _ in range(400):
+        releases = []
+        expected: list[tuple[dt.datetime, str]] = []
+        for idx in range(rng.randint(0, 10)):
+            tag = f"v0.202612{idx:02d}.{rng.randint(0, 3)}"
+            pub = now - dt.timedelta(
+                seconds=rng.choice([0, 72 * 3600 - 1, 72 * 3600, rng.randint(0, 900 * 3600)])
+            )
+            stamp = pub.isoformat().replace("+00:00", "Z")
+            draft = rng.random() < 0.15
+            has_archive = rng.random() < 0.5
+            name = f"blaze-{tag}-x86_64-unknown-linux-gnu.tar.gz"
+            sha = "".join(rng.choice("0123456789abcdef") for _ in range(64))
+            assets = [
+                {
+                    "name": "SHA256SUMS",
+                    "browser_download_url": f"https://github.com/indexable-inc/blaze/releases/download/{tag}/SHA256SUMS",
+                    "updated_at": stamp,
+                },
+                *(
+                    [
+                        {
+                            "name": name,
+                            "browser_download_url": f"https://github.com/indexable-inc/blaze/releases/download/{tag}/{name}",
+                            "digest": f"sha256:{sha}",
+                            "updated_at": stamp,
+                        }
+                    ]
+                    if has_archive
+                    else []
+                ),
+            ]
+            releases.append(
+                {
+                    "tag_name": tag,
+                    "draft": draft,
+                    "prerelease": rng.random() < 0.4,
+                    "published_at": stamp,
+                    "assets": assets,
+                    "sha": sha,
+                }
+            )
+            if has_archive and not draft and now - pub >= dt.timedelta(hours=72):
+                expected.append((pub, tag))
+
+        def fake_fetch(url: str, what: str) -> bytes:
+            if url.startswith("https://api.github.com/repos/indexable-inc/blaze/releases"):
+                return json.dumps(releases).encode()
+            tag = url.split("/download/")[1].split("/")[0]
+            rel = next(r for r in releases if r["tag_name"] == tag)
+            return f"{rel['sha']}  blaze-{tag}-x86_64-unknown-linux-gnu.tar.gz\n".encode()
+
+        with mock.patch.object(provisions, "fetch", side_effect=fake_fetch):
+            entry = bmp.resolve_one(
+                "blaze-offline",
+                now,
+                "linux-x86_64",
+                72.0,
+                None,
+                verify_gpg=False,
+                ignore_pin_lock=False,
+            )
+        if not expected:
+            assert entry is None
+            continue
+        newest = max(p for p, _ in expected)
+        assert entry is not None
+        assert bmp.parse_iso8601(entry["published_at"]) == newest
+        assert f"v{entry['version']}" in {t for p, t in expected if p == newest}
