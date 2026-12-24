@@ -63,7 +63,7 @@ See [Schedule viewer](configuration.md#schedule-viewer) for its controls and inv
 
 `onboard.sh`, `pyproject.toml`, `uv.lock`, `flake.lock`:
 
-- `uv.lock` pins the repository's Python tooling (`jsonschema`, `PyYAML`, `pytest`, `ruff`, `towncrier`).
+- `uv.lock` pins the repository's Python tooling (`jsonschema`, `PyYAML`, `pytest`, `ruff`, `towncrier`) and `cryptography` for the `dia-cookies` tests.
 - `flake.lock` pins `nixpkgs` (`nixos-26.11`), `system-manager`, and `home-manager`.
 
 ## Instagram Python environments

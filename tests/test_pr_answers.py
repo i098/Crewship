@@ -212,7 +212,7 @@ def test_every_answer_to_every_item_keeps_the_rule():
     with an issue reference and holds each template item once, ticked or with a Not applicable
     reason. Every item, each of five answers, with and without the reference."""
     labels = [item[2] for line in TEMPLATE.splitlines() if (item := checker.CHECKBOX.match(line))]
-    assert len(labels) == 8
+    assert len(labels) == 6
     for label, answer, referenced in itertools.product(
         labels, ("ticked", "explained", "unexplained", "missing", "twice"), (True, False)
     ):

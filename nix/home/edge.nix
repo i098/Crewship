@@ -16,6 +16,8 @@ let
   # Keep the documented key path (~/.ssh/id_ed25519_mac) so existing `ssh mac` trust is preserved.
   macSshKey = "${home}/.ssh/id_ed25519_mac";
   diaCookiesBin = "${localBin}/dia-cookies";
+  # dia-cookies encrypts with cryptography.fernet; the host python3 on PATH need not have it.
+  diaCookiesPython = pkgs.python3.withPackages (p: [ p.cryptography ]);
   tailnetIp = if cs.host.tailnetAddress != null then cs.host.tailnetAddress else "<this host tailnet IP>";
 
   cloudflaredPkg = cs.callPkg ../pkgs/cloudflared.nix { };
@@ -72,7 +74,7 @@ let
 
     [Service]
     Type=oneshot
-    ExecStart=${diaCookiesBin} refresh
+    ExecStart=${diaCookiesPython}/bin/python3 ${diaCookiesBin} refresh
     SuccessExitStatus=3
     Nice=10
     UMask=0077

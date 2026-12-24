@@ -140,7 +140,7 @@ crewship:
     dia_cookies: true
 ```
 
-When `mac_ssh.dia_cookies` is true, apply installs [`tools/dia-cookies/dia-cookies`](../tools/dia-cookies/dia-cookies) to `~/.local/bin`, installs `python3-cryptography`, and enables the user timer `dia-cookies.timer` (every 30 minutes). Apply does not read the Mac. The timer runs `dia-cookies refresh`: it reads each profile's cookies through the debug port and keeps them on this host only. The files are mode 0600, encrypted with a key in `~/.config/dia-cookies/fernet.key`. Crewship never commits or uploads them, and apply and the unit never print cookie values.
+When `mac_ssh.dia_cookies` is true, a switch installs [`tools/dia-cookies/dia-cookies`](../tools/dia-cookies/dia-cookies) to `~/.local/bin` and enables the user timer `dia-cookies.timer` (every 30 minutes). A switch does not read the Mac. The timer runs `dia-cookies refresh`: it reads each profile's cookies through the debug port and keeps them on this host only. The files are mode 0600, encrypted with a key in `~/.config/dia-cookies/fernet.key`. Crewship never commits or uploads them, and the switch and the unit never print cookie values.
 
 `dia-cookies list` shows profiles and ages. `dia-cookies list <profile>` shows cookie names, never values. `dia-cookies get <profile> -o FILE` writes a mode 0600 file, and `-o -` prints values to stdout. A profile with no open tab keeps its previous export and `refresh` exits 3, which the unit accepts; any other failure exits 1 and fails the unit.
 

@@ -10,6 +10,8 @@ dependencies = [
 
 [dependency-groups]
 dev = [
+    # tools/dia-cookies/dia-cookies imports cryptography.fernet; tests/test_dia_cookies.py runs it.
+    "cryptography==50.0.1",
     "pytest==9.0.3",
     # tests/conftest.py patches testmon internals: re-check that patch on every testmon upgrade.
     "pytest-testmon==2.3.0",
