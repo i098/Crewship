@@ -66,9 +66,11 @@ let
     ${pkgs.coreutils}/bin/ln -sfn ${blazePkg}/share/blaze/toolchains/${toolchainName} ${lib.escapeShellArg "${toolchainsDir}/${toolchainName}"}
   '';
 
-  # Respect cs.doc.start_services: system-manager starts system-manager.target on every switch,
-  # so hosts staged with start_services = false keep only boot targets.
-  switchWanted = lib.optionals cs.doc.start_services [ "system-manager.target" ];
+  # Respect cs.doc.start_services (CONTRIBUTING.md): when false, disable the units for
+  # system-manager so switches never start, stop, or restart them (especially ram-xfs ExecStop),
+  # and let agents-system.nix stage their unit files and boot .wants links via systemd.packages.
+  staged = !cs.doc.start_services;
+  switchWanted = lib.optionals (!staged) [ "system-manager.target" ];
 in
 {
   config = lib.mkIf b.enable {
@@ -76,6 +78,7 @@ in
 
     systemd.mounts = [
       {
+        enable = !staged;
         description = "Infinitary Blaze RAM backing tmpfs (Crewship managed)";
         what = "tmpfs";
         where = ramBackingDir;
@@ -88,6 +91,7 @@ in
     ];
 
     systemd.services.infinitary-blaze-ram-xfs = {
+      enable = !staged;
       description = "Mount 16 GiB RAM-backed XFS (reflink=1) Blaze cache (Crewship managed)";
       wantedBy = [ "local-fs.target" ] ++ switchWanted;
       after = [ "systemd-tmpfiles-setup.service" ];
@@ -104,8 +108,9 @@ in
     };
 
     systemd.services.infinitary-blaze-seed = {
+      enable = !staged;
       description = "Link pinned Blaze Rust toolchain and verify offline readiness (Crewship managed)";
-      wantedBy = if cs.doc.start_services then [ "multi-user.target" "system-manager.target" ] else [ "default.target" ];
+      wantedBy = [ "multi-user.target" ] ++ switchWanted;
       after = [ "infinitary-blaze-ram-xfs.service" ];
       wants = [ "infinitary-blaze-ram-xfs.service" ];
       serviceConfig = {
@@ -121,6 +126,7 @@ in
     };
 
     systemd.services.infinitary-blaze-prune = {
+      enable = !staged;
       description = "Prune stale Blaze cache objects (Crewship managed)";
       after = [ "infinitary-blaze-seed.service" ];
       serviceConfig = {
@@ -134,8 +140,9 @@ in
     };
 
     systemd.timers.infinitary-blaze-prune = {
+      enable = !staged;
       description = "Hourly Blaze cache prune timer (Crewship managed)";
-      wantedBy = if cs.doc.start_services then [ "timers.target" "system-manager.target" ] else [ "default.target" ];
+      wantedBy = [ "timers.target" ] ++ switchWanted;
       timerConfig = {
         OnCalendar = "hourly";
         RandomizedDelaySec = "5m";

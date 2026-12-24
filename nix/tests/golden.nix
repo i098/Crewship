@@ -980,6 +980,17 @@ EOF
     (assertTrue (lib.all (n: blazeSys.build.services ? ${n}) blazeUnitNames
       && lib.all (n: !(offlineBlazeSys.build.services ? ${n})) blazeCleanUnitNames)
       "with start_services false system-manager must list no Blaze clean-up unit, or a switch starts or restarts it")
+    (let
+      blazeRamUnitNames = [
+        "run-infinitary\\x2dblaze\\x2dram.mount"
+        "infinitary-blaze-ram-xfs.service"
+        "infinitary-blaze-seed.service"
+        "infinitary-blaze-prune.service"
+        "infinitary-blaze-prune.timer"
+      ];
+    in assertTrue (lib.all (n: blazeSys.build.services ? ${n}) blazeRamUnitNames
+      && lib.all (n: !(offlineBlazeSys.build.services ? ${n})) blazeRamUnitNames)
+      "with start_services false system-manager must list no Blaze RAM unit, or a switch restarts it")
     (assertTrue (offlineBlazeSys.build.services ? "blaze-pinned.service")
       "with start_services false system-manager must keep listing blaze-pinned, or a switch from start_services true stops a running build")
     (assertTrue (offlineBlazeSys.system-manager.preActivationAssertions.crewshipBlazeXfsMount.enable)
