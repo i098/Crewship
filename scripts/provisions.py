@@ -1186,6 +1186,12 @@ def main():
     parser.add_argument(
         "--resolved", type=json.loads, help="--resolve output to install instead of resolving"
     )
+    parser.add_argument(
+        "--nix",
+        action="store_true",
+        help="Nix links the pinned tools (nix/home/tools.nix): run only the steps that stay at "
+        "run time, the omp plugins (--npm), the Rust toolchain, vphone-linux and fdu",
+    )
     args = parser.parse_args()
     if args.check_ca:
         return check_ca_bundle()
@@ -1204,7 +1210,7 @@ def main():
     rust = args.development or args.sgrep or args.rust
     if rust:
         names += ["rustup-init", "sccache"]
-    names = list(dict.fromkeys(names))
+    names = [] if args.nix else list(dict.fromkeys(names))
     sources = {*names, *(NPM_LATEST if args.npm else ()), *filter(None, args.also.split(","))}
     if args.resolve:
         print(json.dumps(resolve_latest(key, sources, args.blaze_version)))
@@ -1213,7 +1219,9 @@ def main():
     if home.stat().st_uid != os.geteuid():
         parser.error("run as the user who owns --home")
     latest = (
-        args.resolved
+        {}
+        if args.nix
+        else args.resolved
         if args.resolved is not None
         else resolve_latest(key, sources, args.blaze_version)
     )
@@ -1240,7 +1248,9 @@ def main():
             version = latest["sentrux-grammars"]["version"]
             store = prefix / "tools/sentrux-grammars" / version / key
             changed = link_grammars(home, store) or changed
-        if args.npm:
+        if args.npm and args.nix:
+            changed = omp_plugins(home, environment) or changed
+        elif args.npm:
             with ThreadPoolExecutor(max_workers=4) as pool:
                 installs = [
                     pool.submit(bun_latest_install, home, tool, latest[tool], environment)
@@ -1252,7 +1262,7 @@ def main():
             changed = omp_plugins(home, environment) or changed
         if rust:
             changed = rust_install(home, environment) or changed
-        if args.sgrep:
+        if args.sgrep and not args.nix:
             changed = sgrep_install(home, environment) or changed
         if args.vphone:
             changed = vphone_install(home, environment) or changed

@@ -1,6 +1,6 @@
 # fleet-health
 
-`fleet-health-tui` lists every Crewship component, grouped by kind, with its installed version, the latest published version, when it was last used, and a state: up to date, outdated, unknown, custom, or not installed. It is read-only: it never installs or upgrades anything. Run `./ship.sh chart` and `./ship.sh launch` to upgrade.
+`fleet-health-tui` lists every Crewship component, grouped by kind, with its installed version, the latest published version, when it was last used, and a state: up to date, outdated, unknown, custom, or not installed. It is read-only: it never installs or upgrades anything. Run `./ship.sh plan` and `./ship.sh switch` to upgrade.
 
 ```bash
 cd tools/fleet-health && bun install

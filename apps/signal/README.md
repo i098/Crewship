@@ -43,8 +43,8 @@ crewship:
     secrets_file: /home/you/super.env   # optional; the default is ~/super.env
 ```
 
-`./ship.sh launch` installs the latest `signal-cli` release (checksum verified), `~/.local/bin/fm-signal`, and the `fm-signal.service` user unit.
-The `signal-cli` native build exists for Linux x86_64 only; `./ship.sh launch` refuses `signal` on another architecture.
+`./ship.sh switch` installs the `signal-cli` release pinned in `nix/pkgs/pins.json` (checksum verified), `~/.local/bin/fm-signal`, and the `fm-signal.service` user unit.
+The `signal-cli` native build exists for Linux x86_64 only; `./ship.sh switch` refuses `signal` on another architecture.
 The unit waits until the account is linked.
 
 ## Link your phone (one step on the phone)

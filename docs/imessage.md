@@ -821,7 +821,7 @@ Add each password to `~/super.env`, for example `BLUEBUBBLES_PASSWORD=...`. The 
 
 ### Choose the transports
 
-First [enable the bridge](#enable-it). Then add `transports` and the `bluebubbles` block to the `imessage` block in `.local/host.yml`, and run `./ship.sh launch`:
+First [enable the bridge](#enable-it). Then add `transports` and the `bluebubbles` block to the `imessage` block in `.local/host.yml`, and run `./ship.sh switch`:
 
 ```yaml
     transports: [photon, bluebubbles]   # in order; [bluebubbles] uses the relays alone
@@ -954,7 +954,7 @@ Neither service passes this file to systemd's `EnvironmentFile` parser.
 Only source trusted content: shell commands in this file run as the service user.
 The credentials never go into the repository, the unit, or `.local/host.yml`.
 
-Add this block to `.local/host.yml`, then run `./ship.sh launch`. The `firstmate` profile must be on.
+Add this block to `.local/host.yml`, then run `./ship.sh switch`. The `firstmate` profile must be on.
 
 ```yaml
 crewship:
@@ -1128,7 +1128,7 @@ The bubble opens on his phone, so the page listener needs a public HTTPS address
 1. In the Cloudflare account that holds the domain, make a remotely managed tunnel (for example, `crewship-cards`). Give it one public hostname, for example `cards.example.com`, to `http://127.0.0.1:8767`. The catch-all rule stays `http_status:404`.
 2. Make sure that the DNS record of that hostname is a proxied `CNAME` to `<tunnel id>.cfargotunnel.com`.
 3. Add the tunnel token to `~/super.env` as `CARDS_TUNNEL_TOKEN=...`.
-4. Add the `cards` block to the `imessage` block in `.local/host.yml`, then run `./ship.sh launch`:
+4. Add the `cards` block to the `imessage` block in `.local/host.yml`, then run `./ship.sh switch`:
 
    ```yaml
        cards:
@@ -1137,7 +1137,7 @@ The bubble opens on his phone, so the page listener needs a public HTTPS address
          tunnel_token_env: CARDS_TUNNEL_TOKEN   # optional; this is the default
    ```
 
-Apply then installs `cloudflared` and the unit `fm-cards-tunnel.service`, which runs the tunnel with the token from `~/super.env`, and sets the card variables in the bridge unit. The tunnel reaches only the page listener. To turn cards off, remove the block, run `./ship.sh launch`, then run `systemctl --user disable --now fm-cards-tunnel` and delete its unit.
+Apply then installs `cloudflared` and the unit `fm-cards-tunnel.service`, which runs the tunnel with the token from `~/super.env`, and sets the card variables in the bridge unit. The tunnel reaches only the page listener. To turn cards off, remove the block, run `./ship.sh switch`, then run `systemctl --user disable --now fm-cards-tunnel` and delete its unit.
 
 ## Web chat
 
@@ -1176,7 +1176,7 @@ With an access gateway, set `host` to the public hostname of the gateway, or mak
 One `host` name serves one route, so the tailnet name and a gateway name do not work together.
 The page uses relative links, so a gateway can serve it under a path prefix such as `/chat/` (the prefix needs a trailing slash).
 
-1. Add the `web` block to the `imessage` block in `.local/host.yml`, then run `./ship.sh launch`:
+1. Add the `web` block to the `imessage` block in `.local/host.yml`, then run `./ship.sh switch`:
 
    ```yaml
        web:
@@ -1193,7 +1193,7 @@ The page uses relative links, so a gateway can serve it under a path prefix such
 3. Open `https://agent.example.ts.net/` on a device in the tailnet, or the gateway's public hostname.
 
 If you publish on an HTTPS port other than 443 (`tailscale serve --bg --https=8443 ...`), add that port to `host`, for example `agent.example.ts.net:8443`.
-To turn the web chat off, run `tailscale serve reset`, remove the block, and run `./ship.sh launch`.
+To turn the web chat off, run `tailscale serve reset`, remove the block, and run `./ship.sh switch`.
 
 ## Outbound text filter
 

@@ -10,11 +10,11 @@
 # Container mode (refused outside the image; CMD of the `smoke` target):
 #   tests/container-smoke.sh --in-container [--only NAME,NAME]
 #   Exercises what the image actually contains, through the programs a user
-#   would run: managed tool versions compared with the releases the build
-#   resolved, a real headless Rex session on its private socket, the repository
-#   CLI (validate, invalid-input rejection, init overwrite refusal), a second
-#   installer pass reporting changed=false, a `./ship.sh launch` that migrates
-#   a pre-rename layout, and a second `./ship.sh launch` reporting changed=0.
+#   would run: managed tools at the versions nix/pkgs/pins.json pins and from
+#   the Nix store, a real headless Rex session on its private socket, the
+#   repository CLI (validate, invalid-input rejection, init overwrite refusal),
+#   crewship-verify against the built config, `launch` refused as replaced, and
+#   a second `./ship.sh switch` that keeps the same home generation.
 #   No source-text assertions.
 #
 # Never used: --privileged, --pid=host, --network=host, the host Docker socket,
@@ -33,7 +33,7 @@
 #                     secret and run env, never baked into the image)
 # Environment knobs (container mode):
 #   CF_SMOKE_ONLY           comma-separated check names
-#   CF_SMOKE_APPLY_TIMEOUT  seconds for each ansible pass (default 1800)
+#   CF_SMOKE_APPLY_TIMEOUT  seconds for each ./ship.sh switch (default 1800)
 
 set -euo pipefail
 
@@ -116,8 +116,8 @@ host_mode() {
     printf '==> docker run %s (memory=%s cpus=%s pids=%s)\n' \
         "${SMOKE_TAG}" "${CF_SMOKE_MEMORY:-4g}" "${CF_SMOKE_CPUS:-2}" "${CF_SMOKE_PIDS:-4096}"
 
-    # Default bridge networking is kept: the second ansible pass may resolve
-    # package or artifact sources. No port is published and no volume is bound.
+    # Default bridge networking is kept: the second switch may fetch from the
+    # fleet cache. No port is published and no volume is bound.
     # No --privileged, no --pid=host, no --network=host, no socket mount.
     rc=0
     timeout "${CF_SMOKE_TIMEOUT:-2700}" \
@@ -209,26 +209,19 @@ cf_python() {
     fi
 }
 
-# Every tool tracks its latest release. The installer records the releases it installed in RESOLVED_STAMP; checks compare
-# against that record, so an upstream release published after the build cannot
-# turn them red.
-RESOLVED_STAMP="${HOME}/.local/share/crewship/resolved.json"
-resolved_version() {
-    jq -er "$1" "${RESOLVED_STAMP}"
+# Every tool is a pinned Nix package: nix/pkgs/pins.json is the version the
+# image must hold, and the bump-nix-pins job moves it.
+# NIX_STORE_DIR is the store root Nix itself reads (a test points it at a scratch folder).
+STORE=${NIX_STORE_DIR:-/nix/store}
+PINS="${CF_ROOT}/nix/pkgs/pins.json"
+pinned_version() {
+    jq -er --arg tool "$1" '.tools[$tool].version' "${PINS}"
 }
 
-# A second apply resolves upstream again and upgrades an image that upstream
-# has since overtaken; that is an upgrade, not a repeat change.
-image_is_current() {
-    local latest versions='map_values(.version? // .)'
-    latest=$(python3 "${CF_ROOT}/scripts/provisions.py" \
-        --home "${HOME}" --tools rex,node,bun,uv,btop,tuios,sentrux,fallow,pyrefly,nvim --npm --development --resolve) \
-        || fail "could not resolve the latest releases"
-    [ "$(jq -cS "${versions}" <<<"${latest}")" = "$(jq -cS "${versions}" "${RESOLVED_STAMP}")" ] \
-        && return 0
-    printf 'image has %s but upstream now has %s; idempotence not measured\n' \
-        "$(jq -cS "${versions}" "${RESOLVED_STAMP}")" "$(jq -cS "${versions}" <<<"${latest}")"
-    return 1
+# The account's home-manager generation: a second switch with nothing changed
+# keeps it.
+home_generation() {
+    readlink -f "${HOME}/.local/state/nix/profiles/home-manager"
 }
 
 # ---------------------------------------------------------------------------
@@ -315,63 +308,60 @@ check_core_tools() {
         bin="${HOME}/.local/bin/${tool}"
         [ -x "${bin}" ] || fail "missing managed launcher ${bin}"
         [ "$(command -v "${tool}")" = "${bin}" ] || fail "PATH resolves ${tool} to $(command -v "${tool}"), expected ${bin}"
+        case "$(readlink -f "${bin}")" in
+            /nix/store/*) ;;
+            *) fail "${bin} resolves to $(readlink -f "${bin}"), not to the Nix store" ;;
+        esac
         version=$("${bin}" --version 2>&1) || fail "${tool} --version exited nonzero: ${version}"
         version=${version%%$'\n'*}
         [ -n "${version}" ] || fail "${tool} --version produced no output"
-        # An existing command is not enough: it must be the release the build resolved.
-        expected=$(resolved_version ".${tool}.version") || fail "${RESOLVED_STAMP} records no ${tool}"
+        # An existing command is not enough: it must be the pinned release.
+        expected=$(pinned_version "${tool}") || fail "${PINS} pins no ${tool}"
         case "${version}" in
             *"${expected}"*) ;;
-            *) fail "${tool} reports '${version}' but expected ${expected}" ;;
+            *) fail "${tool} reports '${version}' but the pin is ${expected}" ;;
         esac
-        printf '%-6s %-32s (expected %s)\n' "${tool}" "${version}" "${expected}"
+        printf '%-6s %-32s (pinned %s)\n' "${tool}" "${version}" "${expected}"
     done
-    # bunx runs the package of `bunx crewship`; ~/.bun/bin holds `bun add -g` tools, after ~/.local/bin.
+    # bunx runs the package of `bunx crewship`.
     [ "$(command -v bunx)" = "${HOME}/.local/bin/bunx" ] || fail "PATH resolves bunx to $(command -v bunx), expected ${HOME}/.local/bin/bunx"
     version=$(bunx --version 2>&1) || fail "bunx --version exited nonzero: ${version}"
-    case ":${PATH}:" in
-        *":${HOME}/.bun/bin:"*) ;;
-        *) fail "${HOME}/.bun/bin is not on PATH" ;;
-    esac
 }
 
-# The installed Rex, gh, no-mistakes, treehouse, gws, rtk, nvim, omp, AXI tools, acpx and
-# chrome-devtools-mcp are exactly
-# the releases the build resolved and recorded in RESOLVED_STAMP.
-check_resolved_releases() {
-    local tool version banner package prefix target
-    [ -f "${RESOLVED_STAMP}" ] || fail "installer wrote no ${RESOLVED_STAMP}"
-    for tool in gh no-mistakes treehouse gws rtk nvim; do
-        version=$(resolved_version ".\"${tool}\".version")
+# The installed gh, no-mistakes, treehouse, gws, rtk, nvim and omp are the pinned
+# releases, from the Nix store. gh-axi goes through the gh guard, as on a host.
+check_pinned_releases() {
+    local tool version banner target
+    for tool in gh no-mistakes treehouse gws rtk nvim omp; do
+        version=$(pinned_version "${tool}")
+        target=$(readlink -f "${HOME}/.local/bin/${tool}")
+        case "${target}" in
+            "${STORE}"/*) ;;
+            *) fail "${tool} resolves to ${target}, not to the Nix store" ;;
+        esac
         banner=$("${HOME}/.local/bin/${tool}" --version 2>&1) || fail "${tool} --version exited nonzero: ${banner}"
         case "${banner%%$'\n'*}" in
             *"${version}"*) ;;
-            *) fail "${tool} reports '${banner%%$'\n'*}' but the build resolved ${version}" ;;
+            *) fail "${tool} reports '${banner%%$'\n'*}' but the pin is ${version}" ;;
         esac
         printf '%s %s\n' "${tool}" "${version}"
     done
-    for tool in omp:@oh-my-pi/pi-coding-agent chrome-devtools-axi gh-axi lavish-axi quota-axi tasks-axi acpx \
-        chrome-devtools-mcp; do
-        package=${tool#*:}; tool=${tool%%:*}
-        version=$(resolved_version ".\"${tool}\"")
-        prefix="${HOME}/.local/share/crewship/${tool}/${version}"
-        target=$(readlink -f "${HOME}/.local/bin/${tool}")
-        if [ "${tool}" = gh-axi ]; then
-            [ "${target}" = "${HOME}/.local/share/crewship/gh-guard/gh-axi" ] \
-                || fail "gh-axi does not select its managed wrapper"
-            cmp -s "${target}" "${CF_ROOT}/blueprint/maintenance/gh" \
-                || fail "gh-axi wrapper differs from the installed guard source"
-            target=$(readlink -f "${target}-real")
-        fi
-        case "${target}" in
-            "${prefix}"/*) ;;
-            *) fail "${tool} resolves to ${target}, expected the resolved release under ${prefix}" ;;
-        esac
-        [ "$(jq -r .version "${prefix}/node_modules/${package}/package.json")" = "${version}" ] \
-            || fail "${tool} under ${prefix} is not version ${version}"
-        printf '%s %s\n' "${tool}" "${version}"
-    done
-    printf 'installed releases match %s\n' "${RESOLVED_STAMP}"
+    target=$(readlink -f "${HOME}/.local/bin/gh-axi")
+    case "${target}" in
+        "${STORE}"/*/share/crewship/gh-guard/gh-axi) ;;
+        *) fail "gh-axi resolves to ${target}, not to the gh guard" ;;
+    esac
+    cmp -s "${target}" "${CF_ROOT}/blueprint/maintenance/gh" 2>/dev/null \
+        || diff <(tail -n +2 "${target}") <(tail -n +2 "${CF_ROOT}/blueprint/maintenance/gh") >/dev/null \
+        || fail "gh-axi wrapper differs from the guard source"
+    version=$(pinned_version gh-axi)
+    target=$(readlink -f "${target}-real")
+    case "${target}" in
+        "${STORE}"/*-gh-axi-"${version}"/*) ;;
+        *) fail "gh-axi guard runs ${target}, expected the pinned release ${version} from the Nix store" ;;
+    esac
+    printf 'gh-axi %s (through the gh guard)\n' "${version}"
+    printf 'installed releases match %s\n' "${PINS}"
 }
 
 check_development_toolchain() {
@@ -408,8 +398,8 @@ check_no_baked_credentials() {
 check_rex_runtime() {
     local target version created session
     target=$(readlink -f "${HOME}/.local/bin/rex")
-    version=$(resolved_version .rex.version)
-    [ "$target" = "$HOME/.local/share/crewship/tools/rex/$version/$(platform_tag)/rex" ] || fail "unexpected Rex executable: $target"
+    version=$(pinned_version rex)
+    case "$target" in /nix/store/*) ;; *) fail "unexpected Rex executable: $target" ;; esac
     [ "$(rex version | head -n1)" = "rex $version" ] || fail "wrong Rex build"
     [ -x "$HOME/.local/bin/rex-crew" ] || fail "missing crew view"
     [ ! -e "$HOME/.local/bin/herdr" ] && [ ! -e "$HOME/.config/systemd/user/herdr.service" ] || fail "legacy terminal installed"
@@ -477,158 +467,43 @@ check_ship_dock_refuses_overwrite() {
     printf './ship.sh dock wrote .local/host.yml once and refused to overwrite it\n'
 }
 
-check_installer_idempotent() {
-    local out
-    out=$(python3 "${CF_ROOT}/scripts/provisions.py" \
-            --home "${HOME}" \
-            --tools rex,node,bun,uv,btop,tuios,sentrux,fallow,pyrefly,nvim \
-            --resolved "$(cat "${RESOLVED_STAMP}")" \
-            --npm --development 2>&1) || {
-        printf '%s\n' "${out}" | tail -n 20
-        fail "scripts/provisions.py re-run failed"
-    }
-    printf '%s\n' "${out}" >"${SMOKE_TMP}/installer.out"
-    python3 - "${SMOKE_TMP}/installer.out" <<'PY'
-import json
-import sys
-
-with open(sys.argv[1], encoding="utf-8", errors="replace") as fh:
-    lines = [line for line in fh.read().splitlines() if line.strip()]
-
-if not lines:
-    raise SystemExit("installer produced no output")
-
-try:
-    result = json.loads(lines[-1])
-except json.JSONDecodeError as exc:
-    raise SystemExit("final installer line is not JSON: {!r} ({})".format(lines[-1], exc))
-
-if result.get("changed") is not False:
-    raise SystemExit("installer re-run reported changed={!r}: {}".format(result.get("changed"), result))
-
-print("installer re-run changed=false, installed entries:", len(result.get("installed", [])))
-PY
+# crewship-verify against the config the switch built: the check a real host
+# runs after every switch (sysctl, units and firewall skip with start_services false).
+check_verify() {
+    local name flake verify
+    flake="path:${CF_ROOT}/.local/host-flake"
+    name=$(jq -er .name "${CF_ROOT}/.local/host-flake/host.json") || fail "the switch wrote no host flake"
+    verify=$(nix build --no-link --print-out-paths "${flake}#systemConfigs.${name}") || fail "cannot build the system config"
+    verify="$(jq -er '.entries["crewship/verify.json"].source' "${verify}/etcFiles/etcFiles.json")/crewship/verify.json"
+    nix run "${flake}#crewship-verify" -- --config "${verify}" || fail "crewship-verify failed"
+    printf 'crewship-verify passed against %s\n' "${verify}"
 }
 
-check_ansible_second_pass_idempotent() {
-    local out rc
+# Nix is the only install path: launch and chart name their replacement and do nothing.
+check_launch_replaced() {
+    local out rc cmd
+    for cmd in launch chart; do
+        rc=0
+        out=$( cd "${CF_ROOT}" && ./ship.sh "${cmd}" --config "${CF_CONFIG}" 2>&1 ) || rc=$?
+        [ "${rc}" -eq 2 ] || fail "./ship.sh ${cmd} exited ${rc}, expected 2"
+        grep -q 'replaced' <<<"${out}" || fail "./ship.sh ${cmd} printed no replacement notice: ${out}"
+    done
+    printf 'launch and chart refuse and name switch and plan\n'
+}
+
+check_second_switch_no_change() {
+    local before after out rc
+    before=$(home_generation)
+    [ -n "${before}" ] || fail "no home-manager generation after the image build"
     rc=0
-    image_is_current || return 0
-    out=$( cd "${CF_ROOT}" && timeout "${CF_SMOKE_APPLY_TIMEOUT:-1800}" ./ship.sh launch --config "${CF_CONFIG}" 2>&1 ) || rc=$?
+    out=$( cd "${CF_ROOT}" && timeout "${CF_SMOKE_APPLY_TIMEOUT:-1800}" ./ship.sh switch --config "${CF_CONFIG}" 2>&1 ) || rc=$?
     if [ "${rc}" -ne 0 ]; then
         printf '%s\n' "${out}" | tail -n 40
-        fail "second ./ship.sh launch exited ${rc}"
+        fail "second ./ship.sh switch exited ${rc}"
     fi
-    printf '%s\n' "${out}" | awk '
-        /PLAY RECAP/ { recap = 1; next }
-        recap && /changed=/ {
-            hosts++
-            if ($0 !~ /changed=0([^0-9]|$)/) bad++
-            if ($0 !~ /failed=0([^0-9]|$)/) bad++
-            if ($0 !~ /unreachable=0([^0-9]|$)/) bad++
-            print "recap: " $0
-        }
-        END {
-            if (hosts == 0) { print "no PLAY RECAP host lines found" > "/dev/stderr"; exit 1 }
-            if (bad > 0) { print "second apply was not idempotent" > "/dev/stderr"; exit 1 }
-            print "second apply idempotent across " hosts " host line(s)"
-        }
-    ' || fail "second ./ship.sh launch did not report changed=0/failed=0/unreachable=0"
-}
-
-# A host installed before the Crewship rename. The old name comes from the
-# migration table in blueprint/ansible/tasks/rename.yml, so no path is listed twice.
-# ansible-second-pass runs next and proves the second apply changes nothing.
-check_rename_migration() {
-    local old units share state out rc link path renamed unit bridge bridge_pid other_pid
-    old=$(cf_python -c 'import sys, yaml; print(yaml.safe_load(open(sys.argv[1]))[0]["vars"]["crewship_renamed_word"])' \
-        "${CF_ROOT}/blueprint/ansible/tasks/rename.yml") || fail "cannot read the old name from blueprint/ansible/tasks/rename.yml"
-    units="${HOME}/.config/systemd/user"
-    share="${HOME}/.local/share"
-    state="${HOME}/.local/state"
-    launch() { ( cd "${CF_ROOT}" && timeout "${CF_SMOKE_APPLY_TIMEOUT:-1800}" ./ship.sh launch --config "${CF_CONFIG}" 2>&1 ); }
-
-    # Every renamed path that exists goes back to its old name, then the old
-    # layout gets data, the desktop units and a proxy drop-in that hosts have.
-    renamed=("${share}/crewship" "${state}/crewship" "${HOME}/.cache/crewship" /var/lib/crewship
-        "${units}/no-mistakes-daemon-.service.d/crewship.conf" "${units}/headroom.service.d/crewship-thinking-guard.conf"
-        "${HOME}/.omp/agent/extensions/crewship-rex-sidebar.ts" "${HOME}/.omp/agent/extensions/crewship-quality-gate.ts")
-    for path in "${renamed[@]}"; do
-        [ ! -e "${path}" ] || sudo mv -T "${path}" "${path//crewship/${old}}"
-    done
-    for link in "${HOME}"/.local/bin/*; do
-        case "$(readlink "${link}")" in
-            "${share}/crewship/"*) ln -sfn "$(readlink "${link}" | sed "s#^${share}/crewship/#${share}/${old}/#")" "${link}" ;;
-        esac
-    done
-    # The legacy installation predates Rex and enabled desktop units even
-    # on hosts that never ran a terminal server.
-    mv "${HOME}/.omp/agent/extensions/${old}-rex-sidebar.ts" "${HOME}/.omp/agent/extensions/${old}-herdr-sidebar.ts"
-    mkdir -p "${state}/${old}/secrets" "${HOME}/.cache/${old}" "${units}/headroom.service.d" "${units}/default.target.wants"
-    printf 'kept\n' >"${share}/${old}/rename-probe"
-    printf 'secret\n' >"${state}/${old}/secrets/postgres_password"
-    printf 'cached\n' >"${HOME}/.cache/${old}/rename-probe"
-    sudo mkdir -p "/var/lib/${old}"
-    printf 'prerequisites\n' | sudo tee "/var/lib/${old}/cloud-init-prerequisites" >/dev/null
-    printf '[Service]\nExecStartPre="%s/%s/proxy-fixes/headroom-check.py"\n' "${share}" "${old}" \
-        >"${units}/headroom.service.d/${old}-thinking-guard.conf"
-    grep -rl "${share}/crewship/" "${units}" | xargs -r sed -i "s#${share}/crewship/#${share}/${old}/#g"
-    for unit in vnc novnc; do
-        printf '[Service]\nExecStart=/bin/true\n' >"${units}/${old}-${unit}.service"
-        ln -sfn "${units}/${old}-${unit}.service" "${units}/default.target.wants/${old}-${unit}.service"
-        renamed+=("${units}/crewship-${unit}.service" "${units}/default.target.wants/crewship-${unit}.service")
-    done
-    sed -i "s/^# \(BEGIN\|END\) crewship managed environment\$/# \1 ${old} managed environment/; s#${share}/crewship/#${share}/${old}/#g" \
-        "${HOME}/.profile"
-
-    # A bridge that runs from the old directory, and a process that only names its path.
-    bridge="${share}/${old}/chrome-devtools-axi/0.0.0-smoke/node_modules/chrome-devtools-axi/dist/bin/chrome-devtools-axi-bridge.js"
-    mkdir -p "${bridge%/*}"
-    printf 'setInterval(() => {}, 1000);\n' >"${bridge}"
-    node "${bridge}" </dev/null >/dev/null 2>&1 &
-    bridge_pid=$!
-    node -e 'setInterval(() => {}, 1000);' "${bridge}" </dev/null >/dev/null 2>&1 &
-    other_pid=$!
-    running() { [ -e "/proc/$1" ] && ! grep -q '^State:[[:space:]]*Z' "/proc/$1/status"; }
-
-    # An old path beside its new name stops the apply and moves nothing.
-    mkdir "${HOME}/.cache/crewship"
-    rc=0
-    out=$(launch) || rc=$?
-    [ "${rc}" -ne 0 ] || fail "the apply ran although an old path and its new name both exist"
-    grep -q 'Both the old and the new path exist' <<<"${out}" || { printf '%s\n' "${out}" | tail -n 40; fail "the apply failed for another reason"; }
-    [ -f "${share}/${old}/rename-probe" ] && [ ! -e "${share}/crewship" ] || fail "the refused apply moved data"
-    [ -f "${units}/${old}-vnc.service" ] && [ -L "${units}/default.target.wants/${old}-vnc.service" ] || fail "the refused apply deleted the old units"
-    running "${bridge_pid}" || fail "the refused apply stopped a bridge"
-    rmdir "${HOME}/.cache/crewship"
-
-    rc=0
-    out=$(launch) || rc=$?
-    [ "${rc}" -eq 0 ] || { printf '%s\n' "${out}" | tail -n 40; fail "./ship.sh launch on the old layout exited ${rc}"; }
-    ! running "${bridge_pid}" || fail "the bridge that runs from the old directory still runs"
-    grep -qF "${bridge_pid} ${bridge} stopped" <<<"${out}" || fail "the apply did not log the stopped bridge"
-    running "${other_pid}" || fail "the apply stopped a process that only names the old bridge path"
-    kill "${other_pid}"
-    wait "${bridge_pid}" "${other_pid}" || true
-    rm -rf "${share}/crewship/chrome-devtools-axi/0.0.0-smoke"
-
-    [ "$(cat "${share}/crewship/rename-probe")" = kept ] || fail "the share directory data did not move"
-    [ ! -e "${HOME}/.omp/agent/extensions/${old}-herdr-sidebar.ts" ] || fail "old terminal extension still installed"
-    [ "$(cat "${state}/crewship/secrets/postgres_password")" = secret ] || fail "the state directory data did not move"
-    [ "$(cat "${HOME}/.cache/crewship/rename-probe")" = cached ] || fail "the cache directory data did not move"
-    [ "$(cat /var/lib/crewship/cloud-init-prerequisites)" = prerequisites ] || fail "the system directory data did not move"
-    # The desktop profile is off in a container, so only its old units must go.
-    for path in "${renamed[@]}"; do
-        case "${path}" in
-            *-vnc.service|*-novnc.service) ;;
-            *) [ -e "${path}" ] || fail "${path} is missing" ;;
-        esac
-        [ ! -e "${path//crewship/${old}}" ] && [ ! -L "${path//crewship/${old}}" ] || fail "${path//crewship/${old}} is still present"
-    done
-    ! grep -rq "${old}" "${units}" "${HOME}/.profile" || fail "a user unit or ~/.profile still names ${old}: $(grep -rl "${old}" "${units}" "${HOME}/.profile" | tr '\n' ' ')"
-    [ "$(grep -c '^# BEGIN crewship managed environment$' "${HOME}/.profile")" = 1 ] || fail "~/.profile does not have exactly one managed block"
-    [ -z "$(find "${HOME}/.local/bin" -xtype l)" ] || fail "dangling command links: $(find "${HOME}/.local/bin" -xtype l | tr '\n' ' ')"
-    printf 'old layout migrated in one apply: data moved, old units and paths gone, links and units on the new paths\n'
+    after=$(home_generation)
+    [ "${after}" = "${before}" ] || fail "second switch made a new home generation: ${before} -> ${after}"
+    printf 'second switch kept home generation %s\n' "${after}"
 }
 
 # The managed ~/.profile block is what a real interactive session gets, so it is
@@ -647,8 +522,8 @@ check_login_shell_environment() {
 # gate agent (docs/omp.md#no-mistakes-pipeline-agent), acpx mapping omp to
 # `omp acp`, no omp
 # registry override, ponytail-review's exit codes against a stub omp, and the
-# fleet's minimum AXI versions. Versions come from RESOLVED_STAMP, which
-# resolved-releases matched against the installed package.json.
+# fleet's minimum AXI versions. Versions come from nix/pkgs/pins.json, which
+# pinned-releases matched against the installed tools.
 check_agent_gate() {
     local name floor version stub row want omp_rc omp_out rc
     cf_python -c 'import sys, yaml; c = yaml.safe_load(open(sys.argv[1])); assert "acp_registry_overrides" not in c and (c["agent"] == ["acp:omp"] or (c["agent"] == "pi" and c["agent_path_override"]["pi"] == sys.argv[2]))' \
@@ -730,7 +605,7 @@ check_agent_gate() {
     trap - EXIT
     for name in quota-axi:0.1.54 tasks-axi:0.2.6; do
         floor=${name#*:}; name=${name%%:*}
-        version=$(resolved_version ".\"${name}\"")
+        version=$(pinned_version "${name}")
         printf '%s\n%s\n' "${floor}" "${version}" | sort -C -V || fail "${name} ${version} is below the fleet floor ${floor}"
         printf '%s %s (floor %s)\n' "${name}" "${version}" "${floor}"
     done
@@ -741,8 +616,7 @@ check_agent_gate() {
     printf 'gate agent omp (omp-as-pi or acp:omp), ponytail-review on omp, omp plugins installed\n'
 }
 
-# omp, acpx and chrome-devtools-mcp are trimmed in the image (source maps,
-# declarations, native-addon symbols, omp's AVX2 addon); each must still start.
+# omp, acpx and chrome-devtools-mcp come from the Nix store; each must start.
 check_agent_tools_run() {
     local name
     for name in omp acpx chrome-devtools-mcp; do
@@ -765,7 +639,7 @@ container_mode() {
     run_check source-checkout              check_source_checkout
     run_check workspace                    check_workspace
     run_check core-tools                   check_core_tools
-    run_check resolved-releases            check_resolved_releases
+    run_check pinned-releases              check_pinned_releases
     run_check rex-runtime                  check_rex_runtime
     run_check development-toolchain        check_development_toolchain
     run_check login-shell-environment      check_login_shell_environment
@@ -775,9 +649,9 @@ container_mode() {
     run_check ship-inspect                 check_ship_inspect
     run_check ship-inspect-invalid         check_ship_inspect_rejects_invalid
     run_check ship-dock-no-overwrite       check_ship_dock_refuses_overwrite
-    run_check installer-idempotent         check_installer_idempotent
-    run_check rename-migration             check_rename_migration
-    run_check ansible-second-pass          check_ansible_second_pass_idempotent
+    run_check verify                       check_verify
+    run_check launch-replaced              check_launch_replaced
+    run_check second-switch                check_second_switch_no_change
 
     printf '\n== %s/%s checks ran, %s failed\n' "${CHECKS_RUN}" "${CHECKS_TOTAL}" "${CHECKS_FAILED}"
     if [ "${CHECKS_FAILED}" -ne 0 ]; then

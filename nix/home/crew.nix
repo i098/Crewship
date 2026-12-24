@@ -234,7 +234,7 @@ let
   '';
 in
 {
-  imports = [ ../system/host.nix ./base.nix ./agents.nix ./ci.nix ./edge.nix ./messaging.nix ./desktop.nix ./guards.nix ./worker-caps.nix ];
+  imports = [ ../system/host.nix ./base.nix ./tools.nix ./agents.nix ./ci.nix ./edge.nix ./messaging.nix ./desktop.nix ./guards.nix ./worker-caps.nix ];
 
   home = {
     username = user;

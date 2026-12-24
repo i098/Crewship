@@ -54,7 +54,7 @@ Sign in over SSH with a non-root account that has sudo, then run this **on the s
 curl -fsSL https://raw.githubusercontent.com/i098/Crewship/main/install.sh | bash
 ```
 
-The installer offers a feature checklist and installs omp agents and Firstmate.
+The installer offers a feature checklist, installs Nix, and switches the server to its Nix config with omp agents and Firstmate.
 Then check or resume setup **on the server**, from any directory:
 
 ```bash
@@ -101,7 +101,8 @@ For how a host gets set up, see the [setup flow](SETUP.md#setup-flow). This is w
 
 ## Repository layout
 
-- [`blueprint/`](blueprint/): what provisions a host: the Ansible playbook, seeds, skills, and guards.
+- [`flake.nix`](flake.nix) and [`nix/`](nix/): the Nix config every host switches to; see [Host flake](docs/install.md#host-flake).
+- [`blueprint/`](blueprint/): seeds, skills, guards, and the task sources the Nix config renders.
 - [`apps/`](apps/): services Crewship runs: crew board and iMessage bridge.
 - [`tools/`](tools/): stand-alone helpers: the `crewship` launcher and schedule viewer, `rex-crew`, `dia-debug`, and the `lavish-tui` board view with `lavish-keep`.
 - [`scripts/`](scripts/): the `ship.sh` CLI code, the release artifact build, and secrets helpers.

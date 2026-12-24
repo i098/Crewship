@@ -85,6 +85,8 @@
           touch $out
         '';
       });
+      # The host flake `ship.sh dock` writes calls this with its document and facts (nix/host-flake.nix).
+      lib.hostFlake = import ./nix/host-flake.nix { inherit nixpkgs system-manager home-manager; crewship = self; };
       inherit (golden) homeConfigurations;
       # What every host built from nix/home/crew.nix gets; checked by golden's host-contract check.
       lib.hostContract = import ./nix/host-contract.nix { inherit (nixpkgs) lib; };
