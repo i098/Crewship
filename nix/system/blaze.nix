@@ -86,14 +86,14 @@ in
         options = "size=17G,mode=0700,nosuid,nodev";
         mountConfig.DirectoryMode = "0700";
         unitConfig.ConditionMemory = ">=${b.minMemory}";
-        wantedBy = [ "local-fs.target" ] ++ switchWanted;
+        wantedBy = if staged then [ "default.target" ] else [ "local-fs.target" "system-manager.target" ];
       }
     ];
 
     systemd.services.infinitary-blaze-ram-xfs = {
       enable = !staged;
       description = "Mount 16 GiB RAM-backed XFS (reflink=1) Blaze cache (Crewship managed)";
-      wantedBy = [ "local-fs.target" ] ++ switchWanted;
+      wantedBy = if staged then [ "default.target" ] else [ "local-fs.target" "system-manager.target" ];
       after = [ "systemd-tmpfiles-setup.service" ];
       unitConfig = {
         ConditionMemory = ">=${b.minMemory}";
@@ -110,7 +110,7 @@ in
     systemd.services.infinitary-blaze-seed = {
       enable = !staged;
       description = "Link pinned Blaze Rust toolchain and verify offline readiness (Crewship managed)";
-      wantedBy = [ "multi-user.target" ] ++ switchWanted;
+      wantedBy = if staged then [ "default.target" ] else [ "multi-user.target" "system-manager.target" ];
       after = [ "infinitary-blaze-ram-xfs.service" ];
       wants = [ "infinitary-blaze-ram-xfs.service" ];
       serviceConfig = {
