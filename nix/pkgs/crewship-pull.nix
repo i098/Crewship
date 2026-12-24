@@ -10,6 +10,8 @@ stdenvNoCC.mkDerivation {
     install -D $src $out/libexec/crewship-pull
     install -D ${../../blueprint/maintenance/crewship-restore-pre-nix-paths} $out/libexec/crewship-restore-pre-nix-paths
     install -D ${../../blueprint/maintenance/crewship-firewall-release} $out/libexec/crewship-firewall-release
+    install -D ${../../blueprint/maintenance/crewship-health} $out/libexec/crewship-health
+    install -D ${../../blueprint/maintenance/crewship-nixos-switch} $out/libexec/crewship-nixos-switch
     patchShebangs $out/libexec
     makeWrapper $out/libexec/crewship-pull $out/bin/crewship-pull \
       --prefix PATH : ${lib.makeBinPath [ git openssh jq coreutils gnused gnugrep findutils nftables procps ]}

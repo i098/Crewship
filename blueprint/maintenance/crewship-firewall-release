@@ -43,7 +43,7 @@ if [ -n "$ufw_init" ] && [ -x "$ufw_init" ]; then
     # as the 0.4 firewall did, or only on tailscale0.
     for port in $({
       sed -n 's/.*tcp dport { \([0-9, ]*\) } accept$/\1/p' "$accepted" | tr -cs '0-9' '\n'
-      "${CREWSHIP_SSHD_BIN-/usr/sbin/sshd}" -T 2>/dev/null | sed -n 's/^port //p' || true
+      "${CREWSHIP_SSHD_BIN-/usr/sbin/sshd}" -T 2>/dev/null | sed -n 's/^[Pp]ort //p' || true
     } | sort -nu); do
       # Only an inbound TCP rule for the port itself counts, not a comment, an outbound or route rule or a source port.
       if printf '%s\n' "$added" | sed "s/ comment '.*//" | grep -v -e ' out' -e '^ufw route' -e udp |

@@ -37,7 +37,7 @@ check_setting() {
   key="$1"
   want="$2"
   [ -n "$want" ] || return 0
-  got=$(printf '%s\n' "$effective" | awk -v k="$key" '$1 == k { print $2; exit }')
+  got=$(printf '%s\n' "$effective" | awk -v k="$key" 'tolower($1) == k { print $2; exit }')
   if [ "$key" = "permitrootlogin" ] && [ "$want" = "prohibit-password" ] && [ "$got" = "without-password" ]; then
     return 0
   fi

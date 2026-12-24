@@ -23,7 +23,7 @@ let
   # Refuse the switch before system-manager links a cap below the user manager's current use.
   checkUse = pkgs.writeShellScript "crewship-system-memory-caps-check" ''
     set -eu
-    sctl="''${CREWSHIP_MEMORY_CAPS_SYSTEMCTL:-/usr/bin/systemctl}"
+    sctl="''${CREWSHIP_MEMORY_CAPS_SYSTEMCTL:-${cs.paths.systemctl}}"
     current="$("$sctl" show -p MemoryCurrent --value "user@${toString uid}.service" 2>/dev/null || true)"
     case "$current" in ""|infinity|"[not set]"|*[!0-9]*) exit 0 ;; esac
     cap=$(( ${toString caps.userMaxMiB} * 1048576 ))
@@ -35,7 +35,7 @@ let
 
   applyRuntime = pkgs.writeShellScript "crewship-system-memory-caps-apply" ''
     set -eu
-    sctl="''${CREWSHIP_MEMORY_CAPS_SYSTEMCTL:-/usr/bin/systemctl}"
+    sctl="''${CREWSHIP_MEMORY_CAPS_SYSTEMCTL:-${cs.paths.systemctl}}"
     prop() { "$sctl" show -p "$2" --value "$1" 2>/dev/null || true; }
     set_if_changed() {
       unit=$1

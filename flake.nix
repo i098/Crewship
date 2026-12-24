@@ -23,6 +23,8 @@
         pkgs = nixpkgs.legacyPackages.x86_64-linux;
         inherit system-manager home-manager;
       };
+      # A full NixOS host: the system-manager modules with their NixOS meaning, and the crew home in the same generation.
+      nixosModule = import ./nix/system/nixos.nix { inherit home-manager; };
       ciChecks = import ./nix/tests/ci-checks.nix {
         pkgs = nixpkgs.legacyPackages.x86_64-linux;
         inherit system-manager home-manager;
@@ -34,6 +36,8 @@
         home-manager = home-manager.packages.${pkgs.stdenv.hostPlatform.system}.default;
       });
       checks = forAll (pkgs: pkgsFor pkgs // golden.checks // ciChecks // {
+        # The release gate for NixOS hosts: boot, health, switch, rollback (nix/tests/nixos-vm.nix).
+        nixos-host = import ./nix/tests/nixos-vm.nix { inherit pkgs nixosModule; };
         # TLC on the pull model and Z3 on its idle guard (nix/tests/model).
         pull-model = pkgs.runCommand "crewship-pull-model" { nativeBuildInputs = [ pkgs.tlaplus pkgs.z3 ]; } ''
           cp ${./nix/tests/model}/* .
@@ -86,6 +90,7 @@
         '';
       });
       # The host flake `ship.sh dock` writes calls this with its document and facts (nix/host-flake.nix).
+      nixosModules.default = nixosModule;
       lib.hostFlake = import ./nix/host-flake.nix { inherit nixpkgs system-manager home-manager; crewship = self; };
       inherit (golden) homeConfigurations;
       # What every host built from nix/home/crew.nix gets; checked by golden's host-contract check.

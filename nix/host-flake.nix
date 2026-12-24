@@ -27,4 +27,10 @@ in
     inherit pkgs;
     modules = [ "${crewship}/nix/home/crew.nix" host ];
   };
+  # A NixOS host: extraModules carry its hardware, boot and system.stateVersion (docs/agent-host-move.md#nixos-hosts).
+  nixosConfigurations.${name} = nixpkgs.lib.nixosSystem {
+    modules = [ crewship.nixosModules.default host { networking.hostName = lib.mkDefault name; } ]
+      ++ lib.optional allowBuild { nix.settings.max-jobs = "auto"; }
+      ++ extraModules;
+  };
 }

@@ -45,6 +45,8 @@ let
   '';
 
   syslogDir = "${dataDir}/host-logs/rsyslog";
+  # Ubuntu's rsyslog keeps syslog on data_dir; a NixOS host logs to journald and has no syslog account.
+  boundedSyslog = dataDir != "" && !cs.nixos;
   # Real /bin/sh file installed at /usr/local/libexec/crewship-syslog-rotate (not a Nix store symlink)
   # so Ubuntu's rsyslogd AppArmor profile matches the fixed path and host /bin/sh.
   syslogRotateSrc = pkgs.writeText "crewship-syslog-rotate" ''
@@ -257,7 +259,7 @@ let
 
   units = pkgs.runCommand "crewship-system-units" { } ''
     mkdir -p $out/lib/systemd/system
-    ${lib.optionalString (dataDir != "") ''
+    ${lib.optionalString boundedSyslog ''
       mkdir -p $out/lib/systemd/system/rsyslog.service.d
       cat > $out/lib/systemd/system/rsyslog.service.d/crewship-data-mount.conf <<'EOF'
 [Unit]
@@ -307,8 +309,8 @@ in
     isNormalUser = true;
     uid = cs.host.uid;
     inherit group home;
-    shell = "/bin/bash";
-    extraGroups = lib.optionals cs.host.userSudo [ "sudo" ];
+    shell = cs.paths.bash;
+    extraGroups = lib.optionals cs.host.userSudo [ cs.paths.sudoGroup ];
   };
 
   systemd.tmpfiles.rules =
@@ -330,6 +332,8 @@ in
       "d ${dataDir}/.treehouse :0700 ${user} ${group} -"
       "d ${dataDir}/tmp :0700 ${user} ${group} -"
       "d ${dataDir}/downloads :0700 ${user} ${group} -"
+    ]
+    ++ lib.optionals boundedSyslog [
       "d ${dataDir}/host-logs 0755 root adm -"
       "d ${syslogDir} 2750 syslog adm -"
     ];
@@ -399,7 +403,7 @@ in
   };
 
   # Distrust compromised emSign roots (GHSA-6q48-6c7w-9gw2) before network tool use.
-  systemd.services.crewship-ca-trust = lib.mkIf startServices {
+  systemd.services.crewship-ca-trust = lib.mkIf (startServices && !cs.nixos) {
     description = "Distrust compromised emSign CA roots (Crewship managed)";
     wantedBy = [ "system-manager.target" ];
     serviceConfig = {
@@ -410,7 +414,7 @@ in
   };
 
   # Bounded rsyslog action, AppArmor local policy, and logrotate cleanup on data_dir.
-  systemd.services.crewship-syslog = lib.mkIf (startServices && dataDir != "") {
+  systemd.services.crewship-syslog = lib.mkIf (startServices && boundedSyslog) {
     description = "Configure bounded rsyslog on data_dir (Crewship managed)";
     wantedBy = [ "system-manager.target" ];
     restartTriggers = [ syslogRotateSrc syslogConfigure ];
@@ -423,12 +427,13 @@ in
 
   # Post-switch verification unit; bootstrap.sh and crewship-pull run it after every switch and roll back on failure.
   # No RemainAfterExit so every `systemctl start crewship-verify.service` re-runs the checks fresh.
-  # Include host sbin/bin in PATH so host tools (systemctl, runuser, ufw, nft, git) resolve under system-manager.
+  # Include host sbin/bin in PATH so host tools (systemctl, runuser, ufw, nft, git) resolve under system-manager,
+  # and the NixOS system profile and setuid wrappers, where a NixOS host keeps them.
   systemd.services.crewship-verify = {
     description = "Verify Crewship host state after switch (Crewship managed)";
     serviceConfig = {
       Type = "oneshot";
-      Environment = "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:${pkgs.coreutils}/bin:${pkgs.iproute2}/bin:${pkgs.git}/bin:${pkgs.nftables}/bin";
+      Environment = "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/run/wrappers/bin:/run/current-system/sw/bin:${pkgs.coreutils}/bin:${pkgs.iproute2}/bin:${pkgs.git}/bin:${pkgs.nftables}/bin";
       ExecStart = "${crewshipVerify}/bin/crewship-verify --config /etc/crewship/verify.json";
     };
   };

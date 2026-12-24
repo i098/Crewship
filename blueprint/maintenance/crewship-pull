@@ -2,8 +2,9 @@
 # crewship-pull: switch this host to the fleet repo's `release` commit (plan step 6). One run per timer tick:
 #   1. Fetch `release` by git with the host's read-only deploy key. Stop when this host handled that commit already.
 #   2. Wait until idle: no container, no agent in a turn, io pressure at most 40. After MAX_WAIT seconds, go anyway.
-#   3. Switch system with max-jobs 0 and home with max-jobs 1 (hm-news.json and nix-env's user-environment build here); after SETTLE seconds, load the sysctl files again and check health.
+#   3. Switch system with max-jobs 0 and home with max-jobs 1 (hm-news.json and nix-env's user-environment build here); after SETTLE seconds, check health (crewship-health).
 #   4. On failure, roll back to the old generations and exit 1, so the unit shows failed in the journal.
+# A NixOS host (/etc/NIXOS) builds nixosConfigurations.<host> instead; crewship-nixos-switch does steps 3 and 4 there.
 # Hosts only read; the fleet workflows are the only writers. A host never retries a commit it handled.
 # nix/tests/model/Pull.tla models steps 1, 3 and 4; nix/tests/model/guard.smt2 models step 2.
 # Env: CREWSHIP_PULL_FLEET (owner/repo), CREWSHIP_PULL_HOST, GIT_SSH_COMMAND (selects the deploy key);
@@ -50,6 +51,14 @@ ok=1
 # Copy the commit to the store once: crew cannot open root's clone, and both switches read the same copy.
 # `flake archive`, not `flake metadata`: with lazy trees, metadata names a store path it never writes.
 src=path:$(nix flake archive --json "git+file://$repo?rev=$rev" | jq -r .path)
+if [ -e "${CREWSHIP_PULL_NIXOS_MARK:-/etc/NIXOS}" ]; then
+  # One generation holds system and home, so one switch and one rollback cover both.
+  new=$(nix build --no-link --print-out-paths --max-jobs 0 "$src#nixosConfigurations.$host.config.system.build.toplevel") || { log "build failed"; exit 1; }
+  ok=1; CREWSHIP_HEALTH_SETTLE=$settle "$libexec/crewship-nixos-switch" "$new" || ok=0
+  daemon
+  if [ "$ok" = 1 ]; then log "healthy"; exit 0; fi
+  log "rolled back"; exit 1
+fi
 nix run "$src#system-manager" -- --nix-option max-jobs 0 switch --flake "$src#$host" || ok=0
 daemon
 "$libexec/crewship-firewall-release" --if-unmanaged || ok=0
@@ -60,17 +69,7 @@ if [ "$ok" = 1 ]; then
   # -b backs up pre-existing ~/.profile and ~/.bashrc so home-manager can take them over cleanly.
   runuser -u "$user" -- env NIX_CONFIG='max-jobs = 1' nix run "$src#home-manager" -- switch -b crewship-bak --flake "$src#$user@$host" || ok=0
 fi
-if [ "$ok" = 1 ]; then
-  sleep "$settle"
-  bad=$(systemctl list-dependencies --plain --no-legend system-manager.target | xargs systemctl is-failed 2>/dev/null | grep -c '^failed' || true)
-  if ! systemctl is-active --quiet system-manager.target || [ "$bad" != 0 ]; then log "health: $bad failed units"; ok=0; fi
-fi
-if [ "$ok" = 1 ]; then
-  # crewship-sysctl loads its files only at boot or when they change, but a hand-run `ufw enable` loads
-  # /etc/ufw/sysctl.conf (log_martians 0) behind systemd: load them again, so verify sees the declared values.
-  if systemctl is-active --quiet crewship-sysctl.service && ! systemctl restart crewship-sysctl.service; then log "health: crewship-sysctl failed"; ok=0
-  elif ! systemctl start crewship-verify.service; then log "health: crewship-verify failed"; ok=0; fi
-fi
+if [ "$ok" = 1 ] && ! why=$(CREWSHIP_HEALTH_SETTLE=$settle "$libexec/crewship-health"); then log "health: $why"; ok=0; fi
 if [ "$ok" = 1 ]; then log "healthy"; exit 0; fi
 
 # Back to the generations from before this run; a switch that failed early made no new generation.

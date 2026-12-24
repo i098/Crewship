@@ -106,7 +106,7 @@ EOF
       extraGroups = [ "ci-docker" ];
       home = "/var/lib/ci-${inst}";
       createHome = true;
-      shell = "/usr/sbin/nologin";
+      shell = cs.paths.nologin;
     }) ru.instances)
   );
   ciGroups =
@@ -217,7 +217,7 @@ EOF
   forgejoSecretsDir = "/run/forgejo/secrets";
   # Host PID 1 decrypts LoadCredentialEncrypted, so encrypt with the host's own systemd-creds;
   # system-manager's unit PATH carries systemd-minimal, which is built without encryption support.
-  systemdCreds = "/usr/bin/systemd-creds";
+  systemdCreds = cs.paths.systemdCreds;
   forgejoPort = ciCfg.forgejoPort;
   forgejoRootUrl = ciCfg.forgejoRootUrl;
   forgejoAdmin = doc.user;
@@ -568,7 +568,7 @@ in
         group = "svc-forgejo";
         home = forgejoWork;
         createHome = true;
-        shell = "/usr/sbin/nologin";
+        shell = cs.paths.nologin;
       };
     })
   ];

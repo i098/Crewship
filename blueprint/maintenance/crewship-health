@@ -1,0 +1,13 @@
+#!/usr/bin/env bash
+# crewship-health: the health check after a system switch, shared by crewship-pull and crewship-nixos-switch.
+# After SETTLE seconds: system-manager.target is active with no failed unit under it, crewship-sysctl loads its
+# files again when it runs, and crewship-verify passes. Prints the first failure and exits 1.
+# Env: CREWSHIP_HEALTH_SETTLE (20 s).
+set -euo pipefail
+sleep "${CREWSHIP_HEALTH_SETTLE:-20}"
+bad=$(systemctl list-dependencies --plain --no-legend system-manager.target | xargs systemctl is-failed 2>/dev/null | grep -c '^failed' || true)
+if ! systemctl is-active --quiet system-manager.target || [ "$bad" != 0 ]; then echo "$bad failed units"; exit 1; fi
+# crewship-sysctl loads its files only at boot or when they change, but a hand-run `ufw enable` loads
+# /etc/ufw/sysctl.conf (log_martians 0) behind systemd: load them again, so verify sees the declared values.
+if systemctl is-active --quiet crewship-sysctl.service && ! systemctl restart crewship-sysctl.service; then echo "crewship-sysctl failed"; exit 1; fi
+systemctl start crewship-verify.service || { echo "crewship-verify failed"; exit 1; }
