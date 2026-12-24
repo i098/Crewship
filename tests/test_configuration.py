@@ -724,6 +724,33 @@ def test_rex_setup_requires_the_user_socket_not_herdr(configuration, tmp_path, m
     assert "rex.socket" in ship.firstmate_recovery_command(pending, "switch")
 
 
+def test_switch_refuses_a_host_that_a_04_release_set_up(tmp_path, monkeypatch, capsys):
+    """Intent (brief: keep docs/recovery.md's way back for a host on an old release): switch refuses a host whose units
+    a 0.4 release wrote and names the recovery section; a host that an earlier takeover moved to Nix switches."""
+    home = tmp_path / "home"
+    system_units = tmp_path / "etc/systemd/system"
+    system_units.mkdir(parents=True)
+    backup = tmp_path / "var/lib/crewship/ansible-backup"
+    monkeypatch.setattr(ship, "SYSTEM_UNITS", system_units)
+    monkeypatch.setattr(ship, "TAKEOVER_BACKUP", backup)
+    monkeypatch.setattr(ship, "write_host_flake", lambda document, source: pytest.fail("switch wrote a host flake"))
+    # The head of fm-agents.slice as the 0.4 template wrote it: Ansible's `ansible_managed | comment` block.
+    (system_units / "fm-agents.slice").write_text(
+        "#\n# Ansible managed\n#\n# Firstmate workers that fm-agent-scope places, each in its own capped scope\n"
+        "\n[Unit]\nDescription=Firstmate workers (fm-agent-scope)\n\n[Slice]\nMemoryMax=60%\nMemorySwapMax=0M\n"
+    )
+    document = {"crewship": {"user": "crew", "home": str(home)}}
+    assert ship.switch(document) == 1
+    assert "docs/recovery.md#upgrade-a-host-from-a-04-release" in capsys.readouterr().err
+
+    backup.mkdir(parents=True)
+    monkeypatch.setattr(ship, "write_host_flake", lambda document, source: "after-takeover")
+    monkeypatch.setattr(ship, "source_flake", lambda: "path:/unused")
+    monkeypatch.setattr(ship, "has_systemd", lambda: False)
+    monkeypatch.setattr(ship, "switch_home_only", lambda config, name: 0 if name == "after-takeover" else 9)
+    assert ship.switch(document) == 0
+
+
 def test_switch_without_systemd_runs_the_setup_units_a_user_manager_would_start(tmp_path, monkeypatch):
     """Intent: a worker image has no systemd, so ship.sh switch runs the oneshot setup units itself (container
     smoke found ~/.no-mistakes/config.yaml missing). A seed runs after the unit it is After=, once."""

@@ -22,7 +22,6 @@ STALE_FIRSTMATE_URL = "https://github.com/i098/firstmate.git"
 LEGACY_BROWSER_KEYS = ("obscura_version", "obscura_sha256")
 REMOVED_PROFILE = "shared_supabase"
 REMOVED_FLEET_KEYS = ("supabase_project_id", "fixture_archive", "worktree_pools")
-RETIRED_STACK = "oss-fleet/shared-supabase"
 OLD_ROOT, NEW_ROOT = "factory", "crewship"
 # Old profile names a host config may still use: old name -> the name the code reads.
 PROFILE_ALIASES = {"shared_postgres": "project_databases"}
