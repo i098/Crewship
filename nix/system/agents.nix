@@ -16,8 +16,8 @@ in
           no sudo or container groups, one writable work folder) and the `crewship-agent-session`
           sandbox launcher. Start Rex crewmate sessions through that launcher, which copies the crew
           account's harness configuration into the work folder and runs the command as `agent` there.
-          Firstmate stays on the crew account: its inbox, reply and message services write its live
-          state there.
+          By default (`firstmateIdmap = false`), Firstmate stays on the crew account: its inbox,
+          reply and message services write its live state there.
         '';
       };
       hostWebProxy = mkOption {

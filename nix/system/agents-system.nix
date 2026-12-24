@@ -19,8 +19,13 @@ let
   crewUid = cs.host.uid;
   crewGid = cs.host.gid or cs.host.uid;
 
+  normalizePath = p:
+    let trimmed = lib.removeSuffix "/" p; in
+    if trimmed == "" then "/" else trimmed;
   firstmateDir = "${cs.doc.workspace}/firstmate";
   firstmateBackingRoot = "/srv/crew-worktrees/agent-firstmate";
+  firstmateBackingRootNorm = normalizePath firstmateBackingRoot;
+  agentWorkDirNorm = normalizePath agentCfg.workDir;
   firstmateSharedDirs = [ "state" "config" "data" ] ++ lib.optionals agentCfg.shareProjects [ "projects" ];
   firstmateIdmapOn = agentCfg.enable && agentCfg.firstmateIdmap && (cs.on "firstmate");
   firstmateIdmapStaged = firstmateIdmapOn && !cs.doc.start_services;
@@ -42,22 +47,47 @@ let
   '';
   firstmateMountDirsScript = pkgs.writeShellScript "crewship-firstmate-mount-dirs" ''
     set -euo pipefail
+    home_dir=${lib.escapeShellArg home}
+    workspace_dir=${lib.escapeShellArg cs.doc.workspace}
     parent=${lib.escapeShellArg firstmateDir}
+    for ancestor in "$home_dir" "$workspace_dir"; do
+      if [ -L "$ancestor" ]; then
+        echo "refusing symlink at $ancestor" >&2
+        exit 1
+      fi
+      if [ ! -d "$ancestor" ]; then
+        echo "expected existing directory at $ancestor" >&2
+        exit 1
+      fi
+    done
     if [ -L "$parent" ]; then
       echo "refusing symlink at $parent" >&2
       exit 1
     fi
-    if [ ! -e "$parent" ]; then
-      ${pkgs.util-linux}/bin/runuser -u ${lib.escapeShellArg user} -- ${pkgs.coreutils}/bin/mkdir -m 0700 -p "$parent"
+    if [ -e "$parent" ]; then
+      if [ ! -d "$parent" ]; then
+        echo "expected directory at $parent" >&2
+        exit 1
+      fi
+      got="$(stat -c '%u:%g' "$parent")"
+      if [ "$got" != "${toString crewUid}:${toString crewGid}" ]; then
+        echo "expected $parent owner ${toString crewUid}:${toString crewGid}, got $got" >&2
+        exit 1
+      fi
+    else
+      ${pkgs.util-linux}/bin/runuser -u ${lib.escapeShellArg user} -- ${pkgs.coreutils}/bin/mkdir -m 0700 "$parent"
     fi
   '';
   firstmateIdmapUndo = pkgs.writeText "crewship-firstmate-idmap-undo" ''
     # Managed by Crewship (Nix): undo steps for Firstmate ID-mapped mounts.
-    # Persistent undo (survives system-manager switches):
-    #   Set `crewship.lockdown.agentUser.firstmateIdmap = false;` in the host Nix config and switch.
-    # Immediate unmount on the host (after stopping Firstmate user units):
+    # 1. Persistent undo (survives system-manager switches):
+    #    Set `crewship.lockdown.agentUser.firstmateIdmap = false;` in the host Nix config and switch.
+    # 2. Stop Firstmate user units, then unmount each shared folder on the host:
     ${lib.concatMapStringsSep "\n" (d: "umount ${lib.escapeShellArg "${firstmateDir}/${d}"}") firstmateSharedDirs}
-    # Backing folders remain intact under ${firstmateBackingRoot} for copy-back or rollback.
+    # 3. Clean up empty root:root 0700 mountpoint dirs created by DirectoryMode=0700 (or chown if non-empty):
+    ${lib.concatMapStringsSep "\n" (d: "rmdir ${lib.escapeShellArg "${firstmateDir}/${d}"} 2>/dev/null || chown ${lib.escapeShellArg "${user}:${group}"} ${lib.escapeShellArg "${firstmateDir}/${d}"}") firstmateSharedDirs}
+    # 4. Backing folders remain intact under ${firstmateBackingRoot}. To copy data back for non-idmap Firstmate:
+    ${lib.concatMapStringsSep "\n" (d: "#    cp -a ${lib.escapeShellArg "${firstmateBackingRoot}/${d}"} ${lib.escapeShellArg "${firstmateDir}/${d}"} && chown -R ${lib.escapeShellArg "${user}:${group}"} ${lib.escapeShellArg "${firstmateDir}/${d}"}") firstmateSharedDirs}
   '';
 
   runnerUp = cs.doc.runner_up or { };
@@ -287,13 +317,15 @@ in
     }
     {
       assertion = !agentCfg.firstmateIdmap
-        || !(firstmateBackingRoot == agentCfg.workDir || lib.hasPrefix "${agentCfg.workDir}/" firstmateBackingRoot);
-      message = "Firstmate ID-map backing root (${firstmateBackingRoot}) must not sit inside agent-writable workDir (${agentCfg.workDir}).";
+        || !(firstmateBackingRootNorm == agentWorkDirNorm
+          || lib.hasPrefix "${agentWorkDirNorm}/" firstmateBackingRootNorm
+          || lib.hasPrefix "${firstmateBackingRootNorm}/" agentWorkDirNorm);
+      message = "Firstmate ID-map backing root (${firstmateBackingRootNorm}) and agent-writable workDir (${agentWorkDirNorm}) must not overlap or nest inside each other.";
     }
   ];
 
   users.groups = lib.mkIf agentCfg.enable {
-    ${agentUser} = { };
+    ${agentUser} = lib.optionalAttrs firstmateIdmapOn { gid = agentGid; };
   };
 
   users.users = lib.mkIf agentCfg.enable {
@@ -304,7 +336,7 @@ in
       createHome = true;
       shell = "/bin/bash";
       extraGroups = [ ];
-    };
+    } // lib.optionalAttrs firstmateIdmapOn { uid = agentUid; };
   };
 
   environment.systemPackages = lib.optionals agentCfg.enable [ agentSessionWrapper ];
@@ -395,10 +427,19 @@ in
       set -euo pipefail
       backing_root=${lib.escapeShellArg firstmateBackingRoot}
       work_dir=${lib.escapeShellArg agentCfg.workDir}
+      workspace_dir=${lib.escapeShellArg cs.doc.workspace}
       firstmate_dir=${lib.escapeShellArg firstmateDir}
+      backing_root="''${backing_root%/}"
+      work_dir="''${work_dir%/}"
       case "$backing_root" in
         "$work_dir"|"$work_dir"/*)
           echo "Firstmate backing root $backing_root must not sit inside agent workDir $work_dir." >&2
+          exit 1
+          ;;
+      esac
+      case "$work_dir" in
+        "$backing_root"|"$backing_root"/*)
+          echo "Agent workDir $work_dir must not sit inside Firstmate backing root $backing_root." >&2
           exit 1
           ;;
       esac
@@ -428,10 +469,19 @@ in
           exit 1
         fi
       }
+      check_dir "/srv/crew-worktrees" "0:0:755"
       check_dir "$backing_root" "0:0:755"
       for d in ${lib.concatMapStringsSep " " lib.escapeShellArg firstmateSharedDirs}; do
         check_dir "$backing_root/$d" "${toString agentUid}:${toString agentGid}:700"
       done
+      if [ -L "$workspace_dir" ]; then
+        echo "Refusing symlink at $workspace_dir." >&2
+        exit 1
+      fi
+      if [ -e "$workspace_dir" ] && [ ! -d "$workspace_dir" ]; then
+        echo "Expected directory at $workspace_dir." >&2
+        exit 1
+      fi
       if [ -L "$firstmate_dir" ]; then
         echo "Refusing symlink at $firstmate_dir." >&2
         exit 1
@@ -476,9 +526,11 @@ in
       crewship-firstmate-mount-dirs = {
         enable = !firstmateIdmapStaged;
         description = "Ensure Firstmate parent directory exists with crew ownership (Crewship managed)";
+        after = [ "local-fs-pre.target" ];
         before = firstmateMountUnits;
         unitConfig = {
           DefaultDependencies = false;
+          RequiresMountsFor = [ home cs.doc.workspace ];
         };
         serviceConfig = {
           Type = "oneshot";

@@ -1080,6 +1080,29 @@ EOF
   }).config;
   idmapSessionPkg = agentSessionPkgOf idmapSys;
   idmapNoProjectsSessionPkg = agentSessionPkgOf idmapNoProjectsSys;
+  idmapNoAgentSys = (mkSystem { profiles.firstmate = true; } {
+    crewship.lockdown.agentUser.enable = false;
+    crewship.lockdown.agentUser.firstmateIdmap = true;
+  }).config;
+  idmapNoFirstmateSys = (mkSystem { profiles.firstmate = false; } {
+    crewship.lockdown.agentUser.firstmateIdmap = true;
+  }).config;
+  idmapNestedWorkDirSys = (mkSystem { profiles.firstmate = true; } {
+    crewship.lockdown.agentUser.firstmateIdmap = true;
+    crewship.lockdown.agentUser.workDir = "/srv/crew-worktrees/agent-firstmate/sub/";
+  }).config;
+  idmapParentWorkDirSys = (mkSystem { profiles.firstmate = true; } {
+    crewship.lockdown.agentUser.firstmateIdmap = true;
+    crewship.lockdown.agentUser.workDir = "/srv/crew-worktrees/";
+  }).config;
+  idmapUndoFile =
+    let
+      rule = lib.findFirst (r: lib.hasInfix "crewship-firstmate-idmap/UNDO" r)
+        (throw "firstmate idmap UNDO tmpfiles rule missing") idmapSys.systemd.tmpfiles.rules;
+      parts = lib.splitString " - " rule;
+    in
+    builtins.elemAt parts 2;
+  idmapTmpfilesPaths = map (r: builtins.elemAt (lib.splitString " " r) 1) idmapSys.systemd.tmpfiles.rules;
 
   blazeExecStarts = lib.concatStringsSep "\n" (
     lib.flatten (
@@ -1241,6 +1264,15 @@ EOF
 
     # Firstmate ID-mapped mounts: default off, 4 dirs when shareProjects=true, 3 when false,
     # staged with no system-manager.target.wants when start_services=false, and ro store bind in launcher.
+    test ! -e "${agentSys.build.etc.staticEnv}/systemd/system/home-crew-Dev-firstmate-state.mount"
+    test ! -e "${agentSys.build.etc.staticEnv}/systemd/system/crewship-firstmate-mount-dirs.service"
+    ${if !(builtins.tryEval (builtins.deepSeq idmapNoAgentSys.assertions true)).success then "true" else ''echo "expected assertion failure for firstmateIdmap with agentUser.enable=false" >&2; exit 1''}
+    ${if !(builtins.tryEval (builtins.deepSeq idmapNoFirstmateSys.assertions true)).success then "true" else ''echo "expected assertion failure for firstmateIdmap with profiles.firstmate=false" >&2; exit 1''}
+    ${if !(builtins.tryEval (builtins.deepSeq idmapNestedWorkDirSys.assertions true)).success then "true" else ''echo "expected assertion failure for workDir nested inside backing root" >&2; exit 1''}
+    ${if !(builtins.tryEval (builtins.deepSeq idmapParentWorkDirSys.assertions true)).success then "true" else ''echo "expected assertion failure for backing root nested inside workDir with trailing slash" >&2; exit 1''}
+    ${if builtins.length idmapTmpfilesPaths == builtins.length (lib.unique idmapTmpfilesPaths) then "true" else ''echo "duplicate tmpfiles paths in idmapSys" >&2; exit 1''}
+    ${if idmapSys.users.users.agent.uid == 999 && idmapSys.users.groups.agent.gid == 986 then "true" else ''echo "agent uid/gid must be pinned to 999:986 when firstmateIdmap is true" >&2; exit 1''}
+
     idmap_etc=${idmapSys.build.etc.staticEnv}/systemd/system
     for d in state config data projects; do
       unit="home-crew-Dev-firstmate-$d.mount"
@@ -1253,6 +1285,9 @@ EOF
       grep -Fq 'After=crewship-firstmate-mount-dirs.service' "$idmap_etc/$unit"
     done
     test -f "$idmap_etc/crewship-firstmate-mount-dirs.service"
+    grep -Fq 'After=local-fs-pre.target' "$idmap_etc/crewship-firstmate-mount-dirs.service"
+    grep -Fq 'RequiresMountsFor=/home/crew' "$idmap_etc/crewship-firstmate-mount-dirs.service"
+    grep -Fq 'RequiresMountsFor=/home/crew/Dev' "$idmap_etc/crewship-firstmate-mount-dirs.service"
     test ! -e "${idmapNoProjectsSys.build.etc.staticEnv}/systemd/system/home-crew-Dev-firstmate-projects.mount"
 
     idmap_staged=${offlineIdmapSys.build.etc.staticEnv}/systemd/system
@@ -1282,6 +1317,7 @@ EOF
     test ! -e "$ro_src/desk-scripts"
     for d in state config data projects; do
       test -d "$ro_src/$d"
+      [ -z "$(ls -A "$ro_src/$d")" ]
       grep -Fx -- "BindPaths=/srv/crew-worktrees/agent-firstmate/$d:/srv/agent/work/firstmate/$d" "$TMPDIR/idmap.args"
     done
     PATH="$TMPDIR/stubs:$PATH" LAUNCHER_SELF_UID=1111 LAUNCHER_AGENT_UID=4242 LAUNCHER_ARGS="$TMPDIR/idmap3.args" \
@@ -1291,7 +1327,15 @@ EOF
       exit 1
     fi
     grep -Fq 'crewship-firstmate-idmap/UNDO' ${pkgs.writeText "idmap-tmpfiles" (lib.concatStringsSep "\n" idmapSys.systemd.tmpfiles.rules)}
+    grep -Fq 'firstmateIdmap = false;' ${idmapUndoFile}
+    grep -Fq 'umount /home/crew/Dev/firstmate/state' ${idmapUndoFile}
+    grep -Fq 'rmdir /home/crew/Dev/firstmate/state' ${idmapUndoFile}
+    grep -Fq 'chown crew:crew /home/crew/Dev/firstmate/state' ${idmapUndoFile}
+    grep -Fq 'cp -a /srv/crew-worktrees/agent-firstmate/state' ${idmapUndoFile}
+    grep -Fq 'check_dir "/srv/crew-worktrees" "0:0:755"' ${pkgs.writeText "idmap-preact" idmapSys.system-manager.preActivationAssertions.crewshipFirstmateIdmap.script}
     grep -Fq 'check_dir "$backing_root" "0:0:755"' ${pkgs.writeText "idmap-preact" idmapSys.system-manager.preActivationAssertions.crewshipFirstmateIdmap.script}
+    grep -Fq 'Refusing symlink at $workspace_dir.' ${pkgs.writeText "idmap-preact" idmapSys.system-manager.preActivationAssertions.crewshipFirstmateIdmap.script}
+    grep -Fq 'must not sit inside Firstmate backing root' ${pkgs.writeText "idmap-preact" idmapSys.system-manager.preActivationAssertions.crewshipFirstmateIdmap.script}
 
     # 3. Verify moved units exist in golden home-files with expected content.
     grep -q -- 'chrome-autoprune-python' "${agentHome.home-files}/.config/systemd/user/chrome-autoprune.service"
