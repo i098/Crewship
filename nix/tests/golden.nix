@@ -1739,6 +1739,128 @@ EOF
       test ! -e '${disabledUnits}/infinitary-blaze-prune.timer'
       touch $out
     '';
+  firstmateIdmapGuardsCheck =
+    let
+      idmapHomeDoc = {
+        profiles = {
+          agents = true;
+          firstmate = true;
+          fleet_guards = true;
+          project_databases = true;
+        };
+        imessage.owner = "+15550000000";
+        github_board = { repo = "i098/crewship"; project = 42; };
+        gh_replies.account = "octocat";
+      };
+      idmapVars = {
+        crewship.vars = {
+          crewship_instagram_dm_operator = "123456";
+          crewship_instagram_dm_backend = "graph";
+          crewship_instagram_curator_enabled = true;
+          crewship_instagram_agent_enabled = true;
+        };
+      };
+      mkIdmapHome = extra: home-manager.lib.homeManagerConfiguration {
+        inherit pkgs;
+        modules = [ ../home/crew.nix (host idmapHomeDoc) idmapVars extra ];
+      };
+      idmap4Home = mkIdmapHome { crewship.lockdown.agentUser.firstmateIdmap = true; crewship.lockdown.agentUser.shareProjects = true; };
+      idmap3Home = mkIdmapHome { crewship.lockdown.agentUser.firstmateIdmap = true; crewship.lockdown.agentUser.shareProjects = false; };
+      idmapOffHome = mkIdmapHome { crewship.lockdown.agentUser.firstmateIdmap = false; };
+      idmapNoAgentHome = mkIdmapHome { crewship.lockdown.agentUser.enable = false; crewship.lockdown.agentUser.firstmateIdmap = true; };
+      idmap4Sys = mkSystem { profiles.agents = true; profiles.firstmate = true; } {
+        crewship.lockdown.agentUser.firstmateIdmap = true;
+        crewship.lockdown.agentUser.shareProjects = true;
+      };
+      idmap3Sys = mkSystem { profiles.agents = true; profiles.firstmate = true; } {
+        crewship.lockdown.agentUser.firstmateIdmap = true;
+        crewship.lockdown.agentUser.shareProjects = false;
+      };
+      expectedUnitDirs = {
+        "crewship-firstmate-checkout.service" = [ "config" ];
+        "crewship-firstmate-config-setup.service" = [ "config" ];
+        "fm-main-dead-man-switch.service" = [ "state" ];
+        "crewship-gh-replies-register.service" = [ "state" ];
+        "github-board.service" = [ "state" "data" ];
+        "crewship-project-databases-setup.service" = [ "projects" ];
+        "crewship-postgres-env-seed.service" = [ "projects" ];
+        "crewship-storage-guard.service" = [ "state" ];
+        "crewship-pressure-guard.service" = [ "state" ];
+        "fm-imessage@.service" = [ "state" "config" "data" ];
+        "fm-imessage-heal@.service" = [ "state" "config" "data" ];
+        "instagram-desk.service" = [ "state" ];
+        "instagram-dm-listen.service" = [ "state" ];
+        "instagram-dm-poll.service" = [ "state" ];
+        "instagram-thread-agent.service" = [ "state" ];
+        "instagram-graph-refresh.service" = [ "state" ];
+        "instagram-reel-curator.service" = [ "state" ];
+      };
+      unitChecks = {
+        four = idmap4Home.config.home-files;
+        three = idmap3Home.config.home-files;
+        off = idmapOffHome.config.home-files;
+        noAgent = idmapNoAgentHome.config.home-files;
+      };
+      systemMountChecks = ''
+        for d in state config data projects; do
+          unit="home-crew-Dev-firstmate-$d.mount"
+          test -f "${idmap4Sys.config.build.etc.staticEnv}/systemd/system/$unit"
+          grep -Fq 'Options=bind,nosuid,nodev,noexec,noatime,nosymfollow,X-mount.idmap=u:999:1000:1 g:986:1000:1' \
+            "${idmap4Sys.config.build.etc.staticEnv}/systemd/system/$unit"
+        done
+        test ! -e "${idmap3Sys.config.build.etc.staticEnv}/systemd/system/home-crew-Dev-firstmate-projects.mount"
+      '';
+    in
+    pkgs.runCommand "crewship-firstmate-idmap-guards-check" { } ''
+      set -euo pipefail
+      ${pkgs.python3}/bin/python3 - \
+        ${lib.escapeShellArg (builtins.toJSON expectedUnitDirs)} \
+        ${lib.escapeShellArg "${unitChecks.four}/.config/systemd/user"} \
+        ${lib.escapeShellArg "${unitChecks.three}/.config/systemd/user"} \
+        ${lib.escapeShellArg "${unitChecks.off}/.config/systemd/user"} \
+        ${lib.escapeShellArg "${unitChecks.noAgent}/.config/systemd/user"} <<'PY'
+      import json, pathlib, sys
+
+      expected = json.loads(sys.argv[1])
+      four_dir, three_dir, off_dir, no_agent_dir = (pathlib.Path(p) for p in sys.argv[2:6])
+      fm_home = "/home/crew/Dev/firstmate"
+
+      def exec_pres(unit_path: pathlib.Path) -> list[str]:
+          text = unit_path.read_text(encoding="utf-8")
+          return [line.lstrip().split("=", 1)[1] for line in text.splitlines() if line.lstrip().startswith("ExecStartPre=")]
+
+      for name, dirs in sorted(expected.items()):
+          want = [f"/usr/bin/mountpoint -q -- {fm_home}/{d}" for d in dirs]
+
+          # 4-dir (shareProjects=true): every unit has its exact mountpoint guards.
+          four_pres = exec_pres(four_dir / name)
+          for w in want:
+              assert w in four_pres, f"4-dir {name}: missing {w!r} in {four_pres!r}"
+
+          # fm-imessage@ must run mountpoint guards before selfheal.ts start.
+          if name == "fm-imessage@.service":
+              selfheal_idx = next(i for i, p in enumerate(four_pres) if "selfheal.ts start" in p)
+              for w in want:
+                  assert four_pres.index(w) < selfheal_idx, f"{name}: {w!r} after selfheal.ts start"
+
+          # 3-dir (shareProjects=false): projects-only units have no mountpoint guard; others keep theirs.
+          three_pres = exec_pres(three_dir / name)
+          if dirs == ["projects"]:
+              assert not any("mountpoint" in p for p in three_pres), f"3-dir {name}: unexpected guard {three_pres!r}"
+          else:
+              for w in want:
+                  assert w in three_pres, f"3-dir {name}: missing {w!r} in {three_pres!r}"
+
+          # Disabled and agentUser.enable=false must have zero mountpoint guards.
+          for label, dpath in (("off", off_dir), ("noAgent", no_agent_dir)):
+              pres = exec_pres(dpath / name)
+              assert not any("mountpoint" in p for p in pres), f"{label} {name}: unexpected guard {pres!r}"
+
+      print(f"Verified mountpoint guards across {len(expected)} Firstmate user units.")
+      PY
+      ${systemMountChecks}
+      touch $out
+    '';
 in
 {
   inherit systemConfigs homeConfigurations;
@@ -1763,6 +1885,7 @@ in
     omp-as-pi-finds-omp = ompAsPiCheck;
     tmp-inode-guard = tmpInodeGuardCheck;
     blaze-ram-cache = blazeCheck;
+    firstmate-idmap-guards = firstmateIdmapGuardsCheck;
   } // lib.mapAttrs' (role: _: lib.nameValuePair "golden-${role}" (pkgs.runCommand "golden-${role}" { } ''
     # No firstmate/state file is a home.file link: the Firstmate watcher refuses a symlink check (#1738).
     [ -z "$(find ${homeConfigurations.${role}.config.home-files} -path '*/firstmate/state/*')" ]
