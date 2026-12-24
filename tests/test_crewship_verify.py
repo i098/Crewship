@@ -770,6 +770,62 @@ def test_crewship_verify_requires_gnu_coreutils_sha256sum(tmp_path: Path) -> Non
     assert "stdin output mismatch" in bad_stdin_fmt.stderr
 
 
+def test_crewship_verify_checks_sha256sum_for_the_infinitary_account_login_shells(
+    tmp_path: Path,
+) -> None:
+    """CREW-245: an infworker ~/.profile that puts uutils sha256sum first fails its login shells."""
+    root, cfg_path, stub_bin = _setup_valid_root(tmp_path)
+    cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
+    cfg["infinitary_account"] = "infworker"
+    cfg_path.write_text(json.dumps(cfg), encoding="utf-8")
+    with (root / "etc/passwd").open("a", encoding="utf-8") as passwd:
+        passwd.write("infworker:x:997:982::/var/lib/infinitary-worker:/bin/bash\n")
+    (root / "run/system-manager/sw/bin").mkdir(parents=True)
+    (root / "run/system-manager/sw/bin/sha256sum").symlink_to(_find_gnu_sha256sum())
+    worker_home = root / "var/lib/infinitary-worker"
+    # The agents infworker ~/.profile puts ~/.local/bin ahead of /run/system-manager/sw/bin.
+    (worker_home / ".profile").parent.mkdir(parents=True)
+    (worker_home / ".profile").write_text('PATH="$HOME/.local/bin:$PATH"\n', encoding="utf-8")
+    _write_exe(
+        worker_home / ".local/bin/sha256sum",
+        "#!/bin/sh\n"
+        'if [ "$1" = "--version" ]; then echo "sha256sum (uutils coreutils) 0.10.0"; exit 0; fi\n'
+        'printf "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad  %s\\n" "$1"\n',
+    )
+
+    bad = _run_verify(root, cfg_path, stub_bin)
+    assert bad.returncode == 1
+    failed = sorted(re.findall(r"sha256sum check failed for (\S+ \([^)]*\))", bad.stderr))
+    assert failed == ["infworker (bash -lc)", "infworker (sh -lc)"], bad.stderr
+    assert "uutils coreutils) 0.10.0" in bad.stderr
+
+    # bash reads ~/.bash_profile instead of ~/.profile, so only sh still finds uutils.
+    (worker_home / ".bash_profile").write_text("\n", encoding="utf-8")
+    bash_profile = _run_verify(root, cfg_path, stub_bin)
+    failed = sorted(re.findall(r"sha256sum check failed for (\S+ \([^)]*\))", bash_profile.stderr))
+    assert failed == ["infworker (sh -lc)"], bash_profile.stderr
+
+    (worker_home / ".local/bin/sha256sum").unlink()
+    ok = _run_verify(root, cfg_path, stub_bin)
+    assert ok.returncode == 0, ok.stderr
+
+    # The host's /etc/profile reaches every shell of both accounts.
+    (root / "etc/profile").write_text(
+        f'PATH="{worker_home / ".local/bin"}:$PATH"\n', encoding="utf-8"
+    )
+    _write_exe(
+        worker_home / ".local/bin/sha256sum",
+        "#!/bin/sh\nprintf 'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad\\n'\n",
+    )
+    etc = _run_verify(root, cfg_path, stub_bin)
+    failed = sorted(re.findall(r"sha256sum check failed for (\S+ \([^)]*\))", etc.stderr))
+    assert failed == [
+        f"{account} ({shell})"
+        for account in ("crew", "infworker")
+        for shell in ("/etc/profile", "bash -lc", "sh -lc")
+    ], etc.stderr
+
+
 def _setup_pull_env(
     tmp_path: Path,
     verify_rc: int,

@@ -1,0 +1,1 @@
+`crewship-verify` now checks `sha256sum` for both the ship user and the Infinitary account, through `/etc/profile`, `bash -lc` and `sh -lc`, so a `~/.profile` that puts a non-GNU `sha256sum` in `~/.local/bin` first fails verification.
