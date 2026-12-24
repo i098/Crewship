@@ -1,0 +1,100 @@
+#!/bin/bash
+# Remove stale, unopened throwaway test entries from /tmp when inode use reaches THRESHOLD percent.
+# Test runners leave many small files behind, and the stock tmpfiles rule keeps them 10 days.
+# Undo: see /usr/local/share/tmp-inode-guard/UNDO.
+set -euo pipefail
+
+THRESHOLD=${THRESHOLD:-60}
+AGE_MIN=${AGE_MIN:-720}
+TMP_ROOT=${TMP_ROOT:-/tmp}
+TMP_ROOT=${TMP_ROOT%/}
+PROC_ROOT=${PROC_ROOT:-/proc}
+OPEN_TMP_DIR=${OPEN_TMP_DIR:-/dev/shm}
+LOG_TAG=tmp-inode-guard
+
+used=$(df --output=ipcent "$TMP_ROOT" | tail -1 | tr -dc '0-9')
+if [ -z "$used" ]; then
+  echo "$LOG_TAG: cannot read inode use for $TMP_ROOT" >&2
+  exit 1
+fi
+if [ "${FORCE:-0}" != 1 ] && [ "$used" -lt "$THRESHOLD" ]; then
+  echo "$LOG_TAG: $TMP_ROOT inodes ${used}% < ${THRESHOLD}%, nothing to do"
+  exit 0
+fi
+
+# Keep the open-path list out of /tmp so the guard still runs when /tmp is at 100% inodes.
+open=$(mktemp -p "$OPEN_TMP_DIR" tmp-inode-guard.XXXXXX)
+trap 'rm -f "$open"' EXIT
+{
+  for p in "$PROC_ROOT"/[0-9]*; do
+    [ -d "$p" ] || continue
+    find "$p/fd" -mindepth 1 -maxdepth 1 -type l -printf '%l\n' 2>/dev/null || true
+    readlink "$p/cwd" 2>/dev/null || true
+    # Preserve spaces in mapped paths by stripping the first five whitespace fields.
+    awk '{ if (NF >= 6) { line = $0; sub(/^([^[:space:]]+[[:space:]]+){5}/, "", line); print line } }' "$p/maps" 2>/dev/null || true
+  done
+} | awk -v root="$TMP_ROOT" '
+  BEGIN { prefix = root "/" }
+  {
+    sub(/ \(deleted\)$/, "")
+    if (index($0, prefix) != 1) next
+    rest = substr($0, length(prefix) + 1)
+    n = split(rest, parts, "/")
+    if (parts[1] == "") next
+    if (n >= 2 && parts[2] != "") print prefix parts[1] "/" parts[2]
+    else print prefix parts[1]
+  }
+' | sort -u >"$open"
+
+removed=0
+inodes=0
+consider() {
+  local d=$1
+  [ -e "$d" ] || [ -L "$d" ] || return
+  # Exact string and prefix match avoids regex metacharacters in entry names.
+  if awk -v d="$d" -v open_file="$open" '
+    BEGIN {
+      p = d "/"
+      while ((getline line < open_file) > 0) {
+        if (line == d || index(line, p) == 1) exit 0
+      }
+      exit 1
+    }
+  '; then
+    return
+  fi
+  if [ -n "$(find "$d" -xdev -cmin "-$AGE_MIN" -print -quit 2>/dev/null || true)" ]; then
+    return
+  fi
+  local n
+  n=$(( $( (find "$d" -xdev -printf '.' 2>/dev/null || true) | wc -c) ))
+  if [ "${DRY_RUN:-0}" != 1 ]; then
+    rm -rf --one-file-system -- "$d"
+  fi
+  removed=$((removed + 1))
+  inodes=$((inodes + n))
+}
+
+candidates() {
+  find "$TMP_ROOT" -mindepth 1 -maxdepth 1 -regextype posix-extended \
+    -regex ".*/[A-Za-z0-9_-]{21}" -print0 2>/dev/null || true
+  find "$TMP_ROOT" -mindepth 2 -maxdepth 2 -path "$TMP_ROOT/pytest-of-*/pytest-[0-9]*" \
+    -print0 2>/dev/null || true
+  for ct in "$TMP_ROOT"/crew-tmp-*; do
+    [ -d "$ct" ] || continue
+    find "$ct" -mindepth 1 -maxdepth 1 -print0 2>/dev/null || true
+  done
+  find "$TMP_ROOT" -mindepth 1 -maxdepth 1 \( \
+    -name 'cf-sandbox.*' -o -name 'agents-journal-test-*' \
+    -o -name 'TestTheAgent*' -o -name 'fallow-audit-snapshots-*' \
+    -o -name 'borg-*' -o -name 'made-*' \
+    -o -name 'instagram-agent-*' -o -name 'review-bot-*' \
+    -o -name 'fd-test-*' \
+  \) -print0 2>/dev/null || true
+}
+
+while IFS= read -r -d '' d; do
+  consider "$d"
+done < <(candidates | sort -zu)
+
+echo "$LOG_TAG: $TMP_ROOT inodes were ${used}%; removed $removed entries, $inodes inodes (dry_run=${DRY_RUN:-0})"

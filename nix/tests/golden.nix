@@ -1458,6 +1458,73 @@ EOF
     PATH=${pkgs.coreutils}/bin:${pkgs.gnugrep}/bin ${agentHome.home-files}/.no-mistakes/omp-as-pi/omp-as-pi --omp-as-pi-check
     touch $out
   '';
+  tmpInodeGuardCheck =
+    let
+      agentUnits = systemConfigs.agent.config.environment.etc."systemd/system".source;
+      agentRules = systemConfigs.agent.config.systemd.tmpfiles.rules;
+      noAgentsCfg = mkSystem { profiles.agents = false; } { };
+      noAgentsUnits = noAgentsCfg.config.environment.etc."systemd/system".source;
+      disabledCfg = mkSystem { } { crewship.tmpInodeGuard.enable = false; };
+      disabledUnits = disabledCfg.config.environment.etc."systemd/system".source;
+      offlineCfg = mkSystem { start_services = false; } { };
+      offlineStaged = offlineCfg.config.build.etc.staticEnv;
+      assertGuard = cond: msg: if cond then true else throw "tmp-inode-guard check failed: ${msg}";
+      undoRule = lib.findFirst (r: lib.hasPrefix "L+ /usr/local/share/tmp-inode-guard/UNDO - root root - " r) "" agentRules;
+      sbinRule = lib.findFirst (r: lib.hasPrefix "L+ /usr/local/sbin/tmp-inode-guard - root root - " r) "" agentRules;
+      undoPath = lib.removePrefix "L+ /usr/local/share/tmp-inode-guard/UNDO - root root - " undoRule;
+      sbinPath = lib.removePrefix "L+ /usr/local/sbin/tmp-inode-guard - root root - " sbinRule;
+      evalOk =
+        assertGuard (systemConfigs.agent.config.crewship.tmpInodeGuard.enable == true) "agents profile must enable tmp-inode-guard"
+        && assertGuard (systemConfigs.agent.config.crewship.tmpInodeGuard.thresholdPercent == 60) "default threshold must be 60"
+        && assertGuard (systemConfigs.agent.config.crewship.tmpInodeGuard.ageMinutes == 720) "default ageMinutes must be 720"
+        && assertGuard (systemConfigs.agent.config.systemd.units ? "tmp-inode-guard.service") "agents service missing"
+        && assertGuard (systemConfigs.agent.config.systemd.units ? "tmp-inode-guard.timer") "agents timer missing"
+        && assertGuard (undoRule != "") "UNDO tmpfiles rule missing"
+        && assertGuard (sbinRule != "") "sbin tmpfiles rule missing"
+        && assertGuard (noAgentsCfg.config.crewship.tmpInodeGuard.enable == false) "non-agents profile must disable tmp-inode-guard"
+        && assertGuard (!(noAgentsCfg.config.systemd.units ? "tmp-inode-guard.service")) "non-agents profile must not emit service"
+        && assertGuard (!(noAgentsCfg.config.systemd.units ? "tmp-inode-guard.timer")) "non-agents profile must not emit timer"
+        && assertGuard (!(disabledCfg.config.systemd.units ? "tmp-inode-guard.service")) "disabled config must not emit service"
+        && assertGuard (!(disabledCfg.config.systemd.units ? "tmp-inode-guard.timer")) "disabled config must not emit timer"
+        && assertGuard (!(lib.any (r: lib.hasInfix "tmp-inode-guard" r) disabledCfg.config.systemd.tmpfiles.rules)) "disabled config must drop tmpfiles rules";
+    in
+    assert evalOk;
+    pkgs.runCommand "crewship-tmp-inode-guard-check" { } ''
+      svc='${agentUnits}/tmp-inode-guard.service'
+      timer='${agentUnits}/tmp-inode-guard.timer'
+      test -e "$svc"
+      test -e "$timer"
+      grep -q '^Type=oneshot$' "$svc"
+      grep -q '^Nice=10$' "$svc"
+      grep -q '^IOSchedulingClass=idle$' "$svc"
+      grep -q 'THRESHOLD=60' "$svc"
+      grep -q 'AGE_MIN=720' "$svc"
+      grep -q '^ExecStart=${sbinPath}$' "$svc" || grep -Eq '^ExecStart=/nix/store/[^ ]+-tmp-inode-guard$' "$svc"
+      grep -q '^export PATH=/nix/store/.*coreutils.*findutils.*gnugrep.*gawk' '${sbinPath}'
+      grep -q '^OnBootSec=10min$' "$timer"
+      grep -q '^OnUnitActiveSec=30min$' "$timer"
+      grep -q '^Unit=tmp-inode-guard.service$' "$timer"
+      test -L '${agentUnits}/system-manager.target.wants/tmp-inode-guard.timer'
+      test -x '${sbinPath}'
+      grep -q '^systemctl disable --now tmp-inode-guard.timer$' '${undoPath}'
+      grep -q 'crewship.tmpInodeGuard.enable = false' '${undoPath}'
+      grep -q '^systemctl daemon-reload$' '${undoPath}'
+
+      test ! -e '${noAgentsUnits}/tmp-inode-guard.service'
+      test ! -e '${noAgentsUnits}/tmp-inode-guard.timer'
+      test ! -e '${disabledUnits}/tmp-inode-guard.service'
+      test ! -e '${disabledUnits}/tmp-inode-guard.timer'
+
+      # With start_services false, units stay staged without a system-manager.target.wants link.
+      test -e '${offlineStaged}/systemd/system/tmp-inode-guard.service'
+      test -e '${offlineStaged}/systemd/system/tmp-inode-guard.timer'
+      test -e '${offlineStaged}/systemd/system/timers.target.wants/tmp-inode-guard.timer'
+      if ls '${offlineStaged}'/systemd/system/system-manager.target.wants/ 2>/dev/null | grep -q tmp-inode-guard; then
+        echo "with start_services false tmp-inode-guard is wanted by system-manager.target" >&2
+        exit 1
+      fi
+      touch $out
+    '';
 in
 {
   inherit systemConfigs homeConfigurations;
@@ -1480,6 +1547,7 @@ in
     worker-caps = workerCapsCheck;
     home-rollback = rollbackCheck;
     omp-as-pi-finds-omp = ompAsPiCheck;
+    tmp-inode-guard = tmpInodeGuardCheck;
   } // lib.mapAttrs' (role: _: lib.nameValuePair "golden-${role}" (pkgs.runCommand "golden-${role}" { } ''
     ${pkgs.python3}/bin/python3 ${./golden.py} ${systemConfigs.${role}.config.crewship.rendered} \
       ${homeConfigurations.${role}.config.crewship.rendered} > listing
