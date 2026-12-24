@@ -155,6 +155,19 @@ let
       assertion = !memoryCapsOn || memoryCaps.swapKnown;
       message = "crewship.config.fleet.memory_caps needs crewship.facts.swaptotal_mb";
     }
+    {
+      assertion = !cfg.blaze.enable
+        || (builtins.match canonicalPathRe cfg.blaze.home != null && !(lib.elem cfg.blaze.home [ "/" "/root" "/home" ]));
+      message = "crewship.blaze.home must be a canonical non-root absolute path (got ${toString cfg.blaze.home})";
+    }
+    {
+      assertion = !cfg.blaze.enable || cfg.blaze.uid > 0;
+      message = "crewship.blaze.uid must be a positive non-root integer (got ${toString cfg.blaze.uid})";
+    }
+    {
+      assertion = !cfg.blaze.enable || (builtins.isString cfg.blaze.group && cfg.blaze.group != "");
+      message = "crewship.blaze.group must be a non-empty string";
+    }
   ];
   repo = lib.fileset.toSource {
     root = ../..;
@@ -372,6 +385,33 @@ in
         description = "Numeric UID of the crew-session account owning the tmpfs and running the prune service.";
       };
     };
+    blaze = {
+      enable = mkOption {
+        type = types.bool;
+        default = normalizedArch == "x86_64";
+        description = "Install Blaze 0.20261105.4, mount a 16 GiB RAM-backed XFS (reflink=1) cache on hosts meeting minMemory, link the offline toolchain at boot, and prune stale cache entries hourly.";
+      };
+      home = mkOption {
+        type = types.str;
+        default = doc.home;
+        description = "Home directory of the crew-session account whose ~/.cache/blaze and ~/.blaze/toolchains are managed.";
+      };
+      uid = mkOption {
+        type = types.int;
+        default = cfg.host.uid;
+        description = "Numeric UID of the crew-session account owning the Blaze cache and running the boot seed and prune services.";
+      };
+      group = mkOption {
+        type = types.str;
+        default = cfg.host.group;
+        description = "Primary group of the crew-session account owning the Blaze cache and toolchain directories.";
+      };
+      minMemory = mkOption {
+        type = types.str;
+        default = "240G";
+        description = "Minimum host RAM for systemd ConditionMemory=>= on the Blaze RAM-backed XFS cache.";
+      };
+    };
     facts = mkOption {
       type = types.attrsOf types.anything;
       default = { };
@@ -439,6 +479,7 @@ in
     rustRamDisk = cfg.rustRamDisk;
     mkLink = name: target:
       lib.mkForce (pkgs.runCommand "link-${name}" { } "ln -s ${lib.escapeShellArg target} $out");
+    blaze = cfg.blaze;
     # The file tasks of `crewship.tasks` below `root` (minus `exclude`) as <out>/files, and the tasks that
     # stay at run time in <out>/unported.
     render = name: root: exclude: pkgs.runCommand "crewship-render-${name}" {

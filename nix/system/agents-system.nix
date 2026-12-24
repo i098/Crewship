@@ -34,11 +34,21 @@ let
   tmpInodeGuardStaged = tmpInodeGuardCfg.enable && !cs.doc.start_services;
   tmpInodeGuardUnits = [ "tmp-inode-guard.service" "tmp-inode-guard.timer" ];
 
+  blazeRamStaged = cs.blaze.enable && !cs.doc.start_services;
+  blazeRamUnits = [
+    "run-infinitary\\x2dblaze\\x2dram.mount"
+    "infinitary-blaze-ram-xfs.service"
+    "infinitary-blaze-seed.service"
+    "infinitary-blaze-prune.service"
+    "infinitary-blaze-prune.timer"
+  ];
+
   # system-manager links each top-level entry of systemd.packages directly, so two packages
   # with timers.target.wants collide; merge all staged units into one derivation.
   stagedUnitNames =
     lib.optionals blazeStaged blazeUnits
-    ++ lib.optionals tmpInodeGuardStaged tmpInodeGuardUnits;
+    ++ lib.optionals tmpInodeGuardStaged tmpInodeGuardUnits
+    ++ lib.optionals blazeRamStaged blazeRamUnits;
   stagedUnits = pkgs.runCommand "crewship-agents-staged-units" { } (
     ''
       d=$out/lib/systemd/system
@@ -48,13 +58,14 @@ let
       unitName:
       let
         unit = config.systemd.units.${unitName};
+        safeName = builtins.replaceStrings [ "\\" ] [ "-" ] unitName;
       in
       ''
-        cp ${pkgs.writeText unitName unit.text} $d/${unitName}
+        cp ${pkgs.writeText safeName unit.text} "$d"/${lib.escapeShellArg unitName}
       ''
       + lib.concatMapStrings (target: ''
-        mkdir -p $d/${target}.wants
-        ln -s ../${unitName} $d/${target}.wants/${unitName}
+        mkdir -p "$d"/${lib.escapeShellArg "${target}.wants"}
+        ln -s ${lib.escapeShellArg "../${unitName}"} "$d"/${lib.escapeShellArg "${target}.wants/${unitName}"}
       '') unit.wantedBy
     ) stagedUnitNames
   );
