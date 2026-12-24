@@ -1309,23 +1309,24 @@ EOF
     fi
     PATH="$TMPDIR/stubs:$PATH" LAUNCHER_SELF_UID=1111 LAUNCHER_AGENT_UID=4242 LAUNCHER_ARGS="$TMPDIR/idmap.args" \
       "${idmapSessionPkg}/bin/crewship-agent-session" ${pkgs.bash}/bin/bash -c 'true'
-    ro_line="$(grep -E '^BindReadOnlyPaths=.+crewship-firstmate-agent-root:/srv/agent/work/firstmate$' "$TMPDIR/idmap.args")"
+    ro_line="$(grep -E '^BindReadOnlyPaths=.+crewship-firstmate-agent-root:/srv/firstmate$' "$TMPDIR/idmap.args")"
     ro_src="''${ro_line#BindReadOnlyPaths=}"
-    ro_src="''${ro_src%:/srv/agent/work/firstmate}"
+    ro_src="''${ro_src%:/srv/firstmate}"
     test -d "$ro_src/bin"
     test ! -e "$ro_src/.git"
     test ! -e "$ro_src/desk-scripts"
     for d in state config data projects; do
       test -d "$ro_src/$d"
       [ -z "$(ls -A "$ro_src/$d")" ]
-      grep -Fx -- "BindPaths=/srv/crew-worktrees/agent-firstmate/$d:/srv/agent/work/firstmate/$d" "$TMPDIR/idmap.args"
+      grep -Fx -- "BindPaths=/srv/crew-worktrees/agent-firstmate/$d:/srv/firstmate/$d" "$TMPDIR/idmap.args"
     done
     PATH="$TMPDIR/stubs:$PATH" LAUNCHER_SELF_UID=1111 LAUNCHER_AGENT_UID=4242 LAUNCHER_ARGS="$TMPDIR/idmap3.args" \
       "${idmapNoProjectsSessionPkg}/bin/crewship-agent-session" ${pkgs.bash}/bin/bash -c 'true'
-    if grep -Fq '/srv/agent/work/firstmate/projects' "$TMPDIR/idmap3.args"; then
+    if grep -Fq '/srv/firstmate/projects' "$TMPDIR/idmap3.args"; then
       echo "launcher must not bind projects when shareProjects is false" >&2
       exit 1
     fi
+    grep -Fq 'd /srv/firstmate 0755 root root -' ${pkgs.writeText "idmap-tmpfiles" (lib.concatStringsSep "\n" idmapSys.systemd.tmpfiles.rules)}
     grep -Fq 'crewship-firstmate-idmap/UNDO' ${pkgs.writeText "idmap-tmpfiles" (lib.concatStringsSep "\n" idmapSys.systemd.tmpfiles.rules)}
     grep -Fq 'firstmateIdmap = false;' ${idmapUndoFile}
     grep -Fq 'umount /home/crew/Dev/firstmate/state' ${idmapUndoFile}
@@ -1334,6 +1335,7 @@ EOF
     grep -Fq 'cp -a /srv/crew-worktrees/agent-firstmate/state' ${idmapUndoFile}
     grep -Fq 'check_dir "/srv/crew-worktrees" "0:0:755"' ${pkgs.writeText "idmap-preact" idmapSys.system-manager.preActivationAssertions.crewshipFirstmateIdmap.script}
     grep -Fq 'check_dir "$backing_root" "0:0:755"' ${pkgs.writeText "idmap-preact" idmapSys.system-manager.preActivationAssertions.crewshipFirstmateIdmap.script}
+    grep -Fq 'check_dir "$agent_fm_dir" "0:0:755"' ${pkgs.writeText "idmap-preact" idmapSys.system-manager.preActivationAssertions.crewshipFirstmateIdmap.script}
     grep -Fq 'Refusing symlink at $workspace_dir.' ${pkgs.writeText "idmap-preact" idmapSys.system-manager.preActivationAssertions.crewshipFirstmateIdmap.script}
     grep -Fq 'must not sit inside Firstmate backing root' ${pkgs.writeText "idmap-preact" idmapSys.system-manager.preActivationAssertions.crewshipFirstmateIdmap.script}
 

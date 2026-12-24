@@ -36,9 +36,10 @@ let
   firstmateIdmapUnits = [ "crewship-firstmate-mount-dirs.service" ] ++ firstmateMountUnits;
   firstmateIdmapMountOptions =
     "bind,nosuid,nodev,noexec,noatime,nosymfollow,X-mount.idmap=u:${toString crewUid}:${toString agentUid}:1\\040g:${toString crewGid}:${toString agentGid}:1";
-  firstmateAgentDir = "${agentCfg.workDir}/firstmate";
+  firstmateAgentDir = "/srv/firstmate";
   # Build a read-only Firstmate tree with empty mountpoint dirs for shared folders so
-  # systemd-run can bind them without root creating paths inside workDir or exposing .git/ or desk-scripts/.
+  # systemd-run can bind them onto the root-owned /srv/firstmate target without touching workDir
+  # or exposing .git/ or desk-scripts/.
   firstmateAgentRoot = pkgs.runCommand "crewship-firstmate-agent-root" { } ''
     mkdir -p $out
     cp -a ${localPkgs.firstmate}/share/crewship/firstmate/. $out/
@@ -370,6 +371,7 @@ in
       [
         "d /srv/crew-worktrees 0755 root root -"
         "d ${firstmateBackingRoot} 0755 root root -"
+        "d ${firstmateAgentDir} 0755 root root -"
         "d ${firstmateDir} 0700 ${user} ${group} -"
         "d /usr/local/share/crewship-firstmate-idmap 0755 root root -"
         "L+ /usr/local/share/crewship-firstmate-idmap/UNDO - root root - ${firstmateIdmapUndo}"
@@ -426,6 +428,7 @@ in
     script = ''
       set -euo pipefail
       backing_root=${lib.escapeShellArg firstmateBackingRoot}
+      agent_fm_dir=${lib.escapeShellArg firstmateAgentDir}
       work_dir=${lib.escapeShellArg agentCfg.workDir}
       workspace_dir=${lib.escapeShellArg cs.doc.workspace}
       firstmate_dir=${lib.escapeShellArg firstmateDir}
@@ -471,6 +474,7 @@ in
       }
       check_dir "/srv/crew-worktrees" "0:0:755"
       check_dir "$backing_root" "0:0:755"
+      check_dir "$agent_fm_dir" "0:0:755"
       for d in ${lib.concatMapStringsSep " " lib.escapeShellArg firstmateSharedDirs}; do
         check_dir "$backing_root/$d" "${toString agentUid}:${toString agentGid}:700"
       done
