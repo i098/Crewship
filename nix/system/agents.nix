@@ -50,6 +50,28 @@ in
     };
   };
 
+  options.crewship.tmpInodeGuard = {
+    enable = mkOption {
+      type = types.bool;
+      default = false;
+      description = ''
+        Install the `tmp-inode-guard` service, 30-minute timer, `/usr/local/sbin/tmp-inode-guard` link,
+        and `/usr/local/share/tmp-inode-guard/UNDO` file to remove stale, unopened throwaway test entries
+        from `/tmp` when inode use reaches `thresholdPercent`. Defaults to `profiles.agents`.
+      '';
+    };
+    thresholdPercent = mkOption {
+      type = types.ints.between 1 100;
+      default = 60;
+      description = "Remove stale throwaway `/tmp` entries when `/tmp` inode use reaches this percent.";
+    };
+    ageMinutes = mkOption {
+      type = types.ints.positive;
+      default = 720;
+      description = "Minimum unchanged ctime age in minutes before an entry may be removed.";
+    };
+  };
+
   # The 15 agent-area task files are ported to native Nix in nix/system/agents-system.nix and nix/home/agents.nix.
   config = {
     # infinitary.yml (the Infinitary update right) stays a rendered file task: nix/system/base.nix reads its sudoers

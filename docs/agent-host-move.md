@@ -235,3 +235,7 @@ The module is standalone, so standalone NixOS hosts can import the file directly
 `crewship.lockdown.tmpMounts.tmpNoexec` defaults to `true` and is set to `false` on the `agents` profile, because the app sandbox binds its home from `/tmp/cf-sandbox.*` and a bind mount inherits `noexec`.
 With `tmpNoexec = false` the module leaves the host `/tmp` mount alone and still hardens `/var/tmp`.
 Set `crewship.lockdown.tmpMounts.enable = false` to opt out on a host.
+
+On the `agents` profile, `nix/system/agents-system.nix` also enables `tmp-inode-guard.service`, its 30-minute `tmp-inode-guard.timer`, `/usr/local/sbin/tmp-inode-guard`, and `/usr/local/share/tmp-inode-guard/UNDO`.
+When `/tmp` inode use reaches 60% (`crewship.tmpInodeGuard.thresholdPercent`), the guard removes stale, unopened throwaway test entries older than 12 hours (`crewship.tmpInodeGuard.ageMinutes = 720`).
+Set `crewship.tmpInodeGuard.enable = false` and switch to disable and remove the Nix-managed guard.
