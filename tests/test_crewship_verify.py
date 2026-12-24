@@ -1539,3 +1539,37 @@ def test_bootstrap_undoes_a_first_switch(tmp_path: Path, fail: str | None) -> No
     assert not (tmp_path / "crewship").exists()
     assert "systemctl:enable --now crew-ansible-thing.service" in events
     assert events.index("deactivate:sys") < events.index("systemctl:enable --now crew-ansible-thing.service")
+
+
+def test_bootstrap_first_switch_creates_the_account(tmp_path: Path) -> None:
+    """Review finding: on a root install (dock picks coder) or install.sh --user NAME, the system switch creates the
+    account, so first-switch-undo.sh --save ran find on an empty home and stopped bootstrap.sh before the switch."""
+    run_env, sys_profile, home_profile, log_file = _setup_bootstrap_env(tmp_path, verify_rc=0, new_firewall=True)
+    sys_profile.unlink()
+    home_profile.unlink()
+    stub_bin = tmp_path / "bin"
+    created = tmp_path / "account-created"
+    _write_exe(
+        stub_bin / "getent",
+        f"#!/bin/sh\n[ -e {_q(created)} ] || exit 2\necho {_q(f'crew:x:1001:1001::{tmp_path / 'home'}:/bin/bash')}\n",
+    )
+    _write_exe(stub_bin / "systemd-run", f'#!/bin/sh\necho "systemd-run:$*" >> {log_file}\n')
+    nix_stub = (stub_bin / "nix").read_text(encoding="utf-8")
+    (stub_bin / "nix").write_text(
+        nix_stub.replace("    echo 'switch:system'", f"    touch {_q(created)}\n    echo 'switch:system'"), encoding="utf-8"
+    )
+    state = tmp_path / "crewship/first-switch"
+    run_env.update(CREWSHIP_BOOTSTRAP_ETC=str(tmp_path / "etc"), CREWSHIP_FIRST_SWITCH_STATE=str(state))
+
+    res = subprocess.run(
+        ["sh", str(BOOTSTRAP_BIN), "--flake", "path:/tmp/fake#test-host", "--user", "crew"],
+        env=run_env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res.returncode == 0, res.stdout + res.stderr
+    events = log_file.read_text(encoding="utf-8").splitlines()
+    assert "switch:system" in events and "switch:home" in events
+    assert sys_profile.resolve().name == "sys-gen-2"
+    assert not state.exists()
