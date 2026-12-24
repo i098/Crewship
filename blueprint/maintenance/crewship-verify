@@ -273,22 +273,40 @@ def _run_as_user(
     return _run(cmd, env={**os.environ, **user_env})
 
 
+def _login_files(root: Path, home: str) -> dict[str, list[Path]]:
+    """The startup files each checked shell reads, for a rooted check that cannot start a real login shell.
+
+    A real login shell always reads the host's own /etc/profile, so under --root the check sources the
+    root's copies in the same order: bash reads the first of ~/.bash_profile, ~/.bash_login and
+    ~/.profile, and sh reads ~/.profile.
+    """
+    profile = [p for p in [_rooted(root, "/etc/profile")] if p.is_file()]
+    rooted_home = _rooted(root, home)
+    bash_names = (".bash_profile", ".bash_login", ".profile")
+    bash_login = next((p for p in (rooted_home / n for n in bash_names) if p.is_file()), None)
+    sh_login = rooted_home / ".profile"
+    return {
+        "/etc/profile": profile,
+        "bash -lc": profile + ([bash_login] if bash_login else []),
+        "sh -lc": profile + ([sh_login] if sh_login.is_file() else []),
+    }
+
+
 def _check_sha256sum(root: Path, cfg: dict, failures: list[str]) -> None:
-    """Confirm sha256sum resolves to GNU coreutils, prints the file name, and hashes stdin."""
-    user = cfg["user"]
-    home = cfg["home"]
+    """Confirm sha256sum resolves to GNU coreutils, prints the file name, and hashes stdin.
+
+    Both the ship user and the Infinitary account are checked, through /etc/profile alone and through
+    bash and sh login shells, because ~/.profile can put ~/.local/bin, with its own sha256sum, ahead
+    of /run/system-manager/sw/bin.
+    """
     if root == Path("/"):
-        load_profile = ". /etc/profile >/dev/null 2>&1 || true"
         base_path = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
     else:
         sw_bin = _rooted(root, "/run/system-manager/sw/bin")
         if not sw_bin.is_dir():
             return
-        load_profile = ":"
-        base_path = f"{sw_bin}:{_rooted(root, home)}/.nix-profile/bin:/usr/bin:/bin"
 
     script = (
-        f"{load_profile}\n"
         "set -eu\n"
         'bin=$(command -v sha256sum) || { echo "sha256sum not found on PATH" >&2; exit 1; }\n'
         "ver=$(sha256sum --version 2>&1) || true\n"
@@ -303,24 +321,51 @@ def _check_sha256sum(root: Path, cfg: dict, failures: list[str]) -> None:
         '[ "$stdin_out" = "$2  -" ] || '
         '{ echo "$bin stdin output mismatch: $stdin_out" >&2; exit 1; }\n'
     )
+    accounts = [cfg["user"]]
+    if cfg.get("infinitary_account") and cfg["infinitary_account"] != cfg["user"]:
+        accounts.append(cfg["infinitary_account"])
+    force = os.environ.get("CREWSHIP_VERIFY_FORCE_RUNUSER") == "1"
+    run_as = (root == Path("/") and os.geteuid() == 0) or force
     with tempfile.TemporaryDirectory(prefix="crewship-verify-sha256-") as td:
         os.chmod(td, 0o755)
         sample = Path(td) / "sample"
         sample.write_bytes(b"abc")
         sample.chmod(0o644)
-        env_args = [
-            f"HOME={home}",
-            f"USER={user}",
-            f"LOGNAME={user}",
-            f"PATH={base_path}",
-        ]
-        cmd = ["env", "-i", *env_args, "sh", "-c", script, "sh", str(sample), EXPECTED_ABC_SHA256]
-        if root == Path("/") and os.geteuid() == 0:
-            cmd = ["runuser", "-u", user, "--", *cmd]
-        rc, _, stderr = _run(cmd)
-        if rc != 0:
-            detail = stderr.strip().replace("\n", " ") or f"rc={rc}"
-            failures.append(f"sha256sum check failed: {detail}")
+        for account in accounts:
+            fallback_home = cfg["home"] if account == cfg["user"] else f"/home/{account}"
+            home = _account_home(root, account, fallback_home)
+            if root == Path("/"):
+                env_home = home
+                shells = {
+                    "/etc/profile": ["sh", "-c", f". /etc/profile >/dev/null 2>&1 || true\n{script}"],
+                    "bash -lc": ["bash", "-lc", script],
+                    "sh -lc": ["sh", "-lc", script],
+                }
+            else:
+                env_home = str(_rooted(root, home))
+                base_path = f"{sw_bin}:{env_home}/.nix-profile/bin:/usr/bin:/bin"
+                shells = {
+                    shell: [
+                        "sh",
+                        "-c",
+                        "".join(f". '{f}' >/dev/null 2>&1 || true\n" for f in files) + script,
+                    ]
+                    for shell, files in _login_files(root, home).items()
+                }
+            env_args = [
+                f"HOME={env_home}",
+                f"USER={account}",
+                f"LOGNAME={account}",
+                f"PATH={base_path}",
+            ]
+            for shell, shell_cmd in shells.items():
+                cmd = ["env", "-i", *env_args, *shell_cmd, "sh", str(sample), EXPECTED_ABC_SHA256]
+                if run_as:
+                    cmd = ["runuser", "-u", account, "--", *cmd]
+                rc, _, stderr = _run(cmd)
+                if rc != 0:
+                    detail = stderr.strip().replace("\n", " ") or f"rc={rc}"
+                    failures.append(f"sha256sum check failed for {account} ({shell}): {detail}")
 
 
 def _check_pruner_and_agents(root: Path, cfg: dict, failures: list[str]) -> None:
