@@ -1034,8 +1034,11 @@ EOF
     (assertTrue (!(lib.any (k: lib.hasInfix "firstmate/state/" k) (lib.attrNames allHome.home.file))) "firstmate/state/* must not be in home.file")
   ];
 
-  agentSessionPkg = lib.findFirst (p: (p.name or "") == "crewship-agent-session")
-    (throw "crewship-agent-session missing") agentSys.environment.systemPackages;
+  agentSessionPkgOf = sys: lib.findFirst (p: (p.name or "") == "crewship-agent-session")
+    (throw "crewship-agent-session missing") sys.environment.systemPackages;
+  agentSessionPkg = agentSessionPkgOf agentSys;
+  agentProxySessionPkg = agentSessionPkgOf
+    (mkSystem { } { crewship.lockdown.agentUser.hostWebProxy = true; }).config;
 
   blazeExecStarts = lib.concatStringsSep "\n" (
     lib.flatten (
@@ -1121,6 +1124,51 @@ EOF
     grep -q -- 'HOME=/srv/agent/work/.agent-home' "${agentSessionPkg}/bin/crewship-agent-session"
     grep -q -- 'ReadOnlyPaths=/srv/agent/.npmrc' "${agentSessionPkg}/bin/crewship-agent-session"
     grep -q -- 'ReadOnlyPaths=/srv/agent/.config/uv/uv.toml' "${agentSessionPkg}/bin/crewship-agent-session"
+    # Exercise the launcher branches with stub id, sudo and systemd-run: a command already running as
+    # the agent account execs directly without sudo, and a crew call seeds the agent state, then asks
+    # systemd-run for the agent sandbox, which reaches only localhost unless the host proxies its web traffic.
+    mkdir -p "$TMPDIR/stubs"
+    cat > "$TMPDIR/stubs/id" <<'SH'
+    #!/bin/sh
+    if [ "$1" = -u ] && [ "$2" = agent ]; then echo "''${LAUNCHER_AGENT_UID:-4242}"; else echo "''${LAUNCHER_SELF_UID:-1111}"; fi
+    SH
+    cat > "$TMPDIR/stubs/sudo" <<'SH'
+    #!/bin/sh
+    shift
+    case "$1" in *crewship-agent-seed) echo seed >> "$LAUNCHER_ARGS.order"; exit 0 ;; esac
+    exec "$@"
+    SH
+    cat > "$TMPDIR/stubs/systemd-run" <<'SH'
+    #!/bin/sh
+    echo systemd-run >> "$LAUNCHER_ARGS.order"
+    printf '%s\n' "$@" > "$LAUNCHER_ARGS"
+    SH
+    chmod +x "$TMPDIR/stubs/id" "$TMPDIR/stubs/sudo" "$TMPDIR/stubs/systemd-run"
+    PATH="$TMPDIR/stubs:$PATH" LAUNCHER_SELF_UID=4242 LAUNCHER_AGENT_UID=4242 LAUNCHER_ARGS="$TMPDIR/direct.args" \
+      "${agentSessionPkg}/bin/crewship-agent-session" ${pkgs.bash}/bin/bash -c 'echo launcher-direct' > "$TMPDIR/direct.out"
+    [ "$(cat "$TMPDIR/direct.out")" = launcher-direct ]
+    [ ! -e "$TMPDIR/direct.args.order" ]
+    PATH="$TMPDIR/stubs:$PATH" LAUNCHER_SELF_UID=1111 LAUNCHER_AGENT_UID=4242 LAUNCHER_ARGS="$TMPDIR/systemd-run.args" \
+      "${agentSessionPkg}/bin/crewship-agent-session" ${pkgs.bash}/bin/bash -c 'true'
+    [ "$(cat "$TMPDIR/systemd-run.args.order")" = "$(printf 'seed\nsystemd-run')" ]
+    grep -Fx -- '--uid=agent' "$TMPDIR/systemd-run.args"
+    grep -Fx -- '--expand-environment=no' "$TMPDIR/systemd-run.args"
+    grep -Fx -- 'ProtectHome=tmpfs' "$TMPDIR/systemd-run.args"
+    grep -Fx -- 'NoNewPrivileges=yes' "$TMPDIR/systemd-run.args"
+    # cargo's target-dir is on the Rust build tmpfs, which ProtectSystem=strict would leave read-only.
+    grep -Fx -- 'ReadWritePaths=-/var/cache/infinitary-rust-build' "$TMPDIR/systemd-run.args"
+    grep -Fx -- '--working-directory=/srv/agent/work' "$TMPDIR/systemd-run.args"
+    grep -Fx -- '--setenv=HOME=/srv/agent/work/.agent-home' "$TMPDIR/systemd-run.args"
+    grep -Ex -- '--setenv=PATH=/nix/store/[^:]+(:/nix/store/[^:]+)*:/srv/agent/work/[.]agent-home/[.]local/bin:/usr/bin:/bin' "$TMPDIR/systemd-run.args"
+    grep -Fx -- 'IPAddressDeny=any' "$TMPDIR/systemd-run.args"
+    grep -Fx -- 'IPAddressAllow=localhost' "$TMPDIR/systemd-run.args"
+    PATH="$TMPDIR/stubs:$PATH" LAUNCHER_SELF_UID=1111 LAUNCHER_AGENT_UID=4242 LAUNCHER_ARGS="$TMPDIR/proxy.args" \
+      "${agentProxySessionPkg}/bin/crewship-agent-session" ${pkgs.bash}/bin/bash -c 'true'
+    grep -Fx -- '--uid=agent' "$TMPDIR/proxy.args"
+    if grep -F -- 'IPAddress' "$TMPDIR/proxy.args"; then
+      echo "with hostWebProxy the launcher must not set an IP address filter: it blocks the proxy redirect" >&2
+      exit 1
+    fi
     if grep -q -- 'install -d' "${agentSessionPkg}/bin/crewship-agent-session"; then
       echo "launcher must never run install -d as root inside workDir" >&2
       exit 1
@@ -1402,6 +1450,14 @@ EOF
     test ! -e "$TMPDIR/deployed"
     touch $out
   '';
+  # crewship-verify and the no-mistakes daemon run the home's omp-as-pi with a PATH that has no omp (the first live
+  # agents switch rolled back on "omp not found on PATH"), so its preflight must find the pinned omp by itself.
+  ompAsPiCheck = pkgs.runCommand "crewship-omp-as-pi-finds-omp" { } ''
+    export HOME=$TMPDIR
+    # coreutils and grep stand in for the host /usr/bin that crewship-verify's PATH holds.
+    PATH=${pkgs.coreutils}/bin:${pkgs.gnugrep}/bin ${agentHome.home-files}/.no-mistakes/omp-as-pi/omp-as-pi --omp-as-pi-check
+    touch $out
+  '';
 in
 {
   inherit systemConfigs homeConfigurations;
@@ -1423,6 +1479,7 @@ in
     token-suggestions-removal = tsRemovalCheck;
     worker-caps = workerCapsCheck;
     home-rollback = rollbackCheck;
+    omp-as-pi-finds-omp = ompAsPiCheck;
   } // lib.mapAttrs' (role: _: lib.nameValuePair "golden-${role}" (pkgs.runCommand "golden-${role}" { } ''
     ${pkgs.python3}/bin/python3 ${./golden.py} ${systemConfigs.${role}.config.crewship.rendered} \
       ${homeConfigurations.${role}.config.crewship.rendered} > listing

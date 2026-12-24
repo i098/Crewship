@@ -69,6 +69,42 @@ let
   ];
 
   agentStateHome = "${agentCfg.workDir}/.agent-home";
+  # The pinned store tools come first, so a seeded script cannot shadow a harness.
+  agentSessionSearchPath = "${agentSessionPath}:${agentStateHome}/.local/bin:/usr/bin:/bin";
+
+  # Harness configuration the launcher copies from the crew account into the agent state folder.
+  # The sandbox hides the crew home, so omp, Claude and the managed scripts read their own
+  # agent-owned copies inside the work folder. The helper runs as root only to read the crew home,
+  # and extracts as the agent account with runuser, so root never writes or chowns inside workDir.
+  # Session logs, databases, cloned repositories and Claude's login stay behind; omp's own login
+  # comes along, because omp cannot start a session without it.
+  agentSeedScript = pkgs.writeShellScript "crewship-agent-seed" ''
+    set -euo pipefail
+    home=${lib.escapeShellArg home}
+    state=${lib.escapeShellArg agentStateHome}
+    agent=${lib.escapeShellArg agentUser}
+    runuser=${lib.escapeShellArg "${pkgs.util-linux}/bin/runuser"}
+    tar=${lib.escapeShellArg "${pkgs.gnutar}/bin/tar"}
+    as_agent() { "$runuser" -u "$agent" -- "$@"; }
+    copy() { # copy <source folder> <agent folder> [tar --exclude options]
+      local src=$1 dest=$2
+      shift 2
+      [ -d "$src" ] || return 0
+      as_agent mkdir -p "$dest"
+      "$tar" -C "$src" "$@" -cf - . | as_agent "$tar" -C "$dest" -xf -
+    }
+    as_agent mkdir -p "$state/.config" "$state/.local/share" "$state/.local/state" "$state/.cache"
+    copy "$home/.omp" "$state/.omp" \
+      --exclude=./agent/sessions --exclude=./agent/logs --exclude=./agent/state --exclude=./agent/puppeteer
+    copy "$home/.no-mistakes" "$state/.no-mistakes" \
+      --exclude='./state.sqlite*' --exclude=./repos --exclude=./logs --exclude=./worktrees
+    copy "$home/.claude" "$state/.claude" \
+      --exclude=./.credentials.json --exclude=./projects --exclude=./todos --exclude=./shell-snapshots \
+      --exclude=./statsig --exclude=./history.jsonl --exclude=./file-history
+    copy "$home/.agents" "$state/.agents"
+    copy "$home/.local/share/crewship" "$state/.local/share/crewship"
+    copy "$home/.local/bin" "$state/.local/bin"
+  '';
 
   agentSessionWrapper = pkgs.writeShellScriptBin "crewship-agent-session" ''
     set -euo pipefail
@@ -79,17 +115,31 @@ let
     cmd="$1"
     shift
     if [ "''${cmd#*/}" = "$cmd" ]; then
-      resolved="$(PATH=${lib.escapeShellArg "${agentSessionPath}:/usr/bin:/bin"} command -v -- "$cmd" || true)"
+      resolved="$(PATH=${lib.escapeShellArg agentSessionSearchPath} command -v -- "$cmd" || true)"
       if [ -n "$resolved" ]; then
         cmd="$resolved"
       fi
+    fi
+    # A command already started by the launcher runs as the agent account: keep it there
+    # without asking for sudo, so tools that call the launcher again stay sandboxed.
+    if [ "$(id -u)" = "$(id -u ${agentUser} 2>/dev/null || true)" ]; then
+      export PATH=${lib.escapeShellArg agentSessionSearchPath}
+      exec "$cmd" "$@"
     fi
     prefix=()
     if [ "$(id -u)" -ne 0 ]; then
       prefix=(sudo --)
     fi
+    # Copy the crew account's harness config into the agent-owned state folder before the sandbox
+    # starts. The crew home is mode 0700, so the source is read by root and extracted as agent.
+    "''${prefix[@]}" ${agentSeedScript}
+    # With hostWebProxy the host's nftables rules send this uid's web traffic to a local proxy, and
+    # IPAddressDeny would block it: systemd's address filter runs before that redirect.
+    # Without it the session reaches only localhost.
     # Create writable harness state folders as `agent` INSIDE the sandbox so root never
     # touches paths inside the agent-owned work folder (preventing symlink chown attacks).
+    # ProtectSystem=strict makes /var read-only, so cargo in the session could not write its target-dir on the Rust
+    # build tmpfs. The leading - lets the session start on a host whose tmpfs is not mounted (ConditionMemory).
     exec "''${prefix[@]}" systemd-run \
       --uid=${lib.escapeShellArg agentUser} \
       --gid=${lib.escapeShellArg agentUser} \
@@ -101,7 +151,7 @@ let
       --setenv=XDG_DATA_HOME=${lib.escapeShellArg "${agentStateHome}/.local/share"} \
       --setenv=XDG_STATE_HOME=${lib.escapeShellArg "${agentStateHome}/.local/state"} \
       --setenv=XDG_CACHE_HOME=${lib.escapeShellArg "${agentStateHome}/.cache"} \
-      --setenv=PATH=${lib.escapeShellArg "${agentSessionPath}:/usr/bin:/bin"} \
+      --setenv=PATH=${lib.escapeShellArg agentSessionSearchPath} \
       ${lib.optionalString pkgGuard.enable "--setenv=NPM_CONFIG_USERCONFIG=${lib.escapeShellArg "${agentHome}/.npmrc"}"} \
       ${lib.optionalString pkgGuard.enable "--setenv=UV_CONFIG_FILE=${lib.escapeShellArg "${agentHome}/.config/uv/uv.toml"}"} \
       -p NoNewPrivileges=yes \
@@ -110,9 +160,14 @@ let
       -p BindPaths=${lib.escapeShellArg agentCfg.workDir} \
       ${lib.optionalString pkgGuard.enable "-p ReadOnlyPaths=${lib.escapeShellArg "${agentHome}/.npmrc"} -p ReadOnlyPaths=${lib.escapeShellArg "${agentHome}/.config/uv/uv.toml"}"} \
       -p PrivateTmp=yes \
-      -p IPAddressDeny=any \
-      -p IPAddressAllow=localhost \
-      -- ${pkgs.bash}/bin/bash -c 'umask 077 && mkdir -p "$HOME/.config" "$HOME/.local/share" "$HOME/.local/state" "$HOME/.cache" && exec "$@"' -- "$cmd" "$@"
+      ${lib.optionalString cs.rustRamDisk.enable "-p ReadWritePaths=-${lib.escapeShellArg cs.rustRamDisk.mountPoint}"} \
+      ${lib.optionalString (!agentCfg.hostWebProxy) "-p IPAddressDeny=any -p IPAddressAllow=localhost"} \
+      -- ${pkgs.bash}/bin/bash -c '
+        set -euo pipefail
+        umask 077
+        mkdir -p "$HOME/.config" "$HOME/.local/share" "$HOME/.local/state" "$HOME/.cache"
+        exec "$@"
+      ' -- "$cmd" "$@"
   '';
 
   blazeCleanBin = pkgs.writeShellScript "crewship-blaze-xfs-clean" (

@@ -8,8 +8,8 @@
 # 3. Move each Ansible file the configs replace (/etc and the home) to /var/lib/crewship/ansible-backup/.
 # 4. Switch system and home with bootstrap.sh (max-jobs 0).
 # --undo: system-manager deactivate, the account's pre-nix-backup paths replace the Nix home's links, then each
-# backed-up file goes back to its path (directories keep their owner);
-# run `./ship.sh launch` after it to enable the Ansible units again.
+# backed-up file goes back to its path (directories keep their owner) and each Ansible unit it disabled is enabled
+# again (ansible-restore.sh).
 set -eu
 flake='' user='' dry='' undo=''
 while [ $# -gt 0 ]; do
@@ -38,13 +38,10 @@ if [ -n "$undo" ]; then
   sh "$here/../maintenance/crewship-firewall-release" --if-unmanaged
   # First, so the loop below fills the old folders, not the Nix home's links into the store.
   runuser -u "$user" -- sh -s "$home" undo < "$here/../maintenance/crewship-restore-pre-nix-paths"
-  (cd "$backup" && find . ! -type d) | while read -r p; do
-    case $p in ./home/*) to=$home/${p#./home/} ;; *) to=/etc/${p#./etc/} ;; esac
-    mkdir -p "$(dirname "$to")" && mv -f "$backup/$p" "$to"
-  done
   [ ! -e /etc/nix/nix.conf.system-manager-backup ] || mv /etc/nix/nix.conf.system-manager-backup /etc/nix/nix.conf
-  systemctl daemon-reload && systemctl restart nix-daemon && rm -rf "$backup"
-  echo "takeover: undone; run ./ship.sh launch to enable the Ansible units again"
+  sh "$here/ansible-restore.sh" --user "$user"
+  systemctl restart nix-daemon
+  echo "takeover: undone"
   exit 0
 fi
 [ ! -e "$backup" ] || { echo "takeover: $backup exists; this host was taken over before" >&2; exit 1; }
@@ -94,7 +91,7 @@ EOF
 echo "$etc" | sed -n 's|^systemd/system/\([^/]*\)$|\1|p' | while read -r u; do
   if ansible "/etc/systemd/system/$u"; then
     case $u in *.slice) now='' ;; *) now=--now ;; esac
-    if [ -n "$dry" ]; then echo "would disable${now:+ $now} $u"; else systemctl disable $now "$u" || true; fi
+    if [ -n "$dry" ]; then echo "would disable${now:+ $now} $u"; else systemctl disable $now "$u" || true; echo "$u" >> "$backup.units"; fi
   fi
 done
 
