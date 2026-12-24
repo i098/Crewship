@@ -76,3 +76,8 @@ jobs:
             test "$rc" = 2
             grep -q replaced <<<"$out"
           done
+      # An update reruns the installer over a switched host, where the Nix home config owns ~/.local/bin.
+      - name: A rerun of the installer updates the switched host
+        run: |
+          CREWSHIP_REF="$TAG" bash scripts/install.sh </dev/null
+          sudo systemctl start crewship-verify.service
