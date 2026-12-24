@@ -1525,6 +1525,8 @@ EOF
         echo "with start_services false tmp-inode-guard is wanted by system-manager.target" >&2
         exit 1
       fi
+      touch $out
+    '';
   blazeCheck =
     let
       defaultUnits = systemConfigs.agent.config.environment.etc."systemd/system".source;
