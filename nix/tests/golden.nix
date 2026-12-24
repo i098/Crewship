@@ -1662,7 +1662,7 @@ in
     home-rollback = rollbackCheck;
     omp-as-pi-finds-omp = ompAsPiCheck;
     tmp-inode-guard = tmpInodeGuardCheck;
-    blaze = blazeCheck;
+    blaze-ram-cache = blazeCheck;
   } // lib.mapAttrs' (role: _: lib.nameValuePair "golden-${role}" (pkgs.runCommand "golden-${role}" { } ''
     ${pkgs.python3}/bin/python3 ${./golden.py} ${systemConfigs.${role}.config.crewship.rendered} \
       ${homeConfigurations.${role}.config.crewship.rendered} > listing

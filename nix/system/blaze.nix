@@ -4,7 +4,7 @@
 { lib, pkgs, cs, ... }:
 let
   b = cs.blaze;
-  blazePkg = pkgs.callPackage ../pkgs/blaze.nix { };
+  blazePkg = pkgs.callPackage ../pkgs/blaze-offline.nix { };
   toolchainName = blazePkg.toolchainName;
   toolchainsDir = "${b.home}/.blaze/toolchains";
   cachePath = "${b.home}/.cache/blaze";
