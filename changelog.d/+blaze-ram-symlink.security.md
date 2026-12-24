@@ -1,0 +1,1 @@
+The Blaze RAM cache helper no longer follows symlinks in the account's `~/.cache` as root: it mounts only on a directory the account owns and never changes the owner of, writes to or unmounts another path.

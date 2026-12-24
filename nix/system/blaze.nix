@@ -7,7 +7,6 @@ let
   blazePkg = pkgs.callPackage ../pkgs/blaze-offline.nix { };
   toolchainName = blazePkg.toolchainName;
   toolchainsDir = "${b.home}/.blaze/toolchains";
-  cachePath = "${b.home}/.cache/blaze";
   ramBackingDir = "/run/infinitary-blaze-ram";
   ramImagePath = "${ramBackingDir}/cache.xfs";
 
@@ -26,39 +25,14 @@ let
   # Blaze 0.20261105.4 requires FICLONE reflinks on ~/.cache/blaze, which bare tmpfs does not
   # support (EOPNOTSUPP). Format a 16 GiB sparse XFS (reflink=1) image inside a 17 GiB tmpfs
   # (1 GiB headroom for sparse metadata) and loopback-mount it at ~/.cache/blaze on boot.
-  # Resolve ~/.cache symlinks (e.g. /srv/crew-cache/...) instead of using systemd-tmpfiles,
-  # which rejects non-directory symlinks under a user home.
-  mountRamXfs = pkgs.writeShellScript "infinitary-blaze-mount-ram-xfs" ''
-    set -eu
-    home_cache=${lib.escapeShellArg "${b.home}/.cache"}
-    cache_dir=${lib.escapeShellArg cachePath}
-    img=${lib.escapeShellArg ramImagePath}
-    if [ ! -e "$home_cache" ] && [ ! -L "$home_cache" ]; then
-      ${pkgs.coreutils}/bin/install -d -m 0755 -o ${lib.escapeShellArg (toString b.uid)} -g ${lib.escapeShellArg b.group} "$home_cache"
-    fi
-    ${pkgs.coreutils}/bin/mkdir -p "$cache_dir"
-    real_cache="$(${pkgs.coreutils}/bin/readlink -f "$cache_dir")"
-    if [ "$(${pkgs.util-linux}/bin/findmnt -n -o FSTYPE --mountpoint "$real_cache" 2>/dev/null || true)" != "xfs" ]; then
-      ${pkgs.coreutils}/bin/rm -f "$img"
-      ${pkgs.coreutils}/bin/truncate -s 16G "$img"
-      ${pkgs.xfsprogs}/bin/mkfs.xfs -q -m reflink=1,crc=1 "$img"
-      ${pkgs.util-linux}/bin/mount -o loop,nosuid,nodev "$img" "$real_cache"
-    fi
-    ${pkgs.coreutils}/bin/chown ${lib.escapeShellArg "${toString b.uid}:${b.group}"} "$real_cache"
-    ${pkgs.coreutils}/bin/chmod 0700 "$real_cache"
-    ${pkgs.coreutils}/bin/install -m 0644 -o ${lib.escapeShellArg (toString b.uid)} -g ${lib.escapeShellArg b.group} ${gcSettingsFile} "$real_cache/gc.json"
+  # The helper runs as root on a path the account controls; it explains how it never follows
+  # an account symlink.
+  ramXfs = pkgs.writeShellScript "infinitary-blaze-ram-xfs" ''
+    export PATH=${lib.makeBinPath [ pkgs.coreutils pkgs.gawk pkgs.getent pkgs.gnugrep pkgs.util-linux pkgs.xfsprogs ]}
+    exec ${pkgs.bash}/bin/bash ${../../blueprint/maintenance/infinitary-blaze-ram-xfs} "$@"
   '';
-
-  unmountRamXfs = pkgs.writeShellScript "infinitary-blaze-unmount-ram-xfs" ''
-    set -eu
-    cache_dir=${lib.escapeShellArg cachePath}
-    img=${lib.escapeShellArg ramImagePath}
-    real_cache="$(${pkgs.coreutils}/bin/readlink -f "$cache_dir" 2>/dev/null || printf '%s' "$cache_dir")"
-    if ${pkgs.util-linux}/bin/findmnt -n --mountpoint "$real_cache" >/dev/null 2>&1; then
-      ${pkgs.util-linux}/bin/umount "$real_cache"
-    fi
-    ${pkgs.coreutils}/bin/rm -f "$img"
-  '';
+  mountRamXfs = lib.escapeShellArgs [ ramXfs "mount" b.home (toString b.uid) b.group ramImagePath gcSettingsFile ];
+  unmountRamXfs = lib.escapeShellArgs [ ramXfs "unmount" b.home ramImagePath ];
 
   seedBlazeToolchain = pkgs.writeShellScript "infinitary-blaze-seed-toolchain" ''
     set -eu

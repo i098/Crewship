@@ -1589,7 +1589,7 @@ EOF
         && assertUnit (systemConfigs.agent.config.systemd.units ? "infinitary-blaze-ram-xfs.service") "default blaze RAM XFS service missing"
         && assertUnit (lib.hasInfix "ConditionMemory=>=240G" systemConfigs.agent.config.systemd.units."infinitary-blaze-ram-xfs.service".text) "default blaze RAM XFS service missing ConditionMemory"
         && assertUnit (lib.hasInfix "RequiresMountsFor=/run/infinitary-blaze-ram" systemConfigs.agent.config.systemd.units."infinitary-blaze-ram-xfs.service".text) "default blaze RAM XFS service missing RequiresMountsFor"
-        && assertUnit (lib.hasInfix "infinitary-blaze-mount-ram-xfs" systemConfigs.agent.config.systemd.units."infinitary-blaze-ram-xfs.service".text) "default blaze RAM XFS service missing mount helper"
+        && assertUnit (lib.hasInfix "-infinitary-blaze-ram-xfs mount /home/crew 1000 crew /run/infinitary-blaze-ram/cache.xfs " systemConfigs.agent.config.systemd.units."infinitary-blaze-ram-xfs.service".text) "default blaze RAM XFS service missing mount helper"
         && assertUnit (lib.hasInfix "User=1000" systemConfigs.agent.config.systemd.units."infinitary-blaze-seed.service".text) "default blaze seed missing User=1000"
         && assertUnit (lib.hasInfix "Environment=HOME=/home/crew" systemConfigs.agent.config.systemd.units."infinitary-blaze-seed.service".text) "default blaze seed missing HOME"
         && assertUnit (lib.hasInfix "infinitary-blaze-seed-toolchain" systemConfigs.agent.config.systemd.units."infinitary-blaze-seed.service".text) "default blaze seed missing toolchain helper"
@@ -1626,8 +1626,8 @@ EOF
       test -e "$xfs_svc"
       grep -q 'ConditionMemory=>=240G' "$xfs_svc"
       grep -q 'RequiresMountsFor=/run/infinitary-blaze-ram' "$xfs_svc"
-      grep -q 'infinitary-blaze-mount-ram-xfs' "$xfs_svc"
-      grep -q 'infinitary-blaze-unmount-ram-xfs' "$xfs_svc"
+      grep -q '^ExecStart=.*-infinitary-blaze-ram-xfs mount /home/crew 1000 crew ' "$xfs_svc"
+      grep -q '^ExecStop=.*-infinitary-blaze-ram-xfs unmount /home/crew /run/infinitary-blaze-ram/cache.xfs$' "$xfs_svc"
       test -L '${defaultUnits}/system-manager.target.wants/infinitary-blaze-ram-xfs.service'
 
       seed_svc='${defaultUnits}/infinitary-blaze-seed.service'
