@@ -11,7 +11,7 @@
 # `fm-main-dead-man-switch test-text` sends the one approved test text once, in either mode.
 #
 # Environment (set by the unit): FM_HOME is required. WARN_MIN, ALERT_MIN, BEAT_MIN, DRY_HOURS, MODE,
-# STATE_DIR, PORT, SENDER and LOCK_PID_CHECK have defaults. DEAD_MAN_NOW is a test clock (epoch seconds).
+# STATE_DIR, PORT and SENDER have defaults. DEAD_MAN_NOW is a test clock (epoch seconds).
 set -u
 : "${FM_HOME:?FM_HOME is not set}"
 FM_HOME=${FM_HOME%/}
@@ -118,20 +118,16 @@ fi
 printf 'seen_head=%s\nfirst_seen=%s\nlast_run=%s\n' "$head" "$first_seen" "$now" > "$STATE_DIR/queue"
 
 # Trigger 2: the session lock process lives and the watcher beat is old. A missing record is no signal.
-# Under cross-account ID-mapped mounts with /proc hidepid=2, administrator cannot inspect agent PIDs;
-# LOCK_PID_CHECK=0 treats a non-empty state/.lock as active and relies on the beat age.
+# Under /proc hidepid=2 (hidepid=invisible), kill -0 returns EPERM for a live cross-account PID and ESRCH
+# for a dead one, so LC_ALL=C EPERM counts as alive without reading /proc/<pid>.
 pid=$(cat "$FM_HOME/state/.lock" 2>/dev/null)
 beat=$(stat -c %Y "$FM_HOME/state/.last-watcher-beat" 2>/dev/null)
 lock_live=
 if [[ "$pid" =~ ^[1-9][0-9]*$ ]]; then
-  if [ "${LOCK_PID_CHECK:-1}" = 0 ]; then
+  kill_err=$(LC_ALL=C kill -0 "$pid" 2>&1)
+  kill_rc=$?
+  if [ "$kill_rc" -eq 0 ] || [[ "$kill_err" == *"Operation not permitted"* ]]; then
     lock_live=1
-  else
-    kill_err=$(LC_ALL=C kill -0 "$pid" 2>&1)
-    kill_rc=$?
-    if [ "$kill_rc" -eq 0 ] || [[ "$kill_err" == *"Operation not permitted"* ]]; then
-      lock_live=1
-    fi
   fi
 fi
 if [ -n "$lock_live" ] && [ -n "$beat" ] && [ "$((now - beat))" -gt $((BEAT_MIN * 60)) ]; then

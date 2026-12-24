@@ -996,7 +996,7 @@ in
             "ALERT_MIN=30"
             "BEAT_MIN=10"
             "DRY_HOURS=24"
-          ] ++ lib.optionals firstmateIdmapOn [ "LOCK_PID_CHECK=0" ];
+          ];
           ExecStart = "${home}/.local/bin/fm-main-dead-man-switch";
         } // fmMountPreAttrs [ "state" ];
       };
