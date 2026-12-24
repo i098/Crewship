@@ -1,5 +1,5 @@
 # The crew account: home-manager links the home files that the native modules imported below write (user units,
-# scripts, configs); the render manifest lists no home entry.
+# scripts, configs).
 # No sd-switch: its first run stopped every active user unit while the account's login sessions closed.
 # Instead, manageUserUnits reloads the user manager and manages ONLY the unit files of the home generation (leaving
 # foreign units such as no-mistakes-daemon-* alone): it starts enabled sockets, then enabled timers and new oneshot
@@ -9,21 +9,6 @@
 { lib, cs, config, pkgs, ... }:
 let
   inherit (cs.doc) user home;
-  rendered = "${cs.render "home" home null}/files";
-  # Firstmate runs only regular-file checks: its watcher and fm-check-register.sh refuse a symlink.
-  # So every file under firstmate/state is split out of the linked tree and installed by the activation entry below.
-  stateFiles = "\\( -name '*.check.sh' -o -path '*/firstmate/state/*' \\) ! -type d";
-  files = pkgs.runCommand "crewship-home-links" { } ''
-    cp -a ${rendered} $out
-    chmod -R u+w $out
-    find $out ${stateFiles} -delete
-  '';
-  checks = pkgs.runCommand "crewship-home-checks" { } ''
-    mkdir $out
-    cd ${rendered}
-    find . ${stateFiles} -exec cp --parents {} $out \;
-  '';
-
   manageUserUnitsScript = pkgs.writeScript "crewship-manage-user-units" ''
     #!${pkgs.python3}/bin/python3
     import hashlib
@@ -198,7 +183,7 @@ let
           bun_bin="${cs.callPkg ../pkgs/bun.nix { }}/bin/bun"
           rc=0
           "$bun_bin" "$HOME/.local/bin/imessage-deploy.ts" needed || rc=$?
-          # As imessage.yml: 3 means a staged bridge waits, 0 means none; any other code fails the switch.
+          # 3 means a staged bridge waits, 0 means none; any other code fails the switch.
           if [ "$rc" -eq 3 ]; then
             "$bun_bin" "$HOME/.local/bin/imessage-deploy.ts"
           elif [ "$rc" -ne 0 ]; then
@@ -241,7 +226,6 @@ in
     homeDirectory = home;
     stateVersion = "26.11";
   };
-  crewship.rendered = rendered;
   systemd.user.startServices = false;
   # Home Manager's own reload step runs `systemctl --user daemon-reload` even with startServices false. It stays empty:
   # manageUserUnits reloads when service management is on, and start_services false allows no reload (CONTRIBUTING.md).
@@ -250,7 +234,7 @@ in
     run ${pkgs.runtimeShell} ${../../blueprint/maintenance/retire-dispatcher.sh} offline ${config.systemd.user.systemctlPath}
   '';
   # Move pre-existing non-Nix-store paths out of the way before home-manager checks link targets,
-  # so upgrading an Ansible or earlier-Nix host never aborts with "would be clobbered".
+  # so upgrading a pre-Nix or earlier-Nix host never aborts with "would be clobbered".
   home.activation.crewshipBackupOldPaths = lib.hm.dag.entryBefore [ "checkLinkTargets" ] ''
     if [ -z "''${DRY_RUN:-}" ]; then
       backup_dir="$HOME/.local/state/crewship/pre-nix-backup/$(date +%Y%m%d-%H%M%S)"
@@ -282,15 +266,4 @@ in
     fi
   '';
   home.extraBuilderCommands = "ln -s ${homeRollback} $out/crewship-home-rollback";
-  home.activation.installChecks = lib.hm.dag.entryAfter [ "writeBoundary" ] ''
-    cd ${checks}
-    find . ${stateFiles} | while read -r f; do
-      dest="$HOME/''${f#./}"
-      run mkdir -p "$(dirname "$dest")"
-      run install -m 0700 "$f" "$dest.new"
-      run mv -f "$dest.new" "$dest"
-    done
-  '';
-  home.file = lib.genAttrs cs.renderedHomeEntries
-    (name: { source = "${files}/${name}"; recursive = true; });
 }

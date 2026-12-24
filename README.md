@@ -129,7 +129,7 @@ For how a host gets set up, see the [setup flow](SETUP.md#setup-flow). This is w
 
 ## Built with
 
-Built on Rex, Firstmate, omp, Ansible and more: see [CREDITS.md](CREDITS.md).
+Built on Rex, Firstmate, omp, Nix and more: see [CREDITS.md](CREDITS.md).
 
 ## Star history
 

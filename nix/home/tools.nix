@@ -1,5 +1,5 @@
-# Native home-manager module for the tool installs of tools.yml (scripts/provisions.py): every pinned
-# command Ansible linked into ~/.local/bin, with the same selection by profile. A tool's version is its
+# Native home-manager module for the tool installs (scripts/provisions.py --nix): every pinned
+# command linked into ~/.local/bin, with the same selection by profile. A tool's version is its
 # pin in nix/pkgs/pins.json or nix/pkgs/locks/npm/, which the bump-nix-pins job moves.
 { lib, pkgs, cs, ... }:
 let
@@ -24,7 +24,7 @@ let
   ghAxiGuard = guarded "gh-axi" ../../blueprint/maintenance/gh "${localPkgs.gh-axi}/bin/gh-axi";
   slkGuard = guarded "slk" ../../blueprint/maintenance/slk "${localPkgs.slk}/bin/slk";
 
-  # command name -> store file, in the order of crewship_installer_selection (group_vars/all/tools.yml).
+  # command name -> store file, in the order scripts/provisions.py --nix lists them.
   commands =
     {
       node = "${localPkgs.node}/bin/node";
@@ -82,7 +82,7 @@ let
     }
     // lib.optionalAttrs (on "sgrep") { sgrep = "${localPkgs.sgrep}/bin/sgrep"; };
 
-  # What no publisher pins stays at run time, as in tools.yml: the omp marketplace plugins, the stable Rust
+  # What no publisher pins stays at run time: the omp marketplace plugins, the stable Rust
   # toolchain, the vphone-linux tag and fdu (scripts/provisions.py --nix).
   runtimeFlags =
     lib.optional (on "agents") "--npm"
@@ -91,7 +91,7 @@ let
     ++ lib.optional (on "fdu") "--fdu";
 in
 {
-  # force: an Ansible host's own links to ~/.local/share/crewship/tools give way on its first switch.
+  # force: a pre-Nix host's own links to ~/.local/share/crewship/tools give way on its first switch.
   home.file =
     lib.mapAttrs' (name: target: lib.nameValuePair ".local/bin/${name}" { source = target; force = true; }) commands
     // {

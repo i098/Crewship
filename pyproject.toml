@@ -4,13 +4,14 @@ version = "1.0.0"
 description = "Repeatable Rex development host provisioning"
 requires-python = ">=3.12"
 dependencies = [
-  "ansible-core==2.21.4",
   "jsonschema==4.26.0",
   "PyYAML==6.0.3",
 ]
 
 [dependency-groups]
 dev = [
+    # tools/dia-cookies/dia-cookies imports cryptography.fernet; tests/test_dia_cookies.py runs it.
+    "cryptography==50.0.1",
     "pytest==9.0.3",
     # tests/conftest.py patches testmon internals: re-check that patch on every testmon upgrade.
     "pytest-testmon==2.3.0",

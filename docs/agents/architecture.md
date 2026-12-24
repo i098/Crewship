@@ -2,13 +2,13 @@
 
 ## Decision
 
-Host setup is moving to Nix (`system-manager` and Home Manager) for the native Ubuntu host, with Docker Compose for isolated workloads.
-New hosts install with Nix: `ship.sh switch` switches the host flake. Ansible stays only for the pre-rename migration and the legacy path (`CREWSHIP_TAKEOVER_UNDO=1 ship.sh launch`) until it is removed.
+Host setup uses Nix (`system-manager` and Home Manager) for the native Ubuntu host, with Docker Compose for isolated workloads.
+`ship.sh switch` switches the host flake. A host that a 0.4 release set up with Ansible reinstalls with the Nix installer ([Upgrade a host from a 0.4 release](../recovery.md#upgrade-a-host-from-a-04-release)).
 
 | Candidate | Fit here | Decision |
 | --- | --- | --- |
-| Nix + Home Manager | Declarative package closure and system/user units on Ubuntu via `system-manager` and `home-manager` | Target configuration management (live on `agents` since Dec 9) |
-| Ansible | Existing Ubuntu machines, apt, users, files, SSH, systemd | Transitional: new installs use Nix; kept for the pre-rename migration and the legacy path |
+| Nix + Home Manager | Declarative package closure and system/user units on Ubuntu via `system-manager` and `home-manager` | Configuration management (live on `agents` since Dec 9) |
+| Ansible | Existing Ubuntu machines, apt, users, files, SSH, systemd | Removed after the 0.4 releases: one Nix config replaces the playbook and its rendered templates |
 | Docker / Compose | Bounded project processes, reproducible tool image, named data volumes | Optional worker and backing-service layer |
 | chezmoi | Dotfile templates and per-machine configuration | Not selected: does not replace host package, user-manager, and service provisioning; a second template owner is unnecessary |
 | OpenTofu | Cloud instances, networks, DNS, resource lifecycle | Add when a provider/resource contract is chosen; no pretend provider configuration is shipped |
@@ -124,7 +124,7 @@ The [fleet cleanup guards](../fleet-guards.md#cleanup-pool-roots) remove eligibl
 
 ## Seeded Firstmate and OMP configuration
 
-The `firstmate` profile copies each name in `crewship_firstmate_config_names` (`blueprint/ansible/group_vars/all/agent_config.yml`) from this repository's `blueprint/config/` into the Firstmate checkout's `config/`, which Firstmate gitignores, except `crewship_firstmate_brief_include`, which one template task renders so the stow step names this host's checkout. Preflight requires every source and verify requires every destination. The seeded files:
+The `firstmate` profile seeds each file below from this repository's `blueprint/config/` into the Firstmate checkout's `config/`, which Firstmate gitignores (`crewship-firstmate-config-setup` in `nix/home/agents.nix`). It writes a file only when it is missing, so a file that the host already has stays. `brief-include.md` is made at build time so its stow step names this host's checkout.
 
 | File | Value |
 | --- | --- |
@@ -135,7 +135,6 @@ The `firstmate` profile copies each name in `crewship_firstmate_config_names` (`
 | `spawn-memory-floor-mb` | `8000`; see [fleet guards](../fleet-guards.md). |
 | `crew-harness` | Crew harness. |
 | `startup-memory-budget` | `1000000` estimated tokens: no practical cap on the startup prompt memory. |
-| `herdr-presentation-spaces` | `off`: crewmates and scouts use the flat Herdr layout, not one workspace per task. |
 | `turnend-churn-absorb` | Present (empty): the watcher may also count a pane that changed as work evidence for a bare turn end. |
 
 For backend selection, see [Firstmate backend](../configuration.md#firstmate-backend).
@@ -229,7 +228,6 @@ See [Install, update and migrate](../install.md) for installer selection, verifi
   Crewship does not claim that a release supplies an independent SBOM or signature bundle.
 - [Node.js release index](https://nodejs.org/dist/index.json). Node assets are verified against the `SHASUMS256.txt` published beside each release.
 - [rustup stable release](https://static.rust-lang.org/rustup/release-stable.toml). rustup-init is verified against the `.sha256` published beside it.
-- [Ansible introduction](https://docs.ansible.com/projects/ansible/latest/getting_started/index.html), [checksummed downloads](https://docs.ansible.com/projects/ansible/latest/collections/ansible/builtin/get_url_module.html), [user systemd/D-Bus requirements](https://docs.ansible.com/projects/ansible/latest/collections/ansible/builtin/systemd_service_module.html).
 - [systemd lingering](https://www.freedesktop.org/software/systemd/man/latest/loginctl.html).
 - [Docker process boundaries](https://docs.docker.com/engine/containers/multi-service_container/), [Docker and host firewall behavior](https://docs.docker.com/engine/network/firewall-iptables/).
 - [Nix multi-user installation](https://nix.dev/manual/nix/stable/installation/multi-user.html), [standalone Home Manager](https://nix-community.github.io/home-manager/installation/standalone.html).

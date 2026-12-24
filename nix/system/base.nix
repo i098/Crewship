@@ -1,5 +1,5 @@
 # Every host: the crew account, linger, base and development packages, cache, lockdown options,
-# bounded syslog on data_dir, CA distrust, crewship-verify unit, and the system half of still-unported tasks.
+# bounded syslog on data_dir, CA distrust, crewship-verify unit, and the Infinitary update right.
 { config, lib, pkgs, cs, ... }:
 let
   inherit (cs.doc) user home workspace;
@@ -24,9 +24,14 @@ let
   pkgSets = import ../pkgs/lib/pkg-sets.nix pkgs;
   caBundle = pkgs.callPackage ../pkgs/ca-bundle.nix { };
   caFile = "${caBundle}/etc/ssl/certs/ca-bundle.crt";
-  files = "${cs.render "system" "/" home}/files";
-  # The rendered /etc files outside /etc/systemd/system, which system-manager owns as one directory.
-  etcFiles = cs.renderedSystemEtc;
+  # The Infinitary app installs and updates itself as its own account. Its Ubuntu package path first runs
+  # `sudo -n true`, then its stage script through `sudo -n -- /bin/sh -c`. No narrower sudoers command matches the
+  # multi-line stage argument, so the rule grants only true and sh, without a password.
+  infinitarySudoersFile = pkgs.writeText "infinitary-update-sudoers" ''
+    # Crewship managed: Infinitary runs `sudo -n true` and
+    # `sudo -n -- /bin/sh -c <stage script>` as ${infinitaryAccount}.
+    ${infinitaryAccount} ALL=(root) NOPASSWD: /usr/bin/true, /bin/true, /usr/bin/sh, /bin/sh
+  '';
 
   agentSysctlFile = pkgs.writeText "60-agent-host.conf" ''
     # Managed by Crewship (docs/capacity.md).
@@ -250,9 +255,8 @@ let
     expected_paths = expectedPaths;
   });
 
-  units = pkgs.runCommand "crewship-render-system-units" { } ''
+  units = pkgs.runCommand "crewship-system-units" { } ''
     mkdir -p $out/lib/systemd/system
-    if [ -d ${files}/etc/systemd/system ]; then cp -a ${files}/etc/systemd/system/. $out/lib/systemd/system/; fi
     ${lib.optionalString (dataDir != "") ''
       mkdir -p $out/lib/systemd/system/rsyslog.service.d
       cat > $out/lib/systemd/system/rsyslog.service.d/crewship-data-mount.conf <<'EOF'
@@ -291,14 +295,13 @@ in
   );
   system-manager.allowAnyDistro = true;
   nix.enable = true;
-  crewship.rendered = files;
 
   # Agents bind sandbox homes from /tmp/cf-sandbox.*, and a bind mount inherits noexec, so keep /tmp
   # executable there while still hardening /var/tmp and core dumps.
   crewship.lockdown.tmpMounts.enable = lib.mkDefault startServices;
   crewship.lockdown.tmpMounts.tmpNoexec = lib.mkDefault (!(cs.on "agents"));
 
-  # account.yml: one account with its own group and bash, not in sudo unless explicitly requested.
+  # account: one account with its own group and bash, not in sudo unless explicitly requested.
   users.groups.${group} = { };
   users.users.${user} = {
     isNormalUser = true;
@@ -331,16 +334,15 @@ in
       "d ${syslogDir} 2750 syslog adm -"
     ];
 
-  # packages.yml base and development sets; distro keeps kernel, libc, CA store, and -dev/-venv/GTK packages.
-  # Area modules add their own daemon and runtime sets when they switch off Ansible.
+  # Base and development sets; the distro keeps kernel, libc, CA store, and -dev/-venv/GTK packages.
+  # Area modules add their own daemon and runtime sets.
   environment.systemPackages =
     pkgSets.base
     ++ [ crewshipVerify gnuSha256sum ]
     ++ lib.optionals (cs.on "development") pkgSets.development;
 
   environment.etc =
-    lib.genAttrs etcFiles (p: { source = "${files}/etc/${p}"; })
-    // {
+    {
       "crewship/verify.json".source = verifyConfig;
       "crewship/ca-bundle.crt".source = caFile;
       "profile.d/60-crewship-trust.sh".text = ''
@@ -360,7 +362,7 @@ in
       # Sudo ignores a sudoers file that is group- or world-writable, and an
       # earlier hand-added file can exist at this path, so own the mode and replace it.
       ${infinitarySudoers} = {
-        source = "${files}/etc/${infinitarySudoers}";
+        source = infinitarySudoersFile;
         mode = "0440";
         replaceExisting = true;
       };

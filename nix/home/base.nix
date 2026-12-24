@@ -1,6 +1,6 @@
-# Native home-manager module for the ported base task files:
-# account.yml (shell profile blocks, environment.d, bulk defaults, cargo seed), tools.yml (cli, schedules, tui wrappers,
-# blaze link), btop.yml (launcher and config), nvim.yml (first-write LazyVim seed), and omp_models.yml (models.yml merge).
+# Native home-manager module for the base area:
+# account (shell profile blocks, environment.d, bulk defaults, cargo seed), tools (cli, schedules, tui wrappers,
+# blaze link), btop (launcher and config), nvim (first-write LazyVim seed), and omp_models (models.yml merge).
 { lib, pkgs, config, cs, ... }:
 let
   inherit (cs.doc) home workspace;
@@ -64,7 +64,7 @@ let
     { dir = "lavish-tui"; bin = "lavish-tui"; }
   ];
 
-  # Default-only exports preserve any value the user already set (matching Ansible's ${KEY:-value}).
+  # Default-only exports preserve any value the user already set (${KEY:-value}).
   defaultShellBlock =
     renderDefaultShellExports blazeCacheEnv
     + lib.optionalString (cs.host.manageProfilePath && dataDir != "") (renderDefaultShellExports dataCacheEnv);
@@ -109,20 +109,20 @@ in
 
   home.file =
     {
-      # account.yml: user-manager environment.d defaults
+      # account: user-manager environment.d defaults
       ".config/environment.d/60-crewship-trust.conf".text =
         renderEnvFile trustEnv
         + "NODE_OPTIONS=\${NODE_OPTIONS:+\${NODE_OPTIONS} }--no-use-system-ca --no-use-bundled-ca --use-openssl-ca\n";
       ".config/environment.d/60-crewship-blaze.conf".text = renderDefaultEnvFile blazeCacheEnv;
 
-      # btop.yml: launcher and saved config
+      # btop: launcher and saved config
       ".local/bin/btop" = {
         source = ../../blueprint/maintenance/btop.sh;
         executable = true;
       };
       ".config/btop/btop.conf".source = ../../blueprint/config/btop.conf;
 
-      # tools.yml: crewship CLI, schedule viewer, TUI sources and wrappers
+      # tools: crewship CLI, schedule viewer, TUI sources and wrappers
       ".local/share/crewship/cli/crewship.js" = {
         source = ../../tools/npm/crewship.js;
         executable = true;
@@ -167,8 +167,8 @@ in
       '';
     }) tuis);
 
-  # account.yml: add missing native bulk defaults (treehouse max_trees, data_dir tool caches) without overwriting user settings.
-  # Include ~/.local/bin and /usr/bin on PATH so bulk-defaults.py finds pnpm as account.yml did.
+  # account: add missing native bulk defaults (treehouse max_trees, data_dir tool caches) without overwriting user settings.
+  # Include ~/.local/bin and /usr/bin on PATH so bulk-defaults.py finds pnpm.
   home.activation.bulkDefaults = lib.hm.dag.entryAfter [ "writeBoundary" ] ''
     if [ -z "''${DRY_RUN:-}" ]; then
       PATH="$HOME/.local/bin:/usr/local/bin:/usr/bin:/bin:$PATH" \
@@ -178,7 +178,7 @@ in
     fi
   '';
 
-  # tools.yml: link ~/.local/bin/blaze to the Nix-managed blaze when enabled (the Nix package bundles
+  # tools: link ~/.local/bin/blaze to the Nix-managed blaze when enabled (the Nix package bundles
   # share/blaze/library beside the binary and updates via Nix, whereas blaze-bin does not), or to blaze-bin when disabled.
   home.activation.linkBlaze = lib.mkIf (!(cs.doc ? runner_up) || !runnerUpBuildGate) (lib.hm.dag.entryAfter [ "writeBoundary" ] ''
     if [ -z "''${DRY_RUN:-}" ]; then
@@ -196,7 +196,7 @@ in
     fi
   '');
 
-  # nvim.yml: seed LazyVim once when ~/.config/nvim is absent or an empty real directory.
+  # nvim: seed LazyVim once when ~/.config/nvim is absent or an empty real directory.
   home.activation.seedNvim = lib.hm.dag.entryAfter [ "writeBoundary" ] ''
     if [ -z "''${DRY_RUN:-}" ]; then
       nvim_dir="$HOME/.config/nvim"
@@ -211,7 +211,7 @@ in
     fi
   '';
 
-  # account.yml: seed ~/.cargo/config.toml once for development hosts without replacing a user's own file.
+  # account: seed ~/.cargo/config.toml once for development hosts without replacing a user's own file.
   home.activation.seedCargoConfig = lib.mkIf (cs.on "development") (lib.hm.dag.entryAfter [ "writeBoundary" ] ''
     if [ -z "''${DRY_RUN:-}" ] && [ ! -e "$HOME/.cargo/config.toml" ]; then
       cargo_cfg="$HOME/.cargo/config.toml"
@@ -245,7 +245,7 @@ EOF
     ''
   );
 
-  # omp_models.yml: seed or merge shipped provider overrides (excluding inception) into ~/.omp/agent/models.yml (mode 0600).
+  # omp_models: seed or merge shipped provider overrides (excluding inception) into ~/.omp/agent/models.yml (mode 0600).
   home.activation.mergeOmpModels = lib.mkIf (cs.on "agents") (lib.hm.dag.entryAfter [ "writeBoundary" ] ''
     if [ -z "''${DRY_RUN:-}" ]; then
       ${pythonWithYaml}/bin/python3 - "${ompModelsOverrides}" "$HOME/.omp/agent" <<'PY'

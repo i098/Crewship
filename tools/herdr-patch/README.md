@@ -152,7 +152,7 @@ sudo rm /usr/local/bin/herdr-patch
 rm ~/.local/bin/herdr-patch
 ```
 
-Then attach with `mosh <user>@<host> -- herdr` again. On a Crewship host, also remove the install and link tasks in `blueprint/ansible/tasks/herdr.yml` and the check in `blueprint/ansible/tasks/verify.yml`.
+Then attach with `mosh <user>@<host> -- herdr` again.
 
 ## Tests
 

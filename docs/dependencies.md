@@ -3,7 +3,7 @@
 Every host tool is packaged in `nix/pkgs/` and pinned by cryptographic hash in `nix/pkgs/pins.json` or `flake.lock`.
 A daily workflow (`.github/workflows/bump-nix-pins.yml`) runs `scripts/bump_nix_pins.py` to move each pin to the newest upstream release once that release is at least 3 days (72 hours) old.
 The bumper verifies publisher checksums (and Forgejo's OpenPGP release signature) before updating any pin, refuses checksum changes on unchanged versions, and opens a pull request with a GitHub App token (`BUMP_NIX_PINS_APP_ID` / `BUMP_NIX_PINS_APP_PRIVATE_KEY`) so required CI checks run automatically.
-During the transition from Ansible to Nix, the legacy Ansible path (`CREWSHIP_TAKEOVER_UNDO=1 ./ship.sh launch`) still runs `scripts/provisions.py` and the `blueprint/ansible/tasks/` files; `./ship.sh switch` uses only the Nix packages.
+`./ship.sh switch` installs the Nix packages. A switch also runs `scripts/provisions.py --nix` for the few tools that no publisher pins (see below).
 
 ## CA trust and security minimums
 
@@ -20,7 +20,7 @@ Node pins enforce security minimums of `22.23.4`, `24.22.1`, and `26.12.1` in th
 `scripts/bump_nix_pins.py` rejects any Node release below those floors or younger than 72 hours.
 
 On Nix hosts, the `crewship-ca-trust` unit in `nix/system/base.nix` disables the four Mozilla emSign entries in `/etc/ca-certificates.conf` and refreshes `/etc/ssl/certs/ca-certificates.crt`.
-For Python environments managed by Ansible (`onboard.sh`, pruner, and `fdu`), the recipe enforces `pip>=26.2.2` and `certifi>=2026.10.19` when those packages are present without adding them where absent.
+For the Python environments that `onboard.sh` and `scripts/provisions.py` make (the repository, the pruner and `fdu`), the recipe enforces `pip>=26.2.2` and `certifi>=2026.10.19` when those packages are present without adding them where absent.
 
 ## Pinned releases
 
@@ -39,12 +39,12 @@ The optional `crewship.rex` block in [Rex server](rex.md#server) uses this same 
 - `agents` profile, npm: `omp` (`@oh-my-pi/pi-coding-agent`), `chrome-devtools-axi`, `gh-axi`, `lavish-axi`, `quota-axi`, `tasks-axi`, `acpx`, `chrome-devtools-mcp` (wrapping both `chrome-devtools` and `chrome-devtools-mcp`), `forgejo-axi`, `ondine`, `backpass`, `compact-adviser`, and `api-anything` (including its skill merged with `blueprint/config/api-anything-skill.md`).
   The fleet requires at least `quota-axi` `0.1.54` and `tasks-axi` `0.2.6`.
   Each npm pin is verified against the registry's `dist.integrity` (`sha512-...`) and locked with its full transitive dependency tree in `nix/pkgs/locks/npm/<tool>.json`.
-- `agents` profile, `omp` marketplace plugins (Ansible path only): `ponytail` ([DietrichGebert/ponytail](https://github.com/DietrichGebert/ponytail)), `i-have-adhd` ([ayghri/i-have-adhd](https://github.com/ayghri/i-have-adhd)), and `caveman` ([JuliusBrussee/caveman](https://github.com/JuliusBrussee/caveman)) remain managed by `scripts/provisions.py` on the Ansible path (`CREWSHIP_TAKEOVER_UNDO=1 ./ship.sh launch`).
+- `agents` profile, `omp` marketplace plugins (not pinned): `ponytail` ([DietrichGebert/ponytail](https://github.com/DietrichGebert/ponytail)), `i-have-adhd` ([ayghri/i-have-adhd](https://github.com/ayghri/i-have-adhd)), and `caveman` ([JuliusBrussee/caveman](https://github.com/JuliusBrussee/caveman)). Each switch installs them with `scripts/provisions.py --nix --npm` (`nix/home/tools.nix`).
 - `agents` profile, `no-mistakes` pi adapter check: `nix/pkgs/omp-as-pi.nix` packages `omp-as-pi` and `omp-as-pi-check-adapter` (`blueprint/config/omp-as-pi/check-adapter.sh`).
-  During the Ansible transition, `agents.yml` still runs `check-adapter.sh` against the installed `no-mistakes` tag and switches the gate agent to `acp:omp` if a pinned adapter source changed.
+  Each switch runs `omp-as-pi-check-adapter` against the pinned `no-mistakes` tag and switches the gate agent to `acp:omp` if a pinned adapter source changed (`nix/home/agents.nix`).
 - Optional profiles: `concord`, `slk` (`chat`); `jj` (`jj`); `sccache` and `rustup-init` (`development`, `sgrep`, `fleet_browsers`, `fleet_guards`); `runner-up` (`runner_up`); `signal-cli` (`signal`); `cloudflared` (`gateway` and iMessage cards); and `sgrep` (`nix/pkgs/sgrep.nix`, built with `rustPlatform.buildRustPackage` against `nix/pkgs/locks/sgrep.Cargo.lock` and its pinned `tree-sitter-language-pack` parser bundle under `sgrep.tslp_bundle` in `nix/pkgs/pins.json`, refreshed with `sgrep.Cargo.lock` after the 72-hour gate and `.sha256` sidecar check).
 
-During legacy Ansible lookups, `scripts/provisions.py` falls back from the GitHub API (60 unauthenticated requests/hour per IP) to `github.com` public release pages on HTTP 403 or 429, and uses `GITHUB_TOKEN` when set.
+For its release lookups, `scripts/provisions.py` falls back from the GitHub API (60 unauthenticated requests/hour per IP) to `github.com` public release pages on HTTP 403 or 429, and uses `GITHUB_TOKEN` when set.
 
 ## Diagrams
 
@@ -63,7 +63,7 @@ See [Schedule viewer](configuration.md#schedule-viewer) for its controls and inv
 
 `onboard.sh`, `pyproject.toml`, `uv.lock`, `flake.lock`:
 
-- `uv.lock` pins the repository's Python development and Ansible tooling (`ansible-core`, `jsonschema`, `PyYAML`, `pytest`, `ruff`).
+- `uv.lock` pins the repository's Python tooling (`jsonschema`, `PyYAML`, `pytest`, `ruff`, `towncrier`) and `cryptography` for the `dia-cookies` tests.
 - `flake.lock` pins `nixpkgs` (`nixos-26.11`), `system-manager`, and `home-manager`.
 
 ## Instagram Python environments
@@ -89,7 +89,7 @@ The vendored [LazyVim starter](https://github.com/LazyVim/starter) lives in `blu
 
 ## Ubuntu packages
 
-`nix/pkgs/lib/pkg-sets.nix` maps the `blueprint/ansible/group_vars/all/packages.yml`, `docker.yml`, `tailscale.yml`, and `fleet-browsers.yml` package sets to `nixpkgs` packages pinned by `flake.lock`:
+`nix/pkgs/lib/pkg-sets.nix` names the host package sets, as `nixpkgs` packages pinned by `flake.lock`:
 
 - `base` (wired in `nix/system/base.nix`): `curl`, `git`, `gcc`, `gnupg`, `jq`, `gnutar`, `unzip`, `xz`, `zstd`, `procps`, `ripgrep`, `bubblewrap`, `acl`, `python3`, `openssl`, `rsync`, `mosh`, `zoxide`.
 - `development` (wired in `nix/system/base.nix`): `pkg-config`, `cmake`, `mold` (the distro keeps kernel, libc, CA store, and `-dev`/`-venv`/GTK packages).
@@ -97,8 +97,6 @@ The vendored [LazyVim starter](https://github.com/LazyVim/starter) lives in `blu
 - `desktop`: `xfce.xfwm4`, `xfce.xfce4-terminal`, `dbus`, `xorg.xauth`, `xorg.xsetroot`, `dejavu_fonts`, `tigervnc`, `novnc`, `python3Packages.websockify`, `iproute2`.
 - `tailscale`: `tailscale`.
 - `voxlRuntime`: `xorg.xorgserver`, `xfce.xfwm4`.
-
-Area modules import their daemon and runtime sets when they switch off Ansible; until then, Ansible keeps managing those packages on hosts.
 
 ## Optional fleet browsers
 
@@ -135,7 +133,6 @@ See [Project databases](project-databases.md) for setup, backups, and removal.
 ## Firstmate
 
 `nix/pkgs/firstmate.nix` pins upstream [Firstmate](https://github.com/kunchenguid/firstmate) by commit SHA and archive hash in `nix/pkgs/pins.json` (moved after a 3-day cooldown by `.github/workflows/bump-nix-pins.yml`) and applies the carried patch layer at build time.
-During the transition, the legacy Ansible path (`CREWSHIP_TAKEOVER_UNDO=1 ./ship.sh launch`) still clones `crewship.firstmate.url`, and layers `blueprint/patches/firstmate/` on top of the same pinned revision.
 The pin is the one base: patches are written, tested and installed on it, and only the pin bump moves it.
 
 ### Firstmate patch layer

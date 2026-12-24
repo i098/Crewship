@@ -34,7 +34,7 @@ The cookie keeps a phone signed in when its mobile network changes its address.
 
 The first apply makes a random password, for example `k3m9x-4tqhe-p7rwn-a2bcd`.
 It writes the password only to `~/.config/crewship/gateway/initial-password` (mode `600`).
-The launch summary and the installer name that file. They never show the password.
+The installer names that file. They never show the password.
 Read the file yourself over SSH, keep the password in your password manager, then delete the file:
 
 ```bash

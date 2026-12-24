@@ -10,7 +10,7 @@
 # and firewall-bounded-check in nix/tests/golden.nix.
 # crewship-firewall.service runs it as ExecStop. A switch to a generation without that unit never runs
 # ExecStop: system-manager reloads systemd before it stops removed units, so systemd has forgotten the
-# command. bootstrap.sh, crewship-pull and takeover.sh --undo therefore run it with --if-unmanaged after
+# command. bootstrap.sh, crewship-pull and first-switch-undo.sh therefore run it with --if-unmanaged after
 # each system activation; it then acts only when /etc no longer has the unit.
 set -eu
 unit=${CREWSHIP_FIREWALL_UNIT:-/etc/systemd/system/crewship-firewall.service}
@@ -40,7 +40,7 @@ if [ -n "$ufw_init" ] && [ -x "$ufw_init" ]; then
     if grep '^ *iifname "tailscale0" tcp dport {' "$accepted" >/dev/null; then tailnet_only=true; fi
     # The accepted ruleset has each port sshd listened on when it loaded; sshd -T adds the ports of the
     # configuration this activation left. Each is allowed from where the table allowed SSH: from anywhere,
-    # as Ansible's firewall task did, or only on tailscale0.
+    # as the 0.4 firewall did, or only on tailscale0.
     for port in $({
       sed -n 's/.*tcp dport { \([0-9, ]*\) } accept$/\1/p' "$accepted" | tr -cs '0-9' '\n'
       "${CREWSHIP_SSHD_BIN-/usr/sbin/sshd}" -T 2>/dev/null | sed -n 's/^port //p' || true

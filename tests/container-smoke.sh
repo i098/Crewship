@@ -13,8 +13,8 @@
 #   would run: managed tools at the versions nix/pkgs/pins.json pins and from
 #   the Nix store, a real headless Rex session on its private socket, the
 #   repository CLI (validate, invalid-input rejection, init overwrite refusal),
-#   crewship-verify against the built config, `launch` refused as replaced, and
-#   a second `./ship.sh switch` that keeps the same home generation.
+#   crewship-verify against the built config, and a second `./ship.sh switch`
+#   that keeps the same home generation.
 #   No source-text assertions.
 #
 # Never used: --privileged, --pid=host, --network=host, the host Docker socket,
@@ -479,18 +479,6 @@ check_verify() {
     printf 'crewship-verify passed against %s\n' "${verify}"
 }
 
-# Nix is the only install path: launch and chart name their replacement and do nothing.
-check_launch_replaced() {
-    local out rc cmd
-    for cmd in launch chart; do
-        rc=0
-        out=$( cd "${CF_ROOT}" && ./ship.sh "${cmd}" --config "${CF_CONFIG}" 2>&1 ) || rc=$?
-        [ "${rc}" -eq 2 ] || fail "./ship.sh ${cmd} exited ${rc}, expected 2"
-        grep -q 'replaced' <<<"${out}" || fail "./ship.sh ${cmd} printed no replacement notice: ${out}"
-    done
-    printf 'launch and chart refuse and name switch and plan\n'
-}
-
 check_second_switch_no_change() {
     local before after out rc
     before=$(home_generation)
@@ -650,7 +638,6 @@ container_mode() {
     run_check ship-inspect-invalid         check_ship_inspect_rejects_invalid
     run_check ship-dock-no-overwrite       check_ship_dock_refuses_overwrite
     run_check verify                       check_verify
-    run_check launch-replaced              check_launch_replaced
     run_check second-switch                check_second_switch_no_change
 
     printf '\n== %s/%s checks ran, %s failed\n' "${CHECKS_RUN}" "${CHECKS_TOTAL}" "${CHECKS_FAILED}"

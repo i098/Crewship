@@ -1,5 +1,5 @@
 # Packaged Crewship public skills, omp rules, global agent instructions, and
-# compact-adviser extension source (blueprint/ansible/tasks/agents.yml).
+# compact-adviser extension source (nix/home/agents.nix).
 { lib, stdenvNoCC }:
 stdenvNoCC.mkDerivation {
   pname = "crewship-skills";

@@ -54,7 +54,7 @@ def _compare_reading(url: str, branch: list[str], forks: dict[str, int] | None =
 
 
 def test_pins_manifest_covers_every_expected_tool() -> None:
-    """Every tool in provisions.py plus Firstmate and extra Ansible package tools is pinned."""
+    """Every tool in provisions.py plus Firstmate and the extra Nix package tools is pinned."""
     data = json.loads(PINS_PATH.read_text(encoding="utf-8"))
     assert data["schema_version"] == 1
     assert data["min_age_hours"] == 72

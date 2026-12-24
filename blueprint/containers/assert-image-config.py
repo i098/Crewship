@@ -10,7 +10,7 @@ Run inside the Dockerfile `worker` stage, as the image account, after
 the *right* document for this image: the account it provisions is the account the
 build runs as, and every capability an ordinary container cannot host is off.
 Without it a stale or copied document would silently converge a different home,
-or ask ansible to touch systemd, Docker, Tailscale or a desktop that is absent
+or ask the switch to touch systemd, Docker, Tailscale or a desktop that is absent
 here by design.
 """
 

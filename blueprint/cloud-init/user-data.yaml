@@ -6,7 +6,7 @@
 # What this does
 #   Installs the operating-system packages needed to *run* Crewship:
 #   git to obtain the checkout, python3 + python3-venv for the uv bootstrap,
-#   acl because Ansible escalates from one unprivileged account to another,
+#   acl and sudo as scripts/install.sh lists them,
 #   and the archive/transport tools the tool installer uses.
 #
 # What this deliberately does not do
@@ -59,8 +59,7 @@ packages:
   - python3-venv
   - jq
   - procps
-  # Ansible escalates unprivileged -> unprivileged, which needs POSIX ACLs on
-  # the temporary directory; sudo is how the playbook reaches root at all.
+  # The same acl and sudo that scripts/install.sh installs; sudo runs the system switch.
   - acl
   - sudo
 

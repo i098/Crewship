@@ -53,7 +53,7 @@ let
     // lib.optionalAttrs (readWritePaths != [ ]) { ReadWritePaths = readWritePaths; }
     // extraServiceConfig;
 
-  # Compute derived runner-up configuration matching blueprint/ansible/group_vars/all/runner_up.yml.
+  # Compute derived runner-up configuration (docs/runner-up.md).
   mkRunnerUp = { doc, facts, lockdown, vars ? { }, overrides ? { } }:
     let
       ru = doc.runner_up or { };
@@ -199,7 +199,7 @@ let
     };
 
   # Nix assertions matching validate_runner_up, validate_runner_up_pools,
-  # validate_runner_up_apply (scripts/ship.py), and tasks/runner_up.yml asserts.
+  # validate_runner_up_apply (scripts/ship.py), asserts.
   runnerUpAssertions = { on, ru, facts, overrides ? { }, knownHosts ? "" }:
     let
       repos = ru.repos;

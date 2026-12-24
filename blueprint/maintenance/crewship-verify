@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify Crewship host state after a Nix switch (replaces tasks/verify.yml).
+"""Verify Crewship host state after a Nix switch.
 
 Read-only post-switch health check run by crewship-verify.service from
 blueprint/nix/bootstrap.sh and crewship-pull. Exits 0 when every check passes,

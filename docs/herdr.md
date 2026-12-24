@@ -2,7 +2,7 @@
 
 # Herdr sidebar
 
-Crewship renders `~/.config/herdr/config.toml` from [`blueprint/ansible/templates/herdr.toml.j2`](../blueprint/ansible/templates/herdr.toml.j2) and the `herdr` block of `.local/host.yml`. This guide covers the two sidebar layouts it ships, Spaces and Agents, and the two feeders that report their `$` tokens: an omp extension for Agents and a reporter timer for Spaces.
+A 0.4 release rendered `~/.config/herdr/config.toml` from the `herdr` block of `.local/host.yml`; releases after 0.4 do not manage it. This guide covers the two sidebar layouts it ships, Spaces and Agents, and the two feeders that report their `$` tokens: an omp extension for Agents and a reporter timer for Spaces.
 
 The config sets `[session] resume_agents_on_restore = false`. After a Herdr server restart, each pane comes back as a plain shell: Firstmate relaunches its own agents through its launch line, which closes the pane when the agent exits on purpose. Start main Firstmate again by hand with `exec omp` in its pane, so that quitting omp also closes the pane.
 

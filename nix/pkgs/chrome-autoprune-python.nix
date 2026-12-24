@@ -1,5 +1,5 @@
 # Private Python runtime with psutil >= 6 for the Chrome AXI bridge pruner
-# (blueprint/ansible/tasks/browser_prune.yml).
+# (browser_prune in docs/configuration.md).
 { lib, stdenvNoCC, python3, makeWrapper, ca-bundle }:
 let
   py = python3.withPackages (p: [ p.psutil ]);

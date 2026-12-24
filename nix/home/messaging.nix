@@ -1,5 +1,5 @@
-# Home-manager half of the messaging area: iMessage bridge (imessage.yml),
-# Signal bridge (signal.yml), and Instagram DM alerts + front desk + curator (instagram_dm.yml).
+# Home-manager half of the messaging area: iMessage bridge (imessage),
+# Signal bridge (signal), and Instagram DM alerts + front desk + curator (instagram_dm).
 { lib, pkgs, cs, ... }:
 let
   inherit (cs.doc) home workspace;
@@ -9,7 +9,7 @@ let
   signal = cs.doc.signal or null;
   signalOn = signal != null;
 
-  # Read existing Ansible extra-var names (crewship_instagram_*) so hosts using them keep working.
+  # Host variables crewship_instagram_* (crewship.vars) tune the Instagram desk.
   igOperator = cs.vars.crewship_instagram_dm_operator or "";
   igOn = firstmateOn && igOperator != "";
   igBackend = cs.vars.crewship_instagram_dm_backend or "instagrapi";

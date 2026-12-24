@@ -142,7 +142,7 @@ At start the daemon refuses to run if another daemon answers on the path. It rep
 
 ## systemd unit
 
-Apply installs the user unit `crewboard.service` from `blueprint/ansible/templates/crewboard.service.j2`.
+A switch installs the user unit `crewboard.service` from `nix/home/agents.nix`.
 It runs `crewboard serve --socket %t/crewboard.sock` with the values from the `board:` block in `.local/host.yml`.
 `Restart=always` restarts it after 2 seconds. `ExecStopPost` removes the socket.
 `MemoryMax` is `cap_mb + 64` MiB: the payload cap plus 64 MiB for the runtime.

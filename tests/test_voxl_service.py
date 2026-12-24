@@ -106,66 +106,6 @@ def test_voxl_waits_for_the_cookie_jar(tmp_path, cookies, expected):
     assert ("no cookie jar" in result.stderr) == (expected == 1)
 
 
-def _tailscale_stub(tmp_path, certs, serve):
-    state = tmp_path / "serve.json"
-    state.write_text(json.dumps(serve))
-    log = tmp_path / "tailscale.calls"
-    stub = tmp_path / "bin/tailscale"
-    stub.parent.mkdir()
-    status = {"BackendState": "Running", "Self": {"DNSName": "box.example.ts.net."},
-              "CertDomains": ["box.example.ts.net"] if certs else []}
-    stub.write_text(f"""#!{sys.executable}
-import json, sys
-a = sys.argv[1:]
-open({str(log)!r}, "a").write(" ".join(a) + "\\n")
-if a[:2] == ["status", "--json"]:
-    print(json.dumps({status!r}))
-elif a[:3] == ["serve", "status", "--json"]:
-    print(open({str(state)!r}).read())
-elif a[:2] == ["serve", "--bg"]:
-    port = a[2].split("=")[1]
-    json.dump({{"Web": {{"box.example.ts.net:" + port: {{"Handlers": {{"/": {{"Proxy": a[3]}}}}}}}}}}, open({str(state)!r}, "w"))
-""")
-    stub.chmod(0o755)
-    return stub.parent, log
-
-
-def _apply_serve(tmp_path, path):
-    playbook = tmp_path / "serve.yml"
-    playbook.write_text(
-        "- hosts: localhost\n  connection: local\n  gather_facts: false\n  tasks:\n"
-        f"    - ansible.builtin.import_tasks: {ROOT}/blueprint/ansible/tasks/fleet-browser-serve.yml\n")
-    return subprocess.run(
-        [str(Path(sys.executable).parent / "ansible-playbook"), "-i", "localhost,", str(playbook),
-         "-e", json.dumps({"crewship_fleet_browser_voxl_web_port": 6913, "ansible_become": False})],
-        env={**os.environ, "PATH": f"{path}:{os.environ['PATH']}"}, capture_output=True, text=True)
-
-
-def test_tailnet_publication_is_idempotent_and_keeps_other_services(tmp_path):
-    path, log = _tailscale_stub(tmp_path, certs=True, serve={})
-    first = _apply_serve(tmp_path, path)
-    assert first.returncode == 0, first.stdout + first.stderr
-    assert "serve --bg --https=6913 http://127.0.0.1:6913" in log.read_text()
-    assert "changed=1" in first.stdout
-    second = _apply_serve(tmp_path, path)
-    assert "changed=0" in second.stdout and log.read_text().count("serve --bg") == 1
-
-
-def test_tailnet_port_serving_something_else_stops_the_apply(tmp_path):
-    other = {"Web": {"box.example.ts.net:6913": {"Handlers": {"/": {"Proxy": "http://127.0.0.1:9"}}}}}
-    path, log = _tailscale_stub(tmp_path, certs=True, serve=other)
-    result = _apply_serve(tmp_path, path)
-    assert result.returncode != 0 and "already uses HTTPS port 6913" in result.stdout + result.stderr
-    assert "serve --bg" not in log.read_text()
-
-
-def test_no_tailnet_certificates_means_no_serve_call(tmp_path):
-    path, log = _tailscale_stub(tmp_path, certs=False, serve={})
-    result = _apply_serve(tmp_path, path)
-    assert result.returncode == 0, result.stdout + result.stderr
-    assert "serve" not in log.read_text()
-
-
 def _geonode_env(tmp_path, **over):
     env = {k: v for k, v in os.environ.items() if not k.startswith("GEONODE_")}
     return {**env, "FLEET_SECRETS_FILE": str(tmp_path / "none"), **over}

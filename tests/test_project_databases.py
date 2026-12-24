@@ -1,6 +1,6 @@
 """Per-project database tests.
 
-The unit tests stub Docker. CREWSHIP_POSTGRES_LAB=1 enables Ansible and real containers,
+The unit tests stub Docker. CREWSHIP_POSTGRES_LAB=1 enables real containers,
 only inside a disposable Docker-in-Docker lab.
 """
 
@@ -732,68 +732,6 @@ def test_native_legacy_and_registered_checkouts_receive_working_services(service
     before = {path: (path.read_bytes(), path.stat().st_mtime_ns) for path in files}
     cli(service, "--seed")
     assert before == {path: (path.read_bytes(), path.stat().st_mtime_ns) for path in files}
-
-
-@lab
-def test_ansible_on_off_and_idempotence(service, tmp_path):
-    home = service
-    variables = {
-        "crewship_repo": str(ROOT), "crewship_blueprint": str(ROOT / "blueprint"), "crewship_local_bin": str(home / ".local/bin"),
-        "crewship_user_units": str(home / ".config/systemd/user"),
-        "crewship_firstmate_dir": str(home / "custom-workspace/firstmate"),
-        "crewship_cfg": {"home": str(home), "user": "root", "profiles": {"project_databases": True}},
-        "crewship_group": "root", "crewship_manage_services": False,
-        "crewship_become_target": False, "crewship_user_systemd_env": {},
-    }
-    (home / ".local/bin").mkdir(parents=True)
-    # Use the real task consumer, but never start host services.
-    (tmp_path / "templates").symlink_to(ROOT / "blueprint/ansible/templates")
-    playbook = tmp_path / "playbook.yml"
-    playbook.write_text(yaml.safe_dump([{
-        "hosts": "localhost", "connection": "local", "gather_facts": False,
-        "vars": variables,
-        "tasks": [{"ansible.builtin.import_tasks": str(ROOT / "blueprint/ansible/tasks/project_databases.yml"),
-                   "when": "crewship_cfg.profiles.project_databases | bool"}],
-        "handlers": [{"name": "reload user systemd", "ansible.builtin.debug": {"msg": "deferred"}}],
-    }]))
-    command = ["ansible-playbook", "-i", "localhost,", str(playbook)]
-    denied = tmp_path / "denied"
-    denied.mkdir()
-    for name in ("docker", "sudo"):
-        executable = denied / name
-        executable.write_text("#!/bin/sh\nexit 1\n")
-        executable.chmod(0o755)
-    denied_playbook = yaml.safe_load(playbook.read_text())
-    denied_playbook[0]["vars"]["crewship_user_systemd_env"] = {"PATH": str(denied)}
-    playbook.write_text(yaml.safe_dump(denied_playbook))
-    rejected = subprocess.run(command, capture_output=True, text=True)
-    assert rejected.returncode != 0
-    assert "need explicit Docker access" in rejected.stdout
-    assert not (home / ".local/bin/crewship-db").exists()
-    projects_dir = home / ".local/state/code-factory/project-db/projects-dir"
-    assert projects_dir.read_text().strip() == str(home / "Dev/firstmate/projects")
-    denied_playbook[0]["vars"]["crewship_user_systemd_env"] = {}
-    playbook.write_text(yaml.safe_dump(denied_playbook))
-    first = subprocess.run(command, capture_output=True, text=True, check=True)
-    assert "changed=0" not in first.stdout.split("PLAY RECAP")[-1]
-    second = subprocess.run(command, capture_output=True, text=True, check=True)
-    assert "changed=0" in second.stdout.split("PLAY RECAP")[-1]
-    assert projects_dir.read_text().strip() == str(home / "custom-workspace/firstmate/projects")
-    primary = home / "custom-workspace/firstmate/projects/main-project"
-    (primary / ".git").mkdir(parents=True)
-    (primary / "compose.yaml").write_text(LAB_POSTGRES)
-    cli(home, "--seed")
-    assert query(env_url(primary), "SELECT current_database()").stdout.strip() == "app"
-    before = {str(p.relative_to(home)): (p.read_bytes(), p.stat().st_mtime_ns) for p in home.rglob("*") if p.is_file()}
-    playbook_data = yaml.safe_load(playbook.read_text())
-    playbook_data[0]["vars"]["crewship_cfg"]["profiles"]["project_databases"] = False
-    playbook.write_text(yaml.safe_dump(playbook_data))
-    off = subprocess.run(command, capture_output=True, text=True, check=True)
-    assert "changed=0" in off.stdout.split("PLAY RECAP")[-1]
-    assert before == {str(p.relative_to(home)): (p.read_bytes(), p.stat().st_mtime_ns) for p in home.rglob("*") if p.is_file()}
-    volume = subprocess.run(["docker", "volume", "inspect", "crewship-db-main-project-data"], capture_output=True, text=True, check=True)
-    assert json.loads(volume.stdout)[0]["Name"] == "crewship-db-main-project-data"
-    assert query(env_url(primary), "SELECT 1").stdout.strip() == "1"
 
 
 @lab

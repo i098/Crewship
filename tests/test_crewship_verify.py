@@ -888,7 +888,7 @@ echo 'activate:{label}' >> {_q(log_file)}
 ln -sfn {_q(d)} {_q(current_home)}
 """,
         )
-    # The old Ansible-made node_modules folder, and the new home's link for the same place.
+    # The 0.4 release's node_modules folder, and the new home's link for the same place.
     node_modules = home_dir / ".local/share/crewship/imessage/node_modules"
     (node_modules / "spectrum-ts").mkdir(parents=True)
     (node_modules / "spectrum-ts/package.json").write_text(OLD_SPECTRUM, encoding="utf-8")
@@ -1443,8 +1443,8 @@ def test_bootstrap_rolls_back_when_verify_fails(tmp_path: Path, old_env_in_store
 
 
 def test_restore_pre_nix_paths_replaces_nix_home_link_only_on_undo(tmp_path: Path) -> None:
-    """takeover.sh --undo keeps the Nix home active, so its node_modules link must give way to the
-    backed-up folder there (docs/agent-host-move.md, Undo); a rollback's run without `undo` keeps it."""
+    """first-switch-undo.sh runs it with `undo`, so a node_modules link into the Nix home gives way to the
+    backed-up folder (docs/agent-host-move.md, Undo); a rollback's run without `undo` keeps it."""
     rel = ".local/share/crewship/imessage/node_modules"
     store_link = f"/nix/store/7x2k9q-home-manager-files/{rel}"
     for mode in ("", "undo"):
@@ -1549,18 +1549,10 @@ def test_bootstrap_undoes_a_first_switch(tmp_path: Path, fail: str | None) -> No
     (tmp_path / "home-gen-2/home-files/.bashrc").write_text("nix bashrc\n", encoding="utf-8")
     (home_dir / ".bashrc").symlink_to("/nix/store/0aw7n1c-home-manager-files/.bashrc")
     (home_dir / ".bashrc.crewship-bak").write_text("own bashrc\n", encoding="utf-8")
-    # As on agents: the undo's state and the takeover's backup share /var/lib/crewship.
     state = tmp_path / "crewship/first-switch"
-    # Live finding on agents: takeover.sh had moved the account's Ansible .profile and disabled an Ansible unit, and
-    # the undo left both, so the account lost the file and takeover.sh refused a rerun.
-    backup = tmp_path / "crewship/ansible-backup"
-    (backup / "home").mkdir(parents=True)
-    (backup / "home/.profile").write_text("ansible profile\n", encoding="utf-8")
-    (tmp_path / "crewship/ansible-backup.units").write_text("crew-ansible-thing.service\n", encoding="utf-8")
     run_env.update(
         CREWSHIP_BOOTSTRAP_ETC=str(tmp_path / "etc"),
         CREWSHIP_FIRST_SWITCH_STATE=str(state),
-        CREWSHIP_TAKEOVER_BACKUP=str(backup),
     )
 
     res = subprocess.run(
@@ -1579,7 +1571,6 @@ def test_bootstrap_undoes_a_first_switch(tmp_path: Path, fail: str | None) -> No
         assert res.returncode == 0, res.stdout + res.stderr
         assert "deactivate:sys" not in events
         assert sys_profile.resolve().name == "sys-gen-2"
-        assert (backup / "home/.profile").is_file()
         return
     assert res.returncode == 1
     assert "first-switch-undo: done" in res.stdout
@@ -1592,10 +1583,7 @@ def test_bootstrap_undoes_a_first_switch(tmp_path: Path, fail: str | None) -> No
     assert not (home_dir / ".cargo").exists()
     assert not (tmp_path / "etc/crewship").exists()
     assert (home_dir / "notes.txt").read_text(encoding="utf-8") == "the account's own file\n"
-    assert (home_dir / ".profile").read_text(encoding="utf-8") == "ansible profile\n"
     assert not (tmp_path / "crewship").exists()
-    assert "systemctl:enable --now crew-ansible-thing.service" in events
-    assert events.index("deactivate:sys") < events.index("systemctl:enable --now crew-ansible-thing.service")
 
 
 def test_bootstrap_first_switch_creates_the_account(tmp_path: Path) -> None:

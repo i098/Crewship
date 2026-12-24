@@ -5,7 +5,7 @@
 type Fix = { latitude: number; longitude: number };
 export type ZoneLookup = (lat: number, lon: number) => string | Promise<string>;
 
-// tz-lookup is installed beside the bridge (blueprint/ansible/tasks/imessage.yml); without it the home zone stays.
+// tz-lookup is installed beside the bridge (nix/pkgs/imessage-deps.nix); without it the home zone stays.
 export const tzLookup: ZoneLookup = async (lat, lon) => (await import("tz-lookup")).default(lat, lon);
 
 export const DEFAULT_HOME_ZONE = "America/Los_Angeles";

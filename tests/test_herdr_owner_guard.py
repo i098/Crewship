@@ -2,7 +2,6 @@
 
 import json
 import os
-import re
 import stat
 import subprocess
 import sys
@@ -10,7 +9,6 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 GUARD = ROOT / "blueprint/maintenance/herdr-owner-guard"
-UNIT = (ROOT / "blueprint/ansible/templates/herdr.service.j2").read_text()
 
 
 def fake_herdr(tmp_path, sessions):
@@ -62,8 +60,3 @@ def test_refusal_sends_one_inbox_note_and_a_free_server_sends_none(tmp_path):
     assert len((tmp_path / "notes").read_text().splitlines()) == 1
 
 
-def test_unit_skips_a_foreign_server_and_bounds_restarts():
-    assert re.search(r"^StartLimitBurst=3$", UNIT, re.M)
-    assert re.search(r"^StartLimitIntervalSec=300$", UNIT, re.M)
-    assert re.search(r"^ExecCondition=.*herdr-owner-guard$", UNIT, re.M)
-    assert "OnFailure" not in UNIT

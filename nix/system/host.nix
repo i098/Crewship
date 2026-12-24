@@ -1,12 +1,10 @@
-# Host settings and the renderer, shared by the system (system-manager) and home (home-manager) configs.
-# `crewship.config` is the `crewship:` document that `.local/host.yml` gives Ansible. The area modules name the
-# Ansible task files they still render in `crewship.tasks`, and the task files ported to native Nix in
-# `crewship.ported`. `nix/render.py` skips `ported` files and fails golden checks if any unlisted task file appears.
+# Host settings, shared by the system (system-manager) and home (home-manager) configs.
+# `crewship.config` is the `crewship:` document of `.local/host.yml`.
 { lib, config, pkgs, ... }:
 let
   inherit (lib) mkOption types;
   cfg = config.crewship;
-  # blueprint/config/default.yml profiles; render.py fails the build when they drift.
+  # blueprint/config/default.yml profiles.
   profileDefaults = {
     agents = true; development = false; sgrep = false; firstmate = true; docker = false; tailscale = false;
     desktop = false; fleet_guards = false; project_databases = false; jj = false; fdu = false; vphone = false;
@@ -41,7 +39,6 @@ let
     swaptotal_mb = cfg.facts.swaptotal_mb or null;
   };
   startServices = doc.start_services or true;
-  rendered = import ./render-manifest.nix { inherit lib doc; };
   supportedUbuntu = [ "24.04" "26.04" ];
   archMap = { x86_64 = "x86_64"; amd64 = "x86_64"; aarch64 = "aarch64"; arm64 = "aarch64"; };
   normalizedArch = archMap.${cfg.host.architecture} or cfg.host.architecture;
@@ -173,12 +170,11 @@ let
     root = ../..;
     fileset = lib.fileset.unions [ ../../blueprint ../../apps ../../tools ../../scripts ../../docs/validation-postmortems.md ];
   };
-  python = pkgs.python3.withPackages (p: [ p.jinja2 p.pyyaml ]);
   caBundle = pkgs.callPackage ../pkgs/ca-bundle.nix { };
   callPkg = lib.callPackageWith (pkgs // { ca-bundle = caBundle; callPackage = callPkg; });
 in
 {
-  imports = [ ./agents.nix ./ci.nix ./edge.nix ./messaging.nix ./desktop.nix ./guards.nix ];
+  imports = [ ./agents.nix ./ci.nix ./edge.nix ];
 
   options.crewship = {
     config = mkOption {
@@ -415,64 +411,19 @@ in
     facts = mkOption {
       type = types.attrsOf types.anything;
       default = { };
-      description = "Ansible facts still read by unported templates: architecture, processor_vcpus, memtotal_mb, swaptotal_mb, distribution_release.";
+      description = "Facts read from the host when its flake is written: architecture, processor_vcpus, memtotal_mb, swaptotal_mb, distribution_release.";
     };
     vars = mkOption {
       type = types.attrsOf types.anything;
       default = { };
-      description = "Extra variables, like Ansible extra vars: run-time results such as crewship_latest (the pinned releases).";
-    };
-    rendered = mkOption {
-      type = types.str;
-      internal = true;
-      description = "The rendered tree of this config (system or home), for the golden checks.";
-    };
-    renderedHomeEntries = mkOption {
-      type = types.listOf types.str;
-      internal = true;
-      description = "Top-level home entries from the checked-in render manifest, used instead of reading the rendered tree at evaluation time.";
-    };
-    renderedSystemEtc = mkOption {
-      type = types.listOf types.str;
-      internal = true;
-      description = "Non-systemd /etc files from the checked-in render manifest, used instead of reading the rendered tree at evaluation time.";
-    };
-    tasks = mkOption {
-      type = types.listOf types.str;
-      default = [ ];
-      description = "The site.yml task files the renderer still applies; area modules add theirs.";
-    };
-    ported = mkOption {
-      type = types.listOf types.str;
-      default = [ ];
-      description = "Ansible task files ported to native Nix; nix/render.py skips their own tasks while still walking unported nested imports.";
+      description = "Extra host variables, such as path overrides (crewship_runner_up_state_dir, crewship_docker_data_root).";
     };
   };
 
-  config.crewship.ported = [
-    "preflight.yml"
-    "account.yml"
-    "packages.yml"
-    "syslog.yml"
-    "tools.yml"
-    "verify.yml"
-    "retired.yml"
-    "nvim.yml"
-    "btop.yml"
-    "omp_models.yml"
-    "rex.yml"
-    "memory_caps.yml"
-    "instagram_dm.yml"
-  ];
-
   config.assertions = checks;
-  config.crewship.renderedHomeEntries = rendered.homeEntries;
-  config.crewship.renderedSystemEtc = rendered.systemEtc;
 
   config._module.args.cs = {
     inherit doc on repo callPkg;
-    renderedHomeEntries = rendered.homeEntries;
-    renderedSystemEtc = rendered.systemEtc;
     vars = cfg.vars;
     host = cfg.host // { architecture = normalizedArch; };
     lockdown = cfg.lockdown;
@@ -480,31 +431,5 @@ in
     mkLink = name: target:
       lib.mkForce (pkgs.runCommand "link-${name}" { } "ln -s ${lib.escapeShellArg target} $out");
     blaze = cfg.blaze;
-    # The file tasks of `crewship.tasks` below `root` (minus `exclude`) as <out>/files, and the tasks that
-    # stay at run time in <out>/unported.
-    render = name: root: exclude: pkgs.runCommand "crewship-render-${name}" {
-      spec = builtins.toJSON {
-        inherit root exclude profileDefaults;
-        tasks = lib.unique cfg.tasks;
-        ported = lib.unique cfg.ported;
-        vars = {
-          crewship = doc;
-          crewship_repo = "${repo}";
-          ansible_facts = {
-            architecture = normalizedArch;
-            distribution = cfg.host.distribution;
-            distribution_version = cfg.host.distributionVersion;
-            user_id = doc.user;
-          } // cfg.facts;
-          ansible_managed = "Crewship managed (Nix)";
-          crewship_group = cfg.host.group;
-          crewship_user_uid = toString cfg.host.uid;
-          crewship_account_ready = true;
-          # A switch removes the files of the old generation itself, so no retired asset is left to find.
-          crewship_retired_found.existing = [ ];
-        } // cfg.vars;
-      };
-      passAsFile = [ "spec" ];
-    } "${python}/bin/python3 ${../render.py} ${repo} $specPath $out";
   };
 }

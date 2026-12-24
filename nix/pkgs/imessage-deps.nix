@@ -1,5 +1,5 @@
 # Pinned spectrum-ts and tz-lookup dependency tree for the iMessage bridge
-# (blueprint/ansible/tasks/imessage.yml), unpacked from nix/pkgs/locks/npm/imessage-deps.json.
+# (nix/home/messaging.nix), unpacked from nix/pkgs/locks/npm/imessage-deps.json.
 { lib, stdenvNoCC, fetchurl, gnutar, callPackage }:
 let
   pins = (callPackage ./lib/mk-pinned.nix { }).pins;

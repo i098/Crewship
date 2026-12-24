@@ -53,7 +53,9 @@ Crewship installs or builds on these third-party projects. Each license comes fr
 - [Neovim](https://github.com/neovim/neovim) (`nvim`): the terminal editor installed on every host. License: Apache-2.0.
 - [LazyVim starter](https://github.com/LazyVim/starter): the vendored Neovim configuration in `blueprint/config/nvim/`, with an added Pyrefly configuration. License: Apache-2.0.
 - [rustup](https://github.com/rust-lang/rustup) (`rustup-init`): the [Rust toolchain](docs/dependencies.md#latest-releases). License: MIT OR Apache-2.0.
-- [Ansible](https://github.com/ansible/ansible): runs the recipe. License: GPL-3.0-or-later.
+- [Nix](https://github.com/NixOS/nix) and [Nixpkgs](https://github.com/NixOS/nixpkgs): build every host config and the tools it installs. License: LGPL-2.1-or-later (Nix), MIT (Nixpkgs).
+- [system-manager](https://github.com/numtide/system-manager): applies the system config on a non-NixOS host. License: MIT.
+- [Home Manager](https://github.com/nix-community/home-manager): applies the account's home config. License: MIT.
 - [jsonschema](https://github.com/python-jsonschema/jsonschema): validates the host config. License: MIT.
 - [PyYAML](https://github.com/yaml/pyyaml): reads the host config. License: MIT.
 - [pytest](https://github.com/pytest-dev/pytest): the test suite. License: MIT.
