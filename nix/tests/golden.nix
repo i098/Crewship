@@ -433,6 +433,22 @@ EOF
   igHomeFiles = igHome.config.home-files;
   rexPackages = lib.filter (p: (p.pname or p.name or "") == "rex")
     homeConfigurations.agent.config.home.packages;
+  # nix/home/tools.nix: the commands tools.yml put in ~/.local/bin are the pinned packages (CREW-16 found omp missing,
+  # so the omp-as-pi preflight failed on a fresh Nix host). This runs that preflight on the agent home's own links,
+  # with no other omp on PATH, and runs the gh guard through its link.
+  toolsOnPathCheck = pkgs.runCommand "crewship-tools-on-path" { } ''
+    bin=${agentHomeFiles}/.local/bin
+    for cmd in omp node npm npx bun bunx uv uvx gh gh-axi no-mistakes treehouse gws rtk nvim sentrux fallow pyrefly tuios btop-bin blaze-bin acpx backpass; do
+      test -x "$bin/$cmd" || { echo "agent home has no ~/.local/bin/$cmd" >&2; exit 1; }
+    done
+    test ! -e ${noServicesHome.config.home-files}/.local/bin/sgrep
+    export HOME=$TMPDIR/home
+    mkdir -p "$HOME"
+    OMP_AS_PI_REFUSALS=$TMPDIR/refusals.log PATH="$bin:${pkgs.coreutils}/bin:${pkgs.gnugrep}/bin" ${agentHomeFiles}/.no-mistakes/omp-as-pi/omp-as-pi --omp-as-pi-check
+    [ "$(PATH="$bin:${pkgs.coreutils}/bin" "$bin/gh" --version | head -n 1 | cut -d' ' -f1-2)" = "gh version" ]
+    test -f ${agentHomeFiles}/.sentrux/plugins/python/grammars/${if pkgs.stdenv.hostPlatform.isAarch64 then "linux-aarch64" else "linux-x86_64"}.so
+    touch $out
+  '';
   rexPkg = if rexPackages == [ ] then throw "agent home does not install the pinned rex package" else lib.head rexPackages;
   noServicesHome = home-manager.lib.homeManagerConfiguration {
     inherit pkgs;
@@ -1658,6 +1674,7 @@ in
 {
   inherit systemConfigs homeConfigurations;
   checks = {
+    tools-on-path = toolsOnPathCheck;
     bad-host-assertions = badHostCheck;
     rust-ram-disk = rustRamDiskCheck;
     memory-caps = memoryCapsCheck;

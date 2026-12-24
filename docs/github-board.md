@@ -43,13 +43,13 @@ Work item notes, status lines and crew board messages can contain private text. 
        project: 3          # the Project number, owned by the same owner
    ```
 
-5. Run `./ship.sh launch`.
+5. Run `./ship.sh switch`.
 
 The new-host questions also ask, one time, whether to turn the board on, when `.local/host.yml` has no `github_board` block. See [New-host questions](configuration.md#new-host-questions).
 
 ## Turn it off
 
-Remove the `github_board` block from `.local/host.yml` and run `./ship.sh launch`. Apply stops `github-board.timer` and removes the timer, `github-board.service` and `~/.local/bin/github-board.py`. After that, the host makes no work-item sync calls. To stop message copies too, follow [sink removal](board.md#copy-messages-to-github). The issues and the Project stay on GitHub. The board's own record, `~/.local/state/github-board/state.json`, also stays, so when you turn the board on again with the same `repo` and `project` it continues with the same issues. If you turn it on with a different `repo` or `project`, the board ignores the old record and files new issues. To start again with new issues in the same `repo` and `project`, remove that file before you turn the board on.
+Remove the `github_board` block from `.local/host.yml` and run `./ship.sh switch`. Apply stops `github-board.timer` and removes the timer, `github-board.service` and `~/.local/bin/github-board.py`. After that, the host makes no work-item sync calls. To stop message copies too, follow [sink removal](board.md#copy-messages-to-github). The issues and the Project stay on GitHub. The board's own record, `~/.local/state/github-board/state.json`, also stays, so when you turn the board on again with the same `repo` and `project` it continues with the same issues. If you turn it on with a different `repo` or `project`, the board ignores the old record and files new issues. To start again with new issues in the same `repo` and `project`, remove that file before you turn the board on.
 
 ## Rate limits
 

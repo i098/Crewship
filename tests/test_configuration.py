@@ -123,13 +123,11 @@ def test_legacy_obscura_keys_are_ignored_with_one_warning_and_apply_proceeds(
     configuration["crewship"]["browsers"].update(obscura_version="0.2.2", obscura_sha256="c" * 64)
     legacy.write_text(yaml.safe_dump(configuration))
     provisioned = []
-    monkeypatch.setattr(
-        ship, "provision", lambda document, check: provisioned.append(check) or 0
-    )
+    monkeypatch.setattr(ship, "switch", lambda document: provisioned.append(False) or 0)
     monkeypatch.setattr(ship, "questions", lambda document, config_path: 0)
     monkeypatch.setattr(ship, "firstmate_memory_ready", lambda config: True)
     for host in (current, legacy):
-        monkeypatch.setattr(ship.sys, "argv", ["ship.sh", "launch", "--config", str(host)])
+        monkeypatch.setattr(ship.sys, "argv", ["ship.sh", "switch", "--config", str(host)])
         assert ship.main() == 0
     warning = capsys.readouterr().err
     assert provisioned == [False, False]
@@ -480,7 +478,7 @@ def test_second_apply_does_not_reopen_the_questions(
     monkeypatch.chdir(tmp_path)
     if config_source == "relative":
         selected = selected.relative_to(tmp_path)
-    monkeypatch.setattr(ship, "provision", lambda document, check: 0)
+    monkeypatch.setattr(ship, "switch", lambda document: 0)
     monkeypatch.setattr(ship, "firstmate_memory_ready", lambda config: True)
     monkeypatch.setattr(ship.sys.stdin, "isatty", lambda: obstacle != "terminal")
     monkeypatch.delenv("CI", raising=False)
@@ -491,7 +489,7 @@ def test_second_apply_does_not_reopen_the_questions(
         )
     )
     args = [] if config_source == "default" else ["--config", str(selected)]
-    monkeypatch.setattr(ship.sys, "argv", ["ship.sh", "launch", *args])
+    monkeypatch.setattr(ship.sys, "argv", ["ship.sh", "switch", *args])
     marker = tmp_path / ".local/share/crewship/new-host-questions-done"
     assert ship.main() == 0
     assert not marker.exists()
@@ -667,10 +665,10 @@ def test_apply_warns_when_firstmate_still_tracks_the_stale_fork(
     configuration["crewship"]["firstmate"]["url"] = ship.STALE_FIRSTMATE_URL
     host = tmp_path / "host.yml"
     host.write_text(yaml.safe_dump(configuration))
-    monkeypatch.setattr(ship, "provision", lambda document, check: 0)
+    monkeypatch.setattr(ship, "switch", lambda document: 0)
     monkeypatch.setattr(ship, "firstmate_memory_ready", lambda config: True)
     monkeypatch.setattr(ship.sys.stdin, "isatty", lambda: False)
-    monkeypatch.setattr(ship.sys, "argv", ["ship.sh", "launch", "--config", str(host)])
+    monkeypatch.setattr(ship.sys, "argv", ["ship.sh", "switch", "--config", str(host)])
     assert ship.main() == 0
     output = capsys.readouterr()
     assert output.err.startswith("WARNING: firstmate.url is the stale fork")
@@ -687,7 +685,7 @@ def test_apply_warns_when_firstmate_still_tracks_the_stale_fork(
         ("MemTotal: 0 kB\n", False, 0),
     ],
 )
-def test_launch_checks_available_ram_before_firstmate_questions(
+def test_switch_checks_available_ram_before_firstmate_questions(
     configuration, tmp_path, monkeypatch, capsys, meminfo, enabled, expected
 ):
     configuration["crewship"]["profiles"]["firstmate"] = enabled
@@ -697,10 +695,10 @@ def test_launch_checks_available_ram_before_firstmate_questions(
         lambda path, *a, **kw: meminfo if str(path) == "/proc/meminfo" else original_read(path, *a, **kw),
     )
     monkeypatch.setattr(ship, "load_config", lambda path: configuration)
-    monkeypatch.setattr(ship, "provision", lambda document, check: 0)
+    monkeypatch.setattr(ship, "switch", lambda document: 0)
     questions = []
     monkeypatch.setattr(ship, "questions", lambda *a: questions.append(True))
-    monkeypatch.setattr(ship.sys, "argv", ["ship.sh", "launch", "--config", str(tmp_path / "host.yml")])
+    monkeypatch.setattr(ship.sys, "argv", ["ship.sh", "switch", "--config", str(tmp_path / "host.yml")])
     assert ship.main() == expected
     assert bool(questions) is (enabled and expected == 0)
     output = capsys.readouterr().out
@@ -2056,3 +2054,108 @@ def test_both_blaze_stores_are_capped_with_or_without_a_data_disk(tmp_path, data
             check=True,
         )
         assert json.loads(shell.stdout) == expected, path
+
+
+def test_switch_without_systemd_runs_the_setup_units_a_user_manager_would_start(tmp_path, monkeypatch):
+    """Intent: a worker image has no systemd, so ship.sh switch runs the oneshot setup units itself (container
+    smoke found ~/.no-mistakes/config.yaml missing). A seed runs after the unit it is After=, once."""
+    monkeypatch.delenv("CREWSHIP_INSTALL_LOG", raising=False)
+    generation = tmp_path / "home-manager-generation"
+    units = generation / "home-files/.config/systemd/user"
+    (units / "default.target.wants").mkdir(parents=True)
+    log = tmp_path / "ran"
+    seed_dest = tmp_path / ".no-mistakes/config.yaml"
+
+    def unit(name, body):
+        script = tmp_path / f"{name}.sh"
+        script.write_text(f"#!/bin/sh\necho {name} >> {log}\n{body}\n")
+        script.chmod(0o755)
+        return script
+
+    seed = unit("seed", f"mkdir -p {seed_dest.parent} && echo agent: pi > {seed_dest}")
+    setup = unit("setup", f"test -e {seed_dest}")
+    service = unit("service", "")
+    (units / "crewship-seed.service").write_text(
+        f"[Unit]\nConditionPathExists=!{seed_dest}\n[Service]\nType=oneshot\nExecStart={seed}\n"
+    )
+    (units / "crewship-agent-setup.service").write_text(
+        f"[Unit]\nAfter=crewship-seed.service\n[Service]\nType=oneshot\nExecStart={setup}\n"
+    )
+    (units / "crewship-long.service").write_text(f"[Service]\nType=simple\nExecStart={service}\n")
+    for name in ("crewship-agent-setup.service", "crewship-seed.service", "crewship-long.service"):
+        (units / "default.target.wants" / name).symlink_to(units / name)
+    profile = tmp_path / ".local/state/nix/profiles"
+    profile.mkdir(parents=True)
+    (profile / "home-manager").symlink_to(generation)
+
+    assert ship.run_oneshot_units(tmp_path) == 0
+    assert log.read_text().split() == ["seed", "setup"]
+    assert seed_dest.read_text() == "agent: pi\n"
+
+    assert ship.run_oneshot_units(tmp_path) == 0
+    assert log.read_text().split() == ["seed", "setup", "setup"]
+
+    setup.write_text("#!/bin/sh\nexit 3\n")
+    assert ship.run_oneshot_units(tmp_path) == 3
+
+
+@pytest.mark.skipif(shutil.which("nix") is None, reason="needs nix to read the host flake")
+def test_host_flake_gives_nix_every_host_value_as_written(tmp_path, monkeypatch):
+    """Intent (review of the Nix installer): a host.yml value reaches Nix unchanged, non-ASCII included, and a new
+    account gets a uid no existing account has."""
+    monkeypatch.setattr(ship, "HOST_FLAKE", tmp_path / "host-flake")
+    monkeypatch.setattr(ship, "host_facts", lambda: {"architecture": "x86_64"})
+    monkeypatch.setattr(ship.platform, "machine", lambda: "x86_64")
+    document = {"crewship": {"user": "crewship-test-new-account", "home": "/home/zoë", "data_dir": "/srv/café ${x}"}}
+    ship.write_host_flake(document, "path:/unused")
+    host = json.loads(
+        subprocess.run(
+            ["nix", "eval", "--json", "--impure", "--expr",
+             f"builtins.fromJSON (builtins.readFile {tmp_path / 'host-flake/host.json'})"],
+            capture_output=True, text=True, check=True,
+        ).stdout
+    )
+    assert host["config"]["home"] == "/home/zoë"
+    assert host["config"]["data_dir"] == "/srv/café ${x}"
+    assert host["config"]["uid"] >= 1000
+    assert host["config"]["uid"] not in {entry.pw_uid for entry in ship.pwd.getpwall()}
+    assert "builtins.readFile ./host.json" in (tmp_path / "host-flake/flake.nix").read_text()
+
+
+def test_host_flake_refuses_a_machine_the_nix_packages_are_not_built_for(tmp_path, monkeypatch):
+    """Intent (review of the Nix installer): an arm64 server stops before Nix, not in evaluation."""
+    monkeypatch.setattr(ship, "HOST_FLAKE", tmp_path / "host-flake")
+    monkeypatch.setattr(ship.platform, "machine", lambda: "aarch64")
+    with pytest.raises(SystemExit, match="x86_64 only; this host is aarch64"):
+        ship.write_host_flake({"crewship": {"user": "crew", "home": "/home/crew"}}, "path:/unused")
+    assert not (tmp_path / "host-flake").exists()
+
+
+def test_switch_refuses_a_host_that_ansible_manages(tmp_path, monkeypatch, capsys):
+    """Intent (captain's choice on the review of the Nix installer): switch refuses on an Ansible server and names the
+    takeover step; after takeover.sh it switches."""
+    home = tmp_path / "home"
+    system_units = tmp_path / "etc/systemd/system"
+    system_units.mkdir(parents=True)
+    monkeypatch.setattr(ship, "SYSTEM_UNITS", system_units)
+    monkeypatch.setattr(ship, "ANSIBLE_BACKUP", tmp_path / "var/lib/crewship/ansible-backup")
+    monkeypatch.setattr(ship, "write_host_flake", lambda document, source: pytest.fail("switch wrote a host flake"))
+    rendered = _ansible(
+        tmp_path, "ansible", "localhost", "-i", "localhost,", "-c", "local", "-m", "ansible.builtin.template",
+        "-a", json.dumps({
+            "src": str(ROOT / "blueprint/ansible/templates/fm-agents.slice.j2"),
+            "dest": str(system_units / "fm-agents.slice"),
+        }),
+        "-e", json.dumps({"crewship_worker_caps_agents_swap_mib": 0}),
+    )
+    assert rendered.returncode == 0, rendered.stdout + rendered.stderr
+    document = {"crewship": {"user": "crew", "home": str(home)}}
+    assert ship.switch(document) == 1
+    assert "agent-host-move.md#take-over-an-ansible-host-with-nix" in capsys.readouterr().err
+
+    (tmp_path / "var/lib/crewship/ansible-backup").mkdir(parents=True)
+    monkeypatch.setattr(ship, "write_host_flake", lambda document, source: "after-takeover")
+    monkeypatch.setattr(ship, "source_flake", lambda: "path:/unused")
+    monkeypatch.setattr(ship, "has_systemd", lambda: False)
+    monkeypatch.setattr(ship, "switch_home_only", lambda config, name: name == "after-takeover" and 0)
+    assert ship.switch(document) == 0

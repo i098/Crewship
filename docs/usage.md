@@ -93,7 +93,7 @@ The installer records only its path and never copies, reads, or deletes the auth
 Leave the path empty when the endpoint needs no ingestion key.
 A missing configured file stops export instead of sending without its key.
 
-Run `./ship.sh chart` to preview and `./ship.sh launch` to install.
+Run `./ship.sh plan` to preview and `./ship.sh switch` to install.
 The installation copies the client, adapter, dashboard, source patch, and `capture.env` into `~/.local/share/crewship/usage`.
 It installs `crewship-usage.service` and `crewship-usage.timer` as user units.
 The timer schedules export five minutes after boot and after each export finishes, plus up to five minutes of random delay.

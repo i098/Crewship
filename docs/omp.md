@@ -4,7 +4,7 @@ omp (`@oh-my-pi/pi-coding-agent`) is the agent harness Crewship installs. This g
 
 ## What the recipe sets up
 
-With the `agents` profile on, `./ship.sh launch`:
+With the `agents` profile on, `./ship.sh switch`:
 
 1. Installs the latest published omp and its plugins.
    See [Dependencies](dependencies.md#latest-releases) for sources and update behavior.
@@ -428,4 +428,4 @@ Because the seed is first-write-only, an edit to `blueprint/config/omp.yml` neve
 
 2. Merge the changes you want into `~/.omp/agent/config.yml` by hand, or use `/settings` and `/model` in a session.
 
-To upgrade omp itself, run `./ship.sh launch`: it installs the newest published omp and relinks `~/.local/bin/omp`.
+To upgrade omp itself, update Crewship (the bump-nix-pins job moves the omp pin in `nix/pkgs/pins.json`), then run `./ship.sh switch`: it links the pinned omp into `~/.local/bin/omp`.
