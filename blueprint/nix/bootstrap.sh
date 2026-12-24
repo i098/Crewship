@@ -29,15 +29,36 @@ case " ${ID:-} ${ID_LIKE:-} " in
   *) echo "bootstrap: no package manager for ID=${ID:-} ID_LIKE=${ID_LIKE:-}" >&2; exit 1 ;;
 esac
 
-# Multi-user Nix with flakes and the fleet cache (nix/cache.nix), so the first switch already substitutes.
+# Multi-user Nix with flakes and the fleet cache, so the first switch already substitutes.
+# Keep these two values equal to nix/cache.nix; tests/test_crewship_verify.py compares them.
+cache_url=https://pub-e320d05b07bb4ef7a14eb2b68889e382.r2.dev
+cache_keys='crewship-nix-cache-1:ouFNR1IKQcR4oZ4UeI32Xc52pjdikveKCm5hiVNaJvw= crewship-nix-cache-2:nTks//ri3Ztbj2SOOSTmuknZLAekDhu22RSkPcozDVM='
 nix_store=${CREWSHIP_BOOTSTRAP_NIX_STORE:-/nix/store}
+nix_conf=${CREWSHIP_BOOTSTRAP_NIX_CONF:-/etc/nix/nix.conf}
 nix_daemon_sh=${CREWSHIP_BOOTSTRAP_NIX_PROFILE:-/nix/var/nix/profiles/default/etc/profile.d/nix-daemon.sh}
 if [ ! -d "$nix_store" ]; then
   curl -sSfL https://artifacts.nixos.org/nix-installer -o /tmp/nix-installer
   sh /tmp/nix-installer install --no-confirm \
     --extra-conf "experimental-features = nix-command flakes" \
-    --extra-conf "extra-substituters = https://pub-e320d05b07bb4ef7a14eb2b68889e382.r2.dev" \
-    --extra-conf "extra-trusted-public-keys = crewship-nix-cache-1:ouFNR1IKQcR4oZ4UeI32Xc52pjdikveKCm5hiVNaJvw= crewship-nix-cache-2:nTks//ri3Ztbj2SOOSTmuknZLAekDhu22RSkPcozDVM="
+    --extra-conf "extra-substituters = $cache_url" \
+    --extra-conf "extra-trusted-public-keys = $cache_keys"
+else
+  # A host that already has a Nix store from older tooling (the agents box) has no fleet cache
+  # settings; the first max-jobs 0 fetch needs them before the switch writes its own nix.conf.
+  mkdir -p "$(dirname "$nix_conf")"
+  [ -e "$nix_conf" ] || : > "$nix_conf"
+  changed=0
+  if ! grep -q '^experimental-features.*nix-command' "$nix_conf"; then
+    printf '%s\n' 'experimental-features = nix-command flakes' >> "$nix_conf"
+    changed=1
+  fi
+  if ! grep -qF "$cache_url" "$nix_conf"; then
+    printf '%s\n' "extra-substituters = $cache_url" "extra-trusted-public-keys = $cache_keys" >> "$nix_conf"
+    changed=1
+  fi
+  if [ "$changed" = 1 ]; then
+    systemctl restart nix-daemon || { echo "bootstrap: nix-daemon did not restart with the fleet cache settings" >&2; exit 1; }
+  fi
 fi
 . "$nix_daemon_sh"
 [ -z "$nixonly" ] || exit 0
@@ -46,7 +67,8 @@ ref=path:$(nix flake archive --json "$ref" | sed 's/.*"path":"\(\/nix\/store\/[^
 
 # System then home. nix.enable in the flake owns /etc/nix/nix.conf; the installer's nix-daemon reads it after a restart.
 P=${CREWSHIP_BOOTSTRAP_SYSTEM_PROFILE:-/nix/var/nix/profiles/system-manager-profiles/system-manager}
-old=$(readlink -f "$P" 2>/dev/null || true)
+# readlink -f prints a missing last path part too, so a host whose profile folder exists without a profile is caught.
+old=''; [ ! -e "$P" ] || old=$(readlink -f "$P")
 home_dir=$(getent passwd "$user" 2>/dev/null | cut -d: -f6 || true)
 old_home=''
 if [ -n "$home_dir" ] && [ -e "$home_dir/.local/state/nix/profiles/home-manager" ]; then
@@ -68,6 +90,11 @@ keep_nft
 # that script goes back through the old home's activate.
 rollback() {
   echo "bootstrap: $1; rolling back" >&2
+  if [ -z "$old" ]; then
+    systemctl stop crewship-first-switch-undo.timer 2>/dev/null || true
+    sh "$undo" --user "$user"
+    exit 1
+  fi
   if [ -n "$old" ] && [ "$(readlink -f "$P" 2>/dev/null || true)" != "$old" ]; then
     keep_nft
     nix-env -p "$P" --rollback
@@ -86,6 +113,14 @@ rollback() {
   [ -z "$home_dir" ] || sudo -u "$user" -H sh -s "$home_dir" < "$(dirname "$0")/../maintenance/crewship-restore-pre-nix-paths"
   exit 1
 }
+# A first switch has no generation to roll back to, so first-switch-undo.sh takes it back: now if a step below fails,
+# and from a timer if this run dies first (a cut SSH session ends it). The timer stops once verify passes.
+undo=$(cd "$(dirname "$0")" && pwd)/first-switch-undo.sh
+if [ -z "$old" ]; then
+  sh "$undo" --user "$user" --save
+  systemd-run --unit crewship-first-switch-undo --on-active="${CREWSHIP_FIRST_SWITCH_UNDO_AFTER:-30min}" \
+    /bin/sh "$undo" --user "$user"
+fi
 # system-manager waits 30 s for systemd jobs; a slow restart (journald on a loaded host) outlasts that.
 # Wait up to 10 min for the job queue to empty, then switch once more: the second switch reuses the generation.
 switch || { timeout 600 sh -c 'while [ -n "$(systemctl list-jobs --no-legend)" ]; do sleep 5; done'; switch; }
@@ -107,3 +142,4 @@ if systemctl is-active --quiet crewship-sysctl.service && ! systemctl restart cr
 fi
 # Run post-switch verification; roll back both generations if crewship-verify fails.
 systemctl start crewship-verify.service || rollback "crewship-verify failed"
+[ -n "$old" ] || { systemctl stop crewship-first-switch-undo.timer; sh "$undo" --user "$user" --keep; }

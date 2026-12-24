@@ -108,7 +108,7 @@ The public skills and rules follow `public_skills`; with no key, they stay curre
 Private skills and rules always install.
 With `instructions_mode: append`, it writes the Crewship block only: text that you added outside the block stays in the backup, so put it in a rule file.
 
-Undo: as root, run `blueprint/nix/takeover.sh --flake <fleet>#<name> --user <account> --undo`. It runs `system-manager deactivate`, starts UFW again if the Nix firewall stopped it, puts the home paths moved aside to `~/.local/state/crewship/pre-nix-backup` back as the account in place of the Nix home's links, and then moves each file in `/var/lib/crewship/ansible-backup/` back to its path (so directories keep their owner). Then enable the Ansible units again with `./ship.sh launch`.
+Undo: as root, run `blueprint/nix/takeover.sh --flake <fleet>#<name> --user <account> --undo`. It runs `system-manager deactivate`, starts UFW again if the Nix firewall stopped it, puts the home paths moved aside to `~/.local/state/crewship/pre-nix-backup` back as the account in place of the Nix home's links, and then runs `blueprint/nix/ansible-restore.sh`, which moves each file in `/var/lib/crewship/ansible-backup/` back to its path (so directories keep their owner) and enables each Ansible unit that the takeover disabled.
 
 ### What a Nix switch keeps running
 
@@ -164,6 +164,22 @@ A pull runs the `crewship-pull` of the system generation from before it. A copy 
 To go back by hand after a good switch, as root first keep the path of the Nix `nft` with `nft_bin=$(readlink -f /run/system-manager/sw/bin/nft)`, because the older generation may not have it. Then run `nix-env -p /nix/var/nix/profiles/system-manager-profiles/system-manager --rollback`, `/nix/var/nix/profiles/system-manager-profiles/system-manager/bin/activate` and `CREWSHIP_NFT_BIN="$nft_bin" blueprint/maintenance/crewship-firewall-release --if-unmanaged`, which starts UFW again when that generation has no Nix firewall. As the account, run `G=$(readlink -f ~/.local/state/nix/profiles/home-manager); NIX_CONFIG='max-jobs = 1' "$G/crewship-home-rollback" "$G" <old generation>`, because the old generation's `nix-env` builds the user environment again when the store no longer has it.
 The pull does not retry a commit it handled, so push a fixed commit to `release` to move on.
 To leave Nix and go back to Ansible, use the undo step above.
+
+#### Undo a first switch
+
+A host's first switch has no generation from before it, so `bootstrap.sh` cannot roll back.
+It runs `blueprint/nix/first-switch-undo.sh --user <account>` instead when a step of that switch or its verification fails.
+Before that switch it copies `/etc/passwd`, `group`, `shadow` and `gshadow` to `/var/lib/crewship/first-switch/`.
+It also lists the paths in the account's home, except `~/.cache`, `~/Dev` and the Nix and Crewship state folders, and notes which of `/etc/crewship` and `/var/lib/crewship` are new.
+It also starts the `crewship-first-switch-undo` timer, which runs the same undo after 30 minutes (`CREWSHIP_FIRST_SWITCH_UNDO_AFTER`) when the run dies first, such as when the SSH session that ran it is cut.
+When the verification passes, it stops the timer and deletes the copies.
+The undo does these steps in order:
+
+1. When the account had no home generation before the switch, it removes the new home's links into `/nix/store` and puts back the files that `-b crewship-bak` moved aside (`blueprint/maintenance/crewship-home-first-undo`). Then it removes `home-manager-path`, the home profile and each path that is not on the list, such as `~/.cargo/config.toml` and `~/.nix-profile`, and puts back the paths from `~/.local/state/crewship/pre-nix-backup`.
+2. It runs the system profile's `deactivate`. This removes the managed `/etc` files, puts back each `.system-manager-backup` file (such as `/etc/nix/nix.conf`) and stops the managed units. Then it removes the profile.
+3. It copies back the four account files, because `deactivate` locks every account that the config declared.
+4. After a takeover, it runs `blueprint/nix/ansible-restore.sh`: each file in `/var/lib/crewship/ansible-backup/` goes back to its path, and each Ansible unit that `takeover.sh` disabled is enabled again. A rerun of `takeover.sh` then starts clean.
+5. It reloads systemd, restarts `nix-daemon` and removes each new folder that is empty.
 
 ### Nix store checks inside an appimage-run worker
 

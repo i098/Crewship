@@ -1,0 +1,28 @@
+#!/bin/sh
+# Undo an account's first Home Manager switch (blueprint/nix/first-switch-undo.sh): remove the generation's links into
+# the store, put back what `home-manager switch -b crewship-bak` moved aside, then drop its packages and profile.
+# Then it deletes each path that the activation added beside its links (written files such as ~/.cargo/config.toml,
+# ~/.nix-profile), from the list bootstrap.sh made before the switch, deepest first, so a folder goes only once empty.
+# Usage: crewship-home-first-undo <generation> <home> <path list>, run as the account; crewship-restore-pre-nix-paths
+# runs after it.
+set -eu
+gen=$1 home_dir=$2 before=$3
+(cd "$gen/home-files" && find . ! -type d) | while read -r p; do
+  dest=$home_dir/${p#./}
+  if [ -L "$dest" ]; then
+    case $(readlink "$dest") in /nix/store/*) rm "$dest" ;; esac
+  fi
+  if { [ -e "$dest.crewship-bak" ] || [ -L "$dest.crewship-bak" ]; } && [ ! -e "$dest" ] && [ ! -L "$dest" ]; then
+    mv "$dest.crewship-bak" "$dest"
+  fi
+done
+if nix-env -q home-manager-path >/dev/null 2>&1; then nix-env -e home-manager-path; fi
+s=$home_dir/.local/state
+rm -f "$s/nix/profiles/home-manager" "$s"/nix/profiles/home-manager-*-link "$s/home-manager/gcroots/current-home"
+[ -r "$before" ] || exit 0
+# The list's first line holds the find options that skipped the folders bootstrap.sh leaves alone.
+set -f
+find "$home_dir" -xdev $(head -n 1 "$before") -o -print | sort -r | while read -r p; do
+  grep -qxF "$p" "$before" && continue
+  if [ -d "$p" ] && [ ! -L "$p" ]; then rmdir "$p" 2>/dev/null || true; else rm -f "$p"; fi
+done
