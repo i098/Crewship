@@ -1,0 +1,1 @@
+The daily Nix pin bump now has a separate Blaze lane: it moves the offline Blaze package to the newest x86-64 Linux release that is at least 3 days old, checks the archive against the release's `SHA256SUMS` and GitHub's digest, and opens its own `chore/bump-blaze` pull request.
