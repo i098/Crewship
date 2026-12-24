@@ -1,4 +1,4 @@
-Closes #1901
+Refs #1901: close it only after the pull-timer switch runs on the agent host after the merge.
 
 - [x] One concern in this PR.
 - [x] The title uses the commit format, for example `fix(provisions): check the digest before install`.
