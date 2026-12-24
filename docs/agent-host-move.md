@@ -168,6 +168,31 @@ The undo does these steps in order:
 3. It copies back the four account files, because `deactivate` locks every account that the config declared.
 4. It reloads systemd, restarts `nix-daemon` and removes each new folder that is empty.
 
+### NixOS hosts
+
+A NixOS host uses the same modules as a system-manager host.
+The Crewship flake gives them as `nixosModules.default` (`nix/system/nixos.nix`), and the host flake gives `nixosConfigurations.<host>`.
+Add the host's own hardware, boot and `system.stateVersion` modules through `extraModules`.
+
+| Part | Ubuntu with system-manager | NixOS |
+| --- | --- | --- |
+| System and home | Two generations, two switches | One generation: home-manager runs as a NixOS module (`home-manager-<user>.service`) |
+| Switch and roll back | `system-manager switch`, then `home-manager switch` | `crewship-nixos-switch <toplevel>`: one `switch-to-configuration`, one profile rollback |
+| Pre-switch checks | `system-manager.preActivationAssertions` | The same checks run as `system.preSwitchChecks` |
+| SSH hardening | `/etc/ssh/sshd_config.d/00-crewship-hardening.conf` | `services.openssh.settings` |
+| CA distrust | `crewship-ca-trust` edits `ca-certificates.conf` | The system bundle is `nix/pkgs/ca-bundle.nix`, which has no emSign or eMudhra root |
+| Syslog on `data_dir` | rsyslog with a size cap | journald |
+
+`crewship-pull` takes the NixOS path when `/etc/NIXOS` exists.
+It builds `nixosConfigurations.<host>` from the `release` commit with `max-jobs 0`, then runs `crewship-nixos-switch`.
+That script sets the system profile, runs `switch-to-configuration switch`, and runs the same health check as on Ubuntu (`crewship-health`).
+When the check fails, it rolls the profile back and switches to the earlier generation, which also takes back the home.
+To go back by hand, run `nix-env -p /nix/var/nix/profiles/system --rollback` and `/nix/var/nix/profiles/system/bin/switch-to-configuration switch` as root.
+
+`nix flake check` runs the `nixos-host` VM test (`nix/tests/nixos-vm.nix`) as the release gate.
+The VM boots the module, checks health and the CA store, switches to a healthy generation, rolls back from a generation with a failed unit, and rolls back once more by hand.
+Run it alone with `nix build .#checks.x86_64-linux.nixos-host`; it needs KVM.
+
 ### Nix store checks inside an appimage-run worker
 
 On a host where the Infinitary worker runs under `appimage-run`, every crew shell runs inside the worker's bubblewrap sandbox (nixpkgs `build-fhsenv-bubblewrap`).

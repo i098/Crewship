@@ -390,6 +390,22 @@ exit 0
     return proc, calls, accepted
 
 
+def test_firewall_load_reads_the_ports_of_openssh_10_6(tmp_path: Path):
+    """Bug (NixOS VM release gate): OpenSSH 10.6 prints `sshd -T` keywords as written (`Port 22`, real output of
+    nixpkgs openssh-10.6p2), and the lower-case match refused every ruleset with "returned no ports"."""
+    p, calls, accepted = _run_firewall_load(
+        tmp_path / "allowed", ssh_ports="22", sshd_t_out="Port 22\nAddressFamily any\nListenAddress 0.0.0.0:22\n"
+    )
+    assert p.returncode == 0, p.stderr
+    assert any(c.startswith("nft -f ") for c in calls)
+    assert accepted.exists()
+
+    p, calls, _ = _run_firewall_load(tmp_path / "refused", ssh_ports="22", sshd_t_out="Port 2222\n")
+    assert p.returncode == 1
+    assert "2222" in p.stderr
+    assert not any(c.startswith("nft ") for c in calls)
+
+
 def test_firewall_load_script_matrix(tmp_path: Path):
     """Rule (crewship-firewall-load header): no boot and no switch loads a ruleset that misses a port SSH listens on."""
     # 1. Switch, accepted port, UFW off.

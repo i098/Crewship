@@ -221,6 +221,8 @@ def _check_shell_env(root: Path, cfg: dict, failures: list[str]) -> None:
         home / ".bashrc",
         home / ".nix-profile/etc/profile.d/hm-session-vars.sh",
         home / ".local/state/nix/profiles/home-manager/home-path/etc/profile.d/hm-session-vars.sh",
+        # home-manager as a NixOS module installs the home packages into the system's per-user profile.
+        _rooted(root, f"/etc/profiles/per-user/{cfg['user']}/etc/profile.d/hm-session-vars.sh"),
     ]
     combined = "\n".join(p.read_text(encoding="utf-8", errors="replace") for p in candidates if p.is_file())
     if not combined:
@@ -300,7 +302,8 @@ def _check_sha256sum(root: Path, cfg: dict, failures: list[str]) -> None:
     of /run/system-manager/sw/bin.
     """
     if root == Path("/"):
-        base_path = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+        # NixOS keeps bash and sha256sum only in its system profile.
+        base_path = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/run/current-system/sw/bin"
     else:
         sw_bin = _rooted(root, "/run/system-manager/sw/bin")
         if not sw_bin.is_dir():

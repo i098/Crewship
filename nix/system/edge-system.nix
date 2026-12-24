@@ -1,6 +1,6 @@
 # System-manager half of the edge area: Tailscale package + daemon, boot-persisted nftables firewall
 # + 5-minute listener-watch timer (SCR-581 fix 4), OpenSSH hardening (SCR-581 fix 11), and Koncreet.
-{ lib, pkgs, cs, ... }:
+{ lib, config, pkgs, cs, ... }:
 let
   startServices = cs.doc.start_services or true;
   tailscaleOn = cs.on "tailscale";
@@ -98,7 +98,8 @@ in
     lib.optionalAttrs fw.enable {
       "nftables.d/crewship-firewall.nft".source = firewallRulesetFile;
     }
-    // lib.optionalAttrs sshd.enable {
+    # NixOS's sshd_config has no sshd_config.d include: nixos.nix puts these settings in services.openssh.
+    // lib.optionalAttrs (sshd.enable && !cs.nixos) {
       # 00- prefix sorts before cloud-init's 50-cloud-init.conf (OpenSSH uses first-match-wins).
       "ssh/sshd_config.d/00-crewship-hardening.conf".source = sshdConfigFile;
     };
@@ -134,7 +135,10 @@ in
         unitConfig.DefaultDependencies = false;
         wants = [ "network-pre.target" ];
         before = [ "network-pre.target" ];
-        after = [ "local-fs.target" "ufw.service" ] ++ lib.optional sshd.enable "crewship-sshd-reload.service";
+        after = [ "local-fs.target" "ufw.service" ]
+          ++ lib.optional (sshd.enable && !cs.nixos) "crewship-sshd-reload.service"
+          # sshd -T fails without host keys, which NixOS makes at the first boot.
+          ++ lib.optional cs.nixos "sshd-keygen.service";
         wantedBy = [ "multi-user.target" "system-manager.target" ];
         reloadTriggers = [ firewallRulesetFile ];
         environment = {
@@ -143,6 +147,8 @@ in
           CREWSHIP_FIREWALL_ACCEPTED = acceptedRulesetPath;
           CREWSHIP_NFT_BIN = "${pkgs.nftables}/bin/nft";
           CREWSHIP_SS_BIN = "${pkgs.iproute2}/bin/ss";
+        } // lib.optionalAttrs cs.nixos {
+          CREWSHIP_SSHD_BIN = "${config.services.openssh.package}/bin/sshd";
         };
         serviceConfig = {
           Type = "oneshot";
@@ -171,7 +177,7 @@ in
         };
       };
     }
-    // lib.optionalAttrs (sshd.enable && startServices) {
+    // lib.optionalAttrs (sshd.enable && startServices && !cs.nixos) {
       crewship-sshd-reload = {
         description = "Validate and reload sshd after hardening config changes (Crewship managed)";
         unitConfig.DefaultDependencies = false;

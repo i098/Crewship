@@ -161,7 +161,7 @@ The backup is never deleted: unpushed commits and edits to tracked files stay th
 ## Host flake
 
 `./ship.sh switch` writes `.local/host-flake/flake.nix` from `.local/host.yml`, then switches it.
-The host flake has one input, the public Crewship flake at the installed release, and one output per host: a system-manager config and a home-manager config for the account.
+The host flake has one input, the public Crewship flake at the installed release, and these outputs per host: a system-manager config and a home-manager config for the account, and a NixOS config for a NixOS host (see [NixOS hosts](agent-host-move.md#nixos-hosts)).
 
 | Step | Command it runs | Result |
 | --- | --- | --- |
@@ -169,7 +169,7 @@ The host flake has one input, the public Crewship flake at the installed release
 | 2. Switch | `blueprint/nix/bootstrap.sh` as root | Nix installed on the first run; system and home switched |
 | 3. Check | `crewship-verify` | `crewship-verify: ok`, or the host rolls back to its last generation |
 
-Supported systems: Ubuntu 24.04 and 26.04 on x86-64.
+Supported systems: Ubuntu 24.04 and 26.04 on x86-64. `ship.sh switch` does not switch a NixOS host; see [NixOS hosts](agent-host-move.md#nixos-hosts).
 A host gets the built packages from the Crewship cache.
 A path that is not in the cache builds on the host itself.
 

@@ -43,6 +43,9 @@ let
   archMap = { x86_64 = "x86_64"; amd64 = "x86_64"; aarch64 = "aarch64"; arm64 = "aarch64"; };
   normalizedArch = archMap.${cfg.host.architecture} or cfg.host.architecture;
   canonicalPathRe = "^/([A-Za-z0-9_.-]+/)*[A-Za-z0-9_.-]+$";
+  # nix/system/nixos.nix sets the distribution: a NixOS host has no /usr/bin or /usr/sbin, and its admin group is wheel.
+  nixos = cfg.host.distribution == "NixOS";
+  sw = "/run/current-system/sw/bin";
 
   checks = [
     {
@@ -131,9 +134,9 @@ let
       message = "crewship.host.architecture ${toString cfg.host.architecture} is not supported; use x86_64 or aarch64";
     }
     {
-      assertion = cfg.host.allowUnsupportedOs
+      assertion = cfg.host.allowUnsupportedOs || nixos
         || (cfg.host.distribution == "Ubuntu" && lib.elem cfg.host.distributionVersion supportedUbuntu);
-      message = "Crewship targets Ubuntu 24.04 / 26.04; host reports ${cfg.host.distribution} ${cfg.host.distributionVersion}. Set crewship.host.allowUnsupportedOs = true to override.";
+      message = "Crewship targets NixOS and Ubuntu 24.04 / 26.04; host reports ${cfg.host.distribution} ${cfg.host.distributionVersion}. Set crewship.host.allowUnsupportedOs = true to override.";
     }
     {
       assertion = !cfg.rustRamDisk.enable
@@ -213,7 +216,7 @@ in
       allowUnsupportedOs = mkOption {
         type = types.bool;
         default = false;
-        description = "Allow building on a distribution or release outside Ubuntu 24.04 / 26.04.";
+        description = "Allow building on a distribution or release outside NixOS and Ubuntu 24.04 / 26.04.";
       };
       dataMount = mkOption {
         type = types.str;
@@ -423,7 +426,10 @@ in
   config.assertions = checks;
 
   config._module.args.cs = {
-    inherit doc on repo callPkg;
+    inherit doc on repo callPkg nixos;
+    paths =
+      if nixos then { bash = "${sw}/bash"; nologin = "${sw}/nologin"; systemctl = "${sw}/systemctl"; systemdCreds = "${sw}/systemd-creds"; sudoGroup = "wheel"; }
+      else { bash = "/bin/bash"; nologin = "/usr/sbin/nologin"; systemctl = "/usr/bin/systemctl"; systemdCreds = "/usr/bin/systemd-creds"; sudoGroup = "sudo"; };
     vars = cfg.vars;
     host = cfg.host // { architecture = normalizedArch; };
     lockdown = cfg.lockdown;
