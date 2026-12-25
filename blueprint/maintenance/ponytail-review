@@ -137,6 +137,8 @@ done
 
 printf '%s\n' "$out"
 
+# Models write the plugin's clean sentence after a "Verdict:" label, as in
+# "Verdict: Looks good. Ship."; drop the label so that sentence still counts.
 verdicts=0
 while IFS= read -r line; do
   if [[ "${line,,}" =~ ^([^:]+:)?l[0-9]+(-l?[0-9]+)?: ||
@@ -148,7 +150,7 @@ while IFS= read -r line; do
     "Lean already. Ship."|"Looks good. Ship."|"Nothing to cut. Ship.")
       verdicts=$((verdicts+1)) ;;
   esac
-done < <(sed -E "s/[*_\`'\"]//g; s/^([[:space:]>#|]|([0-9]+[.)]|[-+])[[:space:]]+)+//; s/[[:space:]]+$//" <<<"$out")
+done < <(sed -E "s/[*_\`'\"]//g; s/^([[:space:]>#|]|([0-9]+[.)]|[-+])[[:space:]]+)+//; s/^[Vv]erdict:[[:space:]]*//; s/[[:space:]]+$//" <<<"$out")
 if [ "$verdicts" -eq 1 ]; then
   exit 0
 fi
