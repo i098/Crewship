@@ -1,0 +1,1 @@
+The iMessage slot, card tunnel and Signal units no longer source or default to `~/super.env`, and a home switch logs and skips the iMessage deploy when the Photon credentials are absent instead of failing.

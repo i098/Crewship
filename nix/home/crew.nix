@@ -182,16 +182,46 @@ let
           # Unset STATE_DIRECTORY so a caller with systemd StateDirectory= (such as an older crewship-pull)
           # cannot redirect deploy.lock and bridge state into root's state directory.
           unset STATE_DIRECTORY
-          export FM_DEPLOY_SYSTEMCTL=${config.systemd.user.systemctlPath} FM_IMESSAGE_DIR="$HOME/.local/share/crewship/imessage" PATH="${pkgs.util-linux}/bin:$PATH"
-          bun_bin="${cs.callPkg ../pkgs/bun.nix { }}/bin/bun"
-          rc=0
-          "$bun_bin" "$HOME/.local/bin/imessage-deploy.ts" needed || rc=$?
-          # 3 means a staged bridge waits, 0 means none; any other code fails the switch.
-          if [ "$rc" -eq 3 ]; then
-            "$bun_bin" "$HOME/.local/bin/imessage-deploy.ts"
-          elif [ "$rc" -ne 0 ]; then
-            echo "crewship: imessage-deploy.ts needed failed with exit code $rc" >&2
-            exit "$rc"
+          ctl="''${CREWSHIP_SYSTEMCTL:-${config.systemd.user.systemctlPath}}"
+          manager_env=$("$ctl" --user show-environment 2>/dev/null || true)
+          manager_has() {
+            printf '%s\n' "$manager_env" | {
+              while IFS= read -r line; do
+                case "$line" in
+                  "$1="?*) exit 0 ;;
+                esac
+              done
+              exit 1
+            }
+          }
+          has_credentials=0
+          if [ -n "''${PHOTON_PROJECT_ID:-}" ] && [ -n "''${PHOTON_PROJECT_SECRET:-}" ]; then
+            has_credentials=1
+            # The slot inherits the user manager's environment, so pass only the names when activation has the
+            # credentials but the manager does not; systemctl reads their values from this process.
+            if ! manager_has PHOTON_PROJECT_ID || ! manager_has PHOTON_PROJECT_SECRET; then
+              if ! "$ctl" --user import-environment PHOTON_PROJECT_ID PHOTON_PROJECT_SECRET >/dev/null 2>&1; then
+                echo "crewship: iMessage deploy skipped: could not pass the Photon credentials to the user manager" >&2
+                has_credentials=0
+              fi
+            fi
+          elif manager_has PHOTON_PROJECT_ID && manager_has PHOTON_PROJECT_SECRET; then
+            has_credentials=1
+          fi
+          if [ "$has_credentials" -eq 0 ]; then
+            echo "crewship: iMessage deploy skipped: PHOTON_PROJECT_ID and PHOTON_PROJECT_SECRET are not set" >&2
+          else
+            export FM_DEPLOY_SYSTEMCTL=${config.systemd.user.systemctlPath} FM_IMESSAGE_DIR="$HOME/.local/share/crewship/imessage" PATH="${pkgs.util-linux}/bin:$PATH"
+            bun_bin="${cs.callPkg ../pkgs/bun.nix { }}/bin/bun"
+            rc=0
+            "$bun_bin" "$HOME/.local/bin/imessage-deploy.ts" needed || rc=$?
+            # 3 means a staged bridge waits, 0 means none; any other code fails the switch.
+            if [ "$rc" -eq 3 ]; then
+              "$bun_bin" "$HOME/.local/bin/imessage-deploy.ts"
+            elif [ "$rc" -ne 0 ]; then
+              echo "crewship: imessage-deploy.ts needed failed with exit code $rc" >&2
+              exit "$rc"
+            fi
           fi
         )
       fi

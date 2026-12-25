@@ -416,6 +416,15 @@ EOF
       { crewship.vars.crewship_instagram_dm_operator = "123456"; }
     ];
   };
+  imessageCardsHome = home-manager.lib.homeManagerConfiguration {
+    inherit pkgs;
+    modules = [
+      ../home/crew.nix
+      (host (roles.fleet // {
+        imessage = roles.fleet.imessage // { cards = { url = "https://cards.example.com"; }; };
+      }))
+    ];
+  };
   fleetEtc = systemConfigs.fleet.config.environment.etc;
   agentEtc = systemConfigs.agent.config.environment.etc;
   fleetHomeFiles = homeConfigurations.fleet.config.home-files;
@@ -915,6 +924,22 @@ EOF
   ) agentPrivilegeGrid;
 
   agentAreaAssertions = agentUnprivilegedChecks ++ [
+    # iMessage and Signal units take credentials from the service environment, not ~/super.env.
+    (let
+      slotUnit = fleetHome.home.file.".config/systemd/user/fm-imessage@.service".text;
+      cardsUnit = imessageCardsHome.config.home.file.".config/systemd/user/fm-cards-tunnel.service".text;
+      signalUnit = fleetHome.home.file.".config/systemd/user/fm-signal.service".text;
+      frontUnit = fleetHome.home.file.".config/systemd/user/fm-imessage.service".text;
+    in
+      assertTrue (!(lib.hasInfix "super.env" slotUnit) && !(lib.hasInfix "set -a" slotUnit) && lib.hasInfix "/bin/bun bridge.ts" slotUnit)
+        "fm-imessage@.service must run the bridge from the service environment without sourcing ~/super.env"
+      && assertTrue (!(lib.hasInfix "super.env" cardsUnit) && !(lib.hasInfix "set -a" cardsUnit) && lib.hasInfix "TUNNEL_TOKEN=" cardsUnit)
+        "fm-cards-tunnel.service must read its token from the service environment without sourcing ~/super.env"
+      && assertTrue (!(lib.hasInfix "super.env" signalUnit) && lib.hasInfix "--secrets-file /home/crew/.config/crewship-signal.env" signalUnit)
+        "fm-signal.service must not default its secrets file to ~/super.env"
+      && assertTrue (lib.hasInfix "ConditionPathExists=%S/fm-imessage/active" frontUnit)
+        "fm-imessage.service must skip when no active slot is recorded"
+    )
     # Isolated agent user: home /srv/agent, 0700 work dir, sandbox wrapper
     (assertTrue (agentSys.users.users ? agent) "agent user missing")
     (assertTrue (agentSys.users.users.agent.home == "/srv/agent") "agent home must be /srv/agent")
@@ -1406,7 +1431,12 @@ EOF
   # run, and a later install with new inputs then found no file to compare. Run the real step of two homes without
   # token suggestions in a home whose last generation linked config.json: managed, it stops the timer and then the
   # report; offline, it refuses while the timer is linked or the record says it may run.
-  loggingSystemctl = pkgs.writeShellScript "logging-systemctl" "printf '%s\\n' \"$*\" >> \"$SCTL_LOG\"";
+  loggingSystemctl = pkgs.writeShellScript "logging-systemctl" ''
+    printf '%s\n' "$*" >> "$SCTL_LOG"
+    if [ "''${1-}" = "--user" ] && [ "''${2-}" = "show-environment" ] && [ -n "''${FAKE_MANAGER_ENV:-}" ]; then
+      printf '%s\n' "$FAKE_MANAGER_ENV"
+    fi
+  '';
   tsRemovalStep = h: pkgs.writeText "stop-token-schedule"
     (builtins.replaceStrings [ h.systemd.user.systemctlPath ] [ "${loggingSystemctl}" ] h.home.activation.stopTokenScheduleForNewInputs.data);
   tsRemovalCheck = pkgs.runCommand "crewship-token-suggestions-removal-stops-or-refuses" { } ''
@@ -1567,20 +1597,51 @@ EOF
     # such as an older crewship-pull must be unset before both imessage-deploy.ts calls.
     # The stand-in bun runs the script with sh.
     mkdir -p "$HOME/.local/bin" "$HOME/.local/share/crewship/imessage/stage"
-    printf '#!/bin/sh\nif [ -n "''${STATE_DIRECTORY+x}" ]; then\n  echo "STATE_DIRECTORY leaked to imessage-deploy.ts ''${1:-deploy}: $STATE_DIRECTORY" >&2\n  exit 9\nfi\n[ "$1" = needed ] && exit "$NEEDED_RC"\necho deployed > "$TMPDIR/deployed"\n' > "$HOME/.local/bin/imessage-deploy.ts"
+    printf '#!/bin/sh\nif [ -n "''${STATE_DIRECTORY+x}" ]; then\n  echo "STATE_DIRECTORY leaked to imessage-deploy.ts ''${1:-deploy}: $STATE_DIRECTORY" >&2\n  exit 9\nfi\necho "''${1:-deploy}" >> "$TMPDIR/deploy-calls"\n[ "$1" = needed ] && exit "$NEEDED_RC"\necho deployed > "$TMPDIR/deployed"\n' > "$HOME/.local/bin/imessage-deploy.ts"
     chmod +x "$HOME/.local/bin/imessage-deploy.ts"
+    calls=$TMPDIR/deploy-calls
     # The activation's own units step, as a switch runs it with set -e.
-    units_step() { NEEDED_RC=$1 STATE_DIRECTORY=$2 oldGenPath=$PWD/failed newGenPath=$PWD/failed \
-      sh -ec "$(sed -e 's|[^" ]*/bin/bun"|sh"|' ${imessageStep})"; }
+    units_step() {
+      need_rc=$1 leaked_state=$2 creds=$3
+      if [ "$creds" = present ]; then
+        PHOTON_PROJECT_ID=fixture-id PHOTON_PROJECT_SECRET=fixture-secret \
+          NEEDED_RC=$need_rc STATE_DIRECTORY=$leaked_state oldGenPath=$PWD/failed newGenPath=$PWD/failed \
+          sh -ec "$(sed -e 's|[^" ]*/bin/bun"|sh"|' ${imessageStep})"
+      else
+        env -u PHOTON_PROJECT_ID -u PHOTON_PROJECT_SECRET \
+          NEEDED_RC=$need_rc STATE_DIRECTORY=$leaked_state oldGenPath=$PWD/failed newGenPath=$PWD/failed \
+          sh -ec "$(sed -e 's|[^" ]*/bin/bun"|sh"|' ${imessageStep})"
+      fi
+    }
+    # Without Photon credentials the deploy is skipped with a log line and the switch still ends healthy.
+    rm -f "$calls" "$TMPDIR/deployed"
+    skip_log=$(units_step 0 "$TMPDIR/root-state" absent 2>&1) || { echo "units step failed while skipping the deploy" >&2; exit 1; }
+    test ! -e "$calls"
+    test ! -e "$TMPDIR/deployed"
+    case "$skip_log" in
+      *"iMessage deploy skipped"*) ;;
+      *) echo "expected the units step to log the skipped iMessage deploy: $skip_log" >&2; exit 1 ;;
+    esac
+    # Credentials present in the user manager environment are read without activation variables.
+    rm -f "$calls"
+    export FAKE_MANAGER_ENV="PHOTON_PROJECT_ID=fixture-id
+PHOTON_PROJECT_SECRET=fixture-secret"
+    units_step 0 "$TMPDIR/root-state" absent
+    test "$(cat "$calls")" = needed
+    unset FAKE_MANAGER_ENV
+    rm -f "$calls"
     for leaked_state in "$TMPDIR/root-state" ""; do
-      units_step 0 "$leaked_state"
+      units_step 0 "$leaked_state" present
+      test "$(cat "$calls")" = needed
       test ! -e "$TMPDIR/deployed"
-      units_step 3 "$leaked_state"
+      rm -f "$calls"
+      units_step 3 "$leaked_state" present
+      printf 'needed\ndeploy\n' | cmp - "$calls"
       test -e "$TMPDIR/deployed"
-      rm "$TMPDIR/deployed"
+      rm -f "$calls" "$TMPDIR/deployed"
     done
     rc=0
-    units_step 1 "$TMPDIR/root-state" || rc=$?
+    units_step 1 "$TMPDIR/root-state" present || rc=$?
     if [ "$rc" -ne 1 ]; then echo "expected imessage-deploy.ts needed failure exit 1, got $rc" >&2; exit 1; fi
     test ! -e "$TMPDIR/deployed"
     touch $out

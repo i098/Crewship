@@ -431,7 +431,7 @@ The desk can unblock a supervisor session that waits on a selection prompt, it c
 
 ## Direct send
 
-`POST /send-direct` on the bridge port sends one text to the owner with no desk turn and no model call. The dead-man switch uses it for its alarm. The route is off, and answers 404, until the bridge starts with `IMESSAGE_DIRECT_SEND_TOKEN` set (for example in `~/super.env`). A request must carry `Authorization: Bearer <token>` and the local command header of the other routes; a wrong, missing or malformed token answers 404. The body is JSON of at most 16 KB: `{"text": "...", "image": "/path/to/photo.png"}`, where `image` is optional. The text goes through the same clean-up as `/send`; a status line, an empty text or a bad body answers 400 and sends nothing. The bridge queues the text to his latest direct chat, answers 503 when it cannot (no chat yet, muted), and allows 5 sends per hour, so the sixth answers 429. Each call writes one log line with the time, the text length and the result, never the text or the token.
+`POST /send-direct` on the bridge port sends one text to the owner with no desk turn and no model call. The dead-man switch uses it for its alarm. The route is off, and answers 404, until the bridge starts with `IMESSAGE_DIRECT_SEND_TOKEN` set in the service environment. A request must carry `Authorization: Bearer <token>` and the local command header of the other routes; a wrong, missing or malformed token answers 404. The body is JSON of at most 16 KB: `{"text": "...", "image": "/path/to/photo.png"}`, where `image` is optional. The text goes through the same clean-up as `/send`; a status line, an empty text or a bad body answers 400 and sends nothing. The bridge queues the text to his latest direct chat, answers 503 when it cannot (no chat yet, muted), and allows 5 sends per hour, so the sixth answers 429. Each call writes one log line with the time, the text length and the result, never the text or the token.
 
 ## Herdr status alerts
 
@@ -757,16 +757,11 @@ Skip this section when `transports` is `[bluebubbles]`.
 
 1. Sign in to the [Photon dashboard](https://app.photon.codes) and create a project with the iMessage provider. The free plan gives a shared line.
 2. In the project settings, copy the project ID and the project secret.
-3. Add them to the host's secret store, `~/super.env`, as these two lines:
+3. Provide `PHOTON_PROJECT_ID` and `PHOTON_PROJECT_SECRET` in the service environment from the host's existing non-plaintext secret source.
+   Do not write them to `~/super.env`, a tracked unit file, or `.local/host.yml`.
+   When both are absent, `./ship.sh switch` logs that the iMessage deploy is skipped and leaves the host healthy.
 
-   ```bash
-   PHOTON_PROJECT_ID=...
-   PHOTON_PROJECT_SECRET=...
-   ```
-
-   Add the lines to the host’s `~/super.env` and keep the file at mode `600`.
-
-See [Enable it](#enable-it) for credential loading and shell requirements.
+See [Enable it](#enable-it) for credential loading.
 
 ## Use self-hosted BlueBubbles relays
 
@@ -817,7 +812,7 @@ A relay is a Mac that runs [BlueBubbles server](https://bluebubbles.app) and is 
 8. Make sure that the Mac does not sleep.
    Enable automatic start only after the safety check passes.
 
-Add each password to `~/super.env`, for example `BLUEBUBBLES_PASSWORD=...`. The host config names the variable, never the password.
+Provide each relay password in the service environment under the configured variable name, for example `BLUEBUBBLES_PASSWORD`. The host config names the variable, never the password.
 
 ### Choose the transports
 
@@ -948,11 +943,10 @@ One card per trip: a card goes out once, and the next card waits until that trip
 
 ## Enable it
 
-The iMessage bridge and optional card tunnel use `/bin/sh` to source `~/super.env` and export its assignments before starting.
-Use POSIX shell assignments, including `export KEY=value`, and quote values that contain spaces.
-Neither service passes this file to systemd's `EnvironmentFile` parser.
-Only source trusted content: shell commands in this file run as the service user.
-The credentials never go into the repository, the unit, or `.local/host.yml`.
+The iMessage bridge and optional card tunnel read credentials from the service environment; they never source a file.
+Provide `PHOTON_PROJECT_ID` and `PHOTON_PROJECT_SECRET` (or the BlueBubbles relay password variables), and `CARDS_TUNNEL_TOKEN` when cards are on, from the host's existing non-plaintext secret source.
+The credentials never go into the repository, a unit file, `~/super.env`, or `.local/host.yml`.
+When the Photon credentials are absent, `./ship.sh switch` logs that the iMessage deploy is skipped and still ends healthy.
 
 Add this block to `.local/host.yml`, then run `./ship.sh switch`. The `firstmate` profile must be on.
 
@@ -1127,7 +1121,7 @@ The bubble opens on his phone, so the page listener needs a public HTTPS address
 
 1. In the Cloudflare account that holds the domain, make a remotely managed tunnel (for example, `crewship-cards`). Give it one public hostname, for example `cards.example.com`, to `http://127.0.0.1:8767`. The catch-all rule stays `http_status:404`.
 2. Make sure that the DNS record of that hostname is a proxied `CNAME` to `<tunnel id>.cfargotunnel.com`.
-3. Add the tunnel token to `~/super.env` as `CARDS_TUNNEL_TOKEN=...`.
+3. Provide the tunnel token in the service environment as `CARDS_TUNNEL_TOKEN`.
 4. Add the `cards` block to the `imessage` block in `.local/host.yml`, then run `./ship.sh switch`:
 
    ```yaml
@@ -1137,7 +1131,7 @@ The bubble opens on his phone, so the page listener needs a public HTTPS address
          tunnel_token_env: CARDS_TUNNEL_TOKEN   # optional; this is the default
    ```
 
-Apply then installs `cloudflared` and the unit `fm-cards-tunnel.service`, which runs the tunnel with the token from `~/super.env`, and sets the card variables in the bridge unit. The tunnel reaches only the page listener. To turn cards off, remove the block, run `./ship.sh switch`, then run `systemctl --user disable --now fm-cards-tunnel` and delete its unit.
+Apply then installs `cloudflared` and the unit `fm-cards-tunnel.service`, which runs the tunnel with the token from the service environment, and sets the card variables in the bridge unit. The tunnel reaches only the page listener. To turn cards off, remove the block, run `./ship.sh switch`, then run `systemctl --user disable --now fm-cards-tunnel` and delete its unit.
 
 ## Web chat
 
