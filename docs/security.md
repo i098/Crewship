@@ -10,7 +10,7 @@ This repository is an allowlisted reconstruction recipe, not a copy of a home di
 - Agent transcripts, fleet task history, private project working trees, database files, or Docker volumes.
 - `.env` files, Terraform state, runtime sockets, PID files, and caches.
 
-A service unit can carry an inline API credential. Never copy such a unit verbatim. Recreated services must load credentials from a private runtime environment file, never from tracked unit contents.
+A service unit can carry an inline API credential. Never copy such a unit verbatim. Recreated services must load credentials from an injected runtime environment or another non-plaintext store, never from tracked unit contents.
 
 ## On a new host
 
@@ -21,7 +21,7 @@ Only the following state moves between the operator's own hosts:
 - Each Firstmate home's `data/` and `config/`: they move host to host over SSH (`rsync -a`, owner-only), never through Git, a registry, or an image, and only for the cutover and rollback syncs of [Moving the agents to a new host](agent-host-move.md).
 
 Keep local credential files outside the checkout, in owner-only directories with mode `0700`; files should have mode `0600`.
-Services should use `EnvironmentFile=` or Docker secrets, except for [iMessage credential loading](imessage.md#enable-it).
+Services should use `EnvironmentFile=` or Docker secrets; the [iMessage bridge and card tunnel](imessage.md#enable-it) read their credentials from the service environment.
 Do not put tokens into shell command arguments or public URLs.
 
 The persistent desktop browser uses exactly one profile, `~/.vnc-chrome-profile`. Never clone, trim, archive into Git, or replace it. Log in on the destination device. The browser pruner excludes persistent profiles, attached browsers, and headed browsers.

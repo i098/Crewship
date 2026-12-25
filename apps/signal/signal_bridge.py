@@ -144,7 +144,7 @@ def serve(signal_cli: str, account: str, secrets: Path) -> int:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--account", required=True, help="the linked account: +E164 number or ACI")
-    parser.add_argument("--secrets-file", type=Path, default=Path("~/super.env").expanduser())
+    parser.add_argument("--secrets-file", type=Path, default=Path("~/.config/crewship-signal.env").expanduser())
     parser.add_argument("--signal-cli", default="signal-cli")
     args = parser.parse_args(argv)
     return serve(args.signal_cli, args.account, args.secrets_file)

@@ -19,7 +19,7 @@ Every other message is dropped unread: other chats, groups, and a note in any ot
 
 For a valid note the bridge:
 
-1. Writes `export NAME='value'` to the secrets file (`~/super.env` by default), with correct shell quoting.
+1. Writes `export NAME='value'` to the secrets file (`~/.config/crewship-signal.env` by default), with correct shell quoting.
    It writes a temporary file in the same directory, then renames it over the secrets file, mode 600.
    A line that already sets `NAME` is replaced.
    Every other byte of the file stays as it was.
@@ -40,7 +40,7 @@ It is off when absent, and the playbook installs nothing for it.
 crewship:
   signal:
     account: "+15551234567"        # the number of your Signal account
-    secrets_file: /home/you/super.env   # optional; the default is ~/super.env
+    secrets_file: /home/you/crewship-signal.env   # optional; the default is ~/.config/crewship-signal.env
 ```
 
 `./ship.sh switch` installs the `signal-cli` release pinned in `nix/pkgs/pins.json` (checksum verified), `~/.local/bin/fm-signal`, and the `fm-signal.service` user unit.
