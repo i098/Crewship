@@ -780,6 +780,11 @@ in
       };
       runner-up-guard = {
         description = "runner-up disk guard (Crewship managed, Nix)";
+        # systemd splits unquoted spaces in serviceConfig.Environment; systemd.services.*.environment quotes each value.
+        environment = {
+          RUNNER_UP_INSTANCES = lib.concatStringsSep " " ru.instances;
+          RUNNER_UP_IO_HEAVY = lib.concatStringsSep " " ru.ioHeavy;
+        };
         serviceConfig = {
           Type = "oneshot";
           Slice = ru.slice;
@@ -798,8 +803,6 @@ in
             "RUNNER_UP_PAUSE_PCT=${toString ru.pausePct}"
             "RUNNER_UP_RESUME_PCT=${toString ru.resumePct}"
             "RUNNER_UP_JOB_GB=${toString ru.jobGb}"
-            "RUNNER_UP_INSTANCES=${lib.concatStringsSep " " ru.instances}"
-            "RUNNER_UP_IO_HEAVY=${lib.concatStringsSep " " ru.ioHeavy}"
           ];
           ExecStart = "${runnerUpMaintain} guard";
           TimeoutStartSec = 60;
