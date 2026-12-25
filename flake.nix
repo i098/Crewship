@@ -13,8 +13,9 @@
     };
   };
 
-  outputs = { self, nixpkgs, system-manager, home-manager }:
+  outputs = inputs@{ self, nixpkgs, home-manager, ... }:
     let
+      system-manager = import ./nix/system-manager.nix inputs.system-manager;
       systems = [ "x86_64-linux" ];
       forAll = f: nixpkgs.lib.genAttrs systems (s: f nixpkgs.legacyPackages.${s});
       # One package per .nix file in nix/pkgs; the file name is the package name.
@@ -38,6 +39,8 @@
       checks = forAll (pkgs: pkgsFor pkgs // golden.checks // ciChecks // {
         # The release gate for NixOS hosts: boot, health, switch, rollback (nix/tests/nixos-vm.nix).
         nixos-host = import ./nix/tests/nixos-vm.nix { inherit pkgs nixosModule; };
+        # A switch or rollback to a generation that no longer replaces a host /etc file restores it.
+        system-manager-backups = import ./nix/tests/system-manager-backups.nix { inherit pkgs system-manager; };
         # TLC on the pull model and Z3 on its idle guard (nix/tests/model).
         pull-model = pkgs.runCommand "crewship-pull-model" { nativeBuildInputs = [ pkgs.tlaplus pkgs.z3 ]; } ''
           cp ${./nix/tests/model}/* .

@@ -65,6 +65,7 @@ See [Schedule viewer](configuration.md#schedule-viewer) for its controls and inv
 
 - `uv.lock` pins the repository's Python tooling (`jsonschema`, `PyYAML`, `pytest`, `ruff`, `towncrier`) and `cryptography` for the `dia-cookies` tests.
 - `flake.lock` pins `nixpkgs` (`nixos-26.11`), `system-manager`, and `home-manager`.
+- `nix/system-manager.nix` builds the pinned `system-manager` engine with the fixes in [`blueprint/patches/system-manager`](../blueprint/patches/system-manager/README.md); a `flake.lock` bump that brings a fix upstream drops its patch.
 
 ## Instagram Python environments
 
