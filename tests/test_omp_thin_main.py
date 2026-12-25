@@ -97,7 +97,7 @@ FORBIDDEN = [
     ["call", "edit", {"input": "[data/notes.md#A1B2]\nMV projects/x/notes.md\n"}],
     ["call", "eval", {"code": "1"}],
     ["call", "browser", {}],
-    ["call", "mcp__api_anything_call_operation", {}],
+    ["call", "mcp__tickets_close_ticket", {}],
     bash("python3 scrape.py"),
     bash("systemctl --user restart app"),
     bash("git push origin main"),
