@@ -49,8 +49,10 @@ mount_cache() {
     printf '/dev/null\n0 0\nd--700 %s %s\n$\n' "$uid" "$gid" >"$proto"
     mkfs.xfs -q -m reflink=1,crc=1 -p "$proto" "$img"
     rm -f "$proto"
-    # /proc/self/fd/3 names the directory checked above; a path would be resolved again.
-    mount --no-canonicalize -t xfs -o loop,nosuid,nodev "$img" /proc/self/fd/3
+    # /proc/self/fd/3 names the directory checked above; enter it first because
+    # util-linux 2.42+'s fd-based move_mount rejects /proc/self/fd/3 with EINVAL.
+    case "$img" in /*) ;; *) img="$PWD/$img" ;; esac
+    env --chdir=/proc/self/fd/3 mount --no-canonicalize -t xfs -o loop,nosuid,nodev "$img" .
   fi
   exec 3<&-
   # The account resolves the path with its own rights, so a symlink there can only reach its own files.
