@@ -21,7 +21,7 @@ nix_daemon_sh=${CREWSHIP_PULL_NIX_PROFILE:-/nix/var/nix/profiles/default/etc/pro
 log() { echo "crewship-pull: rev=$rev $*"; }
 busy() {
   if [ -n "$(docker ps -q 2>/dev/null)" ]; then echo "a container runs"; fi
-  if runuser -u "$user" -- env XDG_RUNTIME_DIR="/run/user/$(id -u "$user")" "$(getent passwd "$user" | cut -d: -f6)/.local/bin/rex-crew" --agents 2>/dev/null | jq -e 'any(.result.agents[]; .agent_status == "working")' >/dev/null; then
+  if runuser -u "$user" -- env -u STATE_DIRECTORY XDG_RUNTIME_DIR="/run/user/$(id -u "$user")" "$(getent passwd "$user" | cut -d: -f6)/.local/bin/rex-crew" --agents 2>/dev/null | jq -e 'any(.result.agents[]; .agent_status == "working")' >/dev/null; then
     echo "an agent is in a turn"
   fi
   io=$(sed -n 's/^full .*avg60=\([0-9]*\).*/\1/p' /proc/pressure/io 2>/dev/null) || io=
@@ -67,7 +67,7 @@ if [ "$ok" = 1 ]; then
   # and its activation's nix-env builds the user-environment. home-manager's --max-jobs reaches only its own nix build,
   # and nix-env reads nix.conf (max-jobs = 0 on fleet hosts); NIX_CONFIG outranks nix.conf for both.
   # -b backs up pre-existing ~/.profile and ~/.bashrc so home-manager can take them over cleanly.
-  runuser -u "$user" -- env NIX_CONFIG='max-jobs = 1' nix run "$src#home-manager" -- switch -b crewship-bak --flake "$src#$user@$host" || ok=0
+  runuser -u "$user" -- env -u STATE_DIRECTORY NIX_CONFIG='max-jobs = 1' nix run "$src#home-manager" -- switch -b crewship-bak --flake "$src#$user@$host" || ok=0
 fi
 if [ "$ok" = 1 ] && ! why=$(CREWSHIP_HEALTH_SETTLE=$settle "$libexec/crewship-health"); then log "health: $why"; ok=0; fi
 if [ "$ok" = 1 ]; then log "healthy"; exit 0; fi
@@ -84,10 +84,10 @@ daemon
 # The old activate's nix-env builds its user-environment again when the store no longer has it: one job, as above.
 failed_home=$(readlink -f "$home_dir/.local/state/nix/profiles/home-manager")
 if [ "$failed_home" != "$old_home" ]; then
-  runuser -u "$user" -- env NIX_CONFIG='max-jobs = 1' NIX_DAEMON_SH="$nix_daemon_sh" sh -c 'if [ -r "$NIX_DAEMON_SH" ]; then . "$NIX_DAEMON_SH"; fi
+  runuser -u "$user" -- env -u STATE_DIRECTORY NIX_CONFIG='max-jobs = 1' NIX_DAEMON_SH="$nix_daemon_sh" sh -c 'if [ -r "$NIX_DAEMON_SH" ]; then . "$NIX_DAEMON_SH"; fi
     if [ -x "$1/crewship-home-rollback" ]; then exec "$1/crewship-home-rollback" "$1" "$2"; fi
     ln -sfn "$1" "$3/.local/state/home-manager/gcroots/current-home"; exec "$2/activate"' sh "$failed_home" "$old_home" "$home_dir"
 fi
-runuser -u "$user" -- "$libexec/crewship-restore-pre-nix-paths" "$home_dir"
+runuser -u "$user" -- env -u STATE_DIRECTORY "$libexec/crewship-restore-pre-nix-paths" "$home_dir"
 log "rolled back to $old"
 exit 1

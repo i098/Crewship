@@ -1563,19 +1563,25 @@ EOF
     test ! -e "$SCTL_LOG"
 
     # Review finding: an imessage-deploy.ts needed result other than 0 or 3 fails the units step, so a
-    # broken check never lets a switch pass without the staged bridge. The stand-in bun runs the script with sh.
+    # broken check never lets a switch pass without the staged bridge. Also, STATE_DIRECTORY from a caller
+    # such as an older crewship-pull must be unset before both imessage-deploy.ts calls.
+    # The stand-in bun runs the script with sh.
     mkdir -p "$HOME/.local/bin" "$HOME/.local/share/crewship/imessage/stage"
-    printf '#!/bin/sh\n[ "$1" = needed ] && exit "$NEEDED_RC"\necho deployed > "$TMPDIR/deployed"\n' > "$HOME/.local/bin/imessage-deploy.ts"
+    printf '#!/bin/sh\nif [ -n "''${STATE_DIRECTORY+x}" ]; then\n  echo "STATE_DIRECTORY leaked to imessage-deploy.ts ''${1:-deploy}: $STATE_DIRECTORY" >&2\n  exit 9\nfi\n[ "$1" = needed ] && exit "$NEEDED_RC"\necho deployed > "$TMPDIR/deployed"\n' > "$HOME/.local/bin/imessage-deploy.ts"
     chmod +x "$HOME/.local/bin/imessage-deploy.ts"
     # The activation's own units step, as a switch runs it with set -e.
-    units_step() { NEEDED_RC=$1 oldGenPath=$PWD/failed newGenPath=$PWD/failed \
+    units_step() { NEEDED_RC=$1 STATE_DIRECTORY=$2 oldGenPath=$PWD/failed newGenPath=$PWD/failed \
       sh -ec "$(sed -e 's|[^" ]*/bin/bun"|sh"|' ${imessageStep})"; }
-    units_step 0
-    test ! -e "$TMPDIR/deployed"
-    units_step 3
-    test -e "$TMPDIR/deployed"
-    rm "$TMPDIR/deployed"
-    if units_step 1; then echo "a failed imessage-deploy.ts needed check passed the units step" >&2; exit 1; fi
+    for leaked_state in "$TMPDIR/root-state" ""; do
+      units_step 0 "$leaked_state"
+      test ! -e "$TMPDIR/deployed"
+      units_step 3 "$leaked_state"
+      test -e "$TMPDIR/deployed"
+      rm "$TMPDIR/deployed"
+    done
+    rc=0
+    units_step 1 "$TMPDIR/root-state" || rc=$?
+    if [ "$rc" -ne 1 ]; then echo "expected imessage-deploy.ts needed failure exit 1, got $rc" >&2; exit 1; fi
     test ! -e "$TMPDIR/deployed"
     touch $out
   '';
