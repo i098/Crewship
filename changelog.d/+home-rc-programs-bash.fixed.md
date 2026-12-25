@@ -1,0 +1,1 @@
+A home switch with the runner-up build gate or the fleet browsers no longer fails with `Permission denied` on `~/.profile`: the build-gate PATH order and the browser defaults now come from Home Manager's own `~/.profile` and `~/.bashrc`, which it links into the read-only Nix store, instead of an activation step that edited those files.

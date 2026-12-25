@@ -88,31 +88,27 @@ in
       '';
     });
 
-  # Write the build-gate PATH block into .profile and .bashrc without requiring programs.bash.enable.
-  home.activation.buildGatePath = lib.mkIf (ru.enabled && ru.buildGate) (
-    lib.hm.dag.entryAfter [ "writeBoundary" ] ''
-      for rc in "$HOME/.profile" "$HOME/.bashrc"; do
-        if [ -z "''${DRY_RUN:-}" ]; then
-          touch "$rc"
-          if ! grep -q '^# BEGIN crewship build gate$' "$rc"; then
-            cat >> "$rc" <<'CREWSHIP_BUILD_GATE'
-
-# BEGIN crewship build gate
-# Keep the gate shims (cargo, blaze) before rustup binaries.
-case ":$PATH:" in
-  *":$HOME/.local/bin:"*":$HOME/.cargo/bin:"*) ;;
-  *)
-    rest=$(printf '%s' "$PATH" | tr ':' '\n' | grep -vx -e "$HOME/.local/bin" -e "$HOME/.cargo/bin" | paste -sd: -)
-    PATH="$HOME/.local/bin:$HOME/.cargo/bin''${rest:+:$rest}"
-    ;;
-esac
-export PATH
-# END crewship build gate
-CREWSHIP_BUILD_GATE
-          fi
-        fi
-      done
-    ''
+  # Home Manager owns ~/.profile and ~/.bashrc (programs.bash in base.nix links them into the read-only
+  # store), so the build-gate PATH block goes through programs.bash; an activation edit of either file fails
+  # with Permission denied. mkAfter keeps the block after every other PATH change.
+  programs.bash = lib.mkIf (ru.enabled && ru.buildGate) (
+    let
+      block = ''
+        # Keep the gate shims (cargo, blaze) before rustup binaries.
+        case ":$PATH:" in
+          *":$HOME/.local/bin:"*":$HOME/.cargo/bin:"*) ;;
+          *)
+            rest=$(printf '%s' "$PATH" | tr ':' '\n' | grep -vx -e "$HOME/.local/bin" -e "$HOME/.cargo/bin" | paste -sd: -)
+            PATH="$HOME/.local/bin:$HOME/.cargo/bin''${rest:+:$rest}"
+            ;;
+        esac
+        export PATH
+      '';
+    in
+    {
+      profileExtra = lib.mkAfter block;
+      initExtra = lib.mkAfter block;
+    }
   );
 
   # Stop legacy user-level CI units AFTER Home Manager's link-collision check (writeBoundary)
