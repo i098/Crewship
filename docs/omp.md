@@ -175,6 +175,7 @@ This also affects a Luna fallback from `openai-codex` to direct OpenAI.
 
 A primary Firstmate session that edits, browses, scrapes and restarts things itself gets slow and loses track of the owner.
 This guard blocks that work in the primary session, so the main chat hands it to a subagent.
+Quick read-only lookups stay in the main chat.
 It is off by default.
 
 Switch it on for one Firstmate home with `touch <home>/config/thin-main`.
@@ -187,16 +188,24 @@ In the primary session:
 | --- | --- |
 | `task`, `wait`, `ask`, `todo`, `skill_check`, memory and watcher tools | runs |
 | `write` to `agent://`, `proc://`, `out://`, `local://`; `write` and `edit` under the home's `data/` and `state/` | runs |
-| `bin/fm-*.sh`, `tasks-axi`, `quota-axi` | runs |
-| `read`, `grep`, `glob`, `find`, `web_search`; read-only `git`, `gh` and `gh-axi`; `ls`, `cat`, `rg` and similar | runs, within the budget |
-| `edit` or `write` of other files, `eval`, browser, MCP and all other tools and shell commands | blocked |
+| `bin/fm-*.sh`, `tasks-axi`, `quota-axi`, `lavish-axi` (not `share`, `export`, `setup` or `update`) | runs |
+| `read` (files and web pages), `grep`, `glob`, `find`, `web_search`; read-only `git`, `gh` and `gh-axi`; `ls`, `cat`, `rg`, `jq`, `find`, `sed -n` and similar | runs, counted as a lookup |
+| MCP tools that read | runs, counted as a lookup |
+| `edit` or `write` of other files, `eval`, browser, MCP tools that change things, and all other tools and shell commands | blocked |
 
 A shell line runs only when every command on it is allowed.
 A line with a command substitution, a subshell, a heredoc or a redirect to a file is blocked.
+`find` with `-delete` or `-exec`, and any `sed` script that does more than print, are blocked.
 The block tells the model to give the work to a subagent with the `task` tool.
 
-**Budget.** The main chat gets 6 direct calls for each owner message; write another number into `config/thin-main` to change that.
-Reads of `data/`, `state/`, skills and agent results do not count, and hand-off and supervision calls never stop.
+**MCP tools.** A tool reads when its own name starts with `get`, `list`, `search`, `find` or `read`, or its server marks it read-only.
+A name that says `create`, `delete`, `update`, `add`, `remove`, `send`, `buy`, `login`, `learn` or `feedback` is blocked even then.
+To allow one more tool, write its full name on a line of `config/thin-main`, for example `mcp__myserver_call_query`.
+The same rule covers an MCP tool that runs as a `bash` command.
+
+**Reminder.** After 15 lookups for one owner message, each further lookup runs and adds a reminder to answer or hand off.
+Write another number on a line of `config/thin-main` to change the limit.
+Reads of `data/`, `state/`, skills and agent results do not count, and neither do hand-off and supervision calls.
 A watcher wake is not an owner message and does not reset the count.
 
 **One turn without the guard.** Type `/direct` before your message, or `/direct <message>` to send both at once.
@@ -205,7 +214,7 @@ The guard does not act on subagents, crewmates, scouts, second mates, non-intera
 It tells the primary session from another one by the session lock in `state/.lock`.
 When no live lock is there, every call runs and the session shows one warning.
 
-It is a seatbelt, not a barrier: it reads the command text, and an allowed script can still do anything.
+It is a seatbelt, not a barrier: it reads the command text and the tool name, and an allowed script can still do anything.
 
 ## Advisor
 

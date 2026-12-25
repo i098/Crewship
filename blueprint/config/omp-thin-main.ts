@@ -1,12 +1,15 @@
 /**
- * Thin main chat: the primary Firstmate session coordinates, and subagents do the work.
+ * Thin main chat: the primary Firstmate session coordinates and looks things up,
+ * and subagents do the work.
  *
  * Why: a main chat that edits, browses, scrapes and restarts things gets slow and
  * loses track of the owner. A written rule did not stop that, so this blocks the call.
+ * Quick read-only lookups stay, or every small question would cost a subagent.
  *
- * Opt in per home with `touch <home>/config/thin-main`; a number in the file sets the
- * budget of direct tool calls per owner message (default 6). Remove the file to switch
- * off. `/direct` lifts the guard for one turn. Subagents, workers, second mates and
+ * Opt in per home with `touch <home>/config/thin-main`. In that file, a number sets
+ * how many lookups per owner message pass without a reminder (default 15), and any
+ * other line names one more tool to allow. Remove the file to switch off.
+ * `/direct` lifts the guard for one turn. Subagents, workers, second mates and
  * other omp sessions are not touched, and when the session lock cannot say which
  * session this is, every call runs and the owner sees one notice.
  *
@@ -37,12 +40,26 @@ interface Api {
 	on(event: string, handler: (event: Event, ctx: Ctx) => unknown): void;
 	registerCommand(name: string, command: { description: string; handler: (args: string, ctx: Ctx) => void }): void;
 	sendUserMessage(text: string, options?: { deliverAs?: "steer" }): unknown;
+	getAllTools(): Array<{ name: string; mcpToolName?: string; mcpReadOnlyHint?: boolean }>;
 }
 
-const DEFAULT_BUDGET = 6;
+/** `free` never counts, `direct` is a counted lookup, `blocked` never runs. */
+type Verdict = "free" | "direct" | "blocked";
+type Tool = ReturnType<Api["getAllTools"]>[number];
+
+const DEFAULT_BUDGET = 15;
 // Firstmate starts every message it types into a session with this (bin/fm-operational-input.sh).
 const OPERATIONAL_MARK = "\u2063";
 const BLOCKED = "Thin main chat: give this to a subagent with the task tool.";
+
+// An MCP tool reads when its own name starts like a read or its server marks it
+// read-only, and no part of the name says it changes something.
+const READ_VERB = /^(get|list|search|find|read)([_-]|$)/;
+const WRITE_VERB = /(^|[_-])(create|delete|update|add|remove|send|buy|login|learn|feedback)([_-]|$)/;
+// The sed scripts that only print: `p`, `12,40p`, `/from/,/to/p`, joined by `;`.
+const ADDRESS = String.raw`(?:\d+|\$|\/(?:[^\/\\\n]|\\.)*\/)`;
+const PRINT = String.raw`(?:${ADDRESS}(?:,\+?${ADDRESS})?)?p`;
+const SED_PRINT = new RegExp(`^${PRINT}(?:;${PRINT})*$`);
 
 // Hand-off, waiting, asking, memory and watcher tools: the main chat's own job.
 const FREE_TOOLS = new Set([
@@ -50,10 +67,13 @@ const FREE_TOOLS = new Set([
 	"fm_watch_arm_omp", "think", "goal", "checkpoint", "rewind", "context_notes", "new_context",
 ]);
 const LOOK_TOOLS = new Set(["read", "grep", "glob", "find"]);
-// Commands that supervise or remember (free), and commands that only look (counted).
-const COORDINATE = new Set(["tasks-axi", "quota-axi", "skill_check", "retain", "recall", "reflect", "memory_edit", "unii_zoom"]);
+// Commands that supervise or remember (free; `web_search` counts on its own tool_call),
+// and commands that only look (counted).
+const COORDINATE = new Set([
+	"tasks-axi", "quota-axi", "skill_check", "retain", "recall", "reflect", "memory_edit", "unii_zoom", "web_search",
+]);
 const LOOK = new Set([
-	"ls", "cat", "head", "tail", "wc", "grep", "rg", "pwd", "date", "echo", "printf", "stat", "file", "which",
+	"ls", "cat", "head", "tail", "wc", "grep", "pwd", "date", "echo", "printf", "stat", "file", "which",
 	"basename", "dirname", "realpath", "readlink", "cut", "tr", "jq", "column", "true", "false", "test", "[",
 ]);
 const GIT_LOOK = new Set([
@@ -61,62 +81,36 @@ const GIT_LOOK = new Set([
 	"cat-file", "shortlog", "grep", "for-each-ref",
 ]);
 
-/**
- * The words of each command on a shell line, or undefined when the line holds
- * something this cannot follow: a substitution, a subshell, a heredoc, or a
- * redirect that writes a file.
- */
+// One token of a shell line. What no branch matches (a substitution, a subshell, a
+// heredoc, a redirect that writes a file) makes the whole line unreadable.
+const TOKEN =
+	/(?<end>[;&|\n])|(?<space>[ \t])|(?<redirect>>&[12](?![\w./-])|>>?[ \t]*\/dev\/null(?![\w./-])|<(?![<>&(]))|'(?<single>[^']*)'|"(?<double>(?:[^"\\`$]|\\[\s\S]|\$(?!\())*)"|\\(?<escaped>[\s\S])|(?<plain>(?:[^ \t\n;&|<>()'"\\`$]|\$(?!['(]))+)/y;
+
+/** The words of each command on a shell line, or undefined when it cannot be read. */
 export function splitCommands(line: string): string[][] | undefined {
-	const commands: string[][] = [];
-	let words: string[] = [];
+	const commands: string[][] = [[]];
 	let word: string | undefined;
 	const endWord = () => {
-		if (word !== undefined) words.push(word);
+		if (word !== undefined) commands[commands.length - 1].push(word);
 		word = undefined;
 	};
-	const endCommand = () => {
-		endWord();
-		if (words.length) commands.push(words);
-		words = [];
-	};
-	const add = (text: string) => (word = (word ?? "") + text);
-	for (let i = 0; i < line.length; i++) {
-		const c = line[i];
-		if (c === "'") {
-			const end = line.indexOf("'", i + 1);
-			if (end < 0) return undefined;
-			add(line.slice(i + 1, end));
-			i = end;
-		} else if (c === '"') {
-			add("");
-			for (i++; line[i] !== '"'; i++) {
-				if (i >= line.length || line[i] === "`" || line.startsWith("$(", i)) return undefined;
-				add(line[i] === "\\" ? (line[++i] ?? "") : line[i]);
-			}
-		} else if (c === "\\") {
-			const next = line[++i] ?? "";
-			if (next !== "\n") add(next);
-		} else if (c === "`" || c === "(" || c === ")" || line.startsWith("$'", i)) {
-			return undefined;
-		} else if (c === "#" && word === undefined) {
-			while (i + 1 < line.length && line[i + 1] !== "\n") i++;
-		} else if (c === ">" || c === "<") {
-			// Allowed: read from a file, copy a file descriptor, or discard output.
-			const redirect = /^(?:>&[12](?![\w./-])|>>?[ \t]*\/dev\/null(?![\w./-])|<(?![<>&(]))/.exec(line.slice(i));
-			if (!redirect) return undefined;
-			if (/^\d$/.test(word ?? "")) word = undefined;
+	for (TOKEN.lastIndex = 0; TOKEN.lastIndex < line.length; ) {
+		const token = TOKEN.exec(line)?.groups;
+		if (!token) return undefined;
+		const { end, space, redirect, single, double, escaped, plain } = token;
+		if (plain?.startsWith("#") && word === undefined) {
+			const newline = line.indexOf("\n", TOKEN.lastIndex);
+			TOKEN.lastIndex = newline < 0 ? line.length : newline;
+		} else if (end || space || redirect) {
+			if (redirect && /^\d$/.test(word ?? "")) word = undefined; // the `2` of `2>`
 			endWord();
-			i += redirect[0].length - 1;
-		} else if (c === ";" || c === "&" || c === "|" || c === "\n") {
-			endCommand();
-		} else if (c === " " || c === "\t") {
-			endWord();
-		} else {
-			add(c);
+			if (end) commands.push([]);
+		} else if (escaped !== "\n") {
+			word = (word ?? "") + (plain ?? single ?? double?.replace(/\\([\s\S])/g, "$1") ?? escaped);
 		}
 	}
-	endCommand();
-	return commands;
+	endWord();
+	return commands.filter((words) => words.length > 0);
 }
 
 function looksOnlyGit(args: string[]): boolean {
@@ -131,26 +125,43 @@ function looksOnlyGit(args: string[]): boolean {
 	return GIT_LOOK.has(sub);
 }
 
-function commandVerdict(words: string[], roots: string[]): Verdict {
+function looksOnlyGh([noun, verb]: string[]): boolean {
+	if (noun === "search") return true;
+	if (noun === "auth") return verb === "status";
+	return /^(pr|issue|run|repo|release|workflow)$/.test(noun ?? "") && /^(view|list|diff|checks|status)$/.test(verb ?? "");
+}
+
+/** Commands whose arguments decide whether they only look. */
+const BY_ARGS = new Map<string, (args: string[]) => boolean>([
+	["git", looksOnlyGit],
+	["gh", looksOnlyGh],
+	["gh-axi", looksOnlyGh],
+	// The next three can run a program or write a file through an argument.
+	["rg", (args) => !args.some((a) => /^--(pre|hostname-bin)/.test(a))],
+	["find", (args) => !args.some((a) => /^-(delete|exec|execdir|ok|okdir|fls|fprint0?|fprintf)$/.test(a))],
+	["sed", ([flag, script, ...files]) => flag === "-n" && SED_PRINT.test(script ?? "") && !files.some((f) => f.startsWith("-"))],
+]);
+
+/** Supervision, memory and hand-off commands: the main chat's own job, never counted. */
+function coordinates(name: string, args: string[], roots: string[]): boolean {
+	if (COORDINATE.has(name)) return true;
+	if (name === "ratchet") return args[0] === "approve";
+	// `share` publishes, `export` writes a file, `setup` and `update` install.
+	if (name === "lavish-axi") return !args.some((a) => /^(share|export|setup|update)$/.test(a));
+	const root = roots.find((dir) => name.startsWith(`${dir}/`));
+	return /^(\.\/)?bin\/fm-[\w-]+\.sh$/.test(root ? name.slice(root.length + 1) : name);
+}
+
+function commandVerdict(words: string[], roots: string[], mayRead: (tool: string) => boolean): Verdict {
 	let i = 0;
 	while (/^FM_[A-Z0-9_]*=/.test(words[i] ?? "")) i++;
 	if (words[i] === "timeout" && /^\d+[smh]?$/.test(words[i + 1] ?? "")) i += 2;
 	const [name, ...args] = words.slice(i);
-	if (name === undefined) return "free"; // only FM_ assignments
-	if (/^(\.\/)?bin\/fm-[\w-]+\.sh$/.test(name)) return "free";
-	if (roots.some((root) => name.startsWith(`${root}/bin/`) && /^fm-[\w-]+\.sh$/.test(name.slice(root.length + 5)))) return "free";
-	if (COORDINATE.has(name) || (name === "ratchet" && args[0] === "approve")) return "free";
-	if (name === "git") return looksOnlyGit(args) ? "direct" : "blocked";
-	if (name === "gh" || name === "gh-axi") {
-		const [noun, verb] = args;
-		const looks =
-			noun === "search" ||
-			(noun === "auth" && verb === "status") ||
-			(/^(pr|issue|run|repo|release|workflow)$/.test(noun ?? "") && /^(view|list|diff|checks|status)$/.test(verb ?? ""));
-		return looks ? "direct" : "blocked";
-	}
-	if (name === "rg" && args.some((a) => a.startsWith("--pre"))) return "blocked";
-	return LOOK.has(name) ? "direct" : "blocked";
+	if (name === undefined || coordinates(name, args, roots)) return "free"; // or only FM_ assignments
+	// An MCP tool run as a command raises its own tool_call too, and that one counts it.
+	if (name.startsWith("mcp__")) return mayRead(name) ? "free" : "blocked";
+	const looks = BY_ARGS.get(name)?.(args) ?? LOOK.has(name);
+	return looks ? "direct" : "blocked";
 }
 
 /** `path` with symlinks resolved as far as it exists, so a link cannot lead out of the notes. */
@@ -191,7 +202,14 @@ function editsNotes(input: Input, note: (path: string) => boolean): boolean {
 	return targets.length > 0 && targets.every(note);
 }
 
-function verdict(tool: string, input: Input, cwd: string, home: string): Verdict {
+/** A shell line is as restricted as its most restricted command. */
+function shellVerdict(line: string, roots: string[], mayRead: (tool: string) => boolean): Verdict {
+	const each = splitCommands(line)?.map((words) => commandVerdict(words, roots, mayRead));
+	if (!each || each.includes("blocked")) return "blocked";
+	return each.includes("direct") ? "direct" : "free";
+}
+
+function verdict(tool: string, input: Input, cwd: string, home: string, mayRead: (tool: string) => boolean): Verdict {
 	if (FREE_TOOLS.has(tool)) return "free";
 	const note = (path: string) => isNote(path, cwd, home);
 	const path = typeof input.path === "string" ? input.path : "";
@@ -203,14 +221,15 @@ function verdict(tool: string, input: Input, cwd: string, home: string): Verdict
 	if (tool === "web_search") return "direct";
 	if (tool === "write") return /^(out|agent|proc|local):\/\//.test(path) || note(path) ? "free" : "blocked";
 	if (tool === "edit") return editsNotes(input, note) ? "free" : "blocked";
-	if (tool === "bash") {
-		const commands = splitCommands(String(input.command ?? ""));
-		const roots = [cwd, home];
-		const each = commands?.map((words) => commandVerdict(words, roots));
-		if (!each || each.includes("blocked")) return "blocked";
-		return each.includes("direct") ? "direct" : "free";
-	}
-	return "blocked";
+	if (tool === "bash") return shellVerdict(String(input.command ?? ""), [cwd, home], mayRead);
+	return mayRead(tool) ? "direct" : "blocked";
+}
+
+/** An MCP tool that only reads, by its server's mark or its own name. */
+function readsOnly(tool: Tool | undefined): boolean {
+	const name = tool?.mcpToolName;
+	if (name === undefined || WRITE_VERB.test(name)) return false;
+	return tool?.mcpReadOnlyHint === true || READ_VERB.test(name);
 }
 
 function parentOf(pid: number): number {
@@ -249,35 +268,39 @@ export default function thinMain(pi: Api) {
 		ctx.ui?.notify?.(`Thin main chat is NOT guarding this session: ${why}. All tools run.`, "warning");
 	}
 
-	function guard(tool: string, input: Input, ctx: Ctx): { block: true; reason: string } | undefined {
+	/** The lines of `config/thin-main` when this is the session to guard. */
+	function optedIn(ctx: Ctx, cwd: string, home: string): string[] | undefined {
 		if (ctx.agent?.kind === "sub" || ctx.hasUI === false) return;
-		const cwd = ctx.cwd ?? process.cwd();
-		const home = resolve(process.env.FM_HOME || process.env.FM_ROOT_OVERRIDE || cwd);
 		let setting: string;
 		try {
-			setting = readFileSync(join(process.env.FM_CONFIG_OVERRIDE || join(home, "config"), "thin-main"), "utf8").trim();
+			setting = readFileSync(join(process.env.FM_CONFIG_OVERRIDE || join(home, "config"), "thin-main"), "utf8");
 		} catch {
 			return; // not opted in
 		}
 		// Only a session in a firstmate checkout can be the primary, and a second mate is not.
 		if (!existsSync(join(cwd, "bin", "fm-wake-drain.sh")) || existsSync(join(home, ".fm-secondmate-home"))) return;
 		const owner = ctx.agent ? lockOwner(process.env.FM_STATE_OVERRIDE || join(home, "state")) : "unknown";
-		if (owner === "other") return;
-		if (owner === "unknown") return warnOnce(ctx, "no live session lock says which session this is");
-		if (override === "now") return;
+		if (owner === "unknown") warnOnce(ctx, "no live session lock says which session this is");
+		return owner === "primary" ? setting.split("\n").map((line) => line.trim()) : undefined;
+	}
 
-		const kind = verdict(tool, input, cwd, home);
+	function guard(tool: string, input: Input, ctx: Ctx) {
+		const cwd = ctx.cwd ?? process.cwd();
+		const home = resolve(process.env.FM_HOME || process.env.FM_ROOT_OVERRIDE || cwd);
+		const lines = optedIn(ctx, cwd, home);
+		if (!lines || override === "now") return;
+
+		// The owner's own list first, then the read-only rule.
+		const mayRead = (name: string) => lines.includes(name) || readsOnly(pi.getAllTools().find((t) => t.name === name));
+		const kind = verdict(tool, input, cwd, home, mayRead);
 		if (kind === "blocked") return { block: true, reason: BLOCKED };
 		if (kind === "free") return;
-		const budget = /^\d+$/.test(setting) ? Number(setting) : DEFAULT_BUDGET;
-		if (used >= budget) {
-			return {
-				block: true,
-				reason: `Thin main chat: ${budget} direct tool calls since the last owner message, so answer the owner now or give this to a subagent with the task tool.`,
-			};
-		}
-		used++;
-		return;
+		const budget = Number(lines.find((line) => /^\d+$/.test(line)) ?? DEFAULT_BUDGET);
+		if (++used <= budget) return;
+		// A reminder, never a block: the owner wants quick lookups to stay.
+		return {
+			additionalContext: `Thin main chat reminder: ${used} lookups since the last owner message (reminder above ${budget}). Answer the owner, or give the rest to a subagent with the task tool.`,
+		};
 	}
 
 	pi.on("tool_call", (event, ctx) => {
