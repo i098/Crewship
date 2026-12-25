@@ -125,6 +125,9 @@ let
     [Unit]
     Description=iMessage bridge front, follows the active slot (Crewship managed)
     After=network-online.target
+    # With no deployed slot there is nothing to follow; a switch with no Photon credentials skips the deploy and
+    # still passes when systemd skips this unit instead of letting follow exit 78.
+    ConditionPathExists=%S/fm-imessage/active
 
     [Service]
     Restart=always
@@ -195,7 +198,7 @@ let
     StateDirectoryMode=0700
     UMask=0077
     ${fmMountPreLines [ "state" "config" "data" ]}ExecStartPre=/bin/sh -c 'exec "${bunPkg}/bin/bun" selfheal.ts start'
-    ExecStart=/bin/sh -c 'set -a; . "$$HOME/super.env"; set +a; exec "${bunPkg}/bin/bun" bridge.ts'
+    ExecStart=${bunPkg}/bin/bun bridge.ts
     WatchdogSec=300
     WatchdogSignal=SIGTERM
     NotifyAccess=all
@@ -234,7 +237,7 @@ let
 
     [Service]
     Type=simple
-    ExecStart=/bin/sh -c 'set -a; . "$$HOME/super.env"; set +a; TUNNEL_TOKEN="$$${imessageCardTokenEnv}" exec "${cloudflaredPkg}/bin/cloudflared" tunnel --config /dev/null --no-autoupdate --metrics ${imessageCardMetrics} run'
+    ExecStart=/bin/sh -c 'TUNNEL_TOKEN="$$${imessageCardTokenEnv}" exec "${cloudflaredPkg}/bin/cloudflared" tunnel --config /dev/null --no-autoupdate --metrics ${imessageCardMetrics} run'
     Restart=always
     RestartSec=5
 
@@ -254,7 +257,7 @@ let
     Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
     UMask=0077
     NoNewPrivileges=yes
-    ExecStart=${localBin}/fm-signal --account ${signal.account or ""} --secrets-file ${signal.secrets_file or "${home}/super.env"} --signal-cli ${signalCliPkg}/bin/signal-cli
+    ExecStart=${localBin}/fm-signal --account ${signal.account or ""} --secrets-file ${signal.secrets_file or "${home}/.config/crewship-signal.env"} --signal-cli ${signalCliPkg}/bin/signal-cli
     Restart=on-failure
     RestartSec=30
 

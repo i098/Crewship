@@ -196,12 +196,12 @@ crewship:
   #   bluebubbles:
   #     relays:                      # in failover order
   #       - url: http://<relay>:1234
-  #         password_env: BLUEBUBBLES_PASSWORD   # the default; a variable name in ~/super.env
+  #         password_env: BLUEBUBBLES_PASSWORD   # the default; a variable name in the service environment
   #     webhook_listen: <agent host address>:8766
   #   cards:                         # Optional: app cards; see imessage.md#cards
   #     url: https://cards.example.com   # the public hostname of the named card tunnel
   #     port: 8767                       # the default; the card-only loopback port
-  #     tunnel_token_env: CARDS_TUNNEL_TOKEN   # the default; a variable name in ~/super.env
+  #     tunnel_token_env: CARDS_TUNNEL_TOKEN   # the default; a variable name in the service environment
   #   web:                           # Optional: the web chat; see imessage.md#web-chat
   #     host: <hostname>   # the hostname that `tailscale serve` or the access gateway publishes the page under
   #     port: 8768                       # the default; the web chat loopback port
@@ -221,10 +221,10 @@ crewship:
   #   tailnet_hostname: rex
   # signal:              # Optional; save secrets sent to Signal's Note to Self. See ../apps/signal/README.md
   #   account: "+<country code><number>"   # the account signal-cli is linked to
-  #   secrets_file: /home/you/super.env    # the default is ~/super.env
+  #   secrets_file: /home/you/crewship-signal.env    # the default is ~/.config/crewship-signal.env
 ```
 
-See [iMessage credential loading](imessage.md#enable-it) for the shell format and security requirements of `~/super.env`.
+See [iMessage credentials](imessage.md#enable-it) for how the bridge and card tunnel read credentials from the service environment.
 Keep iMessage off by omitting `imessage`; omit `imessage.cards` to keep only the card tunnel off.
 
 `inspect` also enforces these rules:
