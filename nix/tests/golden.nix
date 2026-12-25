@@ -1490,6 +1490,37 @@ EOF
     '') [ "agent" "fleet" ]}
     touch $out
   '';
+  # Home Manager links ~/.profile and ~/.bashrc into the read-only store, so an activation step that writes either
+  # one fails the home switch with Permission denied and the host rolls back. The build-gate PATH order and the fleet
+  # browser defaults come from programs.bash instead: run each home's own files in a login and an interactive shell.
+  shellRcCheck = let
+    rcWriters = h: lib.attrNames (lib.filterAttrs
+      (_: e: lib.any (f: lib.hasInfix f (e.data or "")) [ "/.profile\"" "/.bashrc\"" ])
+      h.home.activation);
+    writers = rcWriters allHome ++ rcWriters fleetHome;
+  in
+  assert writers == [ ] || throw "activation steps write the Home Manager .profile or .bashrc: ${toString writers}";
+  pkgs.runCommand "crewship-shell-rc-from-programs-bash" { } ''
+    set -euo pipefail
+    # Runs bash on the home's own .bash_profile (login) or .bashrc (interactive) and prints what $2 expands to.
+    shell_reads() {
+      home=$TMPDIR/home-$RANDOM
+      mkdir -p "$home/oss-fleet/browsers"
+      # The files name the fixture's home, /home/crew, as the host's own files name its home.
+      for f in .bash_profile .profile .bashrc; do sed "s|/home/crew/|$home/|g" "$1/$f" > "$home/$f"; done
+      if [ -e "$1/oss-fleet/browsers/env.sh" ]; then cp "$1/oss-fleet/browsers/env.sh" "$home/oss-fleet/browsers/"; fi
+      # The rustup dir first and the shim dir last: the order a fresh login has before the gate block.
+      HOME=$home PATH="$home/.cargo/bin:${pkgs.coreutils}/bin:${pkgs.gnugrep}/bin:$home/.local/bin" \
+        ${pkgs.bash}/bin/bash $3 -c "printf '%s' \"$2\"" < /dev/null 2>/dev/null | sed "s|$home|~|g"
+    }
+    for mode in --login -i; do
+      path=$(shell_reads ${allHome.home-files} '$PATH' $mode)
+      case "$path" in "~/.local/bin:~/.cargo/bin:"*) ;; *) echo "build gate: bash $mode PATH is $path" >&2; exit 1 ;; esac
+      tier=$(shell_reads ${fleetHome.home-files} '$FLEET_BROWSER_TIER' $mode)
+      test "$tier" = obscura || { echo "fleet browsers: bash $mode FLEET_BROWSER_TIER is '$tier'" >&2; exit 1; }
+    done
+    touch $out
+  '';
   rollbackCheck = let
     managed = "${homeConfigurations.agent.activationPackage}/crewship-home-rollback";
     offline = "${offlineAgentHome.activationPackage}/crewship-home-rollback";
@@ -1882,6 +1913,7 @@ in
     token-suggestions-removal = tsRemovalCheck;
     worker-caps = workerCapsCheck;
     home-rollback = rollbackCheck;
+    shell-rc-from-programs-bash = shellRcCheck;
     omp-as-pi-finds-omp = ompAsPiCheck;
     tmp-inode-guard = tmpInodeGuardCheck;
     blaze-ram-cache = blazeCheck;

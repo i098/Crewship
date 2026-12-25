@@ -350,6 +350,21 @@ in
         cs.mkLink "fleet-browser-gc" "${userUnits}/fleet-browser-gc.timer";
     };
 
+  # Home Manager owns ~/.profile and ~/.bashrc (programs.bash in base.nix links them into the read-only
+  # store), so the browser defaults are sourced from there: an activation rewrite of either file replaced the
+  # store link with a plain file. mkBefore keeps the line first, so later lines can override its defaults.
+  programs.bash = lib.mkIf fleetBrowsersOn (
+    let
+      line = ''
+        . "${fleetBrowsersDir}/env.sh" 2>/dev/null
+      '';
+    in
+    {
+      profileExtra = lib.mkBefore line;
+      bashrcExtra = lib.mkBefore line;
+    }
+  );
+
   home.activation =
     lib.optionalAttrs desktopOn {
       crewshipDesktopDirs = lib.hm.dag.entryAfter [ "writeBoundary" ] ''
@@ -367,17 +382,6 @@ in
             printf '{}\n' > "${home}/.fleet-browser/cookies.json"
             chmod 0600 "${home}/.fleet-browser/cookies.json"
           fi
-          env_line='. "${fleetBrowsersDir}/env.sh" 2>/dev/null'
-          for rc in "${home}/.profile" "${home}/.bashrc"; do
-            if [ ! -f "$rc" ]; then
-              printf '%s\n' "$env_line" > "$rc"
-              chmod 0644 "$rc"
-            elif ! grep -Fqx "$env_line" "$rc"; then
-              tmp="$rc.crewship.tmp"
-              { printf '%s\n' "$env_line"; cat "$rc"; } > "$tmp"
-              mv -f "$tmp" "$rc"
-            fi
-          done
         fi
       '';
     };
