@@ -41,6 +41,13 @@ if [ -n "$why" ] && [ "$waited" -lt "$max_wait" ]; then log "wait: ${why//$'\n'/
 
 home_dir=$(getent passwd "$user" | cut -d: -f6)
 old=$(readlink -f "$P") old_home=$(readlink -f "$home_dir/.local/state/nix/profiles/home-manager")
+old_gen=
+old_link=$(readlink "$P" 2>/dev/null || true)
+case "${old_link##*/}" in
+  "${P##*/}"-*-link)
+    old_cand=${old_link##*/}; old_cand=${old_cand#"${P##*/}"-}; old_cand=${old_cand%-link}
+    case "$old_cand" in *[!0-9]*|"") ;; *) old_gen=$old_cand ;; esac ;;
+esac
 old_conf=$(readlink -f "$nix_conf" 2>/dev/null || true)
 # The installer owns nix-daemon.service, so no switch restarts it: reload a changed nix.conf (caches, keys) here.
 daemon() { [ "$(readlink -f "$nix_conf" 2>/dev/null || true)" = "$old_conf" ] || systemctl restart nix-daemon; }
@@ -72,8 +79,13 @@ fi
 if [ "$ok" = 1 ] && ! why=$(CREWSHIP_HEALTH_SETTLE=$settle "$libexec/crewship-health"); then log "health: $why"; ok=0; fi
 if [ "$ok" = 1 ]; then log "healthy"; exit 0; fi
 
-# Back to the generations from before this run; a switch that failed early made no new generation.
-if [ "$(readlink -f "$P")" != "$old" ]; then nix-env -p "$P" --rollback; fi
+# Restore the exact pre-switch generation; --rollback steps to current - 1 and misses $old when a higher generation existed.
+# Switch to $old_gen instead of appending a new link, so a later manual --rollback does not land on the failed generation;
+# fall back to --set only if $old_gen vanished or moved.
+if [ "$(readlink -f "$P")" != "$old" ]; then
+  if [ -n "$old_gen" ]; then nix-env -p "$P" --switch-generation "$old_gen" || true; fi
+  if [ "$(readlink -f "$P")" != "$old" ]; then nix-env -p "$P" --set "$old" || true; fi
+fi
 [ "$(readlink -f "$P")" = "$old" ] || { log "rollback did not reach $old"; exit 1; }
 "$old/bin/activate"
 daemon
