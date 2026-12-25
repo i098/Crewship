@@ -17,6 +17,7 @@ import pytest
 ROOT = Path(__file__).resolve().parent.parent
 VERIFY_BIN = ROOT / "blueprint/maintenance/crewship-verify"
 PULL_BIN = ROOT / "blueprint/maintenance/crewship-pull"
+NIXOS_SWITCH_BIN = ROOT / "blueprint/maintenance/crewship-nixos-switch"
 OLD_SPECTRUM = '{"name": "spectrum-ts", "version": "0.4.1"}\n'
 BOOTSTRAP_BIN = ROOT / "blueprint/nix/bootstrap.sh"
 RESTORE_BIN = ROOT / "blueprint/maintenance/crewship-restore-pre-nix-paths"
@@ -575,10 +576,9 @@ def _assert_firewall_released(tmp_path: Path, events: list[str], after: str) -> 
 
 
 def _nix_env(store: Path, nix_conf: Path, log_file: Path, sys_old: Path, sys_profile: Path) -> str:
-    """nix-env as the pull and bootstrap run it: `-p <profile> --rollback` for the system, and `-i <home>` from
-    home-manager's installPackages. `-i` builds a user-environment (allowSubstitutes = false) unless the store
-    still has it, and Nix refuses a local build at max-jobs 0; NIX_CONFIG outranks nix.conf. A live pull's
-    home switch failed this way under the fleet nix.conf."""
+    """nix-env as pull, crewship-nixos-switch, and bootstrap run it: `-i <home>` enforces max-jobs for local
+    user-environment builds, and `-p <profile>` handles `--switch-generation`, `--set`, and `--rollback` on
+    `<profile>-N-link` symlinks (falling back to sys_old on `--rollback` only for direct-symlink bootstrap tests)."""
     return f"""#!/bin/sh
 if [ "$1" = -i ]; then
   out={_q(store)}/user-environment-$(basename "$2")
@@ -592,9 +592,72 @@ if [ "$1" = -i ]; then
   echo "install:$(basename "$2")" >> {_q(log_file)}
   exit 0
 fi
-ln -sfn {_q(sys_old)} {_q(sys_profile)}
-echo 'rollback:system' >> {_q(log_file)}
+if [ "$1" = -p ]; then
+  prof=$2; op=$3; arg=${{4-}}
+  dir=$(dirname "$prof"); base=$(basename "$prof")
+  case "$op" in
+    --switch-generation)
+      echo "switch-gen:$arg" >> {_q(log_file)}
+      link="$dir/$base-$arg-link"
+      [ -L "$link" ] || {{ echo "error: profile version $arg does not exist" >&2; exit 1; }}
+      ln -sfn "$base-$arg-link" "$prof"
+      exit 0
+      ;;
+    --set)
+      echo "set:$(basename "$arg")" >> {_q(log_file)}
+      [ "${{CREWSHIP_TEST_REFUSE_SET-}}" != 1 ] || {{ echo "error: refusing --set" >&2; exit 1; }}
+      if [ -L "$prof" ] && [ "$(readlink -f "$prof")" = "$(readlink -f "$arg")" ]; then exit 0; fi
+      max=0
+      for f in "$dir/$base-"*-link; do
+        [ -L "$f" ] || continue
+        n=$(basename "$f"); n=${{n#"$base"-}}; n=${{n%-link}}
+        case "$n" in *[!0-9]*|"") continue ;; esac
+        [ "$n" -le "$max" ] || max=$n
+      done
+      next=$((max + 1))
+      ln -sfn "$arg" "$dir/$base-$next-link"
+      ln -sfn "$base-$next-link" "$prof"
+      exit 0
+      ;;
+    --rollback)
+      echo 'rollback:system' >> {_q(log_file)}
+      cur_link=$(readlink "$prof" 2>/dev/null || true)
+      cur_base=$(basename "$cur_link")
+      case "$cur_base" in
+        "$base"-*-link)
+          cur=${{cur_base#"$base"-}}; cur=${{cur%-link}}
+          prev=0
+          for f in "$dir/$base-"*-link; do
+            [ -L "$f" ] || continue
+            n=$(basename "$f"); n=${{n#"$base"-}}; n=${{n%-link}}
+            case "$n" in *[!0-9]*|"") continue ;; esac
+            if [ "$n" -lt "$cur" ] && [ "$n" -gt "$prev" ]; then prev=$n; fi
+          done
+          [ "$prev" -gt 0 ] || {{ echo "error: no older generation" >&2; exit 1; }}
+          ln -sfn "$base-$prev-link" "$prof"
+          exit 0
+          ;;
+      esac
+      ln -sfn {_q(sys_old)} {_q(sys_profile)}
+      exit 0
+      ;;
+  esac
+fi
+echo "unexpected nix-env args: $*" >&2
+exit 1
 """
+
+
+def _make_gen_profile(profile: Path, gens: dict[int, Path], current: int) -> None:
+    profile.parent.mkdir(parents=True, exist_ok=True)
+    for num, target in gens.items():
+        link = profile.parent / f"{profile.name}-{num}-link"
+        if link.is_symlink() or link.exists():
+            link.unlink()
+        link.symlink_to(target)
+    if profile.is_symlink() or profile.exists():
+        profile.unlink()
+    profile.symlink_to(f"{profile.name}-{current}-link")
 
 
 def _home_rollback(home_new: Path, log_file: Path) -> None:
@@ -1048,7 +1111,8 @@ def test_crewship_pull_rolls_back_and_does_not_retry_when_verify_fails(tmp_path:
     assert sys_profile.resolve().name == "sys-gen-1"
     events = log_file.read_text(encoding="utf-8").splitlines()
     assert "verify:1" in events
-    assert "rollback:system" in events
+    assert "set:sys-gen-1" in events
+    assert "rollback:system" not in events
     assert "activate:sys-old" in events
     assert "activate:home-old" in events
     _assert_firewall_released(tmp_path, events, "activate:sys-old")
@@ -1253,6 +1317,254 @@ exit 0
     events = log_file.read_text(encoding="utf-8").splitlines()
     assert "rollback:system" not in events
     assert events.index("restart:crewship-sysctl") < events.index("verify")
+
+
+@pytest.mark.parametrize("fail_at", ["system", "health", "verify"])
+def test_crewship_pull_rolls_back_to_exact_saved_generation_with_higher_gen(
+    tmp_path: Path, fail_at: str
+) -> None:
+    """CREW-278 / Pull.tla: when gen 4 is active and stale gen 5 already exists, a failed switch that appends
+    gen 6 must restore gen 4 directly instead of stepping back one link to gen 5 or appending gen 7."""
+    env, sys_profile, home_profile, log_file = _setup_pull_env(
+        tmp_path,
+        verify_rc=int(fail_at == "verify"),
+        new_firewall=True,
+        fail_at="" if fail_at == "verify" else fail_at,
+    )
+    sys_3 = tmp_path / "sys-gen-3"
+    sys_4 = tmp_path / "sys-gen-1"
+    sys_5 = tmp_path / "sys-gen-5"
+    sys_6 = tmp_path / "sys-gen-2"
+    sys_3.mkdir()
+    sys_5.mkdir()
+    _make_gen_profile(sys_profile, {3: sys_3, 4: sys_4, 5: sys_5}, current=4)
+    nix_stub = tmp_path / "bin/nix"
+    nix_stub.write_text(
+        nix_stub.read_text(encoding="utf-8").replace(
+            f"ln -sfn {_q(sys_6)} {_q(sys_profile)}",
+            f"nix-env -p {_q(sys_profile)} --set {_q(sys_6)}",
+        ),
+        encoding="utf-8",
+    )
+
+    res = subprocess.run(["bash", str(PULL_BIN)], env=env, capture_output=True, text=True, check=False)
+    assert res.returncode == 1, res.stdout + res.stderr
+    assert os.readlink(sys_profile) == "system-manager-4-link"
+    assert sys_profile.resolve() == sys_4.resolve()
+    assert not (sys_profile.parent / "system-manager-7-link").exists()
+    assert home_profile.resolve().name == "home-gen-1"
+    events = log_file.read_text(encoding="utf-8").splitlines()
+    assert "switch-gen:4" in events
+    assert "rollback:system" not in events
+    assert "activate:sys-old" in events
+    if fail_at != "system":
+        assert "activate:home-old" in events
+    else:
+        assert "activate:home-old" not in events
+
+    manual = subprocess.run(
+        ["nix-env", "-p", str(sys_profile), "--rollback"],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert manual.returncode == 0, manual.stderr
+    assert os.readlink(sys_profile) == "system-manager-3-link"
+    assert sys_profile.resolve() == sys_3.resolve()
+
+
+def test_crewship_pull_replay_bad_commits_never_lands_on_stale_bad_gen(tmp_path: Path) -> None:
+    """Replays the Pull.tla trace (MaxRev = 3, Bad = {2, 3}): rev 1 succeeds as gen 2, rev 2 appends gen 3
+    and rolls back to gen 2, and rev 3 appends gen 4 and rolls back to gen 2 instead of stale gen 3."""
+    env, sys_profile, home_profile, log_file = _setup_pull_env(tmp_path, verify_rc=0, new_firewall=True)
+    sys_0 = tmp_path / "sys-gen-0"
+    sys_1 = tmp_path / "sys-gen-1"
+    sys_bad_2 = tmp_path / "sys-gen-2"
+    sys_bad_3 = tmp_path / "sys-gen-3"
+    sys_0.mkdir()
+    _write_exe(sys_bad_3 / "bin/activate", f"#!/bin/sh\necho 'activate:sys-bad-3' >> {_q(log_file)}\n")
+    _make_gen_profile(sys_profile, {1: sys_0, 2: sys_1}, current=2)
+    repo = tmp_path / "state/fleet"
+    git_env = {
+        **os.environ,
+        "GIT_AUTHOR_NAME": "Test",
+        "GIT_AUTHOR_EMAIL": "test@example.invalid",
+        "GIT_COMMITTER_NAME": "Test",
+        "GIT_COMMITTER_EMAIL": "test@example.invalid",
+    }
+
+    for rev_idx, target in ((2, sys_bad_2), (3, sys_bad_3)):
+        (repo / "flake.nix").write_text(f"{{ rev = {rev_idx}; }}\n", encoding="utf-8")
+        subprocess.run(["git", "-C", str(repo), "add", "flake.nix"], env=git_env, check=True)
+        subprocess.run(
+            ["git", "-C", str(repo), "commit", "-q", "-m", f"rev-{rev_idx}"], env=git_env, check=True
+        )
+        sha = subprocess.run(
+            ["git", "-C", str(repo), "rev-parse", "HEAD"], capture_output=True, text=True, check=True
+        ).stdout.strip()
+        subprocess.run(
+            ["git", "-C", str(repo), "update-ref", "refs/remotes/origin/release", sha], check=True
+        )
+        nix_stub = tmp_path / "bin/nix"
+        nix_stub.write_text(
+            re.sub(
+                r"system-manager\*switch\*\)\n    [^\n]+",
+                f"system-manager*switch*)\n    nix-env -p {_q(sys_profile)} --set {_q(target)}",
+                nix_stub.read_text(encoding="utf-8"),
+            ),
+            encoding="utf-8",
+        )
+        _write_exe(
+            tmp_path / "bin/systemctl",
+            f"""#!/bin/sh
+if [ "$1" = "start" ] && [ "$2" = "crewship-verify.service" ]; then
+  echo 'verify:1' >> {_q(log_file)}
+  exit 1
+fi
+exit 0
+""",
+        )
+        res = subprocess.run(["bash", str(PULL_BIN)], env=env, capture_output=True, text=True, check=False)
+        assert res.returncode == 1, res.stdout + res.stderr
+        assert os.readlink(sys_profile) == "system-manager-2-link"
+        assert sys_profile.resolve() == sys_1.resolve()
+        assert home_profile.resolve().name == "home-gen-1"
+    assert (sys_profile.parent / "system-manager-3-link").resolve() == sys_bad_2.resolve()
+    assert (sys_profile.parent / "system-manager-4-link").resolve() == sys_bad_3.resolve()
+    assert not (sys_profile.parent / "system-manager-5-link").exists()
+
+
+@pytest.mark.parametrize("mutation", ["deleted", "repointed"])
+def test_crewship_pull_rollback_falls_back_to_set_when_old_gen_missing_or_repointed(
+    tmp_path: Path, mutation: str
+) -> None:
+    """If the saved generation link vanishes or moves before rollback, crewship-pull falls back to
+    `nix-env --set $old` so the profile still returns to the exact saved store path."""
+    env, sys_profile, home_profile, log_file = _setup_pull_env(tmp_path, verify_rc=1, new_firewall=True)
+    sys_4 = tmp_path / "sys-gen-1"
+    sys_5 = tmp_path / "sys-gen-5"
+    sys_6 = tmp_path / "sys-gen-2"
+    sys_5.mkdir()
+    _make_gen_profile(sys_profile, {4: sys_4, 5: sys_5}, current=4)
+    mutate = (
+        f"rm {_q(sys_profile.parent / 'system-manager-4-link')}"
+        if mutation == "deleted"
+        else f"ln -sfn {_q(sys_5)} {_q(sys_profile.parent / 'system-manager-4-link')}"
+    )
+    nix_stub = tmp_path / "bin/nix"
+    nix_stub.write_text(
+        nix_stub.read_text(encoding="utf-8").replace(
+            f"ln -sfn {_q(sys_6)} {_q(sys_profile)}",
+            f"{mutate}\n    nix-env -p {_q(sys_profile)} --set {_q(sys_6)}",
+        ),
+        encoding="utf-8",
+    )
+
+    res = subprocess.run(["bash", str(PULL_BIN)], env=env, capture_output=True, text=True, check=False)
+    assert res.returncode == 1, res.stdout + res.stderr
+    assert sys_profile.resolve() == sys_4.resolve()
+    assert home_profile.resolve().name == "home-gen-1"
+    events = log_file.read_text(encoding="utf-8").splitlines()
+    assert "switch-gen:4" in events
+    assert "set:sys-gen-1" in events
+    assert "activate:sys-old" in events
+    assert "activate:home-old" in events
+
+
+def test_crewship_pull_rollback_exits_when_set_cannot_reach_old(tmp_path: Path) -> None:
+    """When neither --switch-generation nor --set can restore $old, crewship-pull reports the error and
+    exits 1 without activating $old."""
+    env, sys_profile, _, log_file = _setup_pull_env(tmp_path, verify_rc=1, new_firewall=True)
+    sys_4 = tmp_path / "sys-gen-1"
+    sys_6 = tmp_path / "sys-gen-2"
+    _make_gen_profile(sys_profile, {4: sys_4}, current=4)
+    nix_stub = tmp_path / "bin/nix"
+    nix_stub.write_text(
+        nix_stub.read_text(encoding="utf-8").replace(
+            f"ln -sfn {_q(sys_6)} {_q(sys_profile)}",
+            f"rm {_q(sys_profile.parent / 'system-manager-4-link')}\n    ln -sfn {_q(sys_6)} {_q(sys_profile)}",
+        ),
+        encoding="utf-8",
+    )
+    env["CREWSHIP_TEST_REFUSE_SET"] = "1"
+
+    res = subprocess.run(["bash", str(PULL_BIN)], env=env, capture_output=True, text=True, check=False)
+    assert res.returncode == 1
+    assert f"rollback did not reach {sys_4.resolve()}" in res.stdout
+    assert "activate:sys-old" not in log_file.read_text(encoding="utf-8").splitlines()
+
+
+@pytest.mark.parametrize(
+    "case",
+    ["healthy", "fail-switch", "fail-health", "old-gen-deleted", "old-gen-repointed", "same-gen-fail"],
+)
+def test_crewship_nixos_switch_rolls_back_to_exact_saved_generation(tmp_path: Path, case: str) -> None:
+    """Same pattern as CREW-278 in crewship-nixos-switch: restore the saved pre-switch generation number
+    (falling back to --set if vanished or repointed), and keep it when new == old."""
+    stub_bin = tmp_path / "bin"
+    libexec = tmp_path / "libexec"
+    libexec.mkdir()
+    log_file = tmp_path / "nixos.log"
+    switch_bin = libexec / "crewship-nixos-switch"
+    switch_bin.symlink_to(NIXOS_SWITCH_BIN)
+    health_rc = 1 if case in {"fail-health", "old-gen-deleted", "old-gen-repointed", "same-gen-fail"} else 0
+    _write_exe(libexec / "crewship-health", f"#!/bin/sh\necho health:{health_rc} >> {_q(log_file)}\nexit {health_rc}\n")
+
+    sys_3 = tmp_path / "sys-gen-3"
+    sys_4 = tmp_path / "sys-gen-4"
+    sys_5 = tmp_path / "sys-gen-5"
+    sys_6 = tmp_path / "sys-gen-6"
+    for d, name in ((sys_3, "3"), (sys_4, "4"), (sys_5, "5"), (sys_6, "6")):
+        _write_exe(
+            d / "bin/switch-to-configuration",
+            f"#!/bin/sh\necho switch-to-cfg:{name}:$1 >> {_q(log_file)}\n"
+            f"if [ '{name}' = 6 ] && [ '{case}' = old-gen-deleted ]; then rm {_q(tmp_path / 'system-4-link')}; fi\n"
+            f"if [ '{name}' = 6 ] && [ '{case}' = old-gen-repointed ]; then ln -sfn {_q(sys_5)} {_q(tmp_path / 'system-4-link')}; fi\n"
+            f"if [ '{name}' = 6 ] && [ '{case}' = fail-switch ]; then exit 1; fi\n"
+            "exit 0\n",
+        )
+    profile = tmp_path / "system"
+    _make_gen_profile(profile, {3: sys_3, 4: sys_4, 5: sys_5}, current=4)
+    nix_conf = tmp_path / "nix.conf"
+    nix_conf.write_text(FLEET_NIX_CONF, encoding="utf-8")
+    _write_exe(stub_bin / "nix-env", _nix_env(tmp_path / "store", nix_conf, log_file, sys_4, profile))
+    env = {
+        **os.environ,
+        "PATH": f"{stub_bin}:{os.environ['PATH']}",
+        "CREWSHIP_NIXOS_PROFILE": str(profile),
+        "CREWSHIP_HEALTH_SETTLE": "0",
+    }
+    target = sys_4 if case == "same-gen-fail" else sys_6
+
+    res = subprocess.run(["bash", str(switch_bin), str(target)], env=env, capture_output=True, text=True, check=False)
+    events = log_file.read_text(encoding="utf-8").splitlines()
+    if case == "healthy":
+        assert res.returncode == 0, res.stdout + res.stderr
+        assert os.readlink(profile) == "system-6-link"
+        assert profile.resolve() == sys_6.resolve()
+        return
+    assert res.returncode == 1, res.stdout + res.stderr
+    assert profile.resolve() == sys_4.resolve()
+    assert "switch-to-cfg:4:switch" in events
+    assert "rollback:system" not in events
+    if case in {"fail-switch", "fail-health"}:
+        assert os.readlink(profile) == "system-4-link"
+        assert not (tmp_path / "system-7-link").exists()
+        assert "switch-gen:4" in events
+        manual = subprocess.run(
+            ["nix-env", "-p", str(profile), "--rollback"], env=env, capture_output=True, text=True, check=False
+        )
+        assert manual.returncode == 0, manual.stderr
+        assert os.readlink(profile) == "system-3-link"
+        assert profile.resolve() == sys_3.resolve()
+    elif case in {"old-gen-deleted", "old-gen-repointed"}:
+        assert "switch-gen:4" in events
+        assert "set:sys-gen-4" in events
+    else:
+        assert os.readlink(profile) == "system-4-link"
+        assert "switch-gen:4" not in events
+        assert events.count("set:sys-gen-4") == 1
 
 
 def _setup_bootstrap_env(

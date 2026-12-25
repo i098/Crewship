@@ -9,12 +9,23 @@ new=${1:?usage: crewship-nixos-switch <toplevel>}
 P=${CREWSHIP_NIXOS_PROFILE:-/nix/var/nix/profiles/system}
 libexec=$(dirname "${BASH_SOURCE[0]}")
 old=$(readlink -f "$P")
+old_gen=
+old_link=$(readlink "$P" 2>/dev/null || true)
+case "${old_link##*/}" in
+  "${P##*/}"-*-link)
+    old_cand=${old_link##*/}; old_cand=${old_cand#"${P##*/}"-}; old_cand=${old_cand%-link}
+    case "$old_cand" in *[!0-9]*|"") ;; *) old_gen=$old_cand ;; esac ;;
+esac
 ok=1
 nix-env -p "$P" --set "$new"
 "$new/bin/switch-to-configuration" switch || ok=0
 if [ "$ok" = 1 ] && why=$("$libexec/crewship-health"); then echo "crewship-nixos-switch: healthy"; exit 0; fi
 echo "crewship-nixos-switch: unhealthy${why:+: $why}; rolling back to $old" >&2
-nix-env -p "$P" --rollback
+# Restore the exact pre-switch generation; --rollback steps to current - 1 and misses $old when a higher generation existed.
+if [ "$(readlink -f "$P")" != "$old" ]; then
+  if [ -n "$old_gen" ]; then nix-env -p "$P" --switch-generation "$old_gen" || true; fi
+  if [ "$(readlink -f "$P")" != "$old" ]; then nix-env -p "$P" --set "$old" || true; fi
+fi
 [ "$(readlink -f "$P")" = "$old" ] || { echo "crewship-nixos-switch: rollback did not reach $old" >&2; exit 1; }
 "$old/bin/switch-to-configuration" switch || echo "crewship-nixos-switch: old generation switched with errors" >&2
 exit 1
