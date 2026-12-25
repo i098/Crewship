@@ -1,0 +1,1 @@
+An opt-in omp guard keeps the primary Firstmate session thin: with `<home>/config/thin-main` present it blocks edits, `eval`, browser work and other shell commands there, so the work goes to a subagent ([Thin main chat](docs/omp.md#thin-main-chat)).

@@ -36,6 +36,8 @@ With the `agents` profile on, `./ship.sh switch`:
 13. Installs `~/.omp/agent/extensions/fm-opus-effort-cap.ts` from [`blueprint/config/omp-opus-effort-cap.ts`](../blueprint/config/omp-opus-effort-cap.ts). See [Spawned Opus effort cap](configuration.md#spawned-opus-effort-cap).
 14. Installs the opt-in extension [`fm-gluttony.ts`](../blueprint/config/fm-gluttony.ts) as `~/.omp/agent/extensions/fm-gluttony.ts`.
     See [Gluttony mode](#gluttony-mode).
+    Also installs the opt-in [`omp-thin-main.ts`](../blueprint/config/omp-thin-main.ts) as `~/.omp/agent/extensions/fm-thin-main.ts`.
+    See [Thin main chat](#thin-main-chat).
 15. Installs the [kun](https://github.com/kunchenguid/kun) skill to `~/.agents/skills/kun` at the latest default-branch commit, and skips it while `.crewship-sha` there holds that commit. The global instructions tell agents to load it when unsure how to implement something.
 16. Installs the latest [compact-adviser](https://github.com/kunchenguid/compact-adviser) and the extension `~/.omp/agent/extensions/compact-adviser.ts` from [`blueprint/config/omp-compact-adviser.ts`](../blueprint/config/omp-compact-adviser.ts). Every apply rewrites the extension. On the first run it writes `~/.omp/agent/compact-adviser.json` in automatic mode with a 150000-token context budget, and it never rewrites an existing file. After each finished turn it sends a bounded excerpt of the session (recent replies, short tool results, your constraints) to TypeSafe Jev (`TYPESAFE_API_KEY` from the environment or `~/super.env`; with no key it does nothing). When Jev judges the checkpoint safe, the extension compacts the session: snapcompact up to three times (skipped when the session model is text-only), then `remote`, then `soft`. To keep a client's sessions off TypeSafe, list case-insensitive regular expressions in `~/.omp/agent/compact-adviser-deny.json`, for example `["client-name"]`. They are matched against the session directory and `FM_HOME`, `FM_*_OVERRIDE`; an invalid list excludes every session, and no list excludes none. Setting `COMPACT_ADVISER_DISABLE` to `1`, `true`, `yes` or `on` turns it off. In terminal sessions the extension sets the `compact-adviser` status key to `compact: <mode>`, the mode saved in `compact-adviser.json` (`hint`, `auto` or `off`). It shows `off` for an excluded session and for a missing, invalid or unreadable settings file, and it clears the key when the kill switch is set. The `status` segment of the status line shows it, and `/compact-adviser` refreshes it.
 
@@ -168,6 +170,42 @@ Re-check these APIs after `omp update`.
 Without the private worker APIs, the director still enters vibe mode, but workers keep the host's default models.
 Known caveat: direct `openai/gpt-6-luna` calls reject `tier.openai: ultrafast` with `Invalid service_tier argument`.
 This also affects a Luna fallback from `openai-codex` to direct OpenAI.
+
+## Thin main chat
+
+A primary Firstmate session that edits, browses, scrapes and restarts things itself gets slow and loses track of the owner.
+This guard blocks that work in the primary session, so the main chat hands it to a subagent.
+It is off by default.
+
+Switch it on for one Firstmate home with `touch <home>/config/thin-main`.
+Switch it off with `rm -f <home>/config/thin-main`; the next tool call runs without the guard.
+A session that started before Crewship installed the extension loads it only after you close and reopen it.
+
+In the primary session:
+
+| Call | Result |
+| --- | --- |
+| `task`, `wait`, `ask`, `todo`, `skill_check`, memory and watcher tools | runs |
+| `write` to `agent://`, `proc://`, `out://`, `local://`; `write` and `edit` under the home's `data/` and `state/` | runs |
+| `bin/fm-*.sh`, `tasks-axi`, `quota-axi` | runs |
+| `read`, `grep`, `glob`, `find`, `web_search`; read-only `git`, `gh` and `gh-axi`; `ls`, `cat`, `rg` and similar | runs, within the budget |
+| `edit` or `write` of other files, `eval`, browser, MCP and all other tools and shell commands | blocked |
+
+A shell line runs only when every command on it is allowed.
+A line with a command substitution, a subshell, a heredoc or a redirect to a file is blocked.
+The block tells the model to give the work to a subagent with the `task` tool.
+
+**Budget.** The main chat gets 6 direct calls for each owner message; write another number into `config/thin-main` to change that.
+Reads of `data/`, `state/`, skills and agent results do not count, and hand-off and supervision calls never stop.
+A watcher wake is not an owner message and does not reset the count.
+
+**One turn without the guard.** Type `/direct` before your message, or `/direct <message>` to send both at once.
+
+The guard does not act on subagents, crewmates, scouts, second mates, non-interactive sessions or omp sessions outside a Firstmate home.
+It tells the primary session from another one by the session lock in `state/.lock`.
+When no live lock is there, every call runs and the session shows one warning.
+
+It is a seatbelt, not a barrier: it reads the command text, and an allowed script can still do anything.
 
 ## Advisor
 

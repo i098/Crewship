@@ -771,6 +771,7 @@ in
       ".omp/agent/extensions/fm-unii-memory/memory.ts".source = ../../apps/imessage/memory.ts;
       ".omp/agent/extensions/fm-unii-memory/ste.ts".source = ../../apps/imessage/ste.ts;
       ".omp/agent/extensions/fm-gluttony.ts".source = ../../blueprint/config/fm-gluttony.ts;
+      ".omp/agent/extensions/fm-thin-main.ts".source = ../../blueprint/config/omp-thin-main.ts;
       ".omp/agent/extensions/rtk.ts".source = "${localPkgs.rtk-hook}/share/rtk-hook/omp/agent/extensions/rtk.ts";
 
       # Pinned compact-adviser module tree for compact-adviser.ts relative imports
