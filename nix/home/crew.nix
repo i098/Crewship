@@ -179,6 +179,9 @@ let
       if [ -x "$HOME/.local/bin/imessage-deploy.ts" ] && [ -d "$HOME/.local/share/crewship/imessage/stage" ]; then
         (
           # The activation PATH holds only home-manager's own tools, and the deploy tool runs flock and systemctl.
+          # Unset STATE_DIRECTORY so a caller with systemd StateDirectory= (such as an older crewship-pull)
+          # cannot redirect deploy.lock and bridge state into root's state directory.
+          unset STATE_DIRECTORY
           export FM_DEPLOY_SYSTEMCTL=${config.systemd.user.systemctlPath} FM_IMESSAGE_DIR="$HOME/.local/share/crewship/imessage" PATH="${pkgs.util-linux}/bin:$PATH"
           bun_bin="${cs.callPkg ../pkgs/bun.nix { }}/bin/bun"
           rc=0

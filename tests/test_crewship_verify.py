@@ -1076,6 +1076,78 @@ def test_crewship_pull_rolls_back_the_home_through_the_failed_generation(tmp_pat
     assert "activate:home-old" not in events
 
 
+@pytest.mark.parametrize("has_home_rollback", [True, False])
+def test_crewship_pull_clears_state_directory_on_every_runuser_call(
+    tmp_path: Path, has_home_rollback: bool
+) -> None:
+    """Goal: crewship-pull runs under systemd StateDirectory=/var/lib/crewship-pull; no command
+    it launches as the crew user via runuser (rex-crew, home-manager switch, home rollback with or
+    without crewship-home-rollback, and crewship-restore-pre-nix-paths) may inherit STATE_DIRECTORY."""
+    env, _, _, _ = _setup_pull_env(tmp_path, verify_rc=1, new_firewall=True)
+    check_log = tmp_path / "state-dir-checks.log"
+    record = (
+        f'if [ -n "${{STATE_DIRECTORY+x}}" ]; then '
+        f'echo "$1:SET=$STATE_DIRECTORY" >> {_q(check_log)}; '
+        f'else echo "$1:UNSET" >> {_q(check_log)}; fi'
+    )
+    probe = tmp_path / "probe-state-dir"
+    _write_exe(probe, f"#!/bin/sh\n{record}\n")
+
+    libexec = tmp_path / "libexec"
+    libexec.mkdir()
+    pull_copy = libexec / "crewship-pull"
+    pull_copy.write_bytes(PULL_BIN.read_bytes())
+    pull_copy.chmod(0o755)
+    for helper in ("crewship-firewall-release", "crewship-health"):
+        (libexec / helper).symlink_to(ROOT / "blueprint/maintenance" / helper)
+    _write_exe(
+        libexec / "crewship-restore-pre-nix-paths",
+        f'#!/bin/sh\n{_q(probe)} restore\nexec {_q(RESTORE_BIN)} "$@"\n',
+    )
+
+    _write_exe(
+        tmp_path / "home/.local/bin/rex-crew",
+        f'#!/bin/sh\n{_q(probe)} rex-crew\nprintf \'{{"result":{{"agents":[]}}}}\\n\'\n',
+    )
+
+    nix_stub = tmp_path / "bin/nix"
+    nix_text = nix_stub.read_text(encoding="utf-8")
+    nix_stub.write_text(
+        nix_text.replace(
+            "  *home-manager*switch*)\n",
+            f"  *home-manager*switch*)\n    {_q(probe)} home-switch\n",
+            1,
+        ),
+        encoding="utf-8",
+    )
+
+    if has_home_rollback:
+        _write_exe(
+            tmp_path / "home-gen-2/crewship-home-rollback",
+            f'#!/bin/sh\n{_q(probe)} home-rollback\n',
+        )
+        expected_rollback = "home-rollback:UNSET"
+    else:
+        old_activate = tmp_path / "home-gen-1/activate"
+        old_activate.write_text(
+            old_activate.read_text(encoding="utf-8").replace(
+                "#!/bin/sh\n", f"#!/bin/sh\n{_q(probe)} home-activate\n", 1
+            ),
+            encoding="utf-8",
+        )
+        old_activate.chmod(0o755)
+        expected_rollback = "home-activate:UNSET"
+
+    res = subprocess.run(["bash", str(pull_copy)], env=env, capture_output=True, text=True, check=False)
+    assert res.returncode == 1, res.stdout + res.stderr
+    assert check_log.read_text(encoding="utf-8").splitlines() == [
+        "rex-crew:UNSET",
+        "home-switch:UNSET",
+        expected_rollback,
+        "restore:UNSET",
+    ]
+
+
 def test_crewship_pull_rollback_takes_back_the_links_of_a_failed_home(tmp_path: Path) -> None:
     """A home switch that fails after its links leaves current-home on the old home, which home-manager moves
     only after a good activation. The rollback still puts the old node_modules folder and the old home profile
