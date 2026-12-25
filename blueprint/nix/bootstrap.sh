@@ -69,6 +69,15 @@ ref=path:$(nix flake archive --json "$ref" | sed 's/.*"path":"\(\/nix\/store\/[^
 P=${CREWSHIP_BOOTSTRAP_SYSTEM_PROFILE:-/nix/var/nix/profiles/system-manager-profiles/system-manager}
 # readlink -f prints a missing last path part too, so a host whose profile folder exists without a profile is caught.
 old=''; [ ! -e "$P" ] || old=$(readlink -f "$P")
+old_gen=''
+if [ -n "$old" ]; then
+  old_link=$(readlink "$P" 2>/dev/null || true)
+  case "${old_link##*/}" in
+    "${P##*/}"-*-link)
+      old_cand=${old_link##*/}; old_cand=${old_cand#"${P##*/}"-}; old_cand=${old_cand%-link}
+      case "$old_cand" in *[!0-9]*|"") ;; *) old_gen=$old_cand ;; esac ;;
+  esac
+fi
 home_dir=$(getent passwd "$user" 2>/dev/null | cut -d: -f6 || true)
 old_home=''
 if [ -n "$home_dir" ] && [ -e "$home_dir/.local/state/nix/profiles/home-manager" ]; then
@@ -97,7 +106,15 @@ rollback() {
   fi
   if [ -n "$old" ] && [ "$(readlink -f "$P" 2>/dev/null || true)" != "$old" ]; then
     keep_nft
-    nix-env -p "$P" --rollback
+    # Restore the exact pre-switch generation; --rollback steps to current - 1 and misses $old when a higher generation existed.
+    # Switch to $old_gen instead of appending a new link, so a later manual --rollback does not land on the failed generation;
+    # fall back to --set only if $old_gen vanished or moved.
+    if [ -n "$old_gen" ]; then nix-env -p "$P" --switch-generation "$old_gen" || true; fi
+    if [ "$(readlink -f "$P" 2>/dev/null || true)" != "$old" ]; then nix-env -p "$P" --set "$old" || true; fi
+    if [ "$(readlink -f "$P" 2>/dev/null || true)" != "$old" ]; then
+      echo "bootstrap: rollback did not reach $old" >&2
+      exit 1
+    fi
     "$old/bin/activate"
     systemctl restart nix-daemon
     release || echo "bootstrap: firewall release failed" >&2
