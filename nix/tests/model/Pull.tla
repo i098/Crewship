@@ -1,5 +1,6 @@
 ---------------------------- MODULE Pull ----------------------------
-\* crewship-pull (blueprint/maintenance/crewship-pull) and crewship-nixos-switch on several hosts while CI moves `release`.
+\* crewship-pull (blueprint/maintenance/crewship-pull) and crewship-nixos-switch on several hosts while CI moves `release`;
+\* bootstrap.sh (blueprint/nix/bootstrap.sh) uses the same exact-generation rollback on a single switch.
 \* Hosts only read: each one keeps its last handled commit locally and writes nothing to GitHub.
 \* The idle wait is left out: guard.smt2 checks it.
 \* Each host keeps its profile generation history `prof[h]` and active index `cur[h]`.

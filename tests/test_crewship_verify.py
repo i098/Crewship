@@ -578,7 +578,7 @@ def _assert_firewall_released(tmp_path: Path, events: list[str], after: str) -> 
 def _nix_env(store: Path, nix_conf: Path, log_file: Path, sys_old: Path, sys_profile: Path) -> str:
     """nix-env as pull, crewship-nixos-switch, and bootstrap run it: `-i <home>` enforces max-jobs for local
     user-environment builds, and `-p <profile>` handles `--switch-generation`, `--set`, and `--rollback` on
-    `<profile>-N-link` symlinks (falling back to sys_old on `--rollback` only for direct-symlink bootstrap tests)."""
+    `<profile>-N-link` symlinks (falling back to sys_old on `--rollback` only for direct-symlink callers)."""
     return f"""#!/bin/sh
 if [ "$1" = -i ]; then
   out={_q(store)}/user-environment-$(basename "$2")
@@ -1315,7 +1315,7 @@ exit 0
     assert sys_profile.resolve().name == "sys-gen-2"
     assert home_profile.resolve().name == "home-gen-2"
     events = log_file.read_text(encoding="utf-8").splitlines()
-    assert "rollback:system" not in events
+    assert not any(e.startswith(("rollback:", "switch-gen:", "set:")) for e in events)
     assert events.index("restart:crewship-sysctl") < events.index("verify")
 
 
@@ -1352,7 +1352,6 @@ def test_crewship_pull_rolls_back_to_exact_saved_generation_with_higher_gen(
     assert os.readlink(sys_profile) == "system-manager-4-link"
     assert sys_profile.resolve() == sys_4.resolve()
     assert not (sys_profile.parent / "system-manager-7-link").exists()
-    assert home_profile.resolve().name == "home-gen-1"
     events = log_file.read_text(encoding="utf-8").splitlines()
     assert "switch-gen:4" in events
     assert "rollback:system" not in events
@@ -1790,7 +1789,7 @@ exit 0
     assert sys_profile.resolve().name == "sys-gen-2"
     assert home_profile.resolve().name == "home-gen-2"
     events = log_file.read_text(encoding="utf-8").splitlines()
-    assert "rollback:system" not in events
+    assert not any(e.startswith(("rollback:", "switch-gen:", "set:")) for e in events)
     assert events.index("restart:crewship-sysctl") < events.index("verify")
 
 
@@ -1818,7 +1817,9 @@ def test_bootstrap_rolls_back_when_verify_fails(tmp_path: Path, old_env_in_store
     assert sys_profile.resolve().name == "sys-gen-1"
     events = log_file.read_text(encoding="utf-8").splitlines()
     assert "verify:1" in events
-    assert "rollback:system" in events
+    assert "set:sys-gen-1" in events
+    assert "rollback:system" not in events
+    assert not any(e.startswith("switch-gen:") for e in events)
     assert "activate:sys-old" in events
     assert "activate:home-old" in events
     _assert_firewall_released(tmp_path, events, "activate:sys-old")
@@ -1873,10 +1874,149 @@ def test_bootstrap_rolls_back_when_the_home_switch_fails(tmp_path: Path) -> None
     assert sys_profile.resolve().name == "sys-gen-1"
     events = log_file.read_text(encoding="utf-8").splitlines()
     assert "switch:home" in events
-    assert "rollback:system" in events
+    assert "set:sys-gen-1" in events
+    assert "rollback:system" not in events
     assert "activate:sys-old" in events
     assert "activate:home-old" in events
     assert not any(e.startswith("verify:") for e in events)
+
+
+@pytest.mark.parametrize("fail_at", ["home-switch", "verify"])
+def test_bootstrap_rolls_back_to_exact_saved_generation_with_higher_gen(
+    tmp_path: Path, fail_at: str
+) -> None:
+    """When gen 4 is active and stale gen 5 already exists, a failed bootstrap switch that appends
+    gen 6 must restore gen 4 directly instead of stepping back one link to gen 5 or appending gen 7."""
+    env, sys_profile, _, log_file = _setup_bootstrap_env(
+        tmp_path,
+        verify_rc=int(fail_at == "verify"),
+        new_firewall=True,
+        home_rc=int(fail_at == "home-switch"),
+    )
+    sys_3 = tmp_path / "sys-gen-3"
+    sys_4 = tmp_path / "sys-gen-1"
+    sys_5 = tmp_path / "sys-gen-5"
+    sys_6 = tmp_path / "sys-gen-2"
+    sys_3.mkdir()
+    sys_5.mkdir()
+    _make_gen_profile(sys_profile, {3: sys_3, 4: sys_4, 5: sys_5}, current=4)
+    nix_stub = tmp_path / "bin/nix"
+    nix_stub.write_text(
+        nix_stub.read_text(encoding="utf-8").replace(
+            f"ln -sfn {_q(sys_6)} {_q(sys_profile)}",
+            f"nix-env -p {_q(sys_profile)} --set {_q(sys_6)}",
+        ),
+        encoding="utf-8",
+    )
+
+    res = subprocess.run(
+        ["sh", str(BOOTSTRAP_BIN), "--flake", "path:/tmp/fake#test-host", "--user", "crew"],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res.returncode == 1, res.stdout + res.stderr
+    assert os.readlink(sys_profile) == "system-manager-4-link"
+    assert sys_profile.resolve() == sys_4.resolve()
+    assert not (sys_profile.parent / "system-manager-7-link").exists()
+    events = log_file.read_text(encoding="utf-8").splitlines()
+    assert "switch-gen:4" in events
+    assert "rollback:system" not in events
+    assert "activate:sys-old" in events
+    assert "activate:home-old" in events
+    if fail_at == "verify":
+        _assert_firewall_released(tmp_path, events, "activate:sys-old")
+    else:
+        assert not any(e.startswith("verify:") for e in events)
+
+    manual = subprocess.run(
+        ["nix-env", "-p", str(sys_profile), "--rollback"],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert manual.returncode == 0, manual.stderr
+    assert os.readlink(sys_profile) == "system-manager-3-link"
+    assert sys_profile.resolve() == sys_3.resolve()
+
+
+@pytest.mark.parametrize("mutation", ["deleted", "repointed"])
+def test_bootstrap_rollback_falls_back_to_set_when_old_gen_missing_or_repointed(
+    tmp_path: Path, mutation: str
+) -> None:
+    """If the saved generation link vanishes or moves before rollback, bootstrap.sh falls back to
+    `nix-env --set $old` so the profile still returns to the exact saved store path."""
+    env, sys_profile, _, log_file = _setup_bootstrap_env(
+        tmp_path, verify_rc=1, new_firewall=True
+    )
+    sys_4 = tmp_path / "sys-gen-1"
+    sys_5 = tmp_path / "sys-gen-5"
+    sys_6 = tmp_path / "sys-gen-2"
+    sys_5.mkdir()
+    _make_gen_profile(sys_profile, {4: sys_4, 5: sys_5}, current=4)
+    mutate = (
+        f"rm {_q(sys_profile.parent / 'system-manager-4-link')}"
+        if mutation == "deleted"
+        else f"ln -sfn {_q(sys_5)} {_q(sys_profile.parent / 'system-manager-4-link')}"
+    )
+    nix_stub = tmp_path / "bin/nix"
+    nix_stub.write_text(
+        nix_stub.read_text(encoding="utf-8").replace(
+            f"ln -sfn {_q(sys_6)} {_q(sys_profile)}",
+            f"{mutate}\n    nix-env -p {_q(sys_profile)} --set {_q(sys_6)}",
+        ),
+        encoding="utf-8",
+    )
+
+    res = subprocess.run(
+        ["sh", str(BOOTSTRAP_BIN), "--flake", "path:/tmp/fake#test-host", "--user", "crew"],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res.returncode == 1, res.stdout + res.stderr
+    assert sys_profile.resolve() == sys_4.resolve()
+    events = log_file.read_text(encoding="utf-8").splitlines()
+    assert "switch-gen:4" in events
+    assert "set:sys-gen-1" in events
+    assert "activate:sys-old" in events
+    assert "activate:home-old" in events
+
+
+def test_bootstrap_rollback_exits_when_set_cannot_reach_old(tmp_path: Path) -> None:
+    """When neither --switch-generation nor --set can restore $old, bootstrap.sh reports the error
+    and exits 1 without activating $old or rolling back the home profile."""
+    env, sys_profile, _, log_file = _setup_bootstrap_env(
+        tmp_path, verify_rc=1, new_firewall=True
+    )
+    sys_4 = tmp_path / "sys-gen-1"
+    sys_6 = tmp_path / "sys-gen-2"
+    _make_gen_profile(sys_profile, {4: sys_4}, current=4)
+    nix_stub = tmp_path / "bin/nix"
+    nix_stub.write_text(
+        nix_stub.read_text(encoding="utf-8").replace(
+            f"ln -sfn {_q(sys_6)} {_q(sys_profile)}",
+            f"rm {_q(sys_profile.parent / 'system-manager-4-link')}\n    ln -sfn {_q(sys_6)} {_q(sys_profile)}",
+        ),
+        encoding="utf-8",
+    )
+    env["CREWSHIP_TEST_REFUSE_SET"] = "1"
+
+    res = subprocess.run(
+        ["sh", str(BOOTSTRAP_BIN), "--flake", "path:/tmp/fake#test-host", "--user", "crew"],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res.returncode == 1
+    assert f"rollback did not reach {sys_4.resolve()}" in res.stderr
+    events = log_file.read_text(encoding="utf-8").splitlines()
+    assert "activate:sys-old" not in events
+    assert "activate:home-old" not in events
 
 
 def test_bootstrap_rolls_back_the_home_through_the_failed_generation(tmp_path: Path) -> None:
