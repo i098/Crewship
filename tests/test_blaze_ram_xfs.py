@@ -101,12 +101,15 @@ def run_case(tmp, cache, blaze, swap_before_mount=False, swap_before_unmount=Fal
     stub(bindir / "truncate", 'touch "${@: -1}"')
     stub(bindir / "mkfs.xfs", 'cp "$5" "$PWD/proto.used"; echo $(( $(cat mkfs.count 2>/dev/null || echo 0) + 1 )) > mkfs.count')
     # Mount a real tmpfs owned as mkfs's prototype says, on the very target the helper names.
+    # Use mount from host_path() and forward --no-canonicalize so CI tests the pinned util-linux
+    # (fd-based-mount) with the same target resolution the helper requests.
     # SWAP stands for the account replacing the path after the helper's check.
     stub(
         bindir / "mount",
         'if [ -n "${SWAP:-}" ]; then setpriv --reuid=1000 --regid=1000 --clear-groups sh -c '
-        '"mv home/.cache/blaze own/old && ln -s $PWD/victim home/.cache/blaze"; fi\n'
-        f'exec {shutil.which("mount")} -t tmpfs -o mode=0700,uid={ACCOUNT},gid={ACCOUNT} "${{@: -2:1}}" "${{@: -1}}"',
+        '"mv /mnt/home/.cache/blaze /mnt/own/old && ln -s /mnt/victim /mnt/home/.cache/blaze"; fi\n'
+        'nc=(); for a in "$@"; do [ "$a" = --no-canonicalize ] && nc=(--no-canonicalize); done\n'
+        f'exec {shutil.which("mount", path=host_path())} "${{nc[@]}}" -t tmpfs -o mode=0700,uid={ACCOUNT},gid={ACCOUNT} "${{@: -2:1}}" "${{@: -1}}"',
     )
     gc = tmp / "gc.json"
     gc.write_text('{"auto":true}\n')
