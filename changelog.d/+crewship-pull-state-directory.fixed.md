@@ -1,0 +1,1 @@
+`crewship-pull` now removes `STATE_DIRECTORY` on every `runuser` call, and home activation unsets `STATE_DIRECTORY` before running `imessage-deploy.ts` so the bridge deploy does not inherit the pull service's root state directory.
