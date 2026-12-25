@@ -25,6 +25,12 @@ pytestmark = pytest.mark.skipif(
 )
 
 
+def publish(path, value):
+    """Bash that writes value to path through a rename, so a test that waits for path to exist never reads it empty."""
+    target = shlex.quote(str(path))
+    return f'printf "%s" "{value}" > {target}.$$.tmp && mv {target}.$$.tmp {target}'
+
+
 @contextmanager
 def session_rig(tmp_path, **extra):
     """A V2 bridge with the desk session on, over the fake omp child; `rig.desk_log` holds its argv and prompts."""
@@ -246,10 +252,10 @@ def test_delegated_task_replies_first_then_reports_the_answer(tmp_path, target):
     with session_rig(tmp_path) as rig:
         if target == "mate1":
             script = tmp_path / "bin" / "fm-send.sh"
-            script.write_text(f'#!/bin/bash\nprintf "%s" "${{@: -1}}" > {shlex.quote(str(message))}\n{body}')
+            script.write_text(f'#!/bin/bash\n{publish(message, "${@: -1}")}\n{body}')
         else:
             script = tmp_path / "bin" / "fm-inbox"
-            script.write_text(f'#!/bin/bash\n[ "$1" = note ] || exit 0\nprintf "%s" "$5" > {shlex.quote(str(message))}\n{body}')
+            script.write_text(f'#!/bin/bash\n[ "$1" = note ] || exit 0\n{publish(message, "$5")}\n{body}')
         script.chmod(0o755)
         deliver(rig, "m1", f"DELEGATE {target}")
         wait_for(lambda: len(texts(rig)) == 1, "the reply", timeout=120)
@@ -273,7 +279,7 @@ def test_task_report_survives_a_new_owner_text_during_delivery(tmp_path):
     second = "The second bubble is long on purpose, so the pause before it is the full two and a half seconds of typing."
     with session_rig(tmp_path) as rig:
         script = tmp_path / "bin" / "fm-inbox"
-        script.write_text(f'#!/bin/bash\n[ "$1" = note ] || exit 0\n[ -e {shlex.quote(str(message))} ] || printf "%s" "$5" > {shlex.quote(str(message))}\n')
+        script.write_text(f'#!/bin/bash\n[ "$1" = note ] || exit 0\n[ -e {shlex.quote(str(message))} ] || {publish(message, "$5")}\n')
         script.chmod(0o755)
         deliver(rig, "m1", "DELEGATE firstmate")
         wait_for(message.exists, "the task delivery", timeout=120)
@@ -288,7 +294,7 @@ def test_answer_written_while_the_bridge_is_down_is_sent_once_after_the_restart(
     message = tmp_path / "task-message"
     with session_rig(tmp_path) as rig:
         script = tmp_path / "bin" / "fm-inbox"
-        script.write_text(f'#!/bin/bash\n[ "$1" = note ] || exit 0\n[ -e {shlex.quote(str(message))} ] || printf "%s" "$5" > {shlex.quote(str(message))}\n')
+        script.write_text(f'#!/bin/bash\n[ "$1" = note ] || exit 0\n[ -e {shlex.quote(str(message))} ] || {publish(message, "$5")}\n')
         script.chmod(0o755)
         deliver(rig, "m1", "DELEGATE firstmate")
         wait_for(lambda: len(texts(rig)) == 1 and message.exists(), "the reply and the task delivery", timeout=120)
@@ -307,7 +313,7 @@ def test_task_delegated_after_the_desk_claimed_the_text_does_not_tell_firstmate_
     skills.mkdir()
     with session_rig(tmp_path, FM_IMESSAGE_CLAIMS=str(claims), FM_IMESSAGE_DESK_SKILLS=str(skills)) as rig:
         script = tmp_path / "bin" / "fm-inbox"
-        script.write_text(f'#!/bin/bash\n[ "$1" = note ] || exit 0\n[ -e {shlex.quote(str(message))} ] || printf "%s" "$5" > {shlex.quote(str(message))}\n')
+        script.write_text(f'#!/bin/bash\n[ "$1" = note ] || exit 0\n[ -e {shlex.quote(str(message))} ] || {publish(message, "$5")}\n')
         script.chmod(0o755)
         deliver(rig, "m1", f"WRITEFILE {skills}/notes/SKILL.md")
         wait_for(lambda: message.exists(), "the task delivery", timeout=120)
@@ -324,7 +330,7 @@ def test_handoff_after_the_desk_wrote_a_file_names_the_action_and_has_no_stop_li
     skills.mkdir()
     with session_rig(tmp_path, FM_IMESSAGE_CLAIMS=str(claims), FM_IMESSAGE_DESK_SKILLS=str(skills)) as rig:
         script = tmp_path / "bin" / "fm-inbox"
-        script.write_text(f'#!/bin/bash\n[ "$1" = note ] || exit 0\n[ -e {shlex.quote(str(message))} ] || printf "%s" "$5" > {shlex.quote(str(message))}\n')
+        script.write_text(f'#!/bin/bash\n[ "$1" = note ] || exit 0\n[ -e {shlex.quote(str(message))} ] || {publish(message, "$5")}\n')
         script.chmod(0o755)
         deliver(rig, "m1", f"WRITESTUB {skills}/notes/SKILL.md STATUSLINE")
         wait_for(lambda: message.exists(), "the handoff note", timeout=120)
@@ -361,7 +367,7 @@ def mate_data(tmp_path):
 
 def mate_script(tmp_path, message):
     script = tmp_path / "bin" / "fm-send.sh"
-    script.write_text(f'#!/bin/bash\nprintf "%s %s" "$1" "$2" > {shlex.quote(str(message))}\n')
+    script.write_text(f'#!/bin/bash\n{publish(message, "$1 $2")}\n')
     script.chmod(0o755)
 
 
