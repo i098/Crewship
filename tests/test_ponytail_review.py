@@ -12,9 +12,11 @@ NO_KEY = "error: No API key found for anthropic."
 
 def stub(bin_dir: Path, name: str, out: str, rc: int) -> None:
     # Each stub logs its argv, so a test can tell which agent ran and with what model.
+    # The review text goes in a quoted heredoc so backticks and quotes stay literal.
     path = bin_dir / name
     path.write_text(
-        f'#!/bin/sh\ncat >/dev/null\necho "{name} $*" >> "$STUB_LOG"\nprintf "%s\\n" "{out}"\nexit {rc}\n'
+        f'#!/bin/sh\ncat >/dev/null\necho "{name} $*" >> "$STUB_LOG"\n'
+        f"cat <<'PONYTAIL_STUB_OUT'\n{out}\nPONYTAIL_STUB_OUT\nexit {rc}\n"
     )
     path.chmod(0o755)
 
@@ -104,3 +106,23 @@ def test_omp_failure_other_than_sign_in_does_not_switch(env):
     rc, calls = run(env)
     assert rc == 1
     assert [c.split()[0] for c in calls] == ["omp"]
+
+
+def test_backtick_led_note_is_not_a_finding(env):
+    bin_dir = Path(env["PATH"].split(":")[0])
+    stub(
+        bin_dir,
+        "omp",
+        "`buffer_offset` is set once at setup.\n\nVerdict: Looks good. Ship.",
+        0,
+    )
+    rc, calls = run(env)
+    assert rc == 0
+    assert [c.split()[0] for c in calls] == ["omp"]
+
+
+def test_backtick_led_file_line_finding_still_blocks_a_ship_verdict(env):
+    bin_dir = Path(env["PATH"].split(":")[0])
+    stub(bin_dir, "omp", "`a.py:L3:` delete: dead flag.\nVerdict: Looks good. Ship.", 0)
+    rc, _ = run(env)
+    assert rc == 2
