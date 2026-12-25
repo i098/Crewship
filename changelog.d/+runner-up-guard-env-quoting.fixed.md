@@ -1,0 +1,1 @@
+`runner-up-guard.service` now sets `RUNNER_UP_INSTANCES` and `RUNNER_UP_IO_HEAVY` through `systemd.services.runner-up-guard.environment`, so systemd quotes the space-separated repo lists instead of ignoring entries after the first space.

@@ -334,6 +334,51 @@ let
     (sc.ProtectSystem or null) != "strict"
     || (xdg != null && builtins.any (w: dir == w || lib.hasPrefix "${w}/" dir) writable);
 
+  # Bounded check for runner-up-guard.service Environment quoting (0, 1, and multiple entries).
+  # systemd splits unquoted spaces in Environment= into separate assignments and drops entries without '='.
+  guardEnvValid = { sys, instances, ioHeavy }:
+    let
+      text = sys.systemd.units."runner-up-guard.service".text;
+      envLines = builtins.filter (l: lib.hasPrefix "Environment=" l) (lib.splitString "\n" text);
+      lineOk = l:
+        (lib.hasPrefix ''Environment="'' l && lib.hasSuffix ''"'' l)
+        || !(lib.hasInfix " " l);
+      pathIdx = lib.lists.findFirstIndex (l: lib.hasPrefix "Environment=PATH=" l) (-1) envLines;
+      defaultPathIdx = lib.lists.findFirstIndex (l: lib.hasPrefix ''Environment="PATH='' l) (-1) envLines;
+    in
+    builtins.all lineOk envLines
+    && builtins.elem ''Environment="RUNNER_UP_INSTANCES=${lib.concatStringsSep " " instances}"'' envLines
+    && builtins.elem ''Environment="RUNNER_UP_IO_HEAVY=${lib.concatStringsSep " " ioHeavy}"'' envLines
+    && defaultPathIdx >= 0
+    && pathIdx > defaultPathIdx;
+
+  guardCases = [
+    {
+      sys = fullSys;
+      instances = [ "i098-crewship" "i098-stargazing" ];
+      ioHeavy = [ ];
+    }
+    {
+      sys = (evalSystem (fullDoc // {
+        runner_up = fullDoc.runner_up // { io_heavy = [ "i098-crewship" "i098-stargazing" ]; };
+      }) { ci = fullCi; }).config;
+      instances = [ "i098-crewship" "i098-stargazing" ];
+      ioHeavy = [ "i098-crewship" "i098-stargazing" ];
+    }
+    {
+      sys = reducedSys;
+      instances = [ "i098-crewship" ];
+      ioHeavy = [ ];
+    }
+    {
+      sys = (evalSystem (reducedDoc // {
+        runner_up = reducedDoc.runner_up // { io_heavy = [ "i098-crewship" ]; };
+      }) { ci = fullCi; }).config;
+      instances = [ "i098-crewship" ];
+      ioHeavy = [ "i098-crewship" ];
+    }
+  ];
+
   checks = [
     {
       name = "valid-full-doc-assertions-pass";
@@ -470,6 +515,10 @@ let
       name = "sandboxed-runner-up-agents-keep-state-in-writable-folders";
       ok = builtins.all (sys: coordinators sys != [ ] && builtins.all agentStateWritable (coordinators sys))
         [ fullSys optOutSandboxedSys optOutUnsandboxedSys ];
+    }
+    {
+      name = "runner-up-guard-environment-assignments-quoted";
+      ok = builtins.all guardEnvValid guardCases;
     }
   ];
 
