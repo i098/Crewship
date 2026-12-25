@@ -179,7 +179,7 @@ ALLOWED = {
 
 def test_primary_is_blocked_from_execution(home):
     result = run(home, FORBIDDEN)
-    assert result["results"] == ["Thin main chat: give this to a subagent with the task tool."] * len(FORBIDDEN)
+    assert result["results"] == ["Thin main chat: give this to a lead (bin/fm-send.sh) or a worker (bin/fm-spawn.sh)."] * len(FORBIDDEN)
 
 
 @pytest.mark.parametrize("command", CHAINED)

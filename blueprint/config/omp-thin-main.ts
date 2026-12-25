@@ -1,6 +1,6 @@
 /**
  * Thin main chat: the primary Firstmate session coordinates and looks things up,
- * and subagents do the work.
+ * and leads and workers do the work.
  *
  * Why: a main chat that edits, browses, scrapes and restarts things gets slow and
  * loses track of the owner. A written rule did not stop that, so this blocks the call.
@@ -50,7 +50,7 @@ type Tool = ReturnType<Api["getAllTools"]>[number];
 const DEFAULT_BUDGET = 15;
 // Firstmate starts every message it types into a session with this (bin/fm-operational-input.sh).
 const OPERATIONAL_MARK = "\u2063";
-const BLOCKED = "Thin main chat: give this to a subagent with the task tool.";
+const BLOCKED = "Thin main chat: give this to a lead (bin/fm-send.sh) or a worker (bin/fm-spawn.sh).";
 
 // An MCP tool reads when its own name starts like a read or its server marks it
 // read-only, and no part of the name says it changes something.
@@ -299,7 +299,7 @@ export default function thinMain(pi: Api) {
 		if (++used <= budget) return;
 		// A reminder, never a block: the owner wants quick lookups to stay.
 		return {
-			additionalContext: `Thin main chat reminder: ${used} lookups since the last owner message (reminder above ${budget}). Answer the owner, or give the rest to a subagent with the task tool.`,
+			additionalContext: `Thin main chat reminder: ${used} lookups since the last owner message (reminder above ${budget}). Answer the owner, or give the rest to a lead (bin/fm-send.sh) or a worker (bin/fm-spawn.sh).`,
 		};
 	}
 

@@ -174,7 +174,7 @@ This also affects a Luna fallback from `openai-codex` to direct OpenAI.
 ## Thin main chat
 
 A primary Firstmate session that edits, browses, scrapes and restarts things itself gets slow and loses track of the owner.
-This guard blocks that work in the primary session, so the main chat hands it to a subagent.
+This guard blocks that work in the primary session, so the main chat hands it to a lead or a worker.
 Quick read-only lookups stay in the main chat.
 It is off by default.
 
@@ -196,7 +196,7 @@ In the primary session:
 A shell line runs only when every command on it is allowed.
 A line with a command substitution, a subshell, a heredoc or a redirect to a file is blocked.
 `find` with `-delete` or `-exec`, and any `sed` script that does more than print, are blocked.
-The block tells the model to give the work to a subagent with the `task` tool.
+The block tells the model to give the work to a lead (`bin/fm-send.sh`) or a worker (`bin/fm-spawn.sh`).
 
 **MCP tools.** A tool reads when its own name starts with `get`, `list`, `search`, `find` or `read`, or its server marks it read-only.
 A name that says `create`, `delete`, `update`, `add`, `remove`, `send`, `buy`, `login`, `learn` or `feedback` is blocked even then.
