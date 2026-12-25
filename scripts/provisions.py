@@ -620,6 +620,15 @@ def link_binary(home, name, target):
         return False
     if os.path.lexists(link):
         old = link.resolve()
+        # nix/home/ci.nix links ~/.local/bin/cargo to the build-gate shim, and linkGeneration
+        # recreates it on every switch. Keep the shim instead of replacing it with rustup's
+        # cargo, which would bypass the build gate.
+        if (
+            name == "cargo"
+            and link.is_symlink()
+            and old.parts[-3:] == ("blueprint", "maintenance", "cargo-gate")
+        ):
+            return False
         if not link.is_symlink() or not (
             old.is_relative_to(home / ".local/share/crewship")
             or old.is_relative_to(home / ".cargo")
