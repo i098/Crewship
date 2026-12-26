@@ -5,8 +5,10 @@ with arguments or an environment they refuse before touching cgroups.
 fm-job-selftest on a host is the failure-injection check (docs/fleet-guards.md#worker-caps).
 """
 
+import fcntl
 import os
 import subprocess
+import time
 from pathlib import Path
 
 import pytest
@@ -55,3 +57,34 @@ def test_fm_job_refuses_to_run_unbounded_without_a_user_manager(tmp_path):
     assert result.returncode == 75
     assert "refusing to run unbounded" in result.stderr
     assert not marker.exists()
+
+
+def test_fm_job_run_inside_wakes_immediately_when_slot0_frees(tmp_path):
+    # Replace sleep 1 slot poll with blocking flock -w so freed slot 0 wakes waiters at once.
+    state = tmp_path / "fm-job"
+    state.mkdir()
+    lock0 = open(state / "slot0.lock", "a")
+    lock1 = open(state / "slot1.lock", "a")
+    fcntl.flock(lock0, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    fcntl.flock(lock1, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    env = {**os.environ, "XDG_STATE_HOME": str(tmp_path)}
+    try:
+        job = subprocess.Popen(
+            [HOST / "fm-job", "__run", "test-wake", "10", "128M", "0", "echo", "woke"],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            env=env,
+        )
+        time.sleep(0.25)
+        assert job.poll() is None
+        started = time.monotonic()
+        lock0.close()
+        out, err = job.communicate(timeout=5)
+        elapsed = time.monotonic() - started
+    finally:
+        lock0.close()
+        lock1.close()
+    assert job.returncode == 0, err
+    assert out == "woke\n"
+    assert elapsed < 0.7

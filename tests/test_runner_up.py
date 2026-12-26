@@ -1084,6 +1084,29 @@ def test_build_gate_slot_count_comes_from_the_shared_file(tmp_path):
     first.communicate(timeout=20)
 
 
+@pytest.mark.parametrize("slots_only", ["", "1"])
+def test_build_gate_wakes_immediately_when_slot_frees(tmp_path, slots_only):
+    # Replace sleep-poll slot waits with blocking flock so freed slots wake waiters at once.
+    (tmp_path / "slots").write_text("1\n")
+    gate_dir = tmp_path / "gate"
+    gate_dir.mkdir()
+    with open(gate_dir / "slot-1", "a") as holder:
+        fcntl.flock(holder, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        env = {"BUILD_GATE_POLL": "60"}
+        if slots_only:
+            env["BUILD_GATE_SLOTS_ONLY"] = slots_only
+        job = gate(tmp_path, "echo", "woke", env=env)
+        time.sleep(0.4)
+        assert job.poll() is None
+        started = time.monotonic()
+        holder.close()
+        out, err = job.communicate(timeout=5)
+        elapsed = time.monotonic() - started
+    assert job.returncode == 0, err
+    assert out == "woke\n"
+    assert elapsed < 3.0
+
+
 def test_build_gate_worker_commands_take_worker_slots_and_not_ci_slots(tmp_path):
     (tmp_path / "slots").write_text("16\n")  # the CI pool is free
     occupied = worker_gate(tmp_path, "sleep", "4", slots="1\n")
