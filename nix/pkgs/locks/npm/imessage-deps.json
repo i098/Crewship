@@ -32,13 +32,13 @@
     },
     {
       "path": "node_modules/@opentelemetry/context-async-hooks",
-      "url": "https://registry.npmjs.org/@opentelemetry/context-async-hooks/-/context-async-hooks-2.12.1.tgz",
-      "hash": "sha512-1+zgZyD7QvBr0/K6+FVx5UAzdGo0shnQf8pbWUFFbj43qZPIKTtfK4xX4J3bS7AmkifiZzAEMdk8dztiEfkgmg=="
+      "url": "https://registry.npmjs.org/@opentelemetry/context-async-hooks/-/context-async-hooks-2.12.2.tgz",
+      "hash": "sha512-s0EC7I033EQTJVA3j0ZWZ7vTBMSsW0DR6XTjqg8+n85nKJ2FaIfQ8kJfL/D15NiHmJrc4EXck32mb/XW75SpXw=="
     },
     {
       "path": "node_modules/@opentelemetry/core",
-      "url": "https://registry.npmjs.org/@opentelemetry/core/-/core-2.12.1.tgz",
-      "hash": "sha512-3hr6Pj0/G0oVgIGb97IVcw9BjZ6eudonKjrmQxw7JquyU/XmVbJelkmyoU0sT/OvHGkv+r1tcrwv8MbSX7aKHw=="
+      "url": "https://registry.npmjs.org/@opentelemetry/core/-/core-2.12.2.tgz",
+      "hash": "sha512-4co/p65IsiwdAQznSrZ/V3/ABPp7ymix48IHhTX4ay9fPfb6wXjf5kITJ8yWYGEfclTbEkNIrS1RKR3Bk6CxQg=="
     },
     {
       "path": "node_modules/@opentelemetry/exporter-logs-otlp-http",
@@ -142,8 +142,8 @@
     },
     {
       "path": "node_modules/@opentelemetry/resources",
-      "url": "https://registry.npmjs.org/@opentelemetry/resources/-/resources-2.12.1.tgz",
-      "hash": "sha512-IwrNcuLCvnJAnNLkXxx0Uw+rjBkVW6VGQrhd7PanNf0LavOzkTk9sDAjdqegM7p/VdxefNRrii6d+wBRJfz35g=="
+      "url": "https://registry.npmjs.org/@opentelemetry/resources/-/resources-2.12.2.tgz",
+      "hash": "sha512-O9KHazb57JbkBl/Nj3KHxEo2yOe6FcUW/P4s8TR3GKVA4H021IeBW8OGqFlUJk8+x1+x72cJG9+R/aRh1WzAuA=="
     },
     {
       "path": "node_modules/@opentelemetry/sdk-logs",
@@ -162,18 +162,18 @@
     },
     {
       "path": "node_modules/@opentelemetry/sdk-metrics",
-      "url": "https://registry.npmjs.org/@opentelemetry/sdk-metrics/-/sdk-metrics-2.12.1.tgz",
-      "hash": "sha512-HeSblYhpds4QWliBE7ANCfoa2p3QH83uUxX4vO2qtk6BhIcqP7qDYYT36z3LOXftEBpdfbDStZxv+Cw5mqKX5g=="
+      "url": "https://registry.npmjs.org/@opentelemetry/sdk-metrics/-/sdk-metrics-2.12.2.tgz",
+      "hash": "sha512-zIf1ZanHBHvrygN/1gzvT/cXlVfSHy5KNaMG2BTJQSCDZz2rW5EsOHu/NyLgzTsa7M8weyG/63mIllWmvMxj6Q=="
     },
     {
       "path": "node_modules/@opentelemetry/sdk-trace",
-      "url": "https://registry.npmjs.org/@opentelemetry/sdk-trace/-/sdk-trace-2.12.1.tgz",
-      "hash": "sha512-vANdmCYnn+Ka/alBKxwICMl4Koa+aQBlRC9zAZy+Ig1Obbo3RZt2oiyv+8/gET5rrBBYrO3YniPcXfwZrN01rg=="
+      "url": "https://registry.npmjs.org/@opentelemetry/sdk-trace/-/sdk-trace-2.12.2.tgz",
+      "hash": "sha512-ed/nVbQUNWvrcH9SqlZq+KXI/T2K9R8X12oU6KlDfTZNA5JfmnrOjOO4Ak+Ls3KR/hNYrq0IG5sG0TcUgYKZ7A=="
     },
     {
       "path": "node_modules/@opentelemetry/sdk-trace-base",
-      "url": "https://registry.npmjs.org/@opentelemetry/sdk-trace-base/-/sdk-trace-base-2.12.1.tgz",
-      "hash": "sha512-CMrcqFxTikYmYQCuHToBO4kQvWIseRk2ztzWidTd7VutIxj1rljvJZCZnFPJEGNOS7FvaSmRL21Jeuu3/wrCAQ=="
+      "url": "https://registry.npmjs.org/@opentelemetry/sdk-trace-base/-/sdk-trace-base-2.12.2.tgz",
+      "hash": "sha512-C51e2dioNJ2+7moAjMNcRZRhHfZbjKS7e4tlSI0t5XLrO9jtm3vRKCD7U+qANA5bnbBdphN4Y3O7FEuDE7/U6g=="
     },
     {
       "path": "node_modules/@opentelemetry/semantic-conventions",
@@ -207,8 +207,8 @@
     },
     {
       "path": "node_modules/@photon-ai/whatsapp-business",
-      "url": "https://registry.npmjs.org/@photon-ai/whatsapp-business/-/whatsapp-business-0.5.0.tgz",
-      "hash": "sha512-eRJpSmUFC0H/0TGWsAqaPpx6JN9075bpMKNcEQzROdjYLLq7giR6cCDblfcgzcVVbbRkAg9muPaoATYGAu+5Ng=="
+      "url": "https://registry.npmjs.org/@photon-ai/whatsapp-business/-/whatsapp-business-0.5.1.tgz",
+      "hash": "sha512-Y6bjcojcKi9B/Noh6jqAQK1+AK/xmSfXlPxegiI/2mvc8IVx7m+ZVp1C/NCT2TUX2OyscH6E96OqKuLmXs9i3A=="
     },
     {
       "path": "node_modules/@photon-ai/whatsapp-business/node_modules/protobufjs",
@@ -267,33 +267,33 @@
     },
     {
       "path": "node_modules/@spectrum-ts/core",
-      "url": "https://registry.npmjs.org/@spectrum-ts/core/-/core-12.18.0.tgz",
-      "hash": "sha512-FXoXBOmeup4sA061/AA9t6zeF3/gSUe4T0akr6ZTC4KddGQymFGgsEhwm70tcp+dGQ8hSMiMLDqUkcY87iP47A=="
+      "url": "https://registry.npmjs.org/@spectrum-ts/core/-/core-12.19.0.tgz",
+      "hash": "sha512-uw2wSk7zX8sTwVg8ojoUhB4xpXpWIg1FIrkw/hQG5pJyRWfo5GlxcDW6+/njHkCNi/qhH/kqtj2UFv2ip4WPOQ=="
     },
     {
       "path": "node_modules/@spectrum-ts/imessage",
-      "url": "https://registry.npmjs.org/@spectrum-ts/imessage/-/imessage-12.18.0.tgz",
-      "hash": "sha512-d5RFD78Iwr+Ov4VpSKvIZXNnkMbh9RXTZXDYDw8Vg8Ugl/njVnGryaBB6H/ucp+QOKToiWCGC4ptqGg6QyJ8dQ=="
+      "url": "https://registry.npmjs.org/@spectrum-ts/imessage/-/imessage-12.19.0.tgz",
+      "hash": "sha512-hE+a89FuTOtwbiteUDVq76z3FRyZP8WpNMlt+APh32AxcsT4e6qZ5NTIzt2UmvLm+lGpgXRbBoiUHWRNR6C4CA=="
     },
     {
       "path": "node_modules/@spectrum-ts/slack",
-      "url": "https://registry.npmjs.org/@spectrum-ts/slack/-/slack-12.18.0.tgz",
-      "hash": "sha512-FP6vwjB3eN+hbFewIKSNGaKbO0+nX5kXx9iCNo5uSSVuQh3AOFAGdcIDJmFLBx+c6nMaIPVk3PMRHmmrz79xfA=="
+      "url": "https://registry.npmjs.org/@spectrum-ts/slack/-/slack-12.19.0.tgz",
+      "hash": "sha512-lxJB8dUwpW3odRTNnkPXBWX7SqE3cafPCTOg7zCPsDjd9cAuHsEDoc3FycMQU66xgHRdhonOs0rR/qnrxP+ufg=="
     },
     {
       "path": "node_modules/@spectrum-ts/telegram",
-      "url": "https://registry.npmjs.org/@spectrum-ts/telegram/-/telegram-12.18.0.tgz",
-      "hash": "sha512-2mYIu9/nOwaCVnzgi5sQwzn6KuP6iN7DItMTaoKiGcadFoiymb/5ZLIIo/LclarQgjEb6RpwN6ABpEM5B7Pn1Q=="
+      "url": "https://registry.npmjs.org/@spectrum-ts/telegram/-/telegram-12.19.0.tgz",
+      "hash": "sha512-WbnyOE0NW7qd9a57C2ZsJW4BqeVG4QIBwLoa1w1DOXDI1iVWWy3Fr1H2sWH5lgDuN0xCm7b0k1W7Q2478cBQNg=="
     },
     {
       "path": "node_modules/@spectrum-ts/terminal",
-      "url": "https://registry.npmjs.org/@spectrum-ts/terminal/-/terminal-12.18.0.tgz",
-      "hash": "sha512-sgKBSaqmKigDZxQw/Eve/WaWTV4kpqQeRuvdTdJ21fqr+AQwep3FRE+GcrAVgqXb3n5iAI5T+rapLk0goOFC2A=="
+      "url": "https://registry.npmjs.org/@spectrum-ts/terminal/-/terminal-12.19.0.tgz",
+      "hash": "sha512-mSyUqH7T4vBs27a6bbViYPBLWc1aR9z3Im+l3ms8XEx5KpwVq5BYFRiaJA0McgQjZJYFSJSVedK3sPl7Wrh2Eg=="
     },
     {
       "path": "node_modules/@spectrum-ts/whatsapp-business",
-      "url": "https://registry.npmjs.org/@spectrum-ts/whatsapp-business/-/whatsapp-business-12.18.0.tgz",
-      "hash": "sha512-/KaB28QJ7wHC6w/IXjRUyWrYjMrVk+ISrZjKRZPc6Sen3VemG9Dv62wKOQFS2CZ6j4Hzv3ArO6E2efeEmljjNA=="
+      "url": "https://registry.npmjs.org/@spectrum-ts/whatsapp-business/-/whatsapp-business-12.19.0.tgz",
+      "hash": "sha512-S2exwTuQpP7+i1MGo0eQ/GzRo4poDoh0SS6wewTiGIxfGRknf1Sb9KLVZ0dxab0MAciltEWZz8UGA/oQYVe2zw=="
     },
     {
       "path": "node_modules/@types/node",
@@ -327,8 +327,8 @@
     },
     {
       "path": "node_modules/chardet",
-      "url": "https://registry.npmjs.org/chardet/-/chardet-2.2.0.tgz",
-      "hash": "sha512-rddelWYNPRrXq6PtNEN2S3f6t9ILzvqaN5pVgi4kqt9jHQaXIial9PznB5iSPVlQSLNaaH22ItWz3EJtQ10+OA=="
+      "url": "https://registry.npmjs.org/chardet/-/chardet-2.2.1.tgz",
+      "hash": "sha512-ItKNBi/dUYcWB6Ys3btYdzcHppP95pi73S10dz3IZeDiGb4Y/Lld1ZcUX0zDCRuSSvbCKc93hnll0KVv331zGA=="
     },
     {
       "path": "node_modules/cheerio",
@@ -477,13 +477,13 @@
     },
     {
       "path": "node_modules/lru-cache",
-      "url": "https://registry.npmjs.org/lru-cache/-/lru-cache-11.6.0.tgz",
-      "hash": "sha512-YkzBl7mf6lJnQyG73hQg/cP4ScPVne3glI5MWlBRdHawpugolNHSQE6hQQ98JhSLldiMpC0JC38DUgZsKqXrDQ=="
+      "url": "https://registry.npmjs.org/lru-cache/-/lru-cache-11.6.6.tgz",
+      "hash": "sha512-Heyr7jU6mBSH7OHibrSrq9YqnGbWmIoYpJgGwhht+5bKBRHK1yPNf/OFk+1MnWTewID1IoALBqctcte5zvu/Kw=="
     },
     {
       "path": "node_modules/marked",
-      "url": "https://registry.npmjs.org/marked/-/marked-18.4.2.tgz",
-      "hash": "sha512-EHujIgGWudiac7qfNcbxZNaxyQej0dGsZhcxGzbnO4HeqaAntrvOnVE5RGrDRMMLjnmooblSINei/xD05Ma0wQ=="
+      "url": "https://registry.npmjs.org/marked/-/marked-18.4.4.tgz",
+      "hash": "sha512-ckL5Z3LCJOwBqkBvc8CyXeLTQEuudO3UPs7aqAt//ffRQX8vsX/T5aIHmyl4ppMXUwQbZCRzGCQVtlYRgPbGkA=="
     },
     {
       "path": "node_modules/mime-db",
@@ -522,8 +522,8 @@
     },
     {
       "path": "node_modules/open-graph-scraper",
-      "url": "https://registry.npmjs.org/open-graph-scraper/-/open-graph-scraper-6.14.0.tgz",
-      "hash": "sha512-T9IIzx9zDAxEiRNh74Bu5+4WUYhDUs0jj438TkBYonMIRIABPf8ukoHsRlWdScdt73srGXHeeB3Alzk11AqELA=="
+      "url": "https://registry.npmjs.org/open-graph-scraper/-/open-graph-scraper-6.14.2.tgz",
+      "hash": "sha512-IaQ8DJ33ti3Nn1Vc4kbspvIh4mww2LgsS40PL+3icBCgoXYZrKRYSH0rMbCWy4GeMvjbz6RvtrrnFeTDR5EngA=="
     },
     {
       "path": "node_modules/parse5",
@@ -567,8 +567,8 @@
     },
     {
       "path": "node_modules/spectrum-ts",
-      "url": "https://registry.npmjs.org/spectrum-ts/-/spectrum-ts-12.18.0.tgz",
-      "hash": "sha512-BdU75/Wgw+KIStqHSTOod3Iae+q6jzXHq5SFOsZHS3Sbde9XFXgDsvme6X7U2apQGRXSRgWccWIJVgId7fbycg=="
+      "url": "https://registry.npmjs.org/spectrum-ts/-/spectrum-ts-12.19.0.tgz",
+      "hash": "sha512-j7nYBybE4v8qtIcIDs6t3TwXE3sIpzJbsGy/4VcQIbnyr18rG/Q3tSCnHHlNDswbXDnrJCwfWFedh6KqCxqZSQ=="
     },
     {
       "path": "node_modules/string-width",
