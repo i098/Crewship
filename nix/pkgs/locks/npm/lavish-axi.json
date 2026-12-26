@@ -247,8 +247,8 @@
     },
     {
       "path": "node_modules/lavish-axi",
-      "url": "https://registry.npmjs.org/lavish-axi/-/lavish-axi-0.1.100.tgz",
-      "hash": "sha512-fAYIEMFYVgLF8/MSarJ/hl6pkwmHi0AKNXc2xmi2CxdMGAQpcRLb81rBg1rnGzxY+7mx3i/p69cedFlzeK95Hg=="
+      "url": "https://registry.npmjs.org/lavish-axi/-/lavish-axi-0.1.103.tgz",
+      "hash": "sha512-V6kM4/UjFVySJ/fH1rEs6aNQYN8ifYWwgOpx0C6KMop9PoeY3P6FUCvykwLPZRvv9jPqUnNCdHtvSy0bCPKwmA=="
     },
     {
       "path": "node_modules/math-intrinsics",
@@ -447,8 +447,8 @@
     },
     {
       "path": "node_modules/ws",
-      "url": "https://registry.npmjs.org/ws/-/ws-8.23.2.tgz",
-      "hash": "sha512-k8Zc7HsqpROHbKpQHKLrwhmxCjtQjinQaM0+9KTmMvwl+kKvLKS3DZWvJYcBVcc1bRX0lo9T0zgVwmmclQ9V7g=="
+      "url": "https://registry.npmjs.org/ws/-/ws-8.23.4.tgz",
+      "hash": "sha512-fCvBW950sCPQdxt9hnxMvBNfEuoVX+yoX47AfFV1lrNkH2UVa51ek9M44MbNYqJ8yL6akB3JNdzSYGjeDv3DMw=="
     },
     {
       "path": "node_modules/wsl-utils",
