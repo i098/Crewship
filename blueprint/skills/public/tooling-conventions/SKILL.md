@@ -21,5 +21,6 @@ description: Use when installing dependencies, picking a package manager, or cho
 
 - Use `gh-axi` for GitHub operations, Graphify for repository maps, Lavish for rich review surfaces, and `no-mistakes` for full delivery pipelines when its branch, commit, push, and PR workflow is authorized.
 - Run `no-mistakes` pipelines in the background and monitor with `no-mistakes axi status`; do not block on sleep or polling loops.
+- Prefer one bounded blocking wait over sleep-poll loops: use `timeout <secs> gh pr checks --watch` for PR checks, `wait "$pid"` for a child process, `flock -w <secs>` for a lock slot, or `timeout <secs> inotifywait` for a file event.
 - Auto-fix no-mistakes review findings by default; still escalate findings that change user intent, scope, or destructive behavior.
 - Let Headroom and Herdr hooks manage their own session setup when installed.

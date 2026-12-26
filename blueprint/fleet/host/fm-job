@@ -59,8 +59,14 @@ run_inside() {
       exec 9>"$STATE/slot$i.lock" && flock -n 9 && { slot=$i; break 2; }
       exec 9>&-
     done
-    (($(date +%s) - start >= QUEUE_WAIT)) && die "no free slot after ${QUEUE_WAIT}s"
-    sleep 1
+    local rem=$((QUEUE_WAIT - ($(date +%s) - start)))
+    ((rem > 0)) || die "no free slot after ${QUEUE_WAIT}s"
+    # Wait on slot0.lock with flock instead of sleeping so a freed slot wakes immediately.
+    local wait_s=$rem
+    ((SLOTS > 1 && wait_s > 1)) && wait_s=1
+    exec 9>"$STATE/slot0.lock" || die "cannot open $STATE/slot0.lock"
+    if flock -w "$wait_s" 9; then slot=0; break; fi
+    exec 9>&-
   done
   local t0=$SECONDS
   # systemd gives units a soft open-file limit of 1024; match an interactive shell.
