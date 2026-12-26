@@ -46,16 +46,11 @@
     "blaze-offline": {
       "kind": "github",
       "repo": "indexable-inc/blaze",
-      "version": "0.20261105.4",
-      "published_at": "2026-11-05T20:03:00Z",
-      "url": "https://github.com/indexable-inc/blaze/releases/download/v0.20261105.4/blaze-v0.20261105.4-x86_64-unknown-linux-gnu.tar.gz",
-      "sha256": "a8b8f3b36b7397671d3a5bcf739e5e1407e5941ee2345aaf5dc2b0868d44d8e6",
-      "asset": "blaze-v0.20261105.4-x86_64-unknown-linux-gnu.tar.gz",
-      "library": {
-        "url": "https://github.com/indexable-inc/blaze/releases/download/v0.20261105.4/library-7583968753f8b40892d4906a9627af6870a73eb90525c9f0712cd843cc621691.tar.xz",
-        "sha256": "40a13e0d66c8afdb86aeab3ae6c9d47477c9fa9a6179f33924a90cb2fd36c80f",
-        "asset": "library-7583968753f8b40892d4906a9627af6870a73eb90525c9f0712cd843cc621691.tar.xz"
-      }
+      "version": "0.20261222.2",
+      "published_at": "2026-12-23T07:43:14Z",
+      "url": "https://github.com/indexable-inc/blaze/releases/download/v0.20261222.2/blaze-v0.20261222.2-x86_64-unknown-linux-gnu.tar.gz",
+      "sha256": "b7014a6ecfdf7ab9bfc93412be0e13b27850bb3900fe1dc3818d1cba953f67f4",
+      "asset": "blaze-v0.20261222.2-x86_64-unknown-linux-gnu.tar.gz"
     },
     "btop": {
       "kind": "github",
@@ -301,18 +296,6 @@
         "obscura-worker": "obscura-worker"
       }
     },
-    "optmem": {
-      "kind": "github",
-      "repo": "VictorTaelin/OptMem",
-      "version": "1fb164cf",
-      "published_at": "2026-07-31T02:19:57Z",
-      "url": "https://github.com/VictorTaelin/OptMem/archive/1fb164cf39028047781f72ac3bb1e5a691c1dcb0.tar.gz",
-      "sha256": "7b4aa566c3e6811dfc870cf7b3be5902b5c6d8a3e9793232cab33cade5291eda",
-      "asset": "OptMem-*.tar.gz",
-      "binaries": {
-        "memo": "OptMem-*/memo"
-      }
-    },
     "omp": {
       "kind": "npm",
       "package": "@oh-my-pi/pi-coding-agent",
@@ -330,6 +313,18 @@
       "url": "https://registry.npmjs.org/ondine/-/ondine-0.0.3.tgz",
       "integrity": "sha512-O5lb0DvNhiQJQKitkTYEPRyR83uyGxB2SsLcyu1zD3zJeL+sWxAzW+kM+s8srliERxxx3fFUijEfs26EYXZ5OA==",
       "sha256": "6d956507c137d8200cb7a4297e9d83ae28e268147e7dbcf8e2d814d7c4f965f6"
+    },
+    "optmem": {
+      "kind": "github",
+      "repo": "VictorTaelin/OptMem",
+      "version": "1fb164cf",
+      "published_at": "2026-07-31T02:19:57Z",
+      "url": "https://github.com/VictorTaelin/OptMem/archive/1fb164cf39028047781f72ac3bb1e5a691c1dcb0.tar.gz",
+      "sha256": "7b4aa566c3e6811dfc870cf7b3be5902b5c6d8a3e9793232cab33cade5291eda",
+      "asset": "OptMem-*.tar.gz",
+      "binaries": {
+        "memo": "OptMem-*/memo"
+      }
     },
     "pyrefly": {
       "kind": "github",
