@@ -380,6 +380,38 @@ def test_unmanaged_command_is_preserved(tmp_path, monkeypatch):
     assert command.read_bytes() == b"user-owned"
 
 
+def test_managed_cargo_gate_link_is_preserved(tmp_path):
+    """A home switch's linkGeneration links ~/.local/bin/cargo to the build-gate shim through
+    home-manager-files, and rust_install must keep that managed shim instead of failing."""
+    source = tmp_path / "store" / "source" / "blueprint/maintenance/cargo-gate"
+    source.parent.mkdir(parents=True)
+    source.write_bytes(b"#!/bin/sh\n")
+    home_manager = tmp_path / "store" / "home-manager-files/.local/bin/cargo"
+    home_manager.parent.mkdir(parents=True)
+    home_manager.symlink_to(source)
+    link = tmp_path / ".local/bin/cargo"
+    link.parent.mkdir(parents=True)
+    link.symlink_to(home_manager)
+    target = tmp_path / ".cargo/bin/cargo"
+    target.parent.mkdir(parents=True)
+    target.write_bytes(b"real cargo")
+    assert not installer.link_binary(tmp_path, "cargo", target)
+    assert link.is_symlink()
+    assert link.resolve() == source.resolve()
+
+
+def test_unmanaged_cargo_symlink_is_still_refused(tmp_path):
+    link = tmp_path / ".local/bin/cargo"
+    link.parent.mkdir(parents=True)
+    link.symlink_to(tmp_path / "other/cargo-gate")
+    target = tmp_path / ".cargo/bin/cargo"
+    target.parent.mkdir(parents=True)
+    target.write_bytes(b"real cargo")
+    with pytest.raises(ValueError, match="unmanaged command"):
+        installer.link_binary(tmp_path, "cargo", target)
+    assert link.is_symlink()
+
+
 def test_local_binary_drift_is_not_silently_accepted(tmp_path, monkeypatch):
     monkeypatch.setattr(installer.urllib.request, "urlopen", lambda *a, **k: Download(b"original"))
     spec = asset(b"original")
