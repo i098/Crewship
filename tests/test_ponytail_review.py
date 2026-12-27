@@ -126,3 +126,67 @@ def test_backtick_led_file_line_finding_still_blocks_a_ship_verdict(env):
     stub(bin_dir, "omp", "`a.py:L3:` delete: dead flag.\nVerdict: Looks good. Ship.", 0)
     rc, _ = run(env)
     assert rc == 2
+
+
+def test_saved_clean_verdict_ship_with_no_findings_passes(env):
+    """Saved review output: one Findings: none. line and one Verdict: Ship. line."""
+    bin_dir = Path(env["PATH"].split(":")[0])
+    stub(bin_dir, "omp", "Findings: none.\nVerdict: Ship.", 0)
+    rc, calls = run(env)
+    assert rc == 0
+    assert [c.split()[0] for c in calls] == ["omp"]
+
+
+@pytest.mark.parametrize(
+    "verdict",
+    [
+        "Ship.",
+        "Verdict: Ship (pending the proof-checker run).",
+        "Verdict: Do not Ship.",
+    ],
+)
+def test_ambiguous_or_negative_ship_verdicts_still_block(env, verdict):
+    bin_dir = Path(env["PATH"].split(":")[0])
+    stub(bin_dir, "omp", f"Findings: none.\n{verdict}", 0)
+    rc, _ = run(env)
+    assert rc == 2
+
+
+@pytest.mark.parametrize(
+    "finding",
+    [
+        "L12: delete: dead flag.",
+        "Verdict: L12: delete: dead flag.",
+        "Verdict: net: -4 lines possible.",
+    ],
+)
+def test_finding_blocks_a_one_line_ship_verdict(env, finding):
+    bin_dir = Path(env["PATH"].split(":")[0])
+    stub(bin_dir, "omp", f"Findings: none.\n{finding}\nVerdict: Ship.", 0)
+    rc, _ = run(env)
+    assert rc == 2
+
+
+def test_clean_verdict_rule_over_one_or_two_line_reviews(env):
+    """Bounded check: every one- or two-line review from six canonical line types."""
+    kinds = {
+        "Looks good. Ship.": "clean",
+        "Verdict: Ship.": "clean",
+        "Ship.": "other",
+        "Verdict: Ship (pending the proof-checker run).": "other",
+        "L12: delete: dead flag.": "finding",
+        "net: -4 lines possible.": "finding",
+    }
+    bin_dir = Path(env["PATH"].split(":")[0])
+    reviews = list(kinds) + [f"{a}\n{b}" for a in kinds for b in kinds]
+    for review in reviews:
+        stub(bin_dir, "omp", review, 0)
+        rc, _ = run(env)
+        lines = review.splitlines()
+        expected = (
+            0
+            if sum(kinds[line] == "clean" for line in lines) == 1
+            and all(kinds[line] != "finding" for line in lines)
+            else 2
+        )
+        assert rc == expected, (review, rc, expected)

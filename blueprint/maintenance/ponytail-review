@@ -138,19 +138,22 @@ done
 printf '%s\n' "$out"
 
 # Models write the plugin's clean sentence after a "Verdict:" label, as in
-# "Verdict: Looks good. Ship."; drop the label so that sentence still counts.
+# "Verdict: Looks good. Ship.", and clean reviews may give only "Verdict: Ship.".
+# A bare "Ship." stays rejected as ambiguous.
 verdicts=0
 while IFS= read -r line; do
-  if [[ "${line,,}" =~ ^([^:]+:)?l[0-9]+(-l?[0-9]+)?: ||
-        "${line,,}" =~ ^net:[[:space:]]*-[0-9]+[[:space:]]+lines ]]; then
+  if [[ "${line,,}" =~ ^(verdict:[[:space:]]+|[^:]+:)?l[0-9]+(-l?[0-9]+)?: ||
+        "${line,,}" =~ ^(verdict:[[:space:]]+)?net:[[:space:]]*-[0-9]+[[:space:]]+lines ]]; then
     verdicts=0
     break
   fi
   case "$line" in
-    "Lean already. Ship."|"Looks good. Ship."|"Nothing to cut. Ship.")
+    "Lean already. Ship."|"Looks good. Ship."|"Nothing to cut. Ship."|\
+    "Verdict: Lean already. Ship."|"Verdict: Looks good. Ship."|\
+    "Verdict: Nothing to cut. Ship."|"Verdict: Ship.")
       verdicts=$((verdicts+1)) ;;
   esac
-done < <(sed -E "s/[*_\`'\"]//g; s/^([[:space:]>#|]|([0-9]+[.)]|[-+])[[:space:]]+)+//; s/^[Vv]erdict:[[:space:]]*//; s/[[:space:]]+$//" <<<"$out")
+done < <(sed -E "s/[*_\`'\"]//g; s/^([[:space:]>#|]|([0-9]+[.)]|[-+])[[:space:]]+)+//; s/^[Vv]erdict:[[:space:]]*/Verdict: /; s/[[:space:]]+$//" <<<"$out")
 if [ "$verdicts" -eq 1 ]; then
   exit 0
 fi
