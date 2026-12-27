@@ -1,0 +1,1 @@
+The iMessage bridge reads the Photon project secret from `$CREDENTIALS_DIRECTORY/photon-project-secret`, loaded encrypted by its slot unit, instead of an environment variable; a missing, empty or unreadable credential stops the bridge with an error that names the variable and never its value.
