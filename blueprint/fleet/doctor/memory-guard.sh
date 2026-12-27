@@ -52,7 +52,7 @@ meminfo_kb() {
 write_min() {
   local file=$1 want=$2 cur=0
   [ -e "$file" ] || return 0
-  cur=$(cat "$file" 2>/dev/null || echo 0)
+  IFS= read -r cur < "$file" 2>/dev/null || [ -n "$cur" ] || cur=0
   case "$cur" in ''|*[!0-9]*) cur=0 ;; esac
   [ "$cur" -lt "$want" ] || return 0
   [ "$DRY" = 1 ] && return 0
@@ -62,7 +62,7 @@ write_min() {
 write_adj() {
   local file=$1 cur=0
   [ -e "$file" ] || return 0
-  cur=$(cat "$file" 2>/dev/null || echo 0)
+  IFS= read -r cur < "$file" 2>/dev/null || [ -n "$cur" ] || cur=0
   case "$cur" in ''|*[!0-9-]*) cur=0 ;; esac
   [ "$cur" -gt -900 ] || return 0
   [ "$DRY" = 1 ] && return 0
@@ -71,7 +71,7 @@ write_adj() {
 
 protect_services() {
   is_root || return 0
-  local unit path inf_bytes ssh_bytes tail_bytes sys_bytes
+  local unit inf_bytes ssh_bytes tail_bytes sys_bytes
   sys_bytes=$((SYSTEM_MIN_MIB * 1048576))
   ssh_bytes=$((SSH_MIN_MIB * 1048576))
   tail_bytes=$((TAILSCALE_MIN_MIB * 1048576))
@@ -84,18 +84,25 @@ protect_services() {
     write_min "$CGROUP_ROOT/system.slice/$unit/memory.min" "$tail_bytes"
   done
   write_min "$CGROUP_ROOT/system.slice/infinitary.service/memory.min" "$inf_bytes"
-  local d pid comm cg rel slice
+  local d comm cg line slice
   for d in "$PROC"/[0-9]*; do
     [ -d "$d" ] || continue
-    pid=${d##*/}
-    comm=$(cat "$d/comm" 2>/dev/null | tr -d '\n')
+    comm=
+    IFS= read -r comm < "$d/comm" 2>/dev/null || [ -n "$comm" ] || continue
     case "$comm" in
       sshd|sshd-session|ssh|tailmux|tailscaled|infinitary)
         write_adj "$d/oom_score_adj"
         ;;
     esac
     [ "$comm" = infinitary ] || continue
-    cg=$(awk -F'::' '$1 == "0" { print $2; exit }' "$d/cgroup" 2>/dev/null)
+    cg=
+    if [ -r "$d/cgroup" ]; then
+      while IFS= read -r line || [ -n "$line" ]; do
+        case "$line" in
+          0::*) cg=${line#0::}; break ;;
+        esac
+      done < "$d/cgroup"
+    fi
     case "$cg" in
       */app.slice|*/app.slice/*) slice=${cg%%/app.slice*}/app.slice ;;
       */infinitary.service) slice=$cg ;;
