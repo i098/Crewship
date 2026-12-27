@@ -423,6 +423,7 @@ async function startLine(name: string): Promise<Line> {
     },
   };
 }
+const lineHealth = new Map<string, { connected: boolean; lastError?: string }>(TRANSPORTS.map((name) => [name, { connected: false }]));
 const startups = TRANSPORTS.map((name) => {
   if (!["photon", "bluebubbles"].includes(name)) throw new Error(`fm-imessage: unknown transport ${name}`);
   const notReady = async (): Promise<never> => {
@@ -433,14 +434,28 @@ const startups = TRANSPORTS.map((name) => {
     ...(name === "photon" ? { sendCard: notReady, sendImage: notReady } : {}),
     messages: (async function* () {
       const ready = await started;
-      if (ready) yield* ready.messages;
+      if (!ready) return;
+      try {
+        for await (const message of ready.messages) {
+          lineHealth.set(name, { connected: true });
+          yield message;
+        }
+        lineHealth.set(name, { connected: false, lastError: "message stream ended" });
+      } catch (e) {
+        lineHealth.set(name, { connected: false, lastError: brief(e) });
+        throw e;
+      }
     })(),
   };
   lines.push(line);
   const started = startLine(name).then((ready) => {
-    Object.assign(line, ready);
+    // Keep the lineHealth-tracking messages wrapper defined above instead of overwriting it with ready.messages.
+    const { messages: _messages, ...rest } = ready;
+    Object.assign(line, rest);
+    lineHealth.set(name, { connected: true });
     return ready;
   }).catch((e) => {
+    lineHealth.set(name, { connected: false, lastError: brief(e) });
     if (TRANSPORTS.length === 1) throw e;
     console.error(`fm-imessage: ${name} did not start, using the other transports: ${brief(e)}`);
   });
@@ -560,7 +575,14 @@ Bun.serve({
     if (stopping) return new Response("stopping\n", { status: 503 });
     if (!localCommand(req.headers, PORT)) return new Response("forbidden\n", { status: 403 });
     const url = new URL(req.url);
-    if (req.method === "GET" && url.pathname === "/health") return new Response("ok\n");
+    if (req.method === "GET" && url.pathname === "/health") {
+      if (url.searchParams.get("transport") === "1") {
+        const transports = Object.fromEntries(lineHealth);
+        const ok = [...lineHealth.values()].some((h) => h.connected);
+        return Response.json({ ok, transports }, { status: ok ? 200 : 503 });
+      }
+      return new Response("ok\n");
+    }
     // The schedules collector shows times in the same zone as the bridge texts; the answer is only the zone name.
     if (req.method === "GET" && url.pathname === "/location-zone") return Response.json({ zone: await zoneNow() });
     if (req.method === "GET" && url.pathname === "/location") {

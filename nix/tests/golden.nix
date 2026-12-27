@@ -528,8 +528,8 @@ EOF
     "fm-workspace-guard.service"
     "fleet-browser-chrome.service" "fleet-browser-gc.service" "fleet-browser-gc.timer"
     "fleet-browser-obscura.service" "fleet-browser-sync.service" "fleet-browser-sync.timer"
-    "fleet-browser-voxl.service" "fm-imessage-heal@.service" "fm-imessage.service"
-    "fm-imessage@.service" "fm-signal.service"
+    "fleet-browser-voxl.service" "fm-imessage-check.service" "fm-imessage-check.timer"
+    "fm-imessage-heal@.service" "fm-imessage.service" "fm-imessage@.service" "fm-signal.service"
     "default.target.wants/crewship-gateway.service" "default.target.wants/crewship-novnc.service"
     "default.target.wants/crewship-tunnel.service" "default.target.wants/crewship-vnc.service"
     "default.target.wants/fm-workspace-guard.service"
@@ -538,7 +538,7 @@ EOF
     "timers.target.wants/crewship-dev-server-reaper.timer" "timers.target.wants/crewship-devtools-bridge-reaper.timer"
     "timers.target.wants/crewship-docker-guard.timer" "timers.target.wants/crewship-pressure-guard.timer"
     "timers.target.wants/crewship-storage-guard.timer" "timers.target.wants/fleet-browser-gc.timer"
-    "timers.target.wants/fleet-browser-sync.timer"
+    "timers.target.wants/fleet-browser-sync.timer" "timers.target.wants/fm-imessage-check.timer"
   ];
   nativeUnitsCheck = pkgs.runCommand "crewship-native-units-check" { } ''
     set -eu
@@ -579,6 +579,7 @@ EOF
     test ! -e "${fleetHomeFiles}/.local/share/crewship/imessage/stage/node_modules"
     test -e "${fleetHomeFiles}/.local/share/crewship/imessage/node_modules"
     "$bun_bin" build --target=bun --outdir="$TMPDIR/bun-deploy" "$(readlink -f "${fleetHomeFiles}/.local/bin/imessage-deploy.ts")" >/dev/null
+    "$bun_bin" build --target=bun --outdir="$TMPDIR/bun-selfheal" "$(readlink -f "${fleetHomeFiles}/.local/bin/imessage-selfheal.ts")" >/dev/null
     "$bun_bin" build --target=bun --outdir="$TMPDIR/bun-claim" "$(readlink -f "${fleetHomeFiles}/.local/bin/desk-claim.ts")" >/dev/null
     "$bun_bin" build --target=bun --external=spectrum-ts --external=tz-lookup --outdir="$TMPDIR/bun-bridge" "$(readlink -f "${fleetHomeFiles}/.local/share/crewship/imessage/stage/bridge.ts")" >/dev/null
 
@@ -1610,9 +1611,11 @@ EOF
     # such as an older crewship-pull must be unset before both imessage-deploy.ts calls.
     # The stand-in bun runs the script with sh.
     mkdir -p "$HOME/.local/bin" "$HOME/.local/share/crewship/imessage/stage"
-    printf '#!/bin/sh\nif [ -n "''${STATE_DIRECTORY+x}" ]; then\n  echo "STATE_DIRECTORY leaked to imessage-deploy.ts ''${1:-deploy}: $STATE_DIRECTORY" >&2\n  exit 9\nfi\necho "''${1:-deploy}" >> "$TMPDIR/deploy-calls"\n[ "$1" = needed ] && exit "$NEEDED_RC"\necho deployed > "$TMPDIR/deployed"\n' > "$HOME/.local/bin/imessage-deploy.ts"
-    chmod +x "$HOME/.local/bin/imessage-deploy.ts"
+    printf '#!/bin/sh\nif [ -n "''${STATE_DIRECTORY+x}" ]; then\n  echo "STATE_DIRECTORY leaked to imessage-deploy.ts ''${1:-deploy}: $STATE_DIRECTORY" >&2\n  exit 9\nfi\necho "''${1:-deploy}" >> "$TMPDIR/deploy-calls"\nif [ "$1" = needed ]; then exit "$NEEDED_RC"; fi\nif [ "''${DEPLOY_RC:-0}" -ne 0 ]; then exit "$DEPLOY_RC"; fi\necho deployed > "$TMPDIR/deployed"\n' > "$HOME/.local/bin/imessage-deploy.ts"
+    printf '#!/bin/sh\necho "$*" >> "$TMPDIR/selfheal-calls"\n' > "$HOME/.local/bin/imessage-selfheal.ts"
+    chmod +x "$HOME/.local/bin/imessage-deploy.ts" "$HOME/.local/bin/imessage-selfheal.ts"
     calls=$TMPDIR/deploy-calls
+    alerts=$TMPDIR/selfheal-calls
     # The activation's own units step, as a switch runs it with set -e.
     cred=$HOME/.config/credstore.encrypted/photon-project-secret.cred
     write_cred() { mkdir -p "$(dirname "$cred")"; printf 'fixture-credential' > "$cred"; }
@@ -1629,8 +1632,8 @@ EOF
           sh -ec "$(sed -e 's|[^" ]*/bin/bun"|sh"|' ${imessageStep})"
       fi
     }
-    # Without the Photon credential file the deploy is skipped with a log line and the switch still ends healthy.
-    rm -f "$calls" "$TMPDIR/deployed" "$cred"
+    # Without the Photon credential file the deploy is skipped with a log line and urgent deploy alert, and the switch still ends healthy.
+    rm -f "$calls" "$alerts" "$TMPDIR/deployed" "$cred"
     skip_log=$(units_step 0 "$TMPDIR/root-state" absent 2>&1) || { echo "units step failed while skipping the deploy" >&2; exit 1; }
     test ! -e "$calls"
     test ! -e "$TMPDIR/deployed"
@@ -1638,8 +1641,13 @@ EOF
       *"iMessage deploy skipped"*) ;;
       *) echo "expected the units step to log the skipped iMessage deploy: $skip_log" >&2; exit 1 ;;
     esac
+    grep -q '^deploy-failed PHOTON_PROJECT_ID is not set or the photon-project-secret credential file is missing or empty$' "$alerts"
+    # Repeating a skipped switch invokes deploy-failed again (deduplicated inside selfheal.ts) and exits 0.
+    rm -f "$alerts"
+    units_step 0 "$TMPDIR/root-state" absent >/dev/null 2>&1
+    grep -q '^deploy-failed PHOTON_PROJECT_ID is not set or the photon-project-secret credential file is missing or empty$' "$alerts"
     # The secret in an environment variable is not a credential: without the file the deploy is skipped and nothing is imported.
-    rm -f "$SCTL_LOG"
+    rm -f "$SCTL_LOG" "$alerts"
     skip_log=$(PHOTON_PROJECT_ID=fixture-id PHOTON_PROJECT_SECRET=fixture-secret \
       NEEDED_RC=0 STATE_DIRECTORY="$TMPDIR/root-state" oldGenPath=$PWD/failed newGenPath=$PWD/failed \
       sh -ec "$(sed -e 's|[^" ]*/bin/bun"|sh"|' ${imessageStep})" 2>&1) || { echo "units step failed while skipping the deploy for an env secret" >&2; exit 1; }
@@ -1651,39 +1659,59 @@ EOF
     if grep -q PHOTON_PROJECT_SECRET "$SCTL_LOG"; then echo "units step passed PHOTON_PROJECT_SECRET to systemctl" >&2; exit 1; fi
     mkdir -p "$(dirname "$cred")"
     : > "$cred"
+    rm -f "$alerts"
     skip_log=$(units_step 0 "$TMPDIR/root-state" absent 2>&1) || { echo "units step failed while skipping the deploy for an empty credential" >&2; exit 1; }
     case "$skip_log" in
       *"iMessage deploy skipped"*) ;;
       *) echo "expected the units step to skip the deploy for an empty credential file: $skip_log" >&2; exit 1 ;;
     esac
     test ! -e "$calls"
+    grep -q '^deploy-failed PHOTON_PROJECT_ID is not set or the photon-project-secret credential file is missing or empty$' "$alerts"
+    # import-environment failure skips deploy, alerts with its reason, and exits 0.
+    rm -f "$calls" "$alerts"
+    import_fail_bin=$TMPDIR/import-fail-systemctl
+    printf '#!/bin/sh\nif [ "$2" = "import-environment" ]; then exit 1; fi\nexec ${loggingSystemctl} "$@"\n' > "$import_fail_bin"
+    chmod +x "$import_fail_bin"
+    CREWSHIP_SYSTEMCTL=$import_fail_bin units_step 0 "$TMPDIR/root-state" present >/dev/null 2>&1
+    test ! -e "$calls"
+    grep -q '^deploy-failed could not pass PHOTON_PROJECT_ID to the user manager$' "$alerts"
     # The project ID present in the user manager plus the credential file are enough without activation variables.
     write_cred
-    rm -f "$calls"
+    rm -f "$calls" "$alerts"
     export FAKE_MANAGER_ENV="PHOTON_PROJECT_ID=fixture-id"
     units_step 0 "$TMPDIR/root-state" absent
     test "$(cat "$calls")" = needed
+    grep -qx 'deploy-ok' "$alerts"
     unset FAKE_MANAGER_ENV
     # Activation credentials are imported by name only, never the secret.
-    rm -f "$calls" "$SCTL_LOG"
+    rm -f "$calls" "$alerts" "$SCTL_LOG"
     units_step 0 "$TMPDIR/root-state" present
     test "$(cat "$calls")" = needed
     grep -qx -- '--user import-environment PHOTON_PROJECT_ID' "$SCTL_LOG"
     if grep -q PHOTON_PROJECT_SECRET "$SCTL_LOG"; then echo "units step imported PHOTON_PROJECT_SECRET" >&2; exit 1; fi
-    rm -f "$calls"
+    rm -f "$calls" "$alerts"
     for leaked_state in "$TMPDIR/root-state" ""; do
       units_step 0 "$leaked_state" present
       test "$(cat "$calls")" = needed
+      grep -qx 'deploy-ok' "$alerts"
       test ! -e "$TMPDIR/deployed"
-      rm -f "$calls"
+      rm -f "$calls" "$alerts"
       units_step 3 "$leaked_state" present
       printf 'needed\ndeploy\n' | cmp - "$calls"
+      grep -qx 'deploy-ok' "$alerts"
       test -e "$TMPDIR/deployed"
-      rm -f "$calls" "$TMPDIR/deployed"
+      rm -f "$calls" "$alerts" "$TMPDIR/deployed"
     done
+    # Second imessage-deploy.ts call failing exits with its status and invokes deploy-failed.
+    rc=0
+    DEPLOY_RC=1 units_step 3 "$TMPDIR/root-state" present || rc=$?
+    if [ "$rc" -ne 1 ]; then echo "expected imessage-deploy.ts failure exit 1, got $rc" >&2; exit 1; fi
+    grep -q '^deploy-failed imessage-deploy.ts failed with exit code 1$' "$alerts"
+    rm -f "$calls" "$alerts" "$TMPDIR/deployed"
     rc=0
     units_step 1 "$TMPDIR/root-state" present || rc=$?
     if [ "$rc" -ne 1 ]; then echo "expected imessage-deploy.ts needed failure exit 1, got $rc" >&2; exit 1; fi
+    grep -q '^deploy-failed imessage-deploy.ts needed failed with exit code 1$' "$alerts"
     test ! -e "$TMPDIR/deployed"
     touch $out
   '';
