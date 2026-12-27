@@ -924,7 +924,8 @@ EOF
   ) agentPrivilegeGrid;
 
   agentAreaAssertions = agentUnprivilegedChecks ++ [
-    # iMessage and Signal units take credentials from the service environment, not ~/super.env.
+    # The iMessage slot unit reads the Photon secret from an encrypted systemd credential, and the other units
+    # take their credentials from the service environment, not ~/super.env.
     (let
       slotUnit = fleetHome.home.file.".config/systemd/user/fm-imessage@.service".text;
       cardsUnit = imessageCardsHome.config.home.file.".config/systemd/user/fm-cards-tunnel.service".text;
@@ -933,6 +934,10 @@ EOF
     in
       assertTrue (!(lib.hasInfix "super.env" slotUnit) && !(lib.hasInfix "set -a" slotUnit) && lib.hasInfix "/bin/bun bridge.ts" slotUnit)
         "fm-imessage@.service must run the bridge from the service environment without sourcing ~/super.env"
+      && assertTrue (lib.hasInfix "LoadCredentialEncrypted=photon-project-secret:/home/crew/.config/credstore.encrypted/photon-project-secret.cred" slotUnit)
+        "fm-imessage@.service must load the encrypted Photon project secret credential"
+      && assertTrue (!(lib.hasInfix "PHOTON_PROJECT_SECRET" slotUnit) && !(lib.hasInfix "PHOTON_PROJECT_SECRET" frontUnit))
+        "Photon project secret must not appear in the iMessage unit environment"
       && assertTrue (!(lib.hasInfix "super.env" cardsUnit) && !(lib.hasInfix "set -a" cardsUnit) && lib.hasInfix "TUNNEL_TOKEN=" cardsUnit)
         "fm-cards-tunnel.service must read its token from the service environment without sourcing ~/super.env"
       && assertTrue (!(lib.hasInfix "super.env" signalUnit) && lib.hasInfix "--secrets-file /home/crew/.config/crewship-signal.env" signalUnit)
@@ -1601,9 +1606,12 @@ EOF
     chmod +x "$HOME/.local/bin/imessage-deploy.ts"
     calls=$TMPDIR/deploy-calls
     # The activation's own units step, as a switch runs it with set -e.
+    cred=$HOME/.config/credstore.encrypted/photon-project-secret.cred
+    write_cred() { mkdir -p "$(dirname "$cred")"; printf 'fixture-credential' > "$cred"; }
     units_step() {
       need_rc=$1 leaked_state=$2 creds=$3
       if [ "$creds" = present ]; then
+        write_cred
         PHOTON_PROJECT_ID=fixture-id PHOTON_PROJECT_SECRET=fixture-secret \
           NEEDED_RC=$need_rc STATE_DIRECTORY=$leaked_state oldGenPath=$PWD/failed newGenPath=$PWD/failed \
           sh -ec "$(sed -e 's|[^" ]*/bin/bun"|sh"|' ${imessageStep})"
@@ -1613,8 +1621,8 @@ EOF
           sh -ec "$(sed -e 's|[^" ]*/bin/bun"|sh"|' ${imessageStep})"
       fi
     }
-    # Without Photon credentials the deploy is skipped with a log line and the switch still ends healthy.
-    rm -f "$calls" "$TMPDIR/deployed"
+    # Without the Photon credential file the deploy is skipped with a log line and the switch still ends healthy.
+    rm -f "$calls" "$TMPDIR/deployed" "$cred"
     skip_log=$(units_step 0 "$TMPDIR/root-state" absent 2>&1) || { echo "units step failed while skipping the deploy" >&2; exit 1; }
     test ! -e "$calls"
     test ! -e "$TMPDIR/deployed"
@@ -1622,13 +1630,38 @@ EOF
       *"iMessage deploy skipped"*) ;;
       *) echo "expected the units step to log the skipped iMessage deploy: $skip_log" >&2; exit 1 ;;
     esac
-    # Credentials present in the user manager environment are read without activation variables.
+    # The secret in an environment variable is not a credential: without the file the deploy is skipped and nothing is imported.
+    rm -f "$SCTL_LOG"
+    skip_log=$(PHOTON_PROJECT_ID=fixture-id PHOTON_PROJECT_SECRET=fixture-secret \
+      NEEDED_RC=0 STATE_DIRECTORY="$TMPDIR/root-state" oldGenPath=$PWD/failed newGenPath=$PWD/failed \
+      sh -ec "$(sed -e 's|[^" ]*/bin/bun"|sh"|' ${imessageStep})" 2>&1) || { echo "units step failed while skipping the deploy for an env secret" >&2; exit 1; }
+    case "$skip_log" in
+      *"iMessage deploy skipped"*) ;;
+      *) echo "expected the units step to skip the deploy when only an env secret is set: $skip_log" >&2; exit 1 ;;
+    esac
+    test ! -e "$calls"
+    if grep -q PHOTON_PROJECT_SECRET "$SCTL_LOG"; then echo "units step passed PHOTON_PROJECT_SECRET to systemctl" >&2; exit 1; fi
+    mkdir -p "$(dirname "$cred")"
+    : > "$cred"
+    skip_log=$(units_step 0 "$TMPDIR/root-state" absent 2>&1) || { echo "units step failed while skipping the deploy for an empty credential" >&2; exit 1; }
+    case "$skip_log" in
+      *"iMessage deploy skipped"*) ;;
+      *) echo "expected the units step to skip the deploy for an empty credential file: $skip_log" >&2; exit 1 ;;
+    esac
+    test ! -e "$calls"
+    # The project ID present in the user manager plus the credential file are enough without activation variables.
+    write_cred
     rm -f "$calls"
-    export FAKE_MANAGER_ENV="PHOTON_PROJECT_ID=fixture-id
-PHOTON_PROJECT_SECRET=fixture-secret"
+    export FAKE_MANAGER_ENV="PHOTON_PROJECT_ID=fixture-id"
     units_step 0 "$TMPDIR/root-state" absent
     test "$(cat "$calls")" = needed
     unset FAKE_MANAGER_ENV
+    # Activation credentials are imported by name only, never the secret.
+    rm -f "$calls" "$SCTL_LOG"
+    units_step 0 "$TMPDIR/root-state" present
+    test "$(cat "$calls")" = needed
+    grep -qx -- '--user import-environment PHOTON_PROJECT_ID' "$SCTL_LOG"
+    if grep -q PHOTON_PROJECT_SECRET "$SCTL_LOG"; then echo "units step imported PHOTON_PROJECT_SECRET" >&2; exit 1; fi
     rm -f "$calls"
     for leaked_state in "$TMPDIR/root-state" ""; do
       units_step 0 "$leaked_state" present

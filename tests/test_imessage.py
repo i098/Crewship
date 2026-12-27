@@ -2198,6 +2198,14 @@ def free_port():
             return s.getsockname()[1]
 
 
+def photon_credential_dir(root, secret="fixture-photon-secret"):
+    """A systemd credential directory holding the Photon project secret, as LoadCredentialEncrypted= makes."""
+    directory = Path(root) / "photon-credentials"
+    directory.mkdir(parents=True, exist_ok=True)
+    (directory / "photon-project-secret").write_text(secret)
+    return directory
+
+
 _staged = itertools.count()
 
 
@@ -2308,7 +2316,7 @@ def fake_bridge(tmp_path, test_mode=True, probe=False, *, env_overrides=None):
         "FM_IMESSAGE_CARD_PORT": str(card_port),
         "FM_IMESSAGE_RETRY_MS": "20",
         "PHOTON_PROJECT_ID": "fake",
-        "PHOTON_PROJECT_SECRET": "fake",
+        "CREDENTIALS_DIRECTORY": str(photon_credential_dir(tmp_path)),
         "STATE_DIRECTORY": str(state),
         "FM_IMESSAGE_TEST_QUIET_MS": str(TEST_QUIET_MS),
         "FM_IMESSAGE_TEST_MAX_WAIT_MS": os.environ.get("FM_IMESSAGE_TEST_MAX_WAIT_MS", str(TEST_QUIET_MS * 6)),
@@ -2353,6 +2361,44 @@ def fake_bridge(tmp_path, test_mode=True, probe=False, *, env_overrides=None):
         return result.stdout
 
     return fake, state, notes, err, start, inbound, cli, text
+
+
+@pytest.mark.skipif(not (shutil.which("bun") and shutil.which("curl")), reason="needs bun and curl")
+@pytest.mark.parametrize("credential", [None, "", "\n"])
+def test_bridge_refuses_to_start_without_a_usable_photon_credential(tmp_path, credential):
+    """The bridge reads PHOTON_PROJECT_SECRET from systemd credentials and names a missing or empty file without a value."""
+    fake_bridge(tmp_path)
+    credentials = tmp_path / "systemd-credentials"
+    credentials.mkdir()
+    if credential is not None:
+        (credentials / "photon-project-secret").write_text(credential)
+    env = {
+        **os.environ,
+        "PATH": f"{tmp_path / 'bin'}:{os.environ['PATH']}",
+        "FAKE_DIR": str(tmp_path / "fake"),
+        "FM_HOME": str(tmp_path),
+        "FM_IMESSAGE_OWNER": "+10000000000",
+        "FM_IMESSAGE_PORT": str(free_port()),
+        "FM_IMESSAGE_CARD_PORT": str(free_port()),
+        "PHOTON_PROJECT_ID": "fixture-project-id",
+        "PHOTON_PROJECT_SECRET": "fixture-env-secret-must-not-print",
+        "CREDENTIALS_DIRECTORY": str(credentials),
+        "STATE_DIRECTORY": str(tmp_path / "state"),
+    }
+    env.pop("BUN_OPTIONS", None)
+    proc = subprocess.Popen(["bun", "bridge.ts"], cwd=tmp_path / "app", env=env,
+                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    try:
+        stdout, stderr = proc.communicate(timeout=10)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        stdout, stderr = proc.communicate()
+        pytest.fail("the bridge kept running without a usable Photon credential")
+    assert proc.returncode != 0
+    output = stdout + stderr
+    assert "PHOTON_PROJECT_SECRET" in output
+    assert ("missing" if credential is None else "empty") in output
+    assert "fixture-env-secret-must-not-print" not in output
 
 
 @pytest.mark.skipif(not (shutil.which("bun") and shutil.which("curl")), reason="needs bun and curl")
@@ -2992,7 +3038,7 @@ class FallbackRig:
             "FM_BLUEBUBBLES_WEBHOOK": f"127.0.0.1:{ports[1]}",
             "RELAY_PASSWORD": "pw-test",
             "PHOTON_PROJECT_ID": "fake",
-            "PHOTON_PROJECT_SECRET": "fake",
+            "CREDENTIALS_DIRECTORY": str(photon_credential_dir(tmp_path)),
             "STATE_DIRECTORY": str(self.state),
             **env,
         }
