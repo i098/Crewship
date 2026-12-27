@@ -15,11 +15,11 @@
     "api-anything": {
       "kind": "npm",
       "package": "api-anything",
-      "version": "0.7.0",
-      "published_at": "2026-12-09T00:38:59.636000Z",
-      "url": "https://registry.npmjs.org/api-anything/-/api-anything-0.7.0.tgz",
-      "integrity": "sha512-ItF3pUz8PQixb0DVgtL+mFDGJZ6U6nSq1zctnKIsbWmsMNUVZeVPwuFjZ33cFiIEHkw7Ybf+6+XDqKfFjkH9JA==",
-      "sha256": "248197f9b097029f8ee29243b2296a2720311abb8f1f19ea2b79713ccf4e04f9"
+      "version": "0.12.0",
+      "published_at": "2026-12-25T03:52:57.133000Z",
+      "url": "https://registry.npmjs.org/api-anything/-/api-anything-0.12.0.tgz",
+      "integrity": "sha512-x2icdnYPQvWo9f+2KSgmxcvP7euYAZZU+aXiBU36wwRWDwFExRvx3/iHasq/KtZtv1zzc0oKVYkYOHxP8aJsig==",
+      "sha256": "2fef6f3e63b3ca8e15ca8cf5c418fe752357a5d6c9f3b6877b4bd4767aa4ce1a"
     },
     "backpass": {
       "kind": "npm",

@@ -6,6 +6,16 @@
       "hash": "sha512-/GunSCimhJKMmv3jREzs5qk1DlWxjETtyxlqsQBSEsG7LUUeVpD2VEwrDsCqU4jdedRodnhJpOHW/64iugnQiw=="
     },
     {
+      "path": "node_modules/@jitl/quickjs-ffi-types",
+      "url": "https://registry.npmjs.org/@jitl/quickjs-ffi-types/-/quickjs-ffi-types-0.32.0.tgz",
+      "hash": "sha512-v9T+GQpmk43VDJ7d72sf0Nexhk+ArvtUihW27dy7lqAl0zBObFKtSBBIm5RBjwIhE8VwsPPm9PNuvPvNqLWUEg=="
+    },
+    {
+      "path": "node_modules/@jitl/quickjs-wasmfile-release-sync",
+      "url": "https://registry.npmjs.org/@jitl/quickjs-wasmfile-release-sync/-/quickjs-wasmfile-release-sync-0.32.0.tgz",
+      "hash": "sha512-BKNDI/TPBfGlLNGYpLrhcDGXmIk4xHm4MRAisOBnOzpXVn9HZWsfmMAc9WMBrAHjvvds6HOikKeaOBKdPdpVrg=="
+    },
+    {
       "path": "node_modules/@modelcontextprotocol/sdk",
       "url": "https://registry.npmjs.org/@modelcontextprotocol/sdk/-/sdk-1.32.2.tgz",
       "hash": "sha512-SWsVtH/0vULSQStoZ6xxH2K09Li8fXYTMC64ZeogCdpZ3XSi1eCPOByV1OpuJxuI3OcmHhosDWYyii07tpPsLw=="
@@ -27,8 +37,8 @@
     },
     {
       "path": "node_modules/api-anything",
-      "url": "https://registry.npmjs.org/api-anything/-/api-anything-0.7.0.tgz",
-      "hash": "sha512-ItF3pUz8PQixb0DVgtL+mFDGJZ6U6nSq1zctnKIsbWmsMNUVZeVPwuFjZ33cFiIEHkw7Ybf+6+XDqKfFjkH9JA=="
+      "url": "https://registry.npmjs.org/api-anything/-/api-anything-0.12.0.tgz",
+      "hash": "sha512-x2icdnYPQvWo9f+2KSgmxcvP7euYAZZU+aXiBU36wwRWDwFExRvx3/iHasq/KtZtv1zzc0oKVYkYOHxP8aJsig=="
     },
     {
       "path": "node_modules/body-parser",
@@ -419,6 +429,11 @@
       "path": "node_modules/qs",
       "url": "https://registry.npmjs.org/qs/-/qs-6.17.2.tgz",
       "hash": "sha512-bvpC1/FAyCs9N4zOou5SfKHfyzEnDadNuspMmBKFU7enxU6Mx2DMtDhXavBs2G3SC1SpyDhJkOk5InIIMMEksw=="
+    },
+    {
+      "path": "node_modules/quickjs-emscripten-core",
+      "url": "https://registry.npmjs.org/quickjs-emscripten-core/-/quickjs-emscripten-core-0.32.0.tgz",
+      "hash": "sha512-QFnPfjFey8EqknSrSxe1hZrf1/8z7/6s1QzGOmKo6++02r7QRRX7ZoyNaZh7JuVjWsVW87KnQrbZqnHkOAzUyg=="
     },
     {
       "path": "node_modules/range-parser",
