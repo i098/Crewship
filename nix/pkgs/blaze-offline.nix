@@ -74,19 +74,42 @@ stdenv.mkDerivation {
     tar -xzf "${blazeTarball}" -C "$TMPDIR/blaze" --strip-components=1
     install -m 0755 "$TMPDIR/blaze/blaze" "$out/libexec/blaze"
     install -m 0755 "$TMPDIR/blaze/blaze-engine" "$out/libexec/blaze-engine"
+    install -m 0755 ${../../blueprint/maintenance/blaze-output-lock} "$out/libexec/blaze-output-lock"
 
     # Keep Blaze's per-checkout target directory under <root>/build/<name>-<sha256[:32]> so
     # FICLONE stays on the XFS cache even when ~/.cargo/config.toml sets a tmpfs target-dir,
-    # parallel worktrees stay isolated, BLAZE_HOME is honored, and blaze cache gc collects them.
+    # parallel worktrees stay isolated, BLAZE_HOME is honored, and the Blaze output guard
+    # counts, locks, and prunes them.
     cat > "$out/bin/blaze" <<EOF
     #!${stdenv.shell}
-    if [ -z "\''${CARGO_TARGET_DIR:-}" ]; then
+    target_arg=
+    want_target=
+    for arg in "\$@"; do
+      if [ -n "\$want_target" ]; then
+        target_arg="\$arg"
+        want_target=
+        continue
+      fi
+      case "\$arg" in
+        --target-dir) want_target=1 ;;
+        --target-dir=*) target_arg="\''${arg#--target-dir=}" ;;
+      esac
+    done
+    if [ -z "\$target_arg" ] && [ -z "\''${CARGO_TARGET_DIR:-}" ]; then
       blaze_root="\''${BLAZE_HOME:-\''${XDG_CACHE_HOME:-\$HOME/.cache}/blaze}"
       checkout="\$(git rev-parse --show-toplevel 2>/dev/null || pwd -P)"
       name="\$(printf '%s' "\$(${coreutils}/bin/basename "\$checkout")" | ${coreutils}/bin/tr -c 'A-Za-z0-9._-' '-')"
       hash="\$(printf '%s' "\$checkout" | ${coreutils}/bin/sha256sum | ${coreutils}/bin/cut -c1-32)"
       export CARGO_TARGET_DIR="\$blaze_root/build/\$name-\$hash"
     fi
+    target="\''${target_arg:-\''${CARGO_TARGET_DIR:-}}"
+    case "\''${1-}" in
+      build | test | check | run | bench)
+        if [ -n "\$target" ]; then
+          exec "$out/libexec/blaze-output-lock" "\$target" "$out/libexec/blaze" "\$@"
+        fi
+        ;;
+    esac
     exec "$out/libexec/blaze" "\$@"
     EOF
     chmod 0755 "$out/bin/blaze"

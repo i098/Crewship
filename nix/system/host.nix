@@ -388,7 +388,17 @@ in
       enable = mkOption {
         type = types.bool;
         default = normalizedArch == "x86_64";
-        description = "Install Blaze 0.20261105.4, mount a 16 GiB RAM-backed XFS (reflink=1) cache on hosts meeting minMemory, link the offline toolchain at boot, and prune stale cache entries hourly.";
+        description = "Install Blaze 0.20261105.4, mount a 16 GiB RAM-backed XFS (reflink=1) cache on hosts meeting minMemory, link the offline toolchain at boot, and prune old Blaze build outputs while enforcing a hard output size cap every minute.";
+      };
+      outputMaxBytes = mkOption {
+        type = types.int;
+        default = 32 * 1024 * 1024 * 1024;
+        description = "Maximum total bytes of prunable Blaze build outputs per account; the guard removes the oldest unused outputs until the total fits.";
+      };
+      outputMaxAgeMinutes = mkOption {
+        type = types.int;
+        default = 720;
+        description = "Age in minutes after which unused Blaze build outputs are pruned.";
       };
       home = mkOption {
         type = types.str;
