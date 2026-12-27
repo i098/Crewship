@@ -7,7 +7,8 @@ let
   cfg = config.crewship.lockdown.tmpMounts;
   tmpOptions = "mode=1777,strictatime,nosuid,nodev"
     + optionalString cfg.tmpNoexec ",noexec"
-    + ",size=50%%,nr_inodes=1m,x-systemd.graceful-option=usrquota";
+    + ",size=50%%,nr_inodes=1m,x-systemd.graceful-option=usrquota"
+    + ",x-systemd.graceful-option=usrquota_block_hardlimit=${cfg.blockHardlimit}";
   # A bind mount inherits none of the source filesystem's mount flags, so nosuid,nodev,noexec
   # must be repeated on the bind itself.
   varTmpOptions = "bind,nosuid,nodev"
@@ -18,14 +19,19 @@ in
     enable = mkOption {
       type = types.bool;
       default = true;
-      description = "Mount /var/tmp hard, mount /tmp with noexec when tmpNoexec is true, and set fs.suid_dumpable=0.";
+      description = "Mount /tmp as tmpfs with a per-user block hard limit, mount /var/tmp hard, and set fs.suid_dumpable=0.";
+    };
+    blockHardlimit = mkOption {
+      type = types.str;
+      default = "32g";
+      description = "Per-user tmpfs block hard limit for /tmp, such as 32g or 512m.";
     };
     tmpNoexec = mkOption {
       type = types.bool;
       default = true;
       description = ''
         Mount /tmp as tmpfs with noexec. Set false on hosts that run binaries or sandbox homes
-        from /tmp (the agents profile does); the host /tmp is then left as it is.
+        from /tmp (the agents profile does); /tmp stays executable and keeps the block hard limit.
       '';
     };
     varTmpNoexec = mkOption {
@@ -37,21 +43,23 @@ in
 
   config = lib.mkIf cfg.enable {
     systemd.mounts =
-      lib.optional cfg.tmpNoexec {
-        description = "Temporary Directory /tmp (Crewship managed)";
-        what = "tmpfs";
-        where = "/tmp";
-        type = "tmpfs";
-        options = tmpOptions;
-        unitConfig = {
-          ConditionPathIsSymbolicLink = "!/tmp";
-          DefaultDependencies = false;
-          Conflicts = "umount.target";
-          Before = "local-fs.target umount.target";
-          After = "swap.target";
-        };
-        wantedBy = [ "local-fs.target" "system-manager.target" ];
-      }
+      [
+        {
+          description = "Temporary Directory /tmp (Crewship managed)";
+          what = "tmpfs";
+          where = "/tmp";
+          type = "tmpfs";
+          options = tmpOptions;
+          unitConfig = {
+            ConditionPathIsSymbolicLink = "!/tmp";
+            DefaultDependencies = false;
+            Conflicts = "umount.target";
+            Before = "local-fs.target umount.target";
+            After = "swap.target";
+          };
+          wantedBy = [ "local-fs.target" "system-manager.target" ];
+        }
+      ]
       ++ [
         {
           description = "Harden /var/tmp mount flags (Crewship managed)";

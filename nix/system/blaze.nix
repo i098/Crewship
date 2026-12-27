@@ -4,11 +4,37 @@
 { lib, pkgs, cs, ... }:
 let
   b = cs.blaze;
+  dataDir = cs.doc.data_dir;
+  runnerUp = cs.doc.runner_up or { };
+  blazeXfsMount = runnerUp.blaze_xfs_mount or "";
   blazePkg = pkgs.callPackage ../pkgs/blaze-offline.nix { };
   toolchainName = blazePkg.toolchainName;
   toolchainsDir = "${b.home}/.blaze/toolchains";
   ramBackingDir = "/run/infinitary-blaze-ram";
   ramImagePath = "${ramBackingDir}/cache.xfs";
+
+  outputGuard = pkgs.writeShellScript "infinitary-blaze-output-guard" ''
+    exec ${pkgs.python3}/bin/python3 ${../../blueprint/maintenance/blaze-output-guard} "$@"
+  '';
+  outputGuardArgs =
+    [
+      "--max-bytes"
+      (toString b.outputMaxBytes)
+      "--max-age-minutes"
+      (toString b.outputMaxAgeMinutes)
+      "--cache-root"
+      "${b.home}/.cache/blaze"
+      "--cache-root"
+      "${b.home}/.blaze"
+      "--scan-root"
+      "/tmp"
+      "--scan-root"
+      "/var/tmp"
+      "--scan-root"
+      "/dev/shm"
+    ]
+    ++ lib.optionals (dataDir != "") [ "--scan-root" "${dataDir}/tmp" ]
+    ++ lib.optionals (blazeXfsMount != "") [ "--scan-root" "${blazeXfsMount}/targets" ];
 
   # Blaze 0.20261105.4's default collector levels assume >= 30 GiB free (comfortable 30 GiB,
   # floor 20 GiB), which puts a 16 GiB RAM cache at full pressure immediately. Size levels to
@@ -101,7 +127,7 @@ in
 
     systemd.services.infinitary-blaze-prune = {
       enable = !staged;
-      description = "Prune stale Blaze cache objects (Crewship managed)";
+      description = "Prune old Blaze build outputs and enforce the Blaze output size cap (Crewship managed)";
       after = [ "infinitary-blaze-seed.service" ];
       serviceConfig = {
         Type = "oneshot";
@@ -109,17 +135,21 @@ in
         Group = b.group;
         NoNewPrivileges = true;
         Environment = "HOME=${b.home}";
-        ExecStart = "${blazePkg}/bin/blaze cache gc";
+        ExecStart = lib.escapeShellArgs ([ outputGuard ] ++ outputGuardArgs);
+        TimeoutStartSec = 120;
+        Nice = 10;
+        IOSchedulingClass = "idle";
       };
     };
 
     systemd.timers.infinitary-blaze-prune = {
       enable = !staged;
-      description = "Hourly Blaze cache prune timer (Crewship managed)";
+      description = "Minutely Blaze output prune and size cap timer (Crewship managed)";
       wantedBy = [ "timers.target" ] ++ switchWanted;
       timerConfig = {
-        OnCalendar = "hourly";
-        RandomizedDelaySec = "5m";
+        OnCalendar = "minutely";
+        AccuracySec = "5s";
+        RandomizedDelaySec = "5s";
         Persistent = true;
       };
     };

@@ -57,6 +57,10 @@ in
         source = "${repo}/blueprint/maintenance/blaze-gate";
         executable = true;
       };
+      ".local/bin/blaze-output-lock" = {
+        source = "${repo}/blueprint/maintenance/blaze-output-lock";
+        executable = true;
+      };
       ".local/share/build-gate/slots".text = "${toString ru.buildGateSlots}\n";
       ".local/share/build-gate/worker-slots".text = "${toString ru.buildGateWorkerSlots}\n";
     }
