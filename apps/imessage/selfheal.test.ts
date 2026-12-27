@@ -200,6 +200,7 @@ test("out-of-band relay command receives outage alerts without calling fm-imessa
   expect(readFileSync(relayLog, "utf8").trim()).toBe("-- iMessage deploy stopped: missing creds");
 
   expect(await onDeployFailed({ ...env, FM_IMESSAGE_ALERT_RELAY_CMD: okRelay }, "missing creds")).toBe("suppressed");
+  markHealthy(env);
   onDeployOk(env);
   const badRelay = `${dir}/relay-fail`;
   writeFileSync(badRelay, "#!/bin/sh\nexit 1\n");
