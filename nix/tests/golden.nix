@@ -363,7 +363,7 @@ EOF
       grep -q 'What=tmpfs' "$tmp"
       grep -q 'Where=/tmp' "$tmp"
       grep -q 'Type=tmpfs' "$tmp"
-      grep -q 'Options=mode=1777,strictatime,nosuid,nodev,noexec,size=50%%,nr_inodes=1m,x-systemd.graceful-option=usrquota,x-systemd.graceful-option=usrquota_block_hardlimit=32g' "$tmp"
+      grep -q 'Options=mode=1777,strictatime,nosuid,nodev,noexec,size=819M,nr_inodes=1m,x-systemd.graceful-option=usrquota,x-systemd.graceful-option=usrquota_block_hardlimit=32g' "$tmp"
       grep -q 'ConditionPathIsSymbolicLink=!/tmp' "$tmp"
       grep -q 'DefaultDependencies=false' "$tmp"
       test -L '${noAgentsUnits}/local-fs.target.wants/tmp.mount'
@@ -762,31 +762,63 @@ PY
       })
     ];
   };
+  memoryCapsDisabledSystem = system-manager.lib.makeSystemConfig {
+    modules = [ ../system/base.nix (hostWithFacts memoryCapsFacts { fleet.memory_caps.enabled = false; }) ];
+  };
+  memoryCapsDisabledHome = home-manager.lib.homeManagerConfiguration {
+    inherit pkgs;
+    modules = [ ../home/crew.nix (hostWithFacts memoryCapsFacts { fleet.memory_caps.enabled = false; }) ];
+  };
   memoryCapsHomeCheckData = pkgs.writeText "memory-caps-home-check" memoryCapsHome.config.home.activation.checkRexMemoryCap.data;
   memoryCapsHomeApplyData = pkgs.writeText "memory-caps-home-apply" memoryCapsHome.config.home.activation.applyRexMemoryCaps.data;
   memoryCapsCheck =
     let
       enabled = memoryCapsSystem.config;
       small = memoryCapsSmallSystem.config;
+      disabled = memoryCapsDisabledSystem.config;
       enabledUnits = enabled.build.etc.staticEnv;
       smallUnits = small.build.etc.staticEnv;
-      disabledUnits = systemConfigs.agent.config.build.etc.staticEnv;
+      disabledUnits = disabled.build.etc.staticEnv;
       homeFiles = memoryCapsHome.config.home.file;
       homeCheck = homeFiles.".config/systemd/user/rex.service.d/60-crewship-limits.conf".text;
       homeMemory = homeFiles.".config/systemd/user/rex.service.d/61-crewship-memory.conf".text;
       smallHomeMemory = memoryCapsSmallHome.config.home.file.".config/systemd/user/rex.service.d/61-crewship-memory.conf".text;
+      guardEnv = enabled.systemd.services.crewship-memory-guard.environment;
+      timerCfg = enabled.systemd.timers.crewship-memory-guard.timerConfig;
+      earlyExec = enabled.systemd.services.crewship-earlyoom.serviceConfig.ExecStart;
+      userInfinitaryTxt = enabled.environment.etc."systemd/user/app.slice.d/60-crewship-memory.conf".text;
+      userInfinitaryServiceTxt = enabled.environment.etc."systemd/user/infinitary.service.d/60-crewship-memory.conf".text;
       assertCaps = cond: msg: if cond then true else throw "memory-caps check failed: ${msg}";
       evalOk =
         assertCaps (lib.any (p: (p.name or "") == "crewship-memory-caps-units") enabled.systemd.packages) "enabled system config lacks memory-caps units package"
-        && assertCaps (!(lib.any (p: (p.name or "") == "crewship-memory-caps-units") systemConfigs.agent.config.systemd.packages)) "disabled system config emits memory-caps units package"
+        && assertCaps (!(lib.any (p: (p.name or "") == "crewship-memory-caps-units") disabled.systemd.packages)) "disabled system config emits memory-caps units package"
         && assertCaps (enabled.systemd.services ? crewship-memory-caps) "enabled system config lacks crewship-memory-caps service"
-        && assertCaps (!(systemConfigs.agent.config.systemd.services ? crewship-memory-caps)) "disabled system config emits crewship-memory-caps service"
+        && assertCaps (!(disabled.systemd.services ? crewship-memory-caps)) "disabled system config emits crewship-memory-caps service"
         && assertCaps (enabled.system-manager.preActivationAssertions ? crewshipMemoryCaps) "enabled system config lacks pre-activation use check"
-        && assertCaps (!(systemConfigs.agent.config.system-manager.preActivationAssertions ? crewshipMemoryCaps)) "disabled system config emits pre-activation use check"
+        && assertCaps (!(disabled.system-manager.preActivationAssertions ? crewshipMemoryCaps)) "disabled system config emits pre-activation use check"
+        && assertCaps (enabled.systemd.services ? crewship-memory-guard) "enabled system config lacks crewship-memory-guard service"
+        && assertCaps (enabled.systemd.timers ? crewship-memory-guard) "enabled system config lacks crewship-memory-guard timer"
+        && assertCaps (!(disabled.systemd.services ? crewship-memory-guard)) "disabled system config emits crewship-memory-guard service"
+        && assertCaps (!(disabled.systemd.timers ? crewship-memory-guard)) "disabled system config emits crewship-memory-guard timer"
+        && assertCaps (guardEnv.MEMORY_TMPFS_MAX_MIB == "1172") "guard tmpfs cap is not the computed 5 percent cap"
+        && assertCaps (guardEnv.MEMORY_ALERT_AVAIL_MIB == "3752") "guard alert threshold is not reserve plus reserve"
+        && assertCaps (guardEnv.MEMORY_SYSTEM_MIN_MIB == "1024") "guard system reserve is not set"
+        && assertCaps (guardEnv.MEMORY_SSH_MIN_MIB == "256") "guard ssh reserve is not set"
+        && assertCaps (guardEnv.MEMORY_TAILSCALE_MIN_MIB == "512") "guard tailscale reserve is not set"
+        && assertCaps (guardEnv.MEMORY_INFINITARY_MIN_MIB == "512") "guard infinitary reserve is not set"
+        && assertCaps (timerCfg.OnUnitActiveSec == "5s") "guard timer interval is not 5s"
+        && assertCaps (lib.hasInfix "earlyoom" earlyExec) "earlyoom service does not run earlyoom"
+        && assertCaps (lib.hasInfix "-M 2445312,1921024" earlyExec) "earlyoom thresholds are not 10 percent above reserve and reserve"
+        && assertCaps (lib.hasInfix "-s 100,100" earlyExec) "earlyoom swap thresholds can postpone a stop"
+        && assertCaps (lib.hasInfix "--ignore" earlyExec) "earlyoom service does not keep protected processes"
+        && assertCaps (enabled.systemd.services ? crewship-earlyoom) "enabled system config lacks crewship-earlyoom service"
+        && assertCaps (!(disabled.systemd.services ? crewship-earlyoom)) "disabled system config emits crewship-earlyoom service"
+        && assertCaps (lib.hasInfix "MemoryMin=512M" userInfinitaryTxt) "infinitary app slice lacks MemoryMin"
+        && assertCaps (lib.hasInfix "OOMScoreAdjust=-900" userInfinitaryServiceTxt) "infinitary service lacks OOMScoreAdjust"
         && assertCaps (memoryCapsHome.config.home.activation ? checkRexMemoryCap) "enabled home config lacks rex use check"
         && assertCaps (memoryCapsHome.config.home.activation ? applyRexMemoryCaps) "enabled home config lacks rex runtime cap apply"
-        && assertCaps (!(homeConfigurations.agent.config.home.activation ? checkRexMemoryCap)) "disabled home config emits rex use check"
-        && assertCaps (!(homeConfigurations.agent.config.home.activation ? applyRexMemoryCaps)) "disabled home config emits rex runtime cap apply"
+        && assertCaps (!(memoryCapsDisabledHome.config.home.activation ? checkRexMemoryCap)) "disabled home config emits rex use check"
+        && assertCaps (!(memoryCapsDisabledHome.config.home.activation ? applyRexMemoryCaps)) "disabled home config emits rex runtime cap apply"
         && assertCaps (lib.hasInfix "StartLimitIntervalSec=900" homeCheck) "rex limits drop-in lacks StartLimitIntervalSec"
         && assertCaps (lib.hasInfix "StartLimitBurst=5" homeCheck) "rex limits drop-in lacks StartLimitBurst"
         && assertCaps (lib.hasInfix "OOMPolicy=continue" homeCheck) "rex limits drop-in lacks OOMPolicy"
@@ -795,21 +827,33 @@ PY
         && assertCaps (lib.hasInfix "MemorySwapMax=11058M" homeMemory) "rex memory drop-in lacks MemorySwapMax"
         && assertCaps (lib.hasInfix "MemoryMax=2588M" smallHomeMemory) "small host rex memory drop-in lacks MemoryMax"
         && assertCaps (lib.hasInfix "MemorySwapMax=0M" smallHomeMemory) "small host rex memory drop-in lacks zero swap cap"
-        && assertCaps (!(homeConfigurations.agent.config.home.file ? ".config/systemd/user/rex.service.d/61-crewship-memory.conf")) "disabled home config emits rex memory drop-in";
+        && assertCaps (!(memoryCapsDisabledHome.config.home.file ? ".config/systemd/user/rex.service.d/61-crewship-memory.conf")) "disabled home config emits rex memory drop-in";
     in
     assert evalOk;
     pkgs.runCommand "crewship-memory-caps-check" { } ''
       set -eu
       # System drop-ins are sized from MemTotal/SwapTotal; disabled config has none.
-      test -f '${enabledUnits}/systemd/system/user@1000.service.d/60-crewship-memory.conf'
-      grep -q '^MemoryMax=21583M$' '${enabledUnits}/systemd/system/user@1000.service.d/60-crewship-memory.conf'
+      test -f '${enabledUnits}/systemd/system/user.slice.d/60-crewship-memory.conf'
+      grep -q '^MemoryMax=21583M$' '${enabledUnits}/systemd/system/user.slice.d/60-crewship-memory.conf'
       test -f '${enabledUnits}/systemd/system/system.slice.d/60-crewship-memory.conf'
-      grep -q '^MemoryLow=512M$' '${enabledUnits}/systemd/system/system.slice.d/60-crewship-memory.conf'
-      test ! -e '${disabledUnits}/systemd/system/user@1000.service.d/60-crewship-memory.conf'
+      grep -q '^MemoryMin=1024M$' '${enabledUnits}/systemd/system/system.slice.d/60-crewship-memory.conf'
+      for dir in crew-recovery-ssh.service ssh.service sshd.service; do
+        grep -q '^MemoryMin=256M$' '${enabledUnits}'/systemd/system/$dir.d/60-crewship-memory.conf
+        grep -q '^OOMScoreAdjust=-900$' '${enabledUnits}'/systemd/system/$dir.d/60-crewship-memory.conf
+      done
+      for dir in tailmux.service tailscaled.service crewship-tailscaled.service; do
+        grep -q '^MemoryMin=512M$' '${enabledUnits}'/systemd/system/$dir.d/60-crewship-memory.conf
+        grep -q '^OOMScoreAdjust=-900$' '${enabledUnits}'/systemd/system/$dir.d/60-crewship-memory.conf
+      done
+      grep -q '^MemoryMin=512M$' '${enabledUnits}/systemd/system/infinitary.service.d/60-crewship-memory.conf'
+      grep -q '^OOMScoreAdjust=-900$' '${enabledUnits}/systemd/system/infinitary.service.d/60-crewship-memory.conf'
+      test -f '${enabledUnits}/systemd/user/app.slice.d/60-crewship-memory.conf'
+      test -f '${enabledUnits}/systemd/user/infinitary.service.d/60-crewship-memory.conf'
+      test ! -e '${disabledUnits}/systemd/system/user.slice.d/60-crewship-memory.conf'
       test ! -e '${disabledUnits}/systemd/system/system.slice.d/60-crewship-memory.conf'
-      # Small host keeps the 1 GiB reserve.
-      grep -q '^MemoryMax=2876M$' '${smallUnits}/systemd/system/user@1000.service.d/60-crewship-memory.conf'
-      grep -q '^MemoryLow=512M$' '${smallUnits}/systemd/system/system.slice.d/60-crewship-memory.conf'
+      test ! -e '${disabledUnits}/systemd/system/crew-recovery-ssh.service.d/60-crewship-memory.conf'
+      grep -q '^MemoryMax=2876M$' '${smallUnits}/systemd/system/user.slice.d/60-crewship-memory.conf'
+      grep -q '^MemoryMin=1024M$' '${smallUnits}/systemd/system/system.slice.d/60-crewship-memory.conf'
 
       # Fake systemctl for the system and user apply/check scripts.
       mkdir -p bin runtime
@@ -833,7 +877,7 @@ case " $* " in
       MemoryCurrent) printf '%s\n' "''${STUB_CURRENT:-0}" ;;
       MemoryMax) printf '%s\n' "''${STUB_MEMORY_MAX:-infinity}" ;;
       MemorySwapMax) printf '%s\n' "''${STUB_MEMORY_SWAP_MAX:-infinity}" ;;
-      MemoryLow) printf '%s\n' "''${STUB_MEMORY_LOW:-0}" ;;
+      MemoryMin|MemoryLow) printf '%s\n' "''${STUB_MEMORY_MIN:-0}" ;;
       TasksMax) printf '%s\n' "''${STUB_TASKS_MAX:-infinity}" ;;
     esac
     ;;
@@ -851,25 +895,24 @@ EOF
         echo "system memory-cap check accepted use at the cap" >&2
         exit 1
       fi
-      grep -q 'uses 21584 MiB, at or above its 21583 MiB cap' err
+      grep -q 'user.slice uses 21584 MiB, at or above its 21583 MiB cap' err
       STUB_CURRENT=$((20480 * 1048576)) CREWSHIP_MEMORY_CAPS_SYSTEMCTL=$PWD/bin/systemctl "$check"
 
       # System runtime apply sets changed properties and stays quiet when they already match.
       : > "$SCTL_LOG"
-      STUB_CURRENT=$((1024 * 1048576)) CREWSHIP_MEMORY_CAPS_SYSTEMCTL=$PWD/bin/systemctl "$apply"
-      grep -qx -- 'set-property --runtime user@1000.service MemoryMax=21583M' "$SCTL_LOG"
-      grep -qx -- 'set-property --runtime system.slice MemoryLow=512M' "$SCTL_LOG"
+      STUB_ACTIVE=0 STUB_CURRENT=$((1024 * 1048576)) CREWSHIP_MEMORY_CAPS_SYSTEMCTL=$PWD/bin/systemctl "$apply"
+      grep -qx -- 'set-property --runtime user.slice MemoryMax=21583M' "$SCTL_LOG"
+      grep -qx -- 'set-property --runtime system.slice MemoryMin=1024M' "$SCTL_LOG"
       : > "$SCTL_LOG"
-      STUB_CURRENT=$((1024 * 1048576)) STUB_MEMORY_MAX=$((21583 * 1048576)) STUB_MEMORY_LOW=$((512 * 1048576)) \
-        CREWSHIP_MEMORY_CAPS_SYSTEMCTL=$PWD/bin/systemctl "$apply"
+      STUB_ACTIVE=0 STUB_CURRENT=$((1024 * 1048576)) STUB_MEMORY_MAX=$((21583 * 1048576)) STUB_MEMORY_MIN=$((1024 * 1048576))         CREWSHIP_MEMORY_CAPS_SYSTEMCTL=$PWD/bin/systemctl "$apply"
       if grep -q 'set-property' "$SCTL_LOG"; then
         echo "system memory-cap apply changed matching properties" >&2
         exit 1
       fi
       : > "$SCTL_LOG"
-      STUB_CURRENT=$((21584 * 1048576)) CREWSHIP_MEMORY_CAPS_SYSTEMCTL=$PWD/bin/systemctl "$apply" 2> err
-      grep -q 'uses 21584 MiB, at or above its 21583 MiB cap' err
-      if grep -q 'user@1000.service MemoryMax' "$SCTL_LOG"; then
+      STUB_ACTIVE=0 STUB_CURRENT=$((21584 * 1048576)) CREWSHIP_MEMORY_CAPS_SYSTEMCTL=$PWD/bin/systemctl "$apply" 2> err
+      grep -q 'user.slice uses 21584 MiB, at or above its 21583 MiB cap' err
+      if grep -q 'user.slice MemoryMax' "$SCTL_LOG"; then
         echo "system memory-cap apply set a cap below current use" >&2
         exit 1
       fi

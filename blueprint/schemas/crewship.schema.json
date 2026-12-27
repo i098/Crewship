@@ -808,7 +808,7 @@
           "additionalProperties": false,
           "properties": {
             "memory_caps": {
-              "description": "Opt-in cgroup memory caps for the account, system.slice and Rex (docs/fleet-guards.md#memory-caps).",
+              "description": "Cgroup memory caps for all crew runs and tmpfs, protection for SSH, Tailscale and Infinitary, earlyoom and the low-memory alert; on by default (docs/fleet-guards.md#memory-caps).",
               "type": "object",
               "additionalProperties": false,
               "properties": {

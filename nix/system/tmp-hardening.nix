@@ -5,9 +5,17 @@
 let
   inherit (lib) mkOption types optionalString;
   cfg = config.crewship.lockdown.tmpMounts;
+  memoryCapsLib = import ./memory-caps-lib.nix { inherit lib; };
+  hostFacts = config.crewship.facts or { };
+  memoryCaps = memoryCapsLib.compute {
+    memtotal_mb = hostFacts.memtotal_mb or null;
+    swaptotal_mb = hostFacts.swaptotal_mb or null;
+  };
+  memoryCapsOn = ((((config.crewship.config or { }).fleet or { }).memory_caps or { }).enabled or true);
+  tmpSize = if memoryCapsOn && memoryCaps.enoughRam then "${toString memoryCaps.tmpfsMaxMiB}M" else "50%";
   tmpOptions = "mode=1777,strictatime,nosuid,nodev"
     + optionalString cfg.tmpNoexec ",noexec"
-    + ",size=50%%,nr_inodes=1m,x-systemd.graceful-option=usrquota"
+    + ",size=${tmpSize},nr_inodes=1m,x-systemd.graceful-option=usrquota"
     + ",x-systemd.graceful-option=usrquota_block_hardlimit=${cfg.blockHardlimit}";
   # A bind mount inherits none of the source filesystem's mount flags, so nosuid,nodev,noexec
   # must be repeated on the bind itself.

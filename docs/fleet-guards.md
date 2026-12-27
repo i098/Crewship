@@ -192,39 +192,49 @@ Force a low threshold to see it: `PRESSURE_PCT=1 pressure-guard.sh --dry-run`.
 
 ## Memory caps
 
-One busy job inside the account's workload can throttle every agent and the dashboard with it, and full swap makes the whole host slow.
-Set `crewship.fleet.memory_caps.enabled: true` to cap that workload; it is off by default and needs no other profile.
-Apply sizes every cap from the host's `MemTotal` and `SwapTotal` and writes four drop-ins:
+One busy job can use all memory and stall SSH and Tailscale, and a full `/tmp` tmpfs does the same while no process shows the pages.
+The memory guard is on by default and needs no other profile; set `crewship.fleet.memory_caps.enabled: false` to turn it off.
+Sizes come from the host's `MemTotal` and `SwapTotal` at switch time:
 
-| Drop-in | Setting | Size |
+| Drop-in or unit | Setting | Size |
 | --- | --- | --- |
-| `/etc/systemd/system/user@<uid>.service.d/60-crewship-memory.conf` | `MemoryMax` of the account's whole user manager | RAM minus a reserve of 8% of RAM, at least 1 GiB, for system.slice, SSH sessions and kernel memory |
-| `/etc/systemd/system/system.slice.d/60-crewship-memory.conf` | `MemoryLow` of system.slice (sshd, journald, tailscaled) | 512 MiB |
-| `~/.config/systemd/user/rex.service.d/60-crewship-limits.conf` | Rex's `TasksMax`, `OOMPolicy=continue`, and at most 5 starts in 15 minutes | 8192 tasks |
-| `~/.config/systemd/user/rex.service.d/61-crewship-memory.conf` | Rex's `MemoryMax` and `MemorySwapMax` | 90% of the account cap, 90% of swap |
+| `/etc/systemd/system/user.slice.d/60-crewship-memory.conf` | `MemoryMax` of `user.slice`: user managers, plain SSH session scopes, Infinitary scopes and load-manager scopes for every user account | RAM minus a reserve of 8% of RAM, at least 1 GiB, for the system |
+| `/etc/systemd/system/system.slice.d/60-crewship-memory.conf` | `MemoryMin` of system.slice | 1024 MiB |
+| `/etc/systemd/system/{crew-recovery-ssh,ssh,sshd}.service.d/60-crewship-memory.conf` | `MemoryMin` and `OOMScoreAdjust=-900` | 256 MiB |
+| `/etc/systemd/system/{tailmux,tailscaled,crewship-tailscaled}.service.d/60-crewship-memory.conf` | `MemoryMin` and `OOMScoreAdjust=-900` | 512 MiB |
+| `/etc/systemd/system/infinitary.service.d/60-crewship-memory.conf` and `/etc/systemd/user/app.slice.d/60-crewship-memory.conf` | `MemoryMin` and service `OOMScoreAdjust=-900` | 512 MiB |
+| `crewship-earlyoom.service` | earlyoom stops the largest eligible run before the limit | available memory at reserve plus 2% of RAM, at least 512 MiB; SIGKILL at reserve |
+| `crewship-memory-guard.timer` | applies protection, caps tmpfs, remounts `/tmp` and `/dev/shm` at 5% of RAM (at least 512 MiB) and alerts | every 5 seconds |
+| `/etc/systemd/system/system.slice.d/` and `/etc/systemd/user/rex.service.d/` limits | Rex `TasksMax=8192`, `OOMPolicy=continue`, at most 5 starts in 15 minutes | |
+| `~/.config/systemd/user/rex.service.d/61-crewship-memory.conf` | Rex `MemoryMax` and `MemorySwapMax` | 90% of the account cap, 90% of swap |
 
-Rex runs the terminal server and every agent in one cgroup.
-At its cap the kernel kills the largest process in it, usually one agent, and `OOMPolicy=continue` keeps Rex and the other agents running.
-No `MemoryHigh` is set: below `MemoryMax` it throttles every allocating agent instead of ending the one that grew.
-A crash loop now stops after 5 starts in 15 minutes and leaves Rex failed, where the default limit never stops it.
+One cap on `user.slice` covers every user account on the host, including plain SSH session scopes under `user.slice/user-<uid>.slice/session-*.scope`, Infinitary app and crew scopes under `user@<uid>.service`, and load-manager scopes. It also covers crew runs under a separate worker account whose UID differs from the Crewship account.
+tmpfs pages count against the cap of the cgroup that writes them.
+`crewship-memory-guard` also remounts `/tmp` and `/dev/shm` with their cap at boot and when a host changes it, and counts their use in the alert.
+`crewship-earlyoom` uses earlyoom with `-s 100,100` so swap does not postpone a stop or SIGKILL, and ignores `sshd`, `tailmux`, `tailscaled`, `infinitary` and `systemd-journal`.
+It sends SIGTERM at the trigger and SIGKILL at the reserve.
+The guard sends the low-memory alert through `FM_HOME/bin/fm-inbox.sh note`, falling back to `notify-master.sh` and `wall`, at most every 30 minutes.
+It triggers when available memory is at or below the reserve plus 8% of RAM (at least 1 GiB) or when `/tmp` or `/dev/shm` reaches 80% of its cap, and names the four largest processes with PID, command and cgroup.
 
-Apply sets a changed cap on the running unit with `systemctl set-property --runtime` and reloads systemd for the rest; it restarts nothing.
-It reads each unit's memory use first and does not write a memory cap at or below it, so it does not set a cap that a running agent already passed.
+Apply sets a changed `MemoryMax` or `MemoryMin` on the running unit with `systemctl set-property --runtime` and reloads systemd for the rest; it restarts nothing.
+It reads `user.slice` memory use first and does not write a cap at or below it, so it does not set a cap that running work already passed.
 It names the unit instead, and the next apply writes the cap once the unit uses less.
 On NixOS the check fails the switch before it links the drop-in, so the next switch writes it once the unit uses less.
 The use is read once per apply, so a unit that grows in the seconds before the cap lands can still meet it.
-The restart limit and `OOMPolicy` never end a process, so they are written regardless.
-The `memory-caps` check in `nix/tests/golden.nix` checks the sizes for small and large hosts and the skipped cap.
+The memory guard and earlyoom unit files are in `/etc/systemd/system`; `systemctl cat user.slice` and `systemctl cat crewship-earlyoom` show them.
+The `memory-caps` check in `nix/tests/golden.nix` checks the sizes for small and large hosts and the disabled config.
 
 To see a cap act without touching a real service, run an allocation in a throwaway unit with a small cap; the kernel kills it and the journal shows `oom-kill` for that unit only:
 
 ```bash
 systemd-run --user --wait -p MemoryMax=64M -p MemorySwapMax=0 -- python3 -c 'b = bytearray(256 << 20)'
-systemctl show user@$(id -u).service -p MemoryMax; systemctl --user show rex.service -p MemoryMax -p OOMPolicy
+systemctl show user.slice -p MemoryMax -p MemoryCurrent; systemctl --user show rex.service -p MemoryMax -p OOMPolicy
+systemctl status crewship-earlyoom crewship-memory-guard.timer
 ```
 
-Rollback: set `enabled: false`, then remove the drop-ins and reload: `sudo rm /etc/systemd/system/user@$(id -u).service.d/60-crewship-memory.conf /etc/systemd/system/system.slice.d/60-crewship-memory.conf && sudo systemctl daemon-reload` and `rm ~/.config/systemd/user/rex.service.d/6[01]-crewship-*.conf && systemctl --user daemon-reload`.
-To lift the memory caps on the running units at once (until the next boot): `sudo systemctl set-property --runtime user@$(id -u).service MemoryMax=infinity`, `sudo systemctl set-property --runtime system.slice MemoryLow=0` and `systemctl --user set-property --runtime rex.service MemoryMax=infinity MemorySwapMax=infinity`.
+Rollback: set `enabled: false`, stop `crewship-earlyoom.service` and `crewship-memory-guard.timer`, remove the drop-ins and the guard and earlyoom unit files, and reload: `sudo rm /etc/systemd/system/user.slice.d/60-crewship-memory.conf /etc/systemd/system/system.slice.d/60-crewship-memory.conf /etc/systemd/system/infinitary.service.d/60-crewship-memory.conf && sudo rm -r /etc/systemd/system/crew-recovery-ssh.service.d /etc/systemd/system/tailmux.service.d /etc/systemd/system/tailscaled.service.d /etc/systemd/system/crewship-tailscaled.service.d /etc/systemd/system/ssh.service.d /etc/systemd/system/sshd.service.d && sudo systemctl daemon-reload`, and `rm ~/.config/systemd/user/rex.service.d/6[01]-crewship-*.conf /etc/systemd/user/app.slice.d/60-crewship-memory.conf /etc/systemd/user/infinitary.service.d/60-crewship-memory.conf && systemctl --user daemon-reload`.
+To lift the memory caps on the running units at once (until the next boot): `sudo systemctl set-property --runtime user.slice MemoryMax=infinity`, `sudo systemctl set-property --runtime system.slice MemoryMin=0`, `sudo systemctl set-property --runtime crew-recovery-ssh.service MemoryMin=0 OOMScoreAdjust=0`, `sudo systemctl set-property --runtime tailmux.service MemoryMin=0 OOMScoreAdjust=0`, stop `crewship-earlyoom` and set `systemctl --user set-property --runtime rex.service MemoryMax=infinity MemorySwapMax=infinity`.
+To widen a tmpfs cap until the next boot: `sudo mount -o remount,size=50% /tmp`.
 
 ## Docker guard
 
