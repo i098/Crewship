@@ -546,7 +546,12 @@ check_agent_gate() {
         $'2|0|Looks good. Ship.\nLooks good. Ship.' \
         $'2|0|Working...\nChecked: Exit codes.' \
         $'0|0|Looks good. Ship.\nThe wrapper keeps the existing interface.' \
-        '2|0|Ship.' '2|0|Verdict: Ship.' '2|0|Verdict: Do not Ship.' \
+        '2|0|Ship.' '0|0|Verdict: Ship.' '2|0|Verdict: Do not Ship.' \
+        $'0|0|Findings: none.\nVerdict: Ship.' \
+        $'0|0|Findings: none.\nVerdict: **Ship.**' \
+        $'2|0|Verdict: Ship (pending the proof-checker run).' \
+        $'2|0|Findings: none.\nL12: delete: dead flag.\nVerdict: Ship.' \
+        $'2|0|Findings: none.\nVerdict: L12: delete: dead flag.\nVerdict: Ship.' \
         $'0|0|Working...\nWhat this change does: Installs Ondine for agents, adds a default diagram rule, and converts ten documentation diagrams to light/dark images while preserving their source. I assumed one fleet host with several agent processes, as the README and capacity guide describe.\n\nLooks good. Ship.\n\nChecked: real installation and repeat installation, rule opt-in behavior, all ten source/render/restore round trips, and light/dark rendering.\n\nNot checked: GitHub’s image proxy or execution on ARM hardware.' \
         $'0|0|Working...\nWhat this change does: Adds ten shared UI decision rules and a changelog entry, drawing on [Laws of UX](https://lawsofux.com/). I assumed many coding agents read these rules when building apps and marketing pages; this change adds no running service or shared state.\n\nLooks good. Ship.\n\nChecked the supplied diff, both consuming skills, README, installer, and relevant tests. An install smoke check confirmed both skills resolve the same shared guide in both agent locations. No code changed.' \
         $'0|0|Working...\nWhat this change does: Adds a production-readiness skill with 20 evidence-backed checks, plus its README entry and changelog. I assumed multiple agents using it to review services at each service’s expected peak load.\n\nLooks good. Ship.\n\nChecked linked guidance, all 20 check structures, and temporary installation into both agent directories. All 21 existing skill tests passed.' \
