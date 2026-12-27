@@ -224,4 +224,4 @@ Use the same SSH alias or user, host and port you verified earlier, for example 
 Rex connects over SSH. The VPS runs the personal Rex server as the Crewship user.
 In a terminal on that host, run `rex whoami --json` and confirm a local Unix socket.
 After setup passes, start Firstmate in its checkout with `cd ~/Dev/firstmate && exec omp` for the default workspace.
-Open another tab on the same host and run [`rex-crew`](docs/configuration.md#two-line-crew-view) for the live tree.
+Open Rex's **Activity** view to see each agent's current step and progress; see [sidebar settings and progress](docs/configuration.md#rex-sidebar) for icon and status settings.

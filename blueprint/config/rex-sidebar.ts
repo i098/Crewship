@@ -1,4 +1,3 @@
-// Crewship Rex tab labels and private, short-lived reports for rex-crew.
 // @ts-nocheck
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -13,9 +12,14 @@ const taskId = process.env.FM_TASK_ID || "";
 const rexBlock = process.env.TERM_PROGRAM === "rex" && process.env.REX_BLOCK;
 const execute = promisify(execFile);
 const run = async (cmd, args) => (await execute(cmd, args, {timeout: 4000, encoding: "utf8"})).stdout;
+const OSC = "\x1b]7501;";
+const ST = "\x1b\\";
+const APP = "omp";
+const TITLE_BYTES = 192;
+const MSG_BYTES = 2048;
+const STATES = new Set(["idle", "working", "done", "blocked", "error"]);
+const KINDS = new Set(["permission", "question", "auth"]);
 
-// A secondmate launches in its own home without FM_TASK_ID. Its workers
-// inherit the same home and have their own task IDs.
 function rexRole(cwd: string) {
   const home = process.env.FM_HOME || cwd;
   const group = createHash("sha256").update(home).digest("hex");
@@ -29,8 +33,6 @@ function rexRole(cwd: string) {
   return {};
 }
 
-// Only display known activity categories, never tool arguments or output.
-// Rex renders these Nerd Font glyphs in native tab labels.
 const actions = {
   search: ["\uf002", "Searching code"], read: ["\uf02d", "Reading files"],
   edit: ["\uf121", "Editing code"], test: ["\uf0c3", "Running tests"],
@@ -74,29 +76,111 @@ export function rexResume(entries) {
   return {};
 }
 
+export function rexQuestion(args) {
+  let html = typeof args === "string" ? args : typeof args?.html === "string" ? args.html : "";
+  if (!html && Array.isArray(args?.questions)) {
+    const item = args.questions.find(q => typeof q?.question === "string" && q.question.trim());
+    if (item) return clean(item.question);
+  }
+  const match = /<legend\b[^>]*>([\s\S]*?)<\/legend>/i.exec(html)
+    || /<(?:h1|h2|h3)\b[^>]*>([\s\S]*?)<\/h[1-3]>/i.exec(html);
+  if (!match) return "";
+  return clean(match[1].replace(/<[^>]*>/g, " ")
+    .replace(/&nbsp;/gi, " ").replace(/&amp;/gi, "&").replace(/&lt;/gi, "<")
+    .replace(/&gt;/gi, ">").replace(/&quot;/gi, '"').replace(/&#0*39;|&apos;/gi, "'"));
+}
+
 function clean(text) {
   return String(text || "").replace(/[\s\p{Cc}\p{Cf}]+/gu, " ")
     .replace(/(?:\b(?:PR|issue)s?\s*)?(?:[\w.-]+\/[\w.-]+)?#\d+\b/gi, "")
     .replace(/^[\s·,;:|/-]+|[\s·,;:|/-]+$/g, "").replace(/ +/g, " ");
 }
 
-function progress(v) {
-  if (v.total) return `${v.done}/${v.total}`;
-  return v.state === "working" && Number.isFinite(v.progress) ? `${v.progress}%` : "";
+export function oscText(text) {
+  return String(text ?? "").replace(/[\p{Cc}\p{Cf}\s]+/gu, " ").trim();
+}
+
+function clipUtf8(text, maxBytes) {
+  const bytes = Buffer.from(text, "utf8");
+  if (bytes.length <= maxBytes) return text;
+  let end = maxBytes;
+  while (end > 0 && (bytes[end] & 0xc0) === 0x80) end--;
+  return bytes.subarray(0, end).toString("utf8");
+}
+
+function base64Text(text, maxBytes) {
+  const line = clipUtf8(text, maxBytes).trim();
+  return line ? Buffer.from(line, "utf8").toString("base64") : "";
+}
+
+function clampPercent(value) {
+  return Math.max(0, Math.min(100, Math.trunc(value)));
+}
+
+function progress(v, state) {
+  if (v.total) return `${v.done ?? 0}/${v.total}`;
+  return state === "working" && Number.isFinite(v.progress) ? `${v.progress}%` : "";
+}
+
+function workingPercent(v) {
+  if (Number.isFinite(v.total) && v.total > 0) {
+    const done = Number.isFinite(v.done) ? v.done : 0;
+    return clampPercent(Math.round((done / v.total) * 100));
+  }
+  if (Number.isFinite(v.peers?.total) && v.peers.total > 0) {
+    const working = Number.isFinite(v.peers.working) ? v.peers.working : 0;
+    return clampPercent(Math.round((working / v.peers.total) * 100));
+  }
+  const raw = typeof v.progress === "string" ? parseFloat(v.progress) : v.progress;
+  return Number.isFinite(raw) ? clampPercent(Math.round(raw)) : undefined;
 }
 
 export function rexRow(topic, v, role = {}) {
   const name = clean(role.name || topic) || "Agent";
-  const state = v.state || "idle";
+  const state = STATES.has(v.state) ? v.state : "idle";
   const [glyph, action] = actions[v.tool] || actions.work;
-  if (v.peers?.total && !v.total) {
-    const { working, total, blocked } = v.peers;
-    const summary = `${working}/${total} active` + (blocked ? ` · ${blocked} waiting` : "");
-    return { name, state, icon: "", detail: summary, progress: summary };
+  const waitKind = state === "blocked" ? (KINDS.has(v.kind) ? v.kind : "question") : undefined;
+  const wait = { permission: "Waiting for permission", question: "Waiting for input", auth: "Waiting for sign-in" };
+  const summary = v.peers?.total && !v.total
+    ? `${v.peers.working}/${v.peers.total} active` + (v.peers.blocked ? ` · ${v.peers.blocked} waiting` : "")
+    : "";
+  let detail;
+  if (state === "blocked") detail = clean(v.reason) || wait[waitKind];
+  else if (state === "error") detail = clean(v.reason) || "Run failed";
+  else if (summary) detail = summary;
+  else if (state === "done") detail = "Turn finished";
+  else if (state === "idle") detail = clean(v.step) || "Idle";
+  else detail = clean(v.step) || action;
+  const row = { name, state, icon: role.worker ? glyph : "", detail, progress: summary || progress(v, state) };
+  if (waitKind) row.waitKind = waitKind;
+  if (state === "working") {
+    const percent = workingPercent(v);
+    if (percent !== undefined) row.percent = percent;
   }
-  const message = { blocked: "Waiting for input", error: "Run failed", done: "Turn finished", idle: "Idle" }[state];
-  const detail = message || clean(v.step) || action;
-  return { name, state, icon: role.worker ? glyph : "", detail, progress: progress(v) };
+  return row;
+}
+
+export function oscReport(row) {
+  const state = STATES.has(row?.state) ? row.state : "idle";
+  const pairs = [`state=${state}`];
+  if (state === "blocked") {
+    const kind = KINDS.has(row?.waitKind) ? row.waitKind : KINDS.has(row?.kind) ? row.kind : "question";
+    pairs.push(`kind=${kind}`);
+  }
+  if (state === "working") {
+    const raw = Number.isFinite(row?.percent)
+      ? row.percent
+      : typeof row?.progress === "string" && row.progress.endsWith("%")
+        ? parseFloat(row.progress)
+        : Number.NaN;
+    if (Number.isFinite(raw)) pairs.push(`progress=${clampPercent(raw)}`);
+  }
+  pairs.push(`app=${APP}`);
+  const title = base64Text(oscText(row?.name), TITLE_BYTES);
+  if (title) pairs.push(`title=${title}`);
+  const msg = base64Text(oscText(row?.detail), MSG_BYTES);
+  if (msg) pairs.push(`msg=${msg}`);
+  return `${OSC}${pairs.join(":")}${ST}`;
 }
 
 export function rexTitle(row) {
@@ -108,8 +192,6 @@ export function rexTitle(row) {
   return prefix + (name.length > limit ? name.slice(0, limit - 1).join("") + "…" : row.name) + suffix;
 }
 
-// One read per supervisor refresh. Count other omp terminals in this session
-// only, using their root records, without reading screens or task messages.
 const rexActivity = `
 local counts = {total=0, working=0, blocked=0}
 for _, w in ipairs(rex.session.view{}.windows) do
@@ -137,8 +219,6 @@ const rex = (...args: string[]) => run(
   ["--autostart=false", ...args],
 );
 
-// A separate split can show the full two-line tree. Publish only the
-// displayed fields to this account's runtime directory, one file per block.
 const crewDir = path.join(process.env.XDG_RUNTIME_DIR || path.join(homedir(), ".cache"), "crewship", "rex");
 const crewFile = path.join(crewDir, createHash("sha256").update(rexBlock || "").digest("hex") + ".json");
 
@@ -152,16 +232,11 @@ async function publish(row, role, started) {
 }
 
 async function activity() {
-  if (!taskId) {
-    const peers = JSON.parse(await rex("do", "-s", rexBlock, "-b", rexBlock, "-e", rexActivity, "--json"));
-    return { peers };
-  }
-  const { records } = JSON.parse(await rex("block", "call", "-b", rexBlock, "program_status"));
-  const root = records.find((r) => !r.id && r.app === "omp");
-  return root ? { state: root.state, progress: root.progress } : {};
+  if (taskId) return {};
+  const peers = JSON.parse(await rex("do", "-b", rexBlock, "-e", rexActivity, "--json"));
+  return { peers };
 }
 
-// Never relabel a different block, a split tab, or a user's own name.
 function canLabel(w, owned, id) {
   const blocks = w.layers.flatMap((layer) => layer.blocks);
   if (blocks.length !== 1 || blocks[0].block_id !== rexBlock) return false;
@@ -171,26 +246,82 @@ function canLabel(w, owned, id) {
 
 export default function (pi) {
   if (!rexBlock || process.env.OMPCODE === "1") return;
-  let current, titleTimer, owned, role, pending;
+  let current, titleTimer, owned, role, pending, dirty;
   let custom = false;
   let plan = {};
   let tool = "work";
-  let state = "idle";
+  let runState = "idle";
+  let runError = "";
+  let lastOsc = "";
+  const blocks = new Map();
   const started = Date.now();
+
+  function emitStatus(row) {
+    const sequence = oscReport(row);
+    if (sequence === lastOsc) return;
+    lastOsc = sequence;
+    if (!process.stdout.isTTY) return;
+    try { process.stdout.write(sequence); } catch {}
+  }
+
+  function clearStatus() {
+    if (!lastOsc) return;
+    lastOsc = "";
+    if (!process.stdout.isTTY) return;
+    try { process.stdout.write(`${OSC}state=clear${ST}`); } catch {}
+  }
 
   pi.on("tool_execution_start", (event, ctx) => {
     if (ctx?.hasUI === false) return;
     if (event.toolName !== "todo" || tool === "work") tool = rexTool(event.toolName, event.args);
+    if (event.toolName === "ask") {
+      blocks.set("ask:" + (event.toolCallId || "current"), { kind: "question", reason: rexQuestion(event.args) });
+    }
+    refreshRex();
   });
+
   pi.on("tool_execution_end", (event, ctx) => {
     if (ctx?.hasUI === false) return;
+    if (event.toolName === "ask") {
+      blocks.delete("ask:" + (event.toolCallId || "current"));
+      tool = "work";
+    }
     const phases = event.result?.details?.phases;
     if (event.toolName === "todo" && !event.isError && !event.result?.isError && Array.isArray(phases))
       plan = rexPlan(phases);
+    refreshRex();
   });
 
-  // Rex may prefer the process name over OSC 2. Change only this block's
-  // single-pane tab, never a person's custom label or a routing label.
+  pi.on("tool_approval_requested", (event, ctx) => {
+    if (ctx?.hasUI === false) return;
+    blocks.set("approval:" + event.approvalId, {
+      kind: "permission",
+      reason: event.prompt?.compact || event.reason || "Permission needed",
+    });
+    refreshRex();
+  });
+
+  pi.on("tool_approval_resolved", (event, ctx) => {
+    if (ctx?.hasUI === false) return;
+    blocks.delete("approval:" + event.approvalId);
+    refreshRex();
+  });
+
+  pi.on("plan_review_requested", (event, ctx) => {
+    if (ctx?.hasUI === false) return;
+    blocks.set("plan:" + event.reviewId, {
+      kind: "permission",
+      reason: event.title ? `Review plan: ${event.title}` : "Review the plan",
+    });
+    refreshRex();
+  });
+
+  pi.on("plan_review_resolved", (event, ctx) => {
+    if (ctx?.hasUI === false) return;
+    blocks.delete("plan:" + event.reviewId);
+    refreshRex();
+  });
+
   async function labelRex(restore = false) {
     if (restore && (custom || !owned)) return;
     let label = owned?.original;
@@ -198,7 +329,17 @@ export default function (pi) {
       const status = role.name && !role.id ? {} : await activity().catch(() => ({}));
       if (!current) return;
       const topic = current.sessionManager?.getSessionName?.() || taskId || path.basename(current.cwd);
-      const row = rexRow(topic, { state, tool, ...plan, ...status }, role);
+      const block = Array.from(blocks.values()).at(-1);
+      const state = block ? "blocked" : runState;
+      const row = rexRow(topic, {
+        state,
+        tool,
+        ...plan,
+        ...status,
+        ...(block ? { kind: block.kind, reason: block.reason } : {}),
+        ...(state === "error" ? { reason: runError } : {}),
+      }, role);
+      emitStatus(row);
       await publish(row, role, started).catch(() => {});
       if (custom || !current) return;
       label = rexTitle(row);
@@ -216,19 +357,30 @@ export default function (pi) {
   }
 
   function refreshRex() {
-    if (current && !pending) {
-      pending = labelRex().catch(() => {}).finally(() => { pending = undefined; });
+    if (!current) return;
+    if (pending) {
+      dirty = true;
+      return;
     }
+    pending = labelRex().catch(() => {}).finally(() => {
+      pending = undefined;
+      if (dirty) {
+        dirty = false;
+        refreshRex();
+      }
+    });
   }
-
 
   function track(ctx) {
     if (!ctx?.hasUI) return;
     current = ctx;
     role ??= rexRole(current.cwd);
     plan = rexResume(ctx.sessionManager?.getBranch?.() || []);
-    state = "idle";
+    runState = "idle";
+    runError = "";
+    blocks.clear();
     tool = "work";
+    lastOsc = "";
     refreshRex();
     if (!titleTimer) {
       titleTimer = setInterval(refreshRex, 5000);
@@ -239,14 +391,41 @@ export default function (pi) {
   pi.on("session_start", (_, ctx) => track(ctx));
   pi.on("session_switch", (_, ctx) => track(ctx));
   pi.on("agent_start", (_, ctx) => {
-    if (!ctx?.hasUI) return;
+    if (ctx?.hasUI === false) return;
     current = ctx;
-    state = "working";
+    role ??= rexRole(current.cwd);
+    runState = "working";
+    runError = "";
+    blocks.clear();
+    tool = "work";
     refreshRex();
   });
-  pi.on("agent_end", (_, ctx) => {
+  pi.on("agent_end", (event, ctx) => {
     if (ctx?.hasUI === false) return;
-    state = "done";
+    if (event?.willContinue) {
+      runState = "working";
+      refreshRex();
+      return;
+    }
+    const messages = Array.isArray(event?.messages) ? event.messages : [];
+    let last;
+    for (let i = messages.length - 1; i >= 0; i--) {
+      if (messages[i]?.role === "assistant") {
+        last = messages[i];
+        break;
+      }
+    }
+    blocks.clear();
+    if (last?.stopReason === "error") {
+      runState = "error";
+      runError = clean(last.errorMessage || last.error?.message || "");
+    } else if (last?.stopReason === "aborted") {
+      runState = "idle";
+      runError = "";
+    } else {
+      runState = "done";
+      runError = "";
+    }
     refreshRex();
   });
   pi.on("session_shutdown", async () => {
@@ -254,6 +433,7 @@ export default function (pi) {
     current = undefined;
     await pending;
     await labelRex(true).catch(() => {});
+    clearStatus();
     if (role?.group) await unlink(crewFile).catch(() => {});
   });
 }
