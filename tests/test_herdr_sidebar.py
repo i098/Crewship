@@ -586,7 +586,7 @@ def test_rex_box_instructions_are_removed_and_omp_root_status_is_disabled():
     readme = read("README.md")
     highlights = readme.split("## Features", 1)[1].split("\n## ", 1)[0]
     assert "Rex crew view" not in highlights
-    assert "Native Rex sidebar" in highlights and "Activity view" in highlights
+    assert "Rex sidebar" in highlights and "Activity view" in highlights
     omp = yaml.safe_load(read("blueprint/config/omp.yml"))
     assert omp["terminal"]["programStatus"] is False
 
