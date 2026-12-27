@@ -85,9 +85,13 @@ export function rexQuestion(args) {
   const match = /<legend\b[^>]*>([\s\S]*?)<\/legend>/i.exec(html)
     || /<(?:h1|h2|h3)\b[^>]*>([\s\S]*?)<\/h[1-3]>/i.exec(html);
   if (!match) return "";
-  return clean(match[1].replace(/<[^>]*>/g, " ")
-    .replace(/&nbsp;/gi, " ").replace(/&amp;/gi, "&").replace(/&lt;/gi, "<")
-    .replace(/&gt;/gi, ">").replace(/&quot;/gi, '"').replace(/&#0*39;|&apos;/gi, "'"));
+  return clean(decodeEntities(match[1].replace(/<[^>]*>/g, " ")));
+}
+
+const ENTITIES = { nbsp: " ", amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", "#39": "'", "#039": "'" };
+
+function decodeEntities(text) {
+  return text.replace(/&(#0*39|nbsp|amp|lt|gt|quot|apos);/gi, (whole, name) => ENTITIES[name.toLowerCase()] ?? whole);
 }
 
 function clean(text) {
@@ -122,6 +126,31 @@ function progress(v, state) {
   return state === "working" && Number.isFinite(v.progress) ? `${v.progress}%` : "";
 }
 
+function peerSummary(v) {
+  if (!v.peers?.total || v.total) return "";
+  return `${v.peers.working}/${v.peers.total} active` + (v.peers.blocked ? ` · ${v.peers.blocked} waiting` : "");
+}
+
+function rowDetail(state, v, summary, action) {
+  const wait = { permission: "Waiting for permission", question: "Waiting for input", auth: "Waiting for sign-in" };
+  if (state === "blocked") return clean(v.reason) || wait[KINDS.has(v.kind) ? v.kind : "question"];
+  if (state === "error") return clean(v.reason) || "Run failed";
+  if (summary) return summary;
+  if (state === "done") return "Turn finished";
+  return clean(v.step) || (state === "idle" ? "Idle" : action);
+}
+
+function blockedKind(row) {
+  if (KINDS.has(row?.waitKind)) return row.waitKind;
+  return KINDS.has(row?.kind) ? row.kind : "question";
+}
+
+function reportPercent(row) {
+  if (Number.isFinite(row?.percent)) return clampPercent(row.percent);
+  const raw = typeof row?.progress === "string" && row.progress.endsWith("%") ? parseFloat(row.progress) : Number.NaN;
+  return Number.isFinite(raw) ? clampPercent(raw) : undefined;
+}
+
 function workingPercent(v) {
   if (Number.isFinite(v.total) && v.total > 0) {
     const done = Number.isFinite(v.done) ? v.done : 0;
@@ -136,23 +165,17 @@ function workingPercent(v) {
 }
 
 export function rexRow(topic, v, role = {}) {
-  const name = clean(role.name || topic) || "Agent";
   const state = STATES.has(v.state) ? v.state : "idle";
   const [glyph, action] = actions[v.tool] || actions.work;
-  const waitKind = state === "blocked" ? (KINDS.has(v.kind) ? v.kind : "question") : undefined;
-  const wait = { permission: "Waiting for permission", question: "Waiting for input", auth: "Waiting for sign-in" };
-  const summary = v.peers?.total && !v.total
-    ? `${v.peers.working}/${v.peers.total} active` + (v.peers.blocked ? ` · ${v.peers.blocked} waiting` : "")
-    : "";
-  let detail;
-  if (state === "blocked") detail = clean(v.reason) || wait[waitKind];
-  else if (state === "error") detail = clean(v.reason) || "Run failed";
-  else if (summary) detail = summary;
-  else if (state === "done") detail = "Turn finished";
-  else if (state === "idle") detail = clean(v.step) || "Idle";
-  else detail = clean(v.step) || action;
-  const row = { name, state, icon: role.worker ? glyph : "", detail, progress: summary || progress(v, state) };
-  if (waitKind) row.waitKind = waitKind;
+  const summary = peerSummary(v);
+  const row = {
+    name: clean(role.name || topic) || "Agent",
+    state,
+    icon: role.worker ? glyph : "",
+    detail: rowDetail(state, v, summary, action),
+    progress: summary || progress(v, state),
+  };
+  if (state === "blocked") row.waitKind = KINDS.has(v.kind) ? v.kind : "question";
   if (state === "working") {
     const percent = workingPercent(v);
     if (percent !== undefined) row.percent = percent;
@@ -163,17 +186,10 @@ export function rexRow(topic, v, role = {}) {
 export function oscReport(row) {
   const state = STATES.has(row?.state) ? row.state : "idle";
   const pairs = [`state=${state}`];
-  if (state === "blocked") {
-    const kind = KINDS.has(row?.waitKind) ? row.waitKind : KINDS.has(row?.kind) ? row.kind : "question";
-    pairs.push(`kind=${kind}`);
-  }
+  if (state === "blocked") pairs.push(`kind=${blockedKind(row)}`);
   if (state === "working") {
-    const raw = Number.isFinite(row?.percent)
-      ? row.percent
-      : typeof row?.progress === "string" && row.progress.endsWith("%")
-        ? parseFloat(row.progress)
-        : Number.NaN;
-    if (Number.isFinite(raw)) pairs.push(`progress=${clampPercent(raw)}`);
+    const percent = reportPercent(row);
+    if (percent !== undefined) pairs.push(`progress=${percent}`);
   }
   pairs.push(`app=${APP}`);
   const title = base64Text(oscText(row?.name), TITLE_BYTES);

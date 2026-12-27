@@ -98,6 +98,13 @@ def test_rex_progress_tracks_omp_todos_across_phases():
 
 
 @needs_bun
+def test_rex_question_decodes_html_entities_once():
+    ts = rex_eval
+    assert ts('m.rexQuestion({html:"<legend>Use &amp;lt;tag&amp;gt; now</legend>"})') == "Use &lt;tag&gt; now"
+    assert ts('m.rexQuestion({html:"<legend>A &amp;amp; B &lt;ok&gt; &#39;x&#39;</legend>"})') == "A &amp; B <ok> 'x'"
+
+
+@needs_bun
 def test_rex_worker_shows_work_and_steps_without_change_references():
     ts = rex_eval
     work = '{id:"login", worker:true}'
