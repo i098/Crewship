@@ -230,6 +230,36 @@ let
     ${fmMountPreLines [ "state" "config" "data" ]}ExecStart="${bunPkg}/bin/bun" "${localBin}/imessage-selfheal.ts" failed
   '';
 
+  fmImessageCheckService = ''
+    # Crewship managed (Nix)
+    [Unit]
+    Description=Check that the iMessage bridge answers and alert once on outage (Crewship managed)
+
+    [Service]
+    Type=oneshot
+    WorkingDirectory=${imessageDir}
+    Environment=PATH=%h/.local/bin:%h/.bun/bin:/usr/local/bin:/usr/bin:/bin
+    Environment="FM_HOME=${firstmateDir}"
+    StateDirectory=fm-imessage
+    StateDirectoryMode=0700
+    UMask=0077
+    ${fmMountPreLines [ "state" "config" "data" ]}ExecStart="${bunPkg}/bin/bun" "${localBin}/imessage-selfheal.ts" check
+  '';
+
+  fmImessageCheckTimer = ''
+    # Crewship managed (Nix)
+    [Unit]
+    Description=Check the iMessage bridge every 5 min (Crewship managed)
+
+    [Timer]
+    OnBootSec=2min
+    OnUnitActiveSec=5min
+    Unit=fm-imessage-check.service
+
+    [Install]
+    WantedBy=timers.target
+  '';
+
   fmCardsTunnelService = ''
     # Crewship managed (Nix)
     [Unit]
@@ -504,8 +534,12 @@ in
         ".config/systemd/user/fm-imessage.service".text = fmImessageService;
         ".config/systemd/user/fm-imessage@.service".text = fmImessageSlotService;
         ".config/systemd/user/fm-imessage-heal@.service".text = fmImessageHealService;
+        ".config/systemd/user/fm-imessage-check.service".text = fmImessageCheckService;
+        ".config/systemd/user/fm-imessage-check.timer".text = fmImessageCheckTimer;
         ".config/systemd/user/default.target.wants/fm-imessage.service".source =
           cs.mkLink "fm-imessage" "${userUnits}/fm-imessage.service";
+        ".config/systemd/user/timers.target.wants/fm-imessage-check.timer".source =
+          cs.mkLink "fm-imessage-check" "${userUnits}/fm-imessage-check.timer";
       }
       // lib.optionalAttrs (imessageCards != null) {
         ".config/systemd/user/fm-cards-tunnel.service".text = fmCardsTunnelService;

@@ -537,6 +537,7 @@ The code is `apps/imessage/selfheal.ts`.
   A healthy beat clears the count.
   The second consecutive failure or the active slot exhausting its retry limit triggers one alert per outage.
   If the line cannot send a text, the handler appends a `failed` line to `$FM_IMESSAGE_ALERT_STATUS` (default `$FM_HOME/state/imessage-selfheal.status`).
+- **Deploy and periodic check.** When a home switch skips the iMessage deploy (missing Photon credentials or a failed `import-environment`) or when `imessage-deploy.ts` fails, it calls `imessage-selfheal.ts deploy-failed <reason>` to send one urgent alert per outage and clears that flag with `deploy-ok` after a successful deploy. A systemd user timer, `fm-imessage-check.timer`, runs `imessage-selfheal.ts check` every 5 minutes to catch a missing active slot or an unreachable `/health` endpoint outside the slot process. Both checks alert once per outage and reset when the bridge answers `/health` again.
 - **Give-up.** After 5 starts in 10 minutes, systemd stops retrying and runs `fm-imessage-heal@<slot>.service` with the installed report handler.
   The front reports `no slot serves the line` once and stays failed.
   After correcting the fault, run `bun ~/.local/bin/imessage-deploy.ts recover` with `FM_IMESSAGE_DIR` set.

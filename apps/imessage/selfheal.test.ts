@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { bridgeNatives, hasNative, loadState, markHealthy, natives, nativesDir, onStart, Turns } from "./selfheal.ts";
+import { bridgeNatives, hasNative, loadState, markHealthy, natives, nativesDir, onCheck, onDeployFailed, onDeployOk, onStart, Turns } from "./selfheal.ts";
 
 // Bun itself in omp's place: a compiled program that prints a version but unpacks no natives, so every start fails its natives check.
 const withHome = async (run: (env: Record<string, string>, dir: string) => Promise<void>) => {
@@ -35,7 +35,7 @@ test("the alert through the real fm-imessage falls back to the status line at on
 test("a healthy beat clears the failure count so the next failure alerts again", () => withHome(async (env, dir) => {
   await expect(onStart(env)).rejects.toThrow();
   markHealthy(env);
-  expect(loadState(env)).toEqual({ pending: false, fails: 0, alerted: false });
+  expect(loadState(env)).toEqual({ pending: false, fails: 0, alerted: false, deployAlerted: false, checkAlerted: false });
   await expect(onStart(env)).rejects.toThrow();
   expect(existsSync(`${dir}/alerts.status`)).toBe(false);
 }));
@@ -87,7 +87,7 @@ test("a compiled omp whose natives do not unpack into ~/.omp/natives fails the n
 test("an omp built from npm packages passes the start check, though it never writes ~/.omp/natives", () => withInstall(true, async (env, native) => {
   writeFileSync(`${native}/a.node`, "x");
   await onStart(env);
-  expect(loadState(env)).toEqual({ pending: true, fails: 0, alerted: false });
+  expect(loadState(env)).toEqual({ pending: true, fails: 0, alerted: false, deployAlerted: false, checkAlerted: false });
 }));
 
 test("a pi-natives install with its .node missing is repaired from the platform package and then loads", () => withInstall(true, async (env, native) => {
@@ -134,3 +134,40 @@ test("the natives check accepts the one unsuffixed .node of omp 19.4 and the bui
   expect(hasNative(["pi_natives.linux-x64-baseline.node"], true)).toBe(false);
   expect(hasNative([], true)).toBe(false);
 });
+
+// CREW-293 repair-photon: skipped or failed deploys alert once per outage and re-arm after recovery.
+test("deploy outage alerts once per outage and clears after deploy-ok", () => withHome(async (env, dir) => {
+  expect(await onDeployFailed(env, "PHOTON_PROJECT_ID and PHOTON_PROJECT_SECRET are not set")).toBe("status");
+  expect(await onDeployFailed(env, "PHOTON_PROJECT_ID and PHOTON_PROJECT_SECRET are not set")).toBe("suppressed");
+  const lines = readFileSync(`${dir}/alerts.status`, "utf8").trim().split("\n");
+  expect(lines).toHaveLength(1);
+  expect(lines[0]).toContain("iMessage deploy stopped: PHOTON_PROJECT_ID and PHOTON_PROJECT_SECRET are not set");
+  onDeployOk(env);
+  expect(loadState(env).deployAlerted).toBe(false);
+  expect(await onDeployFailed(env, "imessage-deploy.ts failed with exit code 1")).toBe("status");
+  expect(readFileSync(`${dir}/alerts.status`, "utf8").trim().split("\n")).toHaveLength(2);
+}));
+
+// CREW-293 repair-photon: periodic check catches missing active slot or unreachable /health without spamming healthy runs.
+test("periodic bridge check alerts once on missing slot or down /health and resets when healthy", () => withHome(async (env, dir) => {
+  expect(await onCheck(env)).toBe("status");
+  expect(await onCheck(env)).toBe("suppressed");
+  let lines = readFileSync(`${dir}/alerts.status`, "utf8").trim().split("\n");
+  expect(lines).toHaveLength(1);
+  expect(lines[0]).toContain("no active slot is deployed");
+
+  mkdirSync(env.STATE_DIRECTORY, { recursive: true });
+  writeFileSync(`${env.STATE_DIRECTORY}/active`, "blue\n");
+  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response("ok\n") });
+  try {
+    const live = { ...env, FM_IMESSAGE_PORT: String(server.port) };
+    expect(await onCheck(live)).toBe("ok");
+    expect(loadState(live).checkAlerted).toBe(false);
+    expect(loadState(live).deployAlerted).toBe(false);
+  } finally { server.stop(true); }
+
+  expect(await onCheck(env)).toBe("status");
+  lines = readFileSync(`${dir}/alerts.status`, "utf8").trim().split("\n");
+  expect(lines).toHaveLength(2);
+  expect(lines[1]).toContain("slot blue does not answer /health");
+}));
