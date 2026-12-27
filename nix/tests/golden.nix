@@ -454,6 +454,7 @@ EOF
     OMP_AS_PI_REFUSALS=$TMPDIR/refusals.log PATH="$bin:${pkgs.coreutils}/bin:${pkgs.gnugrep}/bin" ${agentHomeFiles}/.no-mistakes/omp-as-pi/omp-as-pi --omp-as-pi-check
     [ "$(PATH="$bin:${pkgs.coreutils}/bin" "$bin/gh" --version | head -n 1 | cut -d' ' -f1-2)" = "gh version" ]
     test -f ${agentHomeFiles}/.sentrux/plugins/python/grammars/${if pkgs.stdenv.hostPlatform.isAarch64 then "linux-aarch64" else "linux-x86_64"}.so
+    test -f ${agentHomeFiles}/.sentrux/plugins/vlang/grammars/${if pkgs.stdenv.hostPlatform.isAarch64 then "linux-aarch64" else "linux-x86_64"}.so
     touch $out
   '';
   rexPkg = if rexPackages == [ ] then throw "agent home does not install the pinned rex package" else lib.head rexPackages;

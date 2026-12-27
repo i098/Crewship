@@ -79,6 +79,11 @@
           done
           SENTRUX_SKIP_GRAMMAR_DOWNLOAD=1 DO_NOT_TRACK=1 ${p.sentrux}/bin/sentrux plugin list > "$TMPDIR/plugins.txt" 2>&1
           grep -q '^  python ' "$TMPDIR/plugins.txt"
+          grep -q '^  vlang ' "$TMPDIR/plugins.txt"
+          test -f "$HOME/.sentrux/plugins/vlang/grammars/linux-x86_64.so"
+          SENTRUX_SKIP_GRAMMAR_DOWNLOAD=1 DO_NOT_TRACK=1 ${p.sentrux}/bin/sentrux plugin validate "$HOME/.sentrux/plugins/vlang" > "$TMPDIR/vlang-validate.txt" 2>&1
+          grep -q 'plugin.toml OK' "$TMPDIR/vlang-validate.txt"
+          grep -q 'grammars/linux-x86_64.so: OK' "$TMPDIR/vlang-validate.txt"
           mkdir -p "$TMPDIR/repo"
           cd "$TMPDIR/repo"
           printf 'from b import value\n\ndef run():\n    return value()\n' > a.py
@@ -89,6 +94,23 @@
           SENTRUX_SKIP_GRAMMAR_DOWNLOAD=1 DO_NOT_TRACK=1 ${p.sentrux}/bin/sentrux gate . > "$TMPDIR/gate.txt" 2>&1
           ! grep -q 'No language plugins loaded' "$TMPDIR/gate.txt"
           grep -Eq '[1-9][0-9]* import, [1-9][0-9]* call' "$TMPDIR/gate.txt"
+          mkdir -p "$TMPDIR/vrepo/src/lsp/log" "$TMPDIR/vrepo/.sentrux"
+          cd "$TMPDIR/vrepo"
+          printf "Module {\n\tname: 'sample'\n}\n" > v.mod
+          printf 'module log\n\npub fn emit() int {\n\treturn 1\n}\n' > src/lsp/log/log.v
+          printf 'module main\n\nimport lsp.log\n\nfn main() {\n\t_ = log.emit()\n}\n' > src/main.v
+          printf '[constraints]\nmax_cycles = 10\n' > .sentrux/rules.toml
+          git init -q
+          git add v.mod src/lsp/log/log.v src/main.v .sentrux/rules.toml
+          SENTRUX_SKIP_GRAMMAR_DOWNLOAD=1 DO_NOT_TRACK=1 ${p.sentrux}/bin/sentrux check . > "$TMPDIR/vcheck-pass.txt" 2>&1
+          grep -Eq '[1-9][0-9]* import, [1-9][0-9]* call' "$TMPDIR/vcheck-pass.txt"
+          printf '[[boundaries]]\nfrom = "src/main.v"\nto = "src/lsp/**"\nreason = "main must not import lsp"\n' >> .sentrux/rules.toml
+          if SENTRUX_SKIP_GRAMMAR_DOWNLOAD=1 DO_NOT_TRACK=1 ${p.sentrux}/bin/sentrux check . > "$TMPDIR/vcheck-fail.txt" 2>&1; then
+            echo "sentrux check missed prohibited V import" >&2
+            cat "$TMPDIR/vcheck-fail.txt" >&2
+            exit 1
+          fi
+          grep -q 'Boundary violation' "$TMPDIR/vcheck-fail.txt"
           touch $out
         '';
       });
