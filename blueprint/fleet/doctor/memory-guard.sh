@@ -28,6 +28,7 @@ STATE_DIR=${MEMORY_STATE_DIR:-/run/crewship-memory-guard}
 FM=${FM_HOME:-}
 ALERT_USER=${MEMORY_ALERT_USER:-}
 NOTIFY_MASTER=${MEMORY_NOTIFY_MASTER:-}
+NOTIFY_AXI=${MEMORY_NOTIFY_AXI:-}
 PROC_PS=${MEMORY_PS_FILE:-}
 
 for v in TMPFS_MAX_MIB ALERT_AVAIL_MIB TMPFS_ALERT_PCT REPEAT_MIN SYSTEM_MIN_MIB SSH_MIN_MIB TAILSCALE_MIN_MIB INFINITARY_MIN_MIB; do
@@ -52,7 +53,7 @@ meminfo_kb() {
 write_min() {
   local file=$1 want=$2 cur=0
   [ -e "$file" ] || return 0
-  cur=$(cat "$file" 2>/dev/null || echo 0)
+  IFS= read -r cur < "$file" || cur=0
   case "$cur" in ''|*[!0-9]*) cur=0 ;; esac
   [ "$cur" -lt "$want" ] || return 0
   [ "$DRY" = 1 ] && return 0
@@ -62,7 +63,7 @@ write_min() {
 write_adj() {
   local file=$1 cur=0
   [ -e "$file" ] || return 0
-  cur=$(cat "$file" 2>/dev/null || echo 0)
+  IFS= read -r cur < "$file" || cur=0
   case "$cur" in ''|*[!0-9-]*) cur=0 ;; esac
   [ "$cur" -gt -900 ] || return 0
   [ "$DRY" = 1 ] && return 0
@@ -84,18 +85,24 @@ protect_services() {
     write_min "$CGROUP_ROOT/system.slice/$unit/memory.min" "$tail_bytes"
   done
   write_min "$CGROUP_ROOT/system.slice/infinitary.service/memory.min" "$inf_bytes"
-  local d pid comm cg rel slice
+  local d pid comm cg rel slice line
   for d in "$PROC"/[0-9]*; do
     [ -d "$d" ] || continue
     pid=${d##*/}
-    comm=$(cat "$d/comm" 2>/dev/null | tr -d '\n')
+    comm=
+    { IFS= read -r comm < "$d/comm"; } 2>/dev/null || comm=
     case "$comm" in
       sshd|sshd-session|ssh|tailmux|tailscaled|infinitary)
         write_adj "$d/oom_score_adj"
         ;;
     esac
     [ "$comm" = infinitary ] || continue
-    cg=$(awk -F'::' '$1 == "0" { print $2; exit }' "$d/cgroup" 2>/dev/null)
+    cg=
+    { while IFS= read -r line; do
+      case "$line" in
+        0::*) cg=${line#0::}; break ;;
+      esac
+    done < "$d/cgroup"; } 2>/dev/null || true
     case "$cg" in
       */app.slice|*/app.slice/*) slice=${cg%%/app.slice*}/app.slice ;;
       */infinitary.service) slice=$cg ;;
@@ -214,6 +221,17 @@ send_alert() {
       runuser -u "$ALERT_USER" -- env FM_HOME="$fm" timeout -k 2 5 "$fm/bin/fm-inbox.sh" note --request-id "$id" --json -- "$msg" >/dev/null 2>&1
     else
       FM_HOME="$fm" timeout -k 2 5 "$fm/bin/fm-inbox.sh" note --request-id "$id" --json -- "$msg" >/dev/null 2>&1
+    fi
+    return
+  fi
+  if [ -n "$NOTIFY_AXI" ] && [ -x "$NOTIFY_AXI" ]; then
+    if [ -n "$ALERT_USER" ] && is_root && command -v runuser >/dev/null 2>&1; then
+      local home uid
+      home=$(getent passwd "$ALERT_USER" 2>/dev/null | cut -d: -f6)
+      uid=$(id -u "$ALERT_USER" 2>/dev/null || true)
+      runuser -u "$ALERT_USER" -- env HOME="${home:-/home/$ALERT_USER}" XDG_RUNTIME_DIR="/run/user/${uid:-0}" timeout -k 2 5 "$NOTIFY_AXI" note --json --request-id "$id" --source memory-guard -- "$msg" >/dev/null 2>&1
+    else
+      timeout -k 2 5 "$NOTIFY_AXI" note --json --request-id "$id" --source memory-guard -- "$msg" >/dev/null 2>&1
     fi
     return
   fi
