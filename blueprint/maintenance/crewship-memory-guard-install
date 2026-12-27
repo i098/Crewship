@@ -103,7 +103,7 @@ EARLYOOM_IGNORE='^(sshd|sshd-session|ssh|tailmux|tailscaled|infinitary|systemd-j
 
 TARGET_HOME=
 TARGET_UID=
-if [ -n "$TARGET_USER" ]; then
+if [ -n "$TARGET_USER" ] && [ -z "$ROOT" ]; then
   TARGET_HOME=$(getent passwd "$TARGET_USER" 2>/dev/null | cut -d: -f6 || true)
   TARGET_UID=$(id -u "$TARGET_USER" 2>/dev/null || true)
   if [ -z "$TARGET_HOME" ]; then
