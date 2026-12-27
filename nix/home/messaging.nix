@@ -240,6 +240,7 @@ let
     WorkingDirectory=${imessageDir}
     Environment=PATH=%h/.local/bin:%h/.bun/bin:/usr/local/bin:/usr/bin:/bin
     Environment="FM_HOME=${firstmateDir}"
+    Environment="FM_IMESSAGE_PORT=8765"
     StateDirectory=fm-imessage
     StateDirectoryMode=0700
     UMask=0077

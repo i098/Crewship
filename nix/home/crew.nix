@@ -201,7 +201,13 @@ let
           bun_bin="${cs.callPkg ../pkgs/bun.nix { }}/bin/bun"
           alert_deploy() {
             [ -x "$HOME/.local/bin/imessage-selfheal.ts" ] || return 0
-            FM_HOME="${firstmateDir}" "$bun_bin" "$HOME/.local/bin/imessage-selfheal.ts" "$@" >/dev/null 2>&1 || true
+            # Keep unrelated switches passing, but surface alert-script failures on stderr instead of discarding them.
+            # FM_IMESSAGE_SEND=false writes the status file directly so activation never waits on a live bridge.
+            arc=0
+            FM_HOME="${firstmateDir}" FM_IMESSAGE_SEND=false "$bun_bin" "$HOME/.local/bin/imessage-selfheal.ts" "$@" || arc=$?
+            if [ "$arc" -ne 0 ]; then
+              echo "crewship: warning: imessage-selfheal.ts $* exited $arc" >&2
+            fi
           }
           if [ -s "$credential_file" ]; then
             if [ -n "''${PHOTON_PROJECT_ID:-}" ]; then

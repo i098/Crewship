@@ -135,39 +135,116 @@ test("the natives check accepts the one unsuffixed .node of omp 19.4 and the bui
   expect(hasNative([], true)).toBe(false);
 });
 
-// CREW-293 repair-photon: skipped or failed deploys alert once per outage and re-arm after recovery.
 test("deploy outage alerts once per outage and clears after deploy-ok", () => withHome(async (env, dir) => {
   expect(await onDeployFailed(env, "PHOTON_PROJECT_ID and PHOTON_PROJECT_SECRET are not set")).toBe("status");
   expect(await onDeployFailed(env, "PHOTON_PROJECT_ID and PHOTON_PROJECT_SECRET are not set")).toBe("suppressed");
   const lines = readFileSync(`${dir}/alerts.status`, "utf8").trim().split("\n");
   expect(lines).toHaveLength(1);
   expect(lines[0]).toContain("iMessage deploy stopped: PHOTON_PROJECT_ID and PHOTON_PROJECT_SECRET are not set");
+  // Healthy heartbeat must not clear deployAlerted.
+  markHealthy(env);
+  expect(loadState(env).deployAlerted).toBe(true);
+  expect(await onDeployFailed(env, "PHOTON_PROJECT_ID and PHOTON_PROJECT_SECRET are not set")).toBe("suppressed");
   onDeployOk(env);
   expect(loadState(env).deployAlerted).toBe(false);
   expect(await onDeployFailed(env, "imessage-deploy.ts failed with exit code 1")).toBe("status");
   expect(readFileSync(`${dir}/alerts.status`, "utf8").trim().split("\n")).toHaveLength(2);
 }));
 
-// CREW-293 repair-photon: periodic check catches missing active slot or unreachable /health without spamming healthy runs.
-test("periodic bridge check alerts once on missing slot or down /health and resets when healthy", () => withHome(async (env, dir) => {
+test("periodic bridge check alerts once on missing slot or disconnected transport and resets when connected", () => withHome(async (env, dir) => {
   expect(await onCheck(env)).toBe("status");
   expect(await onCheck(env)).toBe("suppressed");
+  // A deploy failure during the same outage must not send a second alert.
+  expect(await onDeployFailed(env, "missing creds")).toBe("suppressed");
   let lines = readFileSync(`${dir}/alerts.status`, "utf8").trim().split("\n");
   expect(lines).toHaveLength(1);
   expect(lines[0]).toContain("no active slot is deployed");
 
   mkdirSync(env.STATE_DIRECTORY, { recursive: true });
   writeFileSync(`${env.STATE_DIRECTORY}/active`, "blue\n");
-  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response("ok\n") });
+  let connected = false;
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch: () => Response.json({ ok: connected, transports: { photon: { connected } } }, { status: connected ? 200 : 503 }),
+  });
   try {
     const live = { ...env, FM_IMESSAGE_PORT: String(server.port) };
+    // Disconnected transport while bridge HTTP answers must not clear the outage.
+    expect(await onCheck(live)).toBe("suppressed");
+    expect(loadState(live).alerted).toBe(true);
+    connected = true;
     expect(await onCheck(live)).toBe("ok");
     expect(loadState(live).checkAlerted).toBe(false);
+    expect(loadState(live).alerted).toBe(false);
+    // deployAlerted stays set until deploy-ok runs.
+    expect(loadState(live).deployAlerted).toBe(true);
+    connected = false;
+    expect(await onCheck(live)).toBe("suppressed");
+    onDeployOk(live);
     expect(loadState(live).deployAlerted).toBe(false);
+    expect(await onCheck(live)).toBe("status");
+    lines = readFileSync(`${dir}/alerts.status`, "utf8").trim().split("\n");
+    expect(lines).toHaveLength(2);
+    expect(lines[1]).toContain("transport health answered 503");
   } finally { server.stop(true); }
+}));
 
-  expect(await onCheck(env)).toBe("status");
-  lines = readFileSync(`${dir}/alerts.status`, "utf8").trim().split("\n");
-  expect(lines).toHaveLength(2);
-  expect(lines[1]).toContain("slot blue does not answer /health");
+// Bounded check over event sequences (length <= 3) on real selfheal.ts functions:
+// 1. At most one bridge-down alert fires per outage across deploy-failed, check-down, and onStart.
+// 2. markHealthy and check-up never clear deployAlerted; only deploy-ok clears deployAlerted.
+test("bounded check: alert deduplication and deployAlerted ownership hold for all event sequences up to length 3", () => withHome(async (env, dir) => {
+  type Ev = "deploy-failed" | "deploy-ok" | "check-down" | "check-up" | "mark-healthy" | "start-fail";
+  const events: Ev[] = ["deploy-failed", "deploy-ok", "check-down", "check-up", "mark-healthy", "start-fail"];
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch: () => Response.json({ ok: true, transports: { photon: { connected: true } } }),
+  });
+  try {
+    mkdirSync(env.STATE_DIRECTORY, { recursive: true });
+    writeFileSync(`${env.STATE_DIRECTORY}/active`, "blue\n");
+    const countAlerts = () => existsSync(`${dir}/alerts.status`)
+      ? readFileSync(`${dir}/alerts.status`, "utf8").trim().split("\n").filter(Boolean).length
+      : 0;
+    const step = async (ev: Ev) => {
+      const beforeAlerts = countAlerts();
+      const beforeState = loadState(env);
+      if (ev === "deploy-failed") await onDeployFailed(env, "missing creds");
+      else if (ev === "deploy-ok") onDeployOk(env);
+      else if (ev === "check-down") await onCheck({ ...env, FM_IMESSAGE_PORT: "1" });
+      else if (ev === "check-up") await onCheck({ ...env, FM_IMESSAGE_PORT: String(server.port) });
+      else if (ev === "mark-healthy") markHealthy(env);
+      else if (ev === "start-fail") await onStart(env).catch(() => {});
+      const afterAlerts = countAlerts();
+      const afterState = loadState(env);
+      const sent = afterAlerts - beforeAlerts;
+      if (ev === "check-down" && (beforeState.alerted || beforeState.deployAlerted)) {
+        expect(sent).toBe(0);
+      }
+      if (ev === "deploy-failed" && (beforeState.alerted || beforeState.deployAlerted)) {
+        expect(sent).toBe(0);
+      }
+      if ((ev === "mark-healthy" || ev === "check-up") && beforeState.deployAlerted) {
+        expect(afterState.deployAlerted).toBe(true);
+      }
+      if (ev === "start-fail" && beforeState.deployAlerted) {
+        expect(afterState.deployAlerted).toBe(true);
+      }
+      expect(sent).toBeLessThanOrEqual(1);
+    };
+    const sequences: Ev[][] = [];
+    for (const a of events) {
+      for (const b of events) {
+        for (const c of events) {
+          sequences.push([a, b, c]);
+        }
+      }
+    }
+    for (const seq of sequences) {
+      rmSync(`${dir}/alerts.status`, { force: true });
+      rmSync(`${env.STATE_DIRECTORY}/selfheal.json`, { force: true });
+      for (const ev of seq) await step(ev);
+    }
+  } finally { server.stop(true); }
 }));
