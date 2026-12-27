@@ -79,7 +79,7 @@ See [LICENSE](LICENSE).
 
 - **[Firstmate orchestration](docs/architecture.md#agent-fleet-and-supervision):** one supervisor agent runs many coding agents.
 - **[Web pages from anywhere](docs/gateway.md):** one password opens agent pages and previews (opt-in).
-- **[Rex crew view](docs/rex.md):** see the current step and progress for each agent.
+- **[Native Rex sidebar](docs/configuration.md#rex-sidebar):** see each agent's current step, wait reason and error in Rex's Activity view and tab titles.
 - **[In-memory message board](docs/board.md):** agents on one host talk over topics, not disk (opt-in).
 - **[Guards](docs/fleet-guards.md):** block `pkill`, gate quality, and clean up stray containers and dev servers.
 - **[Schedule viewer](docs/configuration.md#schedule-viewer):** view local jobs, owners, and results without changing schedules.

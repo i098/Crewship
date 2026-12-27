@@ -119,7 +119,6 @@ These tools are installed on the server. Setup does not open extra tabs.
 
 | Command                 | View                                      |
 | ----------------------- | ----------------------------------------- |
-| `rex-crew`              | Firstmate, secondmates and their workers  |
 | `crewship schedules`    | Cron entries, timers and Firstmate checks |
 | `usage-tui`             | Token usage                               |
 | `crewboard-tui`         | Topics and messages                       |
@@ -280,8 +279,9 @@ See [Rex Mac settings](https://www.superlogical.com/rex/docs/reference/mac-setti
 
 Crewship installs the sidebar extension with the agents profile.
 Start a new interactive omp session after applying it.
-Leave omp's `terminal.programStatus` enabled for native status indicators.
-Rex controls the native activity badge and the second line in Activity.
+Crewship sets `terminal.programStatus: false` in `blueprint/config/omp.yml` so omp does not write its own root record.
+The extension writes the root OSC 7501 record itself because Rex shows the most recently written record and omp's root record can hide a working child record.
+Rex draws the native activity badge and the second line in Activity from that record.
 Crewship updates the titles of single-pane tabs.
 
 - Launch Firstmate in Rex from its home to get the `Firstmate` root tab.
@@ -301,24 +301,15 @@ Crewship updates the titles of single-pane tabs.
 The extension leaves custom tab names, session names and block labels alone.
 On normal shutdown it restores the original automatic or Firstmate tab name if the extension still owns it.
 
-#### Two-line crew view
+#### Status reports
 
-Run `rex-crew` in a separate terminal on the same host and account, or open a left split from a shell in Rex.
-
-```sh
-rex split --split=left --ratio 38 --shell none -- "$HOME/.local/bin/rex-crew"
-```
-
-Select a row with the arrow keys, press Enter to focus its Rex block, or press Q to exit.
-Use `rex-crew --once` for a text snapshot.
-The second line shows the current checklist step, tool activity or a wait, completion or error state.
-The right column uses blue for running, amber for waiting, green for finished, red for failed and gray for idle.
-A check marks the end of a turn. Read the step count to see whether the entire plan is complete.
-Each local Firstmate home groups its workers by the home path, even if another home uses the same task names.
-The display refreshes from private per-block reports in `$XDG_RUNTIME_DIR/crewship/rex` or `~/.cache/crewship/rex` when the runtime directory is unset.
+The Activity line shows the current checklist step, tool action, supervisor summary, wait reason with its kind, or error reason.
+Working rows include an integer progress from 0 to 100 when a checklist or percentage is known.
+The extension also writes private per-block reports in `$XDG_RUNTIME_DIR/crewship/rex` or `~/.cache/crewship/rex` when the runtime directory is unset.
+`rex-crew --agents` reads these reports for local integrations such as iMessage and `crewship-pull`.
 Reports include display titles and step text, never terminal captures or raw tool arguments.
 The extension updates reports every five seconds and removes them on normal exit.
-The reader ignores reports older than 20 seconds.
+Readers ignore reports older than 20 seconds.
 
 ### Firstmate dispatch defaults
 
