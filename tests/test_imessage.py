@@ -2198,11 +2198,11 @@ def free_port():
             return s.getsockname()[1]
 
 
-def photon_credential_dir(root, secret="fixture-photon-secret"):
+def photon_credential_dir(root):
     """A systemd credential directory holding the Photon project secret, as LoadCredentialEncrypted= makes."""
     directory = Path(root) / "photon-credentials"
     directory.mkdir(parents=True, exist_ok=True)
-    (directory / "photon-project-secret").write_text(secret)
+    (directory / "photon-project-secret").write_text("fixture-credential")
     return directory
 
 
