@@ -904,6 +904,59 @@ def test_the_image_case_fails_when_the_dead_containers_cannot_be_removed(stubs, 
     assert calls[-1] == "docker image prune --force"
 
 
+@pytest.mark.parametrize(
+    ("stderr", "exit_code", "expected"),
+    [
+        (
+            "Error response from daemon: removal of container 7c499fdd01a9 is already in progress",
+            "1",
+            0,
+        ),
+        (
+            "Error response from daemon: removal of container 7c499fdd01a9 is already in progress\n"
+            "Error response from daemon: removal of container 8d500aae02b0 is already in progress",
+            "1",
+            0,
+        ),
+        (
+            "Error response from daemon: removal of container 7c499fdd01a9 is already in progress\n"
+            "Error response from daemon: permission denied",
+            "1",
+            1,
+        ),
+        (
+            "Error response from daemon: permission denied",
+            "1",
+            1,
+        ),
+        (
+            "",
+            "1",
+            1,
+        ),
+        (
+            "Error response from daemon: removal of container 7c499fdd01a9 is already in progress",
+            "124",
+            1,
+        ),
+    ],
+)
+def test_the_image_case_ignores_only_an_already_in_progress_removal(
+    stubs, tmp_path, stderr, exit_code, expected
+):
+    dockerfile = tmp_path / "Dockerfile"
+    dockerfile.write_text("FROM scratch\n")
+    (tmp_path / "images/dead-7c499fdd01a9").touch()
+    env = {
+        "RUNNER_UP_DOCKERFILE": str(dockerfile),
+        "DOCKER_FAILS": "rm --force 7c499fdd01a9",
+        "DOCKER_STDERR": stderr,
+        "DOCKER_FAIL_CODE": exit_code,
+    }
+    calls = run_script("runner-up-maintain", stubs, "image", env=env, code=expected)
+    assert calls[-1] == "docker image prune --force"
+
+
 def test_the_docker_stand_in_refuses_the_status_filter_that_container_prune_rejects(
     stubs, tmp_path
 ):
