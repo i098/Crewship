@@ -28,6 +28,7 @@ STATE_DIR=${MEMORY_STATE_DIR:-/run/crewship-memory-guard}
 FM=${FM_HOME:-}
 ALERT_USER=${MEMORY_ALERT_USER:-}
 NOTIFY_MASTER=${MEMORY_NOTIFY_MASTER:-}
+NOTIFY_AXI=${MEMORY_NOTIFY_AXI:-}
 PROC_PS=${MEMORY_PS_FILE:-}
 
 for v in TMPFS_MAX_MIB ALERT_AVAIL_MIB TMPFS_ALERT_PCT REPEAT_MIN SYSTEM_MIN_MIB SSH_MIN_MIB TAILSCALE_MIN_MIB INFINITARY_MIN_MIB; do
@@ -221,6 +222,17 @@ send_alert() {
       runuser -u "$ALERT_USER" -- env FM_HOME="$fm" timeout -k 2 5 "$fm/bin/fm-inbox.sh" note --request-id "$id" --json -- "$msg" >/dev/null 2>&1
     else
       FM_HOME="$fm" timeout -k 2 5 "$fm/bin/fm-inbox.sh" note --request-id "$id" --json -- "$msg" >/dev/null 2>&1
+    fi
+    return
+  fi
+  if [ -n "$NOTIFY_AXI" ] && [ -x "$NOTIFY_AXI" ]; then
+    if [ -n "$ALERT_USER" ] && is_root && command -v runuser >/dev/null 2>&1; then
+      local home uid
+      home=$(getent passwd "$ALERT_USER" 2>/dev/null | cut -d: -f6)
+      uid=$(id -u "$ALERT_USER" 2>/dev/null || true)
+      runuser -u "$ALERT_USER" -- env HOME="${home:-/home/$ALERT_USER}" XDG_RUNTIME_DIR="/run/user/${uid:-0}" timeout -k 2 5 "$NOTIFY_AXI" note --json --request-id "$id" --source memory-guard -- "$msg" >/dev/null 2>&1
+    else
+      timeout -k 2 5 "$NOTIFY_AXI" note --json --request-id "$id" --source memory-guard -- "$msg" >/dev/null 2>&1
     fi
     return
   fi

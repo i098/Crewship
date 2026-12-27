@@ -362,3 +362,22 @@ def test_invalid_threshold_is_rejected(guard):
 def test_missing_meminfo_is_an_error(guard):
     r = guard()
     assert r.returncode == 1 and "cannot read MemTotal" in r.stderr
+
+
+def test_low_memory_alert_uses_infinitary_axi_when_fm_home_is_absent(guard):
+    guard.mem(total_mib=2000, avail_mib=900)
+    guard.mounts_text()
+    guard.df()
+    guard.ps([])
+    axi = guard.stub / "bin" / "infinitary-axi"
+    axi.write_text(f'#!/bin/sh\nprintf "%s\\n" "$*" >> "{guard.stub}/axi"\n')
+    axi.chmod(0o755)
+
+    r = guard(MEMORY_NOTIFY_AXI=str(axi))
+
+    assert r.returncode == 0, r.stderr
+    log = (guard.stub / "axi").read_text()
+    assert "note --json --request-id memory-guard-" in log
+    assert "--source memory-guard -- memory-guard:" in log
+    assert "largest: none" in log
+    assert (guard.state / "last-alert").exists()
