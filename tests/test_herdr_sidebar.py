@@ -67,6 +67,68 @@ def osc_decoded(pairs, key):
     return base64.b64decode(pairs[key], validate=True).decode("utf-8")
 
 
+def osc_clean(text):
+    return not any(
+        ord(ch) < 32 or ord(ch) == 127 or 0x80 <= ord(ch) <= 0x9F or ch == "\u202e"
+        for ch in text
+    )
+
+
+def assert_osc_clean_text(pairs):
+    for key in ("title", "msg"):
+        if key in pairs:
+            assert osc_clean(osc_decoded(pairs, key))
+
+
+def check_osc_records(sequences, records):
+    assert records[0]["state"] == "idle"
+    for sequence, record in zip(sequences, records):
+        assert len(sequence.encode()) <= 4096
+        assert record["app"] == "omp"
+        assert "id" not in record
+        assert_osc_clean_text(record)
+
+
+def drain_pty(master, output):
+    while True:
+        try:
+            chunk = os.read(master, 4096)
+        except OSError:
+            return
+        if not chunk:
+            return
+        output.extend(chunk)
+
+
+def run_with_pty(args, env, cwd, timeout=20):
+    master, slave = pty.openpty()
+    proc = subprocess.Popen(
+        args, env=env, cwd=cwd, stdin=subprocess.DEVNULL,
+        stdout=slave, stderr=subprocess.PIPE, close_fds=True,
+    )
+    os.close(slave)
+    output = bytearray()
+    deadline = time.monotonic() + timeout
+    while proc.poll() is None:
+        ready, _, _ = select.select([master], [], [], 0.05)
+        if ready:
+            try:
+                chunk = os.read(master, 4096)
+            except OSError:
+                chunk = b""
+            if chunk:
+                output.extend(chunk)
+                continue
+        if time.monotonic() > deadline:
+            proc.kill()
+            proc.wait()
+            os.close(master)
+            pytest.fail("rex extension did not finish")
+    drain_pty(master, output)
+    os.close(master)
+    return proc.returncode, bytes(output), proc.stderr.read().decode("utf-8", "replace")
+
+
 needs_bun = pytest.mark.skipif(not shutil.which("bun"), reason="needs bun")
 
 
@@ -290,22 +352,26 @@ def test_rex_osc_reports_map_states_kinds_and_progress():
       };
     })()""")
     records = {name: osc_pairs(sequence) for name, sequence in sequences.items()}
-    for sequence in sequences.values():
-        assert len(sequence.encode()) <= 4096
+    assert all(len(sequence.encode()) <= 4096 for sequence in sequences.values())
     for pairs in records.values():
-        assert pairs["app"] == "omp" and "id" not in pairs
+        assert pairs["app"] == "omp"
+        assert "id" not in pairs
         assert len(osc_decoded(pairs, "title")) > 0
     working = records["working"]
-    assert working["state"] == "working" and working["progress"] == "40"
+    assert working["state"] == "working"
+    assert working["progress"] == "40"
     assert "kind" not in working
     assert osc_decoded(working, "title") == "Fix login"
     assert osc_decoded(working, "msg") == "Run regression tests"
     fallback = records["fallback"]
-    assert fallback["state"] == "working" and "progress" not in fallback and "kind" not in fallback
+    assert fallback["state"] == "working"
+    assert "progress" not in fallback
+    assert "kind" not in fallback
     assert osc_decoded(fallback, "title") == "Build"
     assert osc_decoded(fallback, "msg") == "Building"
     supervisor = records["supervisor"]
-    assert supervisor["state"] == "working" and supervisor["progress"] == "40"
+    assert supervisor["state"] == "working"
+    assert supervisor["progress"] == "40"
     assert osc_decoded(supervisor, "msg") == "2/5 active · 1 waiting"
     for name, kind, message in (
         ("blocked", "permission", "Approve the command"),
@@ -313,18 +379,24 @@ def test_rex_osc_reports_map_states_kinds_and_progress():
         ("auth", "auth", "Waiting for sign-in"),
     ):
         pairs = records[name]
-        assert pairs["state"] == "blocked" and pairs["kind"] == kind
+        assert pairs["state"] == "blocked"
+        assert pairs["kind"] == kind
         assert "progress" not in pairs
         assert osc_decoded(pairs, "msg") == message
     error = records["error"]
-    assert error["state"] == "error" and "kind" not in error and "progress" not in error
+    assert error["state"] == "error"
+    assert "kind" not in error
+    assert "progress" not in error
     assert osc_decoded(error, "msg") == "Token expired"
     assert osc_decoded(records["failed"], "msg") == "Run failed"
     done = records["done"]
-    assert done["state"] == "done" and "progress" not in done and "kind" not in done
+    assert done["state"] == "done"
+    assert "progress" not in done
+    assert "kind" not in done
     assert osc_decoded(done, "msg") == "Turn finished"
     idle = records["idle"]
-    assert idle["state"] == "idle" and "progress" not in idle
+    assert idle["state"] == "idle"
+    assert "progress" not in idle
     assert osc_decoded(idle, "msg") == "Review the diff"
     assert records["clamped"]["progress"] == "100"
     assert records["negative"]["progress"] == "0"
@@ -377,29 +449,30 @@ def test_rex_osc_report_limits_and_control_character_stripping():
     sequences = rex_eval(
         f"Object.fromEntries(Object.entries({json.dumps(rows)}).map(([k, row]) => [k, m.oscReport(row)]))"
     )
-    parsed = {}
-    for name, sequence in sequences.items():
-        assert len(sequence.encode()) <= 4096
-        parsed[name] = osc_pairs(sequence)
+    assert all(len(sequence.encode()) <= 4096 for sequence in sequences.values())
+    parsed = {name: osc_pairs(sequence) for name, sequence in sequences.items()}
     boundary = parsed["boundary"]
     assert osc_decoded(boundary, "title") == "a" * 191
     assert osc_decoded(boundary, "msg") == "a" * 2047
     huge = parsed["huge"]
-    assert huge["state"] == "blocked" and huge["kind"] == "permission"
-    assert len(huge["title"]) <= 256 and len(huge["msg"]) <= 2732
+    assert huge["state"] == "blocked"
+    assert huge["kind"] == "permission"
+    assert len(huge["title"]) <= 256
+    assert len(huge["msg"]) <= 2732
     huge_title = osc_decoded(huge, "title")
     huge_msg = osc_decoded(huge, "msg")
-    assert len(huge_title.encode()) <= 192 and len(huge_msg.encode()) <= 2048
-    assert "\ufffd" not in huge_title and "\ufffd" not in huge_msg
+    assert len(huge_title.encode()) <= 192
+    assert len(huge_msg.encode()) <= 2048
+    assert "\ufffd" not in huge_title
+    assert "\ufffd" not in huge_msg
     weird = parsed["weird"]
-    for key in ("title", "msg"):
-        decoded = osc_decoded(weird, key)
-        assert decoded
-        assert not any(ord(ch) < 32 or ord(ch) == 127 or 0x80 <= ord(ch) <= 0x9F or ch == "\u202e" for ch in decoded)
+    assert_osc_clean_text(weird)
     assert osc_decoded(weird, "title").startswith("Bad Name")
     assert osc_decoded(weird, "msg").startswith("Line one line two")
     empty = parsed["empty"]
-    assert empty["state"] == "working" and "title" not in empty and "msg" not in empty
+    assert empty["state"] == "working"
+    assert "title" not in empty
+    assert "msg" not in empty
 
 
 @needs_bun
@@ -470,55 +543,14 @@ on.agent_end({messages: [{role: "assistant", stopReason: "stop"}]}, ctx);
 await waitFor(r => r.state === "done" && r.detail === "Turn finished");
 await on.session_shutdown();
 """.replace("__EXT__", json.dumps(str(ROOT / "blueprint/config/rex-sidebar.ts")))
-    master, slave = pty.openpty()
-    proc = subprocess.Popen(
-        ["bun", "-e", code], env=env, cwd=tmp_path, stdin=subprocess.DEVNULL,
-        stdout=slave, stderr=subprocess.PIPE, close_fds=True,
-    )
-    os.close(slave)
-    output = b""
-    deadline = time.monotonic() + 20
-    while True:
-        ready, _, _ = select.select([master], [], [], 0.05)
-        if ready:
-            try:
-                chunk = os.read(master, 4096)
-            except OSError:
-                chunk = b""
-            if chunk:
-                output += chunk
-                continue
-        if proc.poll() is not None:
-            while True:
-                try:
-                    chunk = os.read(master, 4096)
-                except OSError:
-                    break
-                if not chunk:
-                    break
-                output += chunk
-            break
-        if time.monotonic() > deadline:
-            proc.kill()
-            proc.wait()
-            os.close(master)
-            pytest.fail("rex extension did not finish")
-    os.close(master)
-    stderr = proc.stderr.read().decode("utf-8", "replace")
-    assert proc.returncode == 0, stderr
+    returncode, output, stderr = run_with_pty(["bun", "-e", code], env, tmp_path)
+    assert returncode == 0, stderr
     text = output.decode("utf-8", "replace")
     sequences = re.findall(r"\x1b\]7501;.*?\x1b\\", text)
     assert sequences
     records = [osc_pairs(sequence) for sequence in sequences[:-1]]
     assert osc_pairs(sequences[-1]) == {"state": "clear"}
-    assert records[0]["state"] == "idle"
-    for sequence, record in zip(sequences[:-1], records):
-        assert len(sequence.encode()) <= 4096
-        assert record["app"] == "omp" and "id" not in record
-        for key in ("title", "msg"):
-            if key in record:
-                decoded = osc_decoded(record, key)
-                assert not any(ord(ch) < 32 or ord(ch) == 127 or 0x80 <= ord(ch) <= 0x9F or ch == "\u202e" for ch in decoded)
+    check_osc_records(sequences[:-1], records)
     working = [r for r in records if r["state"] == "working"]
     assert all("kind" not in r for r in working)
     assert any(osc_decoded(r, "title") == "Auth" for r in working)
@@ -531,10 +563,14 @@ await on.session_shutdown();
     ]
     assert all("progress" not in r for r in blocked)
     errors = [r for r in records if r["state"] == "error"]
-    assert len(errors) == 1 and "progress" not in errors[0] and "kind" not in errors[0]
+    assert len(errors) == 1
+    assert "progress" not in errors[0]
+    assert "kind" not in errors[0]
     assert osc_decoded(errors[0], "msg") == "Provider failed"
     done = [r for r in records if r["state"] == "done"]
-    assert len(done) == 1 and "progress" not in done[0] and osc_decoded(done[0], "msg") == "Turn finished"
+    assert len(done) == 1
+    assert "progress" not in done[0]
+    assert osc_decoded(done[0], "msg") == "Turn finished"
     assert not list((tmp_path / "crewship/rex").iterdir())
 
 
