@@ -95,6 +95,8 @@ Choose **All Tabs** for that order or **Activity** to group tasks by state and s
 Use the arrow keys and Enter to open an agent.
 See [sidebar settings and progress](configuration.md#rex-sidebar) for icon and status settings.
 
+![Native Rex Activity sidebar showing agents grouped as Blocked, Failed, Working and Done, with a permission wait message, an upstream error, a working task at 1/3 with its current step, a running command, and a supervisor and finished task marked done.](images/rex-sidebar.png)
+
 ## Troubleshooting
 
 On the VPS, run `systemctl --user status rex.socket` and `rex --autostart=false whoami --json`.
