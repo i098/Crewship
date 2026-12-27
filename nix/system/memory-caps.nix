@@ -17,6 +17,7 @@ let
   sliceDropIn = pkgs.writeText "60-crewship-memory.conf" (memoryCapsLib.sliceDropIn caps);
   sshDropIn = pkgs.writeText "60-crewship-memory.conf" (memoryCapsLib.sshDropIn caps);
   tailscaleDropIn = pkgs.writeText "60-crewship-memory.conf" (memoryCapsLib.tailscaleDropIn caps);
+  infinitarySliceDropIn = pkgs.writeText "60-crewship-memory.conf" (memoryCapsLib.infinitarySliceDropIn caps);
   infinitaryDropIn = pkgs.writeText "60-crewship-memory.conf" (memoryCapsLib.infinitaryServiceDropIn caps);
   systemUnits = pkgs.runCommand "crewship-memory-caps-units" { } ''
     mkdir -p \
@@ -28,7 +29,9 @@ let
       $out/lib/systemd/system/tailmux.service.d \
       $out/lib/systemd/system/tailscaled.service.d \
       $out/lib/systemd/system/crewship-tailscaled.service.d \
-      $out/lib/systemd/system/infinitary.service.d
+      $out/lib/systemd/system/infinitary.service.d \
+      $out/lib/systemd/user/app.slice.d \
+      $out/lib/systemd/user/infinitary.service.d
     cp ${userSliceDropIn} $out/lib/systemd/system/user.slice.d/60-crewship-memory.conf
     cp ${sliceDropIn} $out/lib/systemd/system/system.slice.d/60-crewship-memory.conf
     cp ${sshDropIn} $out/lib/systemd/system/crew-recovery-ssh.service.d/60-crewship-memory.conf
@@ -38,6 +41,8 @@ let
     cp ${tailscaleDropIn} $out/lib/systemd/system/tailscaled.service.d/60-crewship-memory.conf
     cp ${tailscaleDropIn} $out/lib/systemd/system/crewship-tailscaled.service.d/60-crewship-memory.conf
     cp ${infinitaryDropIn} $out/lib/systemd/system/infinitary.service.d/60-crewship-memory.conf
+    cp ${infinitarySliceDropIn} $out/lib/systemd/user/app.slice.d/60-crewship-memory.conf
+    cp ${infinitaryDropIn} $out/lib/systemd/user/infinitary.service.d/60-crewship-memory.conf
   '';
 
   guardScript = ../../blueprint/fleet/doctor/memory-guard.sh;
@@ -87,7 +92,7 @@ in
   config = lib.mkIf on {
     systemd.packages = [ systemUnits ];
 
-    environment.etc = {
+    environment.etc = lib.mkIf (!cs.nixos) {
       "systemd/user/app.slice.d/60-crewship-memory.conf".text = memoryCapsLib.infinitarySliceDropIn caps;
       "systemd/user/infinitary.service.d/60-crewship-memory.conf".text = memoryCapsLib.infinitaryServiceDropIn caps;
     };
