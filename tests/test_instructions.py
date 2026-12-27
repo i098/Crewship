@@ -205,6 +205,52 @@ def test_append_skips_broken_symlink_directory_link_and_owned_symlink(host, tmp_
     assert json.loads(manifest.read_text()) == before_manifest
 
 
+SYMLINK_CONTENTS = {
+    "plain": "operator text\n",
+    "with_block": f"before\n\n{BEGIN}\nold\n{END}\nafter\n",
+    "exact_want": "generic v1\n",
+}
+
+
+def setup_symlink_case(home, outside, shape, owned):
+    if shape in SYMLINK_CONTENTS:
+        outside.write_text(SYMLINK_CONTENTS[shape])
+        if owned:
+            manifest = home / instructions.MANIFEST
+            manifest.parent.mkdir(parents=True, exist_ok=True)
+            manifest.write_text(json.dumps({CLAUDE: instructions.sha(SYMLINK_CONTENTS[shape])}) + "\n")
+    elif shape == "dir":
+        outside.mkdir()
+
+
+def assert_outside_unchanged(outside, shape):
+    if shape in SYMLINK_CONTENTS:
+        assert outside.read_text() == SYMLINK_CONTENTS[shape]
+    elif shape == "dir":
+        assert outside.is_dir() and list(outside.iterdir()) == []
+    else:
+        assert not outside.exists()
+
+
+def assert_symlink_outcome(target, outside, mode, shape, owned, result):
+    if mode == "overwrite" and shape != "exact_want":
+        assert not target.is_symlink() and target.read_text() == "generic v1\n"
+        expected_backups = 0 if owned and shape in SYMLINK_CONTENTS else 1
+        assert len(result["backups"]) == expected_backups
+        if result["backups"]:
+            backup = Path(result["backups"][0])
+            assert backup.is_symlink() and backup.readlink() == outside
+        return
+    assert target.is_symlink() and target.readlink() == outside
+    if mode == "append":
+        assert result["backups"] == []
+        assert any(CLAUDE in note for note in result["skipped"])
+    elif mode == "skip":
+        assert result["skipped"] == []
+    else:
+        assert result["backups"] == []
+
+
 @pytest.mark.parametrize("mode", instructions.MODES)
 @pytest.mark.parametrize("shape", ("plain", "with_block", "exact_want", "broken", "dir"))
 @pytest.mark.parametrize("owned", (False, True))
@@ -213,47 +259,13 @@ def test_symlink_target_never_changes_across_modes_and_shapes(host, tmp_path, mo
     target = home / CLAUDE
     target.parent.mkdir(parents=True, exist_ok=True)
     outside = tmp_path / "outside"
-    contents = {
-        "plain": "operator text\n",
-        "with_block": "before\n\n" + block("old\n") + "after\n",
-        "exact_want": "generic v1\n",
-    }
-    if shape in contents:
-        outside.write_text(contents[shape])
-        if owned:
-            manifest = home / instructions.MANIFEST
-            manifest.parent.mkdir(parents=True, exist_ok=True)
-            manifest.write_text(json.dumps({CLAUDE: instructions.sha(contents[shape])}) + "\n")
-    elif shape == "dir":
-        outside.mkdir()
+    setup_symlink_case(home, outside, shape, owned)
     target.symlink_to(outside)
 
     result = instructions.install(home, text, mode)
 
-    if shape in contents:
-        assert outside.read_text() == contents[shape]
-    elif shape == "dir":
-        assert outside.is_dir() and list(outside.iterdir()) == []
-    else:
-        assert not outside.exists()
-
-    if mode == "append":
-        assert target.is_symlink() and target.readlink() == outside
-        assert result["backups"] == []
-        assert any(CLAUDE in note for note in result["skipped"])
-    elif mode == "skip":
-        assert target.is_symlink() and target.readlink() == outside
-        assert result["skipped"] == []
-    elif shape == "exact_want":
-        assert target.is_symlink() and target.readlink() == outside
-        assert result["backups"] == []
-    else:
-        assert not target.is_symlink() and target.read_text() == "generic v1\n"
-        has_owned_match = owned and shape in contents
-        assert len(result["backups"]) == (0 if has_owned_match else 1)
-        if result["backups"]:
-            backup = Path(result["backups"][0])
-            assert backup.is_symlink() and backup.readlink() == outside
+    assert_outside_unchanged(outside, shape)
+    assert_symlink_outcome(target, outside, mode, shape, owned, result)
 
 
 def test_read_and_write_regular_refuse_symlinks_and_fifos(tmp_path):

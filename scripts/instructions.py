@@ -66,45 +66,54 @@ def write_regular(target, content):
         handle.write(content)
 
 
+def read_current(target, mode, exists):
+    if mode == "append" and exists:
+        return read_regular(target)
+    if mode == "overwrite" and target.is_file():
+        return target.read_text()
+    return None
+
+
+def place_overwrite(target, rel, want, exists, current, own, written, stamp):
+    if current == want:
+        written[rel] = sha(want)
+        return False, None, None
+    backup = None
+    if exists and own:
+        target.unlink()
+    elif exists:
+        backup = target.with_name(f"{target.name}.{stamp}.bak")
+        os.replace(target, backup)
+    written[rel] = sha(want)
+    write_regular(target, want)
+    return True, backup, None
+
+
+def place_append(target, rel, want, exists, current, own, written):
+    if exists and current is None:
+        return False, None, f"{target} is not a regular file; left alone"
+    written.pop(rel, None)
+    content = with_block("" if own or not exists else current, want)
+    if content is None:
+        return False, None, f"{target} has a broken {BEGIN} marker; left alone"
+    if content == current:
+        return False, None, None
+    if own:
+        target.unlink()
+    write_regular(target, content)
+    return True, None, None
+
+
 def place(target, rel, want, mode, written, stamp):
     """Bring one target to want; return (changed, backup, note)."""
     exists = target.is_symlink() or target.exists()
     if exists and mode == "skip":
         return False, None, None
-    current = (
-        read_regular(target)
-        if mode == "append" and exists
-        else target.read_text()
-        if mode == "overwrite" and target.is_file()
-        else None
-    )
+    current = read_current(target, mode, exists)
     own = current is not None and sha(current) == written.get(rel)
     if mode == "overwrite":
-        if current == want:
-            written[rel] = sha(want)
-            return False, None, None
-        backup = None
-        if exists:
-            if own:
-                target.unlink()  # never write through a link into its target
-            else:
-                backup = target.with_name(f"{target.name}.{stamp}.bak")
-                os.replace(target, backup)  # a rename keeps a symlink a symlink
-        content, written[rel] = want, sha(want)
-    else:
-        if exists and current is None:
-            return False, None, f"{target} is not a regular file; left alone"
-        written.pop(rel, None)
-        backup = None
-        content = with_block("" if own or not exists else current, want)
-        if content is None:
-            return False, None, f"{target} has a broken {BEGIN} marker; left alone"
-        if content == current:
-            return False, None, None
-        if own:
-            target.unlink()
-    write_regular(target, content)
-    return True, backup, None
+        return place_overwrite(target, rel, want, exists, current, own, written, stamp)
+    return place_append(target, rel, want, exists, current, own, written)
 
 
 def install(home, text=TEXT, mode="append", enabled="yes"):
