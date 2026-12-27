@@ -4,6 +4,7 @@ import time
 from pathlib import Path
 
 import pytest
+from host_path import host_path
 
 ROOT = Path(__file__).parents[1]
 SCRIPT = ROOT / "blueprint/fleet/doctor/memory-guard.sh"
@@ -44,7 +45,7 @@ def guard(tmp_path):
                 for k, v in os.environ.items()
                 if not k.startswith(("MEMORY_", "FM_HOME"))
             },
-            "PATH": f"{stub / 'bin'}:/usr/bin:/bin",
+            "PATH": host_path(stub / "bin"),
             "STUB": str(stub),
             "MEMORY_MEMINFO": str(meminfo),
             "MEMORY_MOUNTS": str(mounts),
