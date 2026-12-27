@@ -98,6 +98,8 @@ tui:
   vimMode: true
   vimModeDisplay: icon
   tight: true
+terminal:
+  programStatus: false
 # Compact every session at 200k context: turns above 400k carried most Claude
 # tokens in a week of usage data.
 compaction:
