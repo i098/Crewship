@@ -279,7 +279,8 @@ See [Rex Mac settings](https://www.superlogical.com/rex/docs/reference/mac-setti
 
 Crewship installs the sidebar extension with the agents profile.
 Start a new interactive omp session after applying it.
-Crewship sets `terminal.programStatus: false` in `blueprint/config/omp.yml` so omp does not write its own root record.
+Crewship sets `terminal.programStatus: false` in `blueprint/config/omp.yml` for new hosts so omp does not write its own root record.
+On an existing host, run `omp config set terminal.programStatus false` once, then start a new interactive omp session.
 The extension writes the root OSC 7501 record itself because Rex shows the most recently written record and omp's root record can hide a working child record.
 Rex draws the native activity badge and the second line in Activity from that record.
 Crewship updates the titles of single-pane tabs.
