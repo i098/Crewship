@@ -344,7 +344,7 @@ EOF
       grep -q 'What=tmpfs' "$tmp_agent"
       grep -q 'Where=/tmp' "$tmp_agent"
       grep -q 'Type=tmpfs' "$tmp_agent"
-      grep -q 'Options=mode=1777,strictatime,nosuid,nodev,size=50%%,nr_inodes=1m,x-systemd.graceful-option=usrquota,x-systemd.graceful-option=usrquota_block_hardlimit=32g' "$tmp_agent"
+      grep -q 'Options=mode=1777,strictatime,nosuid,nodev,size=2129M,nr_inodes=1m,x-systemd.graceful-option=usrquota,x-systemd.graceful-option=usrquota_block_hardlimit=32g' "$tmp_agent"
       test -L '${agentUnits}/local-fs.target.wants/tmp.mount'
       test -L '${agentUnits}/system-manager.target.wants/tmp.mount'
       var_tmp='${agentUnits}/var-tmp.mount'
