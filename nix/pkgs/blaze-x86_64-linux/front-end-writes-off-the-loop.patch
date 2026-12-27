@@ -1,0 +1,2244 @@
+diff --git a/crates/blaze-cargo/src/serve/daemon.rs b/crates/blaze-cargo/src/serve/daemon.rs
+index e42197a1..9211469f 100644
+--- a/crates/blaze-cargo/src/serve/daemon.rs
++++ b/crates/blaze-cargo/src/serve/daemon.rs
+@@ -50,8 +50,8 @@ use super::{
+     observe::{Observe, Profiling},
+     plane::{Happened, Plane, Runner, ns},
+     pulse::Pulse,
+-    still::{Facts, STILL_FOR, Stillness, Turn, Why},
+-    work::Steps,
++    still::{Facts, Stillness, Turn, Why},
++    work::{Steps, WriteWaiting},
+ };
+ 
+ /// The tags of each part: `2^32` each, the watchers' and the runs' ranges of `2^32` after.
+@@ -77,7 +77,7 @@ const STAT_JOURNAL: Tag = Tag(OWN);
+ const READ_JOURNAL: Tag = Tag(OWN + 1);
+ const STAT_IMAGE: Tag = Tag(OWN + 2);
+ const MAP_IMAGE: Tag = Tag(OWN + 3);
+-/// The timer of a build nothing can move, at [`STILL_FOR`] ([`Daemon::still`]): it wakes the
++/// The timer of a build nothing can move, at [`super::still::STILL_FOR`] ([`Daemon::still`]): it wakes the
+ /// loop to fail the build, and moves nothing itself.
+ const STILL_TIMER: Tag = Tag(OWN + 4);
+ const DIAL: Tag = Tag(OWN + 6);
+@@ -141,6 +141,11 @@ pub struct Still {
+     /// Lowerings the loop holds until their root's kept front end is stored, which have no
+     /// node of their own ([`Jobs::held_lowerings`]).
+     pub lowerings: Vec<super::job::HeldLowering>,
++    /// Each job's write that waits, longest first ([`Jobs::write_waits`]): what it waits with
++    /// and the tasks the loop holds for it.
++    pub writes: Vec<WriteWaiting>,
++    /// The proc macros' expansion threads, `None` when their lock was held as the loop looked.
++    pub expansion: Option<blaze_macro_eval::ExpansionCounts>,
+ }
+ 
+ pub struct StillWait {
+@@ -178,6 +183,39 @@ impl fmt::Display for Still {
+                 "\n  {tasks} tasks posted to the worker pool wait on {parked} parked jobs, and no wait of the wait graph \
+                  can end with the loop still; they were failed with the stall"
+             )?,
++            Why::WriteWaits { tasks, parked, waited_ns } => write!(
++                f,
++                "\n  a job's write of its front end waited {:.1} s for readers that nothing moves ({tasks} tasks \
++                 posted to the worker pool, {parked} jobs parked), while the loop holds back every task of the job \
++                 a reader could be waiting on (rule: a write waits only on readers that end on their own)",
++                waited_ns as f64 / 1e9
++            )?,
++        }
++        for it in self.writes.iter().take(STILL_NAMED) {
++            let wait = &it.wait;
++            write!(
++                f,
++                "\n  the write of `{}`: waited {} ms with {} build-script runs, {} proc-macro loads asked{}, {} readers \
++                 alive, {} tasks held",
++                it.root,
++                it.waited_ms,
++                wait.runs,
++                wait.macros,
++                if wait.release { " and a release due" } else { "" },
++                wait.readers,
++                it.held
++            )?;
++            if let Some(node) = it.applying {
++                write!(f, ", applying on node {node}")?;
++            }
++        }
++        if let Some(it) = &self.expansion {
++            write!(
++                f,
++                "\n  expansion threads: {} alive of a cap of {}, {} idle, {} expansions queued, {} waiting on \
++                 `macro.thread.replied`",
++                it.alive, it.cap, it.idle, it.queued, it.asking
++            )?;
+         }
+         if !self.graph.0.is_empty() {
+             write!(f, "\n  {}", self.graph)?;
+@@ -1919,12 +1957,13 @@ impl<D: Driver, S: Steps> Daemon<D, S> {
+     }
+ 
+     /// The loop's stall: a request has nodes not settled and nothing can move them (the loop has
+-    /// nothing ready, pending or in flight, no job's write waits for readers, no IO task runs,
+-    /// and the worker pool runs and queues nothing, while any task posted to it either has no
+-    /// job there, lost, or waits on what no wait of the graph will end: [`Stillness`]). Held
+-    /// for [`STILL_FOR`], every job with a plane request under way fails with [`Still`], naming
+-    /// what each node waits on and every wait of the graph, and the daemon stops, as on a stall
+-    /// the watchdog finds.
++    /// nothing ready, pending or in flight, no IO task or expansion thread runs, and the worker
++    /// pool runs and queues nothing, while any task posted to it either has no job there, lost,
++    /// or waits on what no wait of the graph will end, or a job's write has waited past
++    /// [`super::still::WRITE_STILL_FOR`] on readers: [`Stillness`]). Held for
++    /// [`super::still::STILL_FOR`], every job with a plane request under way fails with
++    /// [`Still`], naming what each node waits on and every wait of the graph, and the daemon
++    /// stops, as on a stall the watchdog finds.
+     fn still(&mut self) {
+         let now = ns(self.driver.now());
+         let pool = blaze_graph::exec::shared();
+@@ -1932,11 +1971,20 @@ impl<D: Driver, S: Steps> Daemon<D, S> {
+         // idle has sent every end it will, and the loop sees it ready below.
+         let (pool_idle, parked) = (pool.idle(), pool.parked());
+         let on_pool = self.plane.running_on_pool();
++        let expansion = blaze_macro_eval::expansion_counts();
+         let facts = Facts {
+             loop_moves: self.plane.ready()
+                 || self.effects.iter().any(ends_alone)
+-                || !self.ending.is_empty()
+-                || self.jobs.writes_waiting(),
++                || !self.ending.is_empty(),
++            write_waited_ns: self
++                .jobs
++                .write_waited(self.driver.now())
++                .map(|it| u64::try_from(it.as_nanos()).unwrap_or(u64::MAX)),
++            // A lock held as the loop looks is an expansion thread at work. A thread asking
++            // waits on its job, which is the pool's, so it is no movement of its own.
++            expanding: expansion.map_or(1, |it| {
++                it.alive.saturating_sub(it.idle).saturating_sub(it.asking) + it.queued
++            }),
+             off_pool: self.plane.running() - on_pool,
+             on_pool,
+             pool_idle,
+@@ -1951,8 +1999,8 @@ impl<D: Driver, S: Steps> Daemon<D, S> {
+         let (quiet_ns, why) =
+             match self.stillness.tick(now, &facts, blaze_graph::sched::stuck_while_quiet, open) {
+                 Turn::Moves | Turn::Holds => return,
+-                Turn::Began => {
+-                    self.effects.push(Effect::Timer { after: STILL_FOR, tag: STILL_TIMER });
++                Turn::Began { after } => {
++                    self.effects.push(Effect::Timer { after, tag: STILL_TIMER });
+                     return;
+                 }
+                 Turn::Still { quiet_ns, why } => (quiet_ns, why),
+@@ -1981,7 +2029,9 @@ impl<D: Driver, S: Steps> Daemon<D, S> {
+         // end. Any other stretch names the graph's waits as they are.
+         let graph = match why {
+             Why::Stuck { .. } => blaze_graph::sched::stall_while_quiet(),
+-            Why::NoTask | Why::Lost { .. } => None,
++            // A write's readers wait on what the graph cannot call stuck: named as they are,
++            // each parked job by what it waits on and who claimed it.
++            Why::NoTask | Why::Lost { .. } | Why::WriteWaits { .. } => None,
+         };
+         let still = Still {
+             quiet_ns,
+@@ -1991,6 +2041,8 @@ impl<D: Driver, S: Steps> Daemon<D, S> {
+             graph: graph.unwrap_or_else(blaze_graph::sched::waits_now),
+             waits,
+             lowerings: self.jobs.held_lowerings(),
++            writes: self.jobs.write_waits(self.driver.now()),
++            expansion,
+         };
+         let said = still.to_string();
+         tracing::error!("{said}");
+diff --git a/crates/blaze-cargo/src/serve/job.rs b/crates/blaze-cargo/src/serve/job.rs
+index 3ee8feb6..140cb726 100644
+--- a/crates/blaze-cargo/src/serve/job.rs
++++ b/crates/blaze-cargo/src/serve/job.rs
+@@ -56,6 +56,12 @@ thread_local! {
+     /// reason it gave the plane: what a test sees of a refused dependent, which no response
+     /// says on its own.
+     pub(super) static REFUSED_UNITS: std::cell::RefCell<Vec<(usize, String)>> = const { std::cell::RefCell::new(Vec::new()) }; // alloc: none, a test's record
++    /// Set while a front-end write's task runs [`Writer::apply`] ([`Does::Write`]) on this
++    /// thread: what a test's writer reads to tell an apply on a task from one on the loop.
++    pub(super) static IN_WRITE_TASK: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
++    /// The planted bug of `serve::tests`' write-on-a-task control: [`Jobs::apply_writes`]
++    /// applies a job's write on the loop, in its turn, as before.
++    pub(super) static PLANT_WRITE_ON_LOOP: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+ }
+ 
+ use std::{
+@@ -110,8 +116,9 @@ use super::{
+     observe::Ended,
+     plane::{self, Did, Fresh, Happened, Plane, Posting, Task, kinds, loops},
+     work::{
+-        Broke, Compiled, Failed, Front, FrontEnd, Goal, Image, JobInput, Kept, KeptDb, Library,
+-        Linking, LocalRead, Phase, Readers, RunPuts, Runs, Selection, Source, Steps, Writer,
++        Asks, Broke, Compiled, Failed, Front, FrontEnd, Goal, Image, JobInput, Kept, KeptDb, Library,
++        Linking, LocalRead, Phase, Readers, RunPuts, Runs, Selection, Source, Steps, WriteWait,
++        WriteWaiting, Writer,
+     },
+ };
+ use crate::cli::print::Format;
+@@ -161,6 +168,11 @@ pub enum Value<S: Steps> {
+     /// What a kept front end left for the store ([`Steps::store_kept`]), and the front end
+     /// given back: none when its store panicked, as it may be half written.
+     StoredKept(Option<S::KeptFront>, Result<Vec<super::work::KeptPut>, ApiError>),
++    /// A job's front-end write ran on its task ([`Does::Write`]): the writer given back, with
++    /// what its [`Writer::apply`] came to. No writer when the task found none, or the write
++    /// panicked outside what [`super::work::applying`] catches, which leaves the front end half
++    /// written: the job then fails with the error.
++    Wrote(Option<S::Writer>, Result<bool, ApiError>),
+ }
+ 
+ /// What jobs tell the session, in order.
+@@ -408,6 +420,12 @@ pub(super) enum Does<S: Steps> {
+         kept: Mutex<Option<S::KeptFront>>,
+         checkout: String,
+     },
++    /// A job's front-end write ([`Writer::apply`]: its proc macros' loads, build scripts' runs,
++    /// harnesses and served dependencies), on a task holding the writer taken from its slot and
++    /// given back in its value.
++    Write {
++        slot: Arc<Mutex<Option<S::Writer>>>,
++    },
+ }
+ 
+ impl<S: Steps> Step<S> {
+@@ -467,6 +485,7 @@ impl<S: Steps> plane::Work for Step<S> {
+             Does::Pack { .. } => tracing::info_span!("pack"),
+             Does::Doc { .. } => tracing::info_span!("doc"),
+             Does::StoreKept { checkout, .. } => tracing::info_span!(target: "blaze", "store kept front end", checkout = %checkout),
++            Does::Write { .. } => tracing::info_span!(target: "blaze", "front end write"),
+         }
+         .entered();
+         match &self.does {
+@@ -710,6 +729,42 @@ impl<S: Steps> plane::Work for Step<S> {
+                 };
+                 self.settle(stored.map_err(Failed::Error), |it| Value::StoredKept(front, it))
+             }
++            Does::Write { slot } => {
++                let taken = slot.lock().take();
++                let Some(writer) = taken else {
++                    let error = ApiError::new(
++                        "the job's front-end writer was taken before its write's task ran",
++                        None,
++                    );
++                    return self.settle(Err::<bool, _>(Failed::Error(error)), |it| {
++                        Value::Wrote(None, it)
++                    });
++                };
++                let mut writer = writer;
++                #[cfg(test)]
++                IN_WRITE_TASK.set(true);
++                let caught =
++                    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| writer.apply()));
++                #[cfg(test)]
++                IN_WRITE_TASK.set(false);
++                match caught {
++                    // The write's own outcome is the loop's to judge ([`Jobs::wrote`]): the
++                    // node is built either way, and the job fails on a writer's error.
++                    Ok(applied) => {
++                        self.settle(Ok::<(), Failed>(()), |_| Value::Wrote(Some(writer), applied))
++                    }
++                    Err(payload) => {
++                        let panic = plane::panicked(&*payload);
++                        drop(writer);
++                        // alloc: a panic, once
++                        let what = format!(
++                            "blaze {panic}, writing the front end outside any one unit's write; it is dropped, as it may be half written"
++                        );
++                        let error = ApiError::new(what, None);
++                        self.settle(Ok::<(), Failed>(()), |_| Value::Wrote(None, Err(error)))
++                    }
++                }
++            }
+         }
+     }
+ }
+@@ -1478,14 +1533,220 @@ struct Fetching {
+     prep: Prep,
+ }
+ 
++/// What the loop is asked of a job's front-end writer while a task holds it on its write.
++enum Ask {
++    Ran(usize, blaze_lower::Ran),
++    Macros(usize, blaze_lower::ProcMacroLoadResult),
++    Began(usize),
++    Compiled(usize),
++    Short,
++}
++
++/// A job's writer ([`Build::writer`]): on the loop, or away on its write's task
++/// ([`Does::Write`]). Away, what the loop is asked of it is kept ([`Ask`]) and handed to it as
++/// it comes back, so nothing the loop hears (a unit's start or end, a proc macro's load, a run
++/// of a build script) waits for the write; no reading task is posted (there is no reader to
++/// make) and every write asked is one for the next apply.
++enum Writing<S: Steps> {
++    Here(S::Writer),
++    /// Its write's task gave no writer back (it panicked outside any unit's write, or never
++    /// ran): the front end is gone, and its job failed saying so ([`Jobs::wrote`]).
++    Lost,
++    Away {
++        /// The write's node, of a plane request of its own.
++        node: NodeId,
++        /// What it was posted to apply, for the status.
++        asked: WriteWait,
++        /// What was asked of the writer since, in order.
++        kept: Vec<Ask>,
++        /// The writer's slot, shared with the task ([`Does::Write`]).
++        slot: Arc<Mutex<Option<S::Writer>>>,
++    },
++}
++
++impl<S: Steps> Writing<S> {
++    fn here(&self) -> Option<&S::Writer> {
++        match self {
++            Writing::Here(it) => Some(it),
++            Writing::Lost | Writing::Away { .. } => None,
++        }
++    }
++
++    fn here_mut(&mut self) -> Option<&mut S::Writer> {
++        match self {
++            Writing::Here(it) => Some(it),
++            Writing::Lost | Writing::Away { .. } => None,
++        }
++    }
++
++    /// The writer, for a build's end; none while its write's task holds it.
++    fn into_here(self) -> Option<S::Writer> {
++        match self {
++            Writing::Here(it) => Some(it),
++            Writing::Lost | Writing::Away { .. } => None,
++        }
++    }
++
++    /// The node of the write whose task holds the writer, if one does.
++    fn away(&self) -> Option<NodeId> {
++        match self {
++            Writing::Here(_) | Writing::Lost => None,
++            Writing::Away { node, .. } => Some(*node),
++        }
++    }
++
++    fn reader(&self) -> Option<S::Reader> {
++        self.here().and_then(|it| it.reader())
++    }
++
++    /// A write waits: asked and not applied, or applying on its task.
++    fn waiting(&self) -> bool {
++        self.here().is_none_or(|it| it.waiting())
++    }
++
++    /// Whether no task reads the front end, so its waiting write may be sent to a task now.
++    fn idle(&self) -> bool {
++        self.here().is_some_and(|it| it.idle())
++    }
++
++    /// What the write waits with; a write on its task, what it was posted to apply.
++    fn write_wait(&self) -> WriteWait {
++        match self {
++            Writing::Here(it) => it.write_wait(),
++            Writing::Away { asked, .. } => *asked,
++            Writing::Lost => WriteWait::default(),
++        }
++    }
++
++    /// `ask` of the writer: handed to it here, kept while its write's task holds it. A lost
++    /// writer's job failed already; what it is asked now is refused, naming that.
++    fn ask(&mut self, ask: Ask) -> Result<(), ApiError> {
++        match self {
++            Writing::Here(it) => asked::<S>(it, ask),
++            Writing::Away { kept, .. } => {
++                kept.push(ask);
++                Ok(())
++            }
++            Writing::Lost => Err(ApiError::new(
++                "the job's front end was lost to a write that failed, and nothing more is applied to it",
++                None,
++            )),
++        }
++    }
++
++    fn macros(
++        &mut self,
++        unit: usize,
++        macros: blaze_lower::ProcMacroLoadResult,
++    ) -> Result<(), ApiError> {
++        self.ask(Ask::Macros(unit, macros))
++    }
++
++    // The three below are refused only by a lost writer, whose job failed with it.
++    fn began(&mut self, unit: usize) {
++        _ = self.ask(Ask::Began(unit));
++    }
++
++    fn compiled(&mut self, unit: usize) {
++        _ = self.ask(Ask::Compiled(unit));
++    }
++
++    fn short(&mut self) {
++        _ = self.ask(Ask::Short);
++    }
++
++    /// What the writer's query engine logged: none while its write's task holds it (the ended
++    /// build waits for its writer to come back before it reads this).
++    fn run_log(&self) -> blaze_query::db::Taken {
++        self.here().map_or_else(blaze_query::db::Taken::default, |it| it.run_log())
++    }
++
++    /// The writer taken for its write's task, node `node`: its slot, which the task takes it
++    /// from; none when a task holds it already.
++    fn send(&mut self, node: NodeId) -> Option<Arc<Mutex<Option<S::Writer>>>> {
++        let Writing::Here(writer) = self else { return None };
++        let asked = writer.write_wait();
++        // alloc: once a write, shared with its task
++        let slot = Arc::new(Mutex::new(None));
++        let away = Writing::Away {
++            node,
++            asked,
++            kept: Vec::new(),
++            slot: Arc::clone(&slot),
++        };
++        if let Writing::Here(writer) = std::mem::replace(self, away) {
++            *slot.lock() = Some(writer);
++        }
++        Some(slot)
++    }
++
++    /// The writer back from its write's task, what was asked of it meanwhile handed to it in
++    /// order: the errors of those it refused, each the job's.
++    fn back(&mut self, writer: S::Writer) -> Vec<ApiError> {
++        let mut refused = Vec::new();
++        let kept = match std::mem::replace(self, Writing::Here(writer)) {
++            Writing::Away { kept, .. } => kept,
++            Writing::Here(_) | Writing::Lost => Vec::new(),
++        };
++        let Writing::Here(writer) = self else { return refused };
++        for ask in kept {
++            if let Err(error) = asked::<S>(writer, ask) {
++                refused.push(error);
++            }
++        }
++        refused
++    }
++}
++
++/// `ask` handed to `writer`.
++fn asked<S: Steps>(writer: &mut S::Writer, ask: Ask) -> Result<(), ApiError> {
++    match ask {
++        Ask::Ran(run, ran) => writer.ran(run, ran),
++        Ask::Macros(unit, macros) => writer.macros(unit, macros),
++        Ask::Began(unit) => {
++            writer.began(unit);
++            Ok(())
++        }
++        Ask::Compiled(unit) => {
++            writer.compiled(unit);
++            Ok(())
++        }
++        Ask::Short => {
++            writer.short();
++            Ok(())
++        }
++    }
++}
++
++impl<S: Steps> Asks for Writing<S> {
++    fn ran(&mut self, run: usize, ran: blaze_lower::Ran) -> Result<(), ApiError> {
++        self.ask(Ask::Ran(run, ran))
++    }
++}
++
++/// A build's end heard while its write's task held the writer, done when it comes back.
++enum AfterWrite {
++    Finished { request: RequestId, ok: bool, stats: RequestStats },
++    Applied { ok: bool },
++}
++
+ struct Build<S: Steps> {
+     input: JobInput,
+     front: Arc<S::Front>,
+-    /// The front end, written only here, on the loop: each task that reads it is posted with
+-    /// a reader made from it then, and a write waits for those readers to end.
+-    writer: S::Writer,
++    /// The front end: on the loop, or away on its write's task (`Writing`). Each task that
++    /// reads it is posted with a reader made from it then, and a write waits for those readers
++    /// to end; a waiting write runs on a task of its own, never on the loop.
++    writer: Writing<S>,
++    /// Since when, on the loop's clock, a write has waited and not been applied.
++    write_since: Option<Duration>,
++    /// The build's end heard while a write's task held the writer, done when it comes back.
++    after_write: Option<AfterWrite>,
+     /// Reading tasks the plane asked to post while a write waited, posted once it is applied.
+     held: Vec<(Posting, bool)>,
++    /// Build script runs the plane started while a write's task held the writer, parked and
++    /// started once the write's outcome is in ([`Jobs::after_write`]): the run's ask could
++    /// otherwise meet what the write is about to fail on.
++    held_runs: Vec<NodeId>,
+     /// Node `first + at` is of unit `units[at]`: one node a phase of its compile, a unit's
+     /// nodes one after another ([`Phase`]), and one for a build script's run.
+     first: NodeId,
+@@ -3064,9 +3325,14 @@ impl<S: Steps> Jobs<S> {
+                     return;
+                 }
+                 let Some(this) = build.writer.reader() else {
++                    // Held tasks give their thread and memory back until the loop has a reader
++                    // for them: the write that holds the writer runs on a thread of the same
++                    // pool, so held tasks filling it would keep the write from ever starting.
++                    w.plane.park(w.now, task.id);
+                     build.held.push((task, again));
+                     return;
+                 };
++                w.plane.resume(task.id);
+                 let images = match task.kind == kinds::UNIT_LINK || task.kind == kinds::PROGRAM_LINK
+                 {
+                     true => self.paths.take_images(build.outputs.of(Phase::of(task.arg).0)),
+@@ -3136,12 +3402,15 @@ impl<S: Steps> Jobs<S> {
+         }
+     }
+ 
+-    /// Each job's waiting writes applied where no reader of its front end is left, and the
+-    /// tasks held for them posted with readers of what they made. Asking a job whose readers
+-    /// still run costs one load of its reference count. Called as the loop winds up each
+-    /// step: a reader is dropped as its task's work returns, before the plane hears the task
+-    /// ended, so the step that hears the last one applies the write. The daemon calls it
+-    /// once a turn as well, for a reader that outlives its task.
++    /// Each job's waiting write sent to a task of its own where no reader of its front end is
++    /// left ([`Jobs::send_write`]), and the tasks held while none waits posted with readers of
++    /// what the last made. Asking a job whose readers still run costs one load of its reference
++    /// count. Called as the loop winds up each step: a reader is dropped as its task's work
++    /// returns, before the plane hears the task ended, so the step that hears the last one
++    /// sends the write. The daemon calls it once a turn as well, for a reader that outlives its
++    /// task. The loop applies no write itself: a proc macro's load with its harnesses,
++    /// identities and dependencies' serve ran whole in one loop turn, and the loop could not
++    /// reap its children or hand on what completed while it did.
+     pub fn apply_writes(&mut self, w: &mut World<'_, S>) {
+         let short = w.plane.short();
+         if short > 0 {
+@@ -3149,17 +3418,215 @@ impl<S: Steps> Jobs<S> {
+         }
+         let order = std::mem::take(&mut self.order);
+         let mut posts = std::mem::take(&mut self.posts);
++        let mut sends = Vec::new(); // alloc: none unless a write is sent this step
++        #[cfg(test)]
++        let mut on_loop = Vec::new(); // alloc: a test's planted bug
+         for &id in &order {
+             let Some(job) = self.jobs.get_mut(key_of(id)) else { continue };
+             let Stage::Units(build) = &mut job.stage else { continue };
+-            if !build.writer.waiting() && build.held.is_empty() {
++            // Its write's task holds the writer: its end posts what is held ([`Jobs::wrote`]).
++            if build.writer.away().is_some() {
++                continue;
++            }
++            if !build.writer.waiting() {
++                build.write_since = None;
++                posts.append(&mut build.held);
++                continue;
++            }
++            build.write_since.get_or_insert(w.now);
++            if !build.writer.idle() {
++                continue;
++            }
++            #[cfg(test)]
++            if PLANT_WRITE_ON_LOOP.get() {
++                on_loop.push(id);
+                 continue;
+             }
+-            let applied = build.writer.apply();
++            sends.push(id);
++        }
++        self.order = order;
++        for (task, again) in posts.drain(..) {
++            self.post(w, task, again);
++        }
++        self.posts = posts;
++        for id in sends {
++            self.send_write(w, id);
++        }
++        #[cfg(test)]
++        for id in on_loop {
++            let applied = match self.jobs.get_mut(key_of(id)).map(|job| &mut job.stage) {
++                Some(Stage::Units(build)) => build.writer.here_mut().map(|it| it.apply()),
++                _ => None,
++            };
++            if let Some(applied) = applied {
++                self.after_write(w, id, applied);
++            }
++        }
++    }
++
++    /// Job `id`'s write, its readers all gone, posted as a task of a plane request of its own
++    /// holding the writer ([`Does::Write`]), as a kept front end's store is. Its value comes
++    /// back to [`Jobs::wrote`]. A task the plane refuses gives the writer back, and the job
++    /// fails naming the refusal.
++    fn send_write(&mut self, w: &mut World<'_, S>, id: JobId) {
++        let Some(job) = self.jobs.get_mut(key_of(id)) else { return };
++        let Stage::Units(build) = &mut job.stage else { return };
++        if build.writer.here().is_none() {
++            return;
++        }
++        let request = w.plane.open(w.now, false, false);
++        let name = named("the front end's write of ", &build.input.config.invocation.root);
++        let mut fresh = w.plane.fresh(1, name.len(), 0);
++        let node = w.plane.push_free(
++            &mut fresh,
++            node(NodeKind::Names, &name, &[], Pool::Work, None),
++            one(kinds::FRONT_WRITE),
++        );
++        let Some(slot) = build.writer.send(node) else { return };
++        let does = Does::Write { slot: Arc::clone(&slot) }; // clone: a refcount, once a write
++        // Nothing cancels the write but its own end: its writer always comes back, and a
++        // cancelled job is ended as it does.
++        let never = Arc::new(AtomicBool::new(false)); // alloc: once a write
++        let work = Step::of(&never, does);
++        // No job looks at this request: marked so its finish is forgotten as a store's is.
++        self.store_requests.insert(request);
++        let refused = w.plane.add(w.now, request, fresh, Some(work), false).err();
++        // A kept front end's store is closed the same way: its one node settles the job's end.
++        w.plane.close(w.now, request);
++        let Some(error) = refused else { return };
++        let writer = slot.lock().take();
++        if let Some(writer) = writer {
++            // Nothing was asked of it yet: the send and the refusal are one step.
++            drop(build.writer.back(writer));
++        }
++        // alloc: an error, once
++        let what = format!("the plane refused the task of the front end's write: {error}");
++        let why = what.clone(); // clone: an error, once
++        for (task, _) in build.held.drain(..) {
++            w.plane.refuse(w.now, task, why.clone()); // clone: a refused write, once per task it held
++        }
++        self.end(w, id, false, Some(ApiError::new(what, None)));
++    }
++
++    /// The job whose write's task is node `node`, while it holds the writer.
++    fn writing(&self, node: NodeId) -> Option<JobId> {
++        self.order.iter().copied().find(|id| {
++            self.jobs.get(key_of(*id)).is_some_and(|job| {
++                matches!(&job.stage, Stage::Units(build) if build.writer.away() == Some(node))
++            })
++        })
++    }
++
++    /// The write of node `node` ran on its task ([`Value::Wrote`]): its writer back in its
++    /// build, what was asked of it meanwhile handed to it, and what the write came to judged as
++    /// an apply's is ([`Jobs::after_write`]); then the build's end, if it was heard meanwhile.
++    /// A write whose job is gone drops its writer here. One that gave no writer back fails its
++    /// job: its front end may be half written.
++    fn wrote(
++        &mut self,
++        w: &mut World<'_, S>,
++        node: NodeId,
++        writer: Option<S::Writer>,
++        applied: Result<bool, ApiError>,
++    ) {
++        let Some(id) = self.writing(node) else { return };
++        let Some(job) = self.jobs.get_mut(key_of(id)) else { return };
++        let Stage::Units(build) = &mut job.stage else { return };
++        let after = build.after_write.take();
++        let Some(writer) = writer else {
++            build.writer = Writing::Lost;
++            let error = match applied {
++                Err(error) => error,
++                Ok(_) => ApiError::new("the front end's write gave its writer back to no one", None),
++            };
++            self.lost_write(w, id, error);
++            self.after(w, id, after);
++            return;
++        };
++        let cancelled = job.cancelled.load(Ordering::Acquire);
++        for error in build.writer.back(writer) {
++            if !cancelled {
++                job.over.get_or_insert((false, Some(error)));
++            }
++        }
++        let applied = match applied {
++            // Posted with no reader alive, and none made while its task held the writer.
++            Ok(false) => Err(ApiError::new(
++                "the front end's write found a reader of it alive, though none was as it was posted",
++                None,
++            )),
++            it => it,
++        };
++        self.after_write(w, id, applied);
++        self.after(w, id, after);
++    }
++
++    /// A build's end heard while its write's task held the writer, done now.
++    fn after(&mut self, w: &mut World<'_, S>, id: JobId, after: Option<AfterWrite>) {
++        match after {
++            None => {}
++            Some(AfterWrite::Finished { request, ok, stats }) => {
++                self.plane_finished(w, request, ok, stats)
++            }
++            Some(AfterWrite::Applied { ok }) => self.units_applied(w, id, ok),
++        }
++    }
++
++    /// Job `id`'s write gave no writer back, `error` why: every task it held is refused and
++    /// the job fails, its front end gone.
++    fn lost_write(&mut self, w: &mut World<'_, S>, id: JobId, error: ApiError) {
++        let Some(job) = self.jobs.get_mut(key_of(id)) else { return };
++        let Stage::Units(build) = &mut job.stage else { return };
++        // alloc: an error, once
++        let why = format!("the front end's write failed: {}", error.what);
++        for (task, _) in build.held.drain(..) {
++            w.plane.refuse(w.now, task, why.clone()); // clone: a lost write, once per task it held
++        }
++        if !job.cancelled.load(Ordering::Acquire) {
++            job.over.get_or_insert((false, Some(error)));
++        }
++        self.end(w, id, false, None);
++    }
++
++    /// Node `node` settled: if it is a job's write whose value never came (its task refused or
++    /// cancelled before it ran), the job fails naming it, its writer back where the task never
++    /// took it. Nothing waits on a write that can no longer end.
++    fn write_settled(&mut self, w: &mut World<'_, S>, node: NodeId, why: Option<&str>) {
++        let Some(id) = self.writing(node) else { return };
++        let Some(job) = self.jobs.get_mut(key_of(id)) else { return };
++        let Stage::Units(build) = &mut job.stage else { return };
++        let after = build.after_write.take();
++        let taken = match &build.writer {
++            Writing::Away { slot, .. } => slot.lock().take(),
++            Writing::Here(_) | Writing::Lost => None,
++        };
++        let why = why.unwrap_or("it settled with no value");
++        // alloc: an error, once
++        let what = format!("the front end's write ended without running: {why}");
++        match taken {
++            Some(writer) => drop(build.writer.back(writer)),
++            None => build.writer = Writing::Lost,
++        }
++        self.lost_write(w, id, ApiError::new(what, None));
++        self.after(w, id, after);
++    }
++
++    /// What job `id`'s write came to, `applied` as [`Writer::apply`] says it, on the loop as
++    /// its writer comes back: each write that broke said, and refuses the units after it; the
++    /// tasks it held posted, or, when it failed (or broke under fail-fast), refused and the job
++    /// ended.
++    fn after_write(&mut self, w: &mut World<'_, S>, id: JobId, applied: Result<bool, ApiError>) {
++        let mut held_runs = Vec::new();
++        let mut refused_runs = Vec::new();
++        {
++            let Some(job) = self.jobs.get_mut(key_of(id)) else { return };
++            let Stage::Units(build) = &mut job.stage else { return };
++            build.write_since = None;
++            held_runs = std::mem::take(&mut build.held_runs);
+             // The first write that broke in this apply, for the held tasks a job that fails fast
+             // refuses.
+             let mut first: Option<String> = None;
+-            while let Some(broke) = build.writer.broke() {
++            while let Some(broke) = build.writer.here_mut().and_then(|it| it.broke()) {
+                 let error = build.refuse_after(&broke);
+                 first.get_or_insert_with(|| error.what.clone()); // clone: an error, once
+                 // A write that was part of making its unit (its harness or wasm macro glue)
+@@ -3199,33 +3666,51 @@ impl<S: Steps> Jobs<S> {
+                 (Ok(_), Some(broke)) if !keeps_going(&job.work) => {
+                     format!("{broke}, and the build fails fast under --fail-fast") // alloc: an error, once
+                 }
+-                (Ok(true), _) => {
++                (Ok(_), _) => {
++                    // Posted now: a write asked meanwhile holds them again as each is posted
++                    // ([`Jobs::post`]), for the next write to apply first.
++                    let mut posts = std::mem::take(&mut self.posts);
+                     posts.append(&mut build.held);
+-                    continue;
++                    for (task, again) in posts.drain(..) {
++                        self.post(w, task, again);
++                    }
++                    self.posts = posts;
++                    for node in held_runs.drain(..) {
++                        self.run_script(w, node);
++                    }
++                    return;
+                 }
+-                (Ok(false), _) => continue,
+             };
++            for node in held_runs.drain(..) {
++                let refused = build
++                    .unit(node)
++                    .is_some_and(|unit| build.refused.as_ref().is_some_and(|it| it.why(unit).is_some()));
++                if refused {
++                    refused_runs.push(node);
++                } else {
++                    w.plane.ended(w.now, node, Outcome::Failed { why: why.clone() }); // clone: a write that broke, once per run it held
++                }
++            }
+             for (task, _) in build.held.drain(..) {
+                 w.plane.refuse(w.now, task, why.clone()); // clone: a write that broke, once per task it held
+             }
++            for node in refused_runs.drain(..) {
++                self.run_script(w, node);
++            }
+             self.end(w, id, false, None);
+         }
+-        self.order = order;
+-        for (task, again) in posts.drain(..) {
+-            self.post(w, task, again);
+-        }
+-        self.posts = posts;
+     }
+ 
+     /// What the plane did.
+     pub fn happened(&mut self, w: &mut World<'_, S>, happened: &mut Vec<Happened<Value<S>>>) {
++        let mut runs = Vec::new(); // alloc: none unless a loop task started
+         for it in happened.drain(..) {
+             match it {
+                 Happened::Kept { id, puts } => self.kept(w, id, puts),
+                 Happened::Did { id, value } => self.did(w, id, value),
+                 Happened::Started { id } => self.started_unit(w, id),
+                 Happened::Post { task, again } => self.post(w, task, again),
+-                Happened::Run { id } => self.run_script(w, id),
++                Happened::Run { id } => runs.push(id),
+                 Happened::Panicked { id, panic } => self.panicked(id, &panic),
+                 Happened::Settled { id, ok, why, skipped } => self.settled(w, id, ok, why, skipped),
+                 Happened::Finished { request, ok, stats } => {
+@@ -3233,6 +3718,11 @@ impl<S: Steps> Jobs<S> {
+                 }
+             }
+         }
++        // Runs start after what ended in the same batch: a write's result and the refusal of
++        // the units after it are known before a build script's run can ask the writer.
++        for id in runs {
++            self.run_script(w, id);
++        }
+         self.wind_up(w);
+     }
+ 
+@@ -3387,6 +3877,7 @@ impl<S: Steps> Jobs<S> {
+                     storing.value = Some((front, stored));
+                 }
+             }
++            Value::Wrote(writer, applied) => self.wrote(w, node, writer, applied),
+             value => {
+                 if let Some(job) =
+                     self.batches.job_of(node).and_then(|id| self.jobs.get_mut(key_of(id)))
+@@ -3405,6 +3896,7 @@ impl<S: Steps> Jobs<S> {
+         why: Option<String>,
+         skipped: Option<NodeId>,
+     ) {
++        self.write_settled(w, node, why.as_deref());
+         let Some(id) = self.batches.job_of(node) else { return };
+         let Some(job) = self.jobs.get_mut(key_of(id)) else { return };
+         if let Stage::Units(build) = &mut job.stage {
+@@ -4497,8 +4989,11 @@ impl<S: Steps> Jobs<S> {
+         job.stage = Stage::Units(Box::new(Build {
+             input,
+             front,
+-            writer,
++            writer: Writing::Here(writer),
++            write_since: None,
++            after_write: None,
+             held: Vec::new(), // alloc: none until a write holds a task
++            held_runs: Vec::new(), // alloc: none until a write's task holds a run
+             first,
+             units: units_of,
+             package_of,
+@@ -4676,6 +5171,22 @@ impl<S: Steps> Jobs<S> {
+             w.plane.ended(w.now, node, Outcome::Failed { why: why.to_owned() }); // alloc: a refused run's why, once
+             return;
+         }
++        // The plane starts a run once its compile's node ends, even while a write's task holds
++        // the writer: a run started then could ask the writer what the write is about to fail
++        // on, as a run after a `links` dependency's does. Parked until its outcome is in.
++        let held = match self.jobs.get_mut(key_of(id)) {
++            Some(Job { stage: Stage::Units(build), .. }) if build.writer.away().is_some() => {
++                build.held_runs.push(node);
++                true
++            }
++            _ => false,
++        };
++        if held {
++            w.plane.park(w.now, node);
++            return;
++        }
++        // It runs now, counting its thread and memory again if it was parked for a write.
++        w.plane.resume(node);
+         // The plane starts a run once its compile's node ends, before the loop has placed what
+         // it made: the run waits for its program to be all there ([`Jobs::release_held`]).
+         if let Some(job) = self.jobs.get_mut(key_of(id))
+@@ -4744,7 +5255,8 @@ impl<S: Steps> Jobs<S> {
+             }
+         };
+         let mut out = std::mem::take(&mut self.out);
+-        let ended = runs.start(w.store, Some(&mut build.writer), w.effects, &mut out);
++        let ended =
++            runs.start(w.store, Some(&mut build.writer as &mut dyn Asks), w.effects, &mut out);
+         let puts = runs.take_puts();
+         self.run_put(w, id, puts);
+         for response in out.drain(..) {
+@@ -5135,7 +5647,7 @@ impl<S: Steps> Jobs<S> {
+             self.run_over(run);
+             return;
+         };
+-        let writer = match (&mut job.stage, node) {
++        let writer: Option<&mut dyn Asks> = match (&mut job.stage, node) {
+             (Stage::Units(build), Some(_)) => Some(&mut build.writer),
+             _ => None,
+         };
+@@ -5243,6 +5755,27 @@ impl<S: Steps> Jobs<S> {
+         if self.store_requests.remove(&request) {
+             return;
+         }
++        // Every step of a build's end reads its front end: one whose write's task holds the
++        // writer ends as the writer comes back ([`Jobs::wrote`]).
++        let mut send = None;
++        if let Some(id) = self.order.iter().copied().find(|id| {
++            self.jobs.get(key_of(*id)).is_some_and(|it| it.request == Some(request))
++        }) && let Some(job) = self.jobs.get_mut(key_of(id))
++            && let Stage::Units(build) = &mut job.stage
++        {
++            if build.writer.away().is_some() {
++                build.after_write = Some(AfterWrite::Finished { request, ok, stats });
++                return;
++            }
++            if build.writer.waiting() && build.writer.idle() {
++                build.after_write = Some(AfterWrite::Finished { request, ok, stats });
++                send = Some(id);
++            }
++        }
++        if let Some(id) = send {
++            self.send_write(w, id);
++            return;
++        }
+         blaze_profile::built(blaze_profile::Built {
+             serial: u64::from(request.0),
+             hits: stats.cached,
+@@ -5319,7 +5852,15 @@ impl<S: Steps> Jobs<S> {
+             w.said.push(Said::Report(id, Response::Unchecked(unchecked)));
+         }
+         let Stage::Units(build) = std::mem::replace(&mut job.stage, Stage::Over) else { return };
+-        let Build { input, front, mut writer, artifacts, evaluation, root, units, .. } = *build;
++        let Build { input, front, writer, artifacts, evaluation, root, units, .. } = *build;
++        let Some(mut writer) = writer.into_here() else {
++            let error = ApiError::new(
++                "the build's front end was lost to a write that failed, so its end reads none",
++                None,
++            );
++            self.end(w, id, false, Some(error));
++            return;
++        };
+         // A lint over every configuration denied (`blaze::dead` at `deny`) fails the build as
+         // a unit's denied lint does.
+         let mut denied = false;
+@@ -5498,9 +6039,40 @@ impl<S: Steps> Jobs<S> {
+     /// every one of them built: what its front end found wrong once all of it ran said, and the
+     /// view handed to [`Jobs::applied`].
+     fn units_applied(&mut self, w: &mut World<'_, S>, id: JobId, ok: bool) {
++        let Some(job) = self.jobs.get_mut(key_of(id)) else { return };
++        // Its end reads its front end: with its write's task holding the writer, it ends as
++        // the writer comes back ([`Jobs::wrote`]).
++        let mut send = false;
++        if let Stage::Units(build) = &mut job.stage {
++            if build.writer.away().is_some() {
++                build.after_write = Some(AfterWrite::Applied { ok });
++                return;
++            }
++            // A write still waits (the last unit's run or load asked it in this very turn): it
++            // is sent to a write's task, as [`Jobs::apply_writes`] sends every other, and the
++            // build ends as the writer comes back. The loop applies no write itself: an apply
++            // serves dependencies from the store, which reads in the running task's frame.
++            if build.writer.here().is_some_and(|it| it.waiting()) {
++                build.after_write = Some(AfterWrite::Applied { ok });
++                send = true;
++            }
++        }
++        if send {
++            self.send_write(w, id);
++            return;
++        }
+         let Some(job) = self.jobs.get_mut(key_of(id)) else { return };
+         let Stage::Units(build) = std::mem::replace(&mut job.stage, Stage::Over) else { return };
+-        let Build { input, front, mut writer, root, units, .. } = *build;
++        let broke = build.refused.as_ref().and_then(|refused| refused.whys.first().cloned());
++        let Build { input, front, writer, root, units, .. } = *build;
++        let Some(mut writer) = writer.into_here() else {
++            let error = ApiError::new(
++                "the build's front end was lost to a write that failed, so its end reads none",
++                None,
++            );
++            self.end(w, id, false, Some(error));
++            return;
++        };
+         match writer.finished(ok, &units) {
+             Ok(warnings) => {
+                 for warning in warnings {
+@@ -5512,7 +6084,8 @@ impl<S: Steps> Jobs<S> {
+                 return;
+             }
+         }
+-        self.applied(w, id, ok, Ready { input, root, front: Some(front), writer: Some(writer) });
++        let ready = Ready { input, root, front: Some(front), writer: Some(writer) };
++        self.applied(w, id, ok, broke, ready);
+     }
+ 
+     /// A view `ready` with the units its front end applies built ([`Jobs::next`]), `ok` whether
+@@ -5521,7 +6094,14 @@ impl<S: Steps> Jobs<S> {
+     /// A unit that did not build, or a write of one that did not apply, fails the job naming the
+     /// view: its answer would read what a macro that never ran left out, or a crate without its
+     /// build script's output.
+-    fn applied(&mut self, w: &mut World<'_, S>, id: JobId, ok: bool, mut ready: Ready<S>) {
++    fn applied(
++        &mut self,
++        w: &mut World<'_, S>,
++        id: JobId,
++        ok: bool,
++        broke: Option<String>,
++        mut ready: Ready<S>,
++    ) {
+         let Some(job) = self.jobs.get_mut(key_of(id)) else { return };
+         job.applying = None;
+         let work = work_word(&job.work);
+@@ -5536,6 +6116,10 @@ impl<S: Steps> Jobs<S> {
+         };
+         let error = match ready.writer.as_mut() {
+             _ if !ok => Some(refused("did not all build".to_owned())), // alloc: an error, once
++            // alloc: an error, once
++            _ if let Some(broke) = broke.as_deref() => {
++                Some(refused(format!("did not apply: {broke}")))
++            }
+             None => Some(refused("were built with no writer of it".to_owned())), // alloc: an error, once
+             Some(writer) => match writer.apply() {
+                 Err(error) => Some(refused(format!("did not apply: {}", error.what))),
+@@ -5631,17 +6215,40 @@ impl<S: Steps> Jobs<S> {
+         job.worked = Some(worked);
+     }
+ 
+-    /// The daemon's tasks stalled ([`blaze_profile::Stall`]): every job with a plane request
+-    /// under way ends now, failed with `error`, its request cancelled and its build written
+-    /// to the history as stalled. Nothing of it is waited for: the daemon stops after this.
+-    /// Whether a job's write waits for readers of its front end: held by tasks, or by whoever
+-    /// took one that outlives its task, each of which ends on its own.
+-    pub fn writes_waiting(&self) -> bool {
+-        self.order.iter().any(|id| {
+-            self.jobs.get(key_of(*id)).is_some_and(
+-                |job| matches!(&job.stage, Stage::Units(build) if build.writer.waiting()),
+-            )
+-        })
++    /// How long the longest-waiting write of any job has waited at `now`, on the loop's clock:
++    /// for its readers to end, or on its task. None while no write waits.
++    pub fn write_waited(&self, now: Duration) -> Option<Duration> {
++        self.order
++            .iter()
++            .filter_map(|id| match &self.jobs.get(key_of(*id))?.stage {
++                Stage::Units(build) => build.write_since.map(|since| now.saturating_sub(since)),
++                _ => None,
++            })
++            .max()
++    }
++
++    /// Each job's write that waits at `now`, longest first.
++    pub fn write_waits(&self, now: Duration) -> Vec<WriteWaiting> {
++        let mut waits: Vec<WriteWaiting> = self
++            .order
++            .iter()
++            .filter_map(|id| {
++                let job = self.jobs.get(key_of(*id))?;
++                let Stage::Units(build) = &job.stage else { return None };
++                let since = build.write_since?;
++                Some(WriteWaiting {
++                    // clone: a report's line, once a waiting write
++                    root: build.input.config.invocation.root.clone(),
++                    waited_ms: u64::try_from(now.saturating_sub(since).as_millis())
++                        .unwrap_or(u64::MAX),
++                    wait: build.writer.write_wait(),
++                    held: u32::try_from(build.held.len()).unwrap_or(u32::MAX),
++                    applying: build.writer.away().map(|node| node.0),
++                })
++            })
++            .collect();
++        waits.sort_by(|a, b| b.waited_ms.cmp(&a.waited_ms).then_with(|| a.root.cmp(&b.root)));
++        waits
+     }
+ 
+     /// How many kept front ends are being stored now ([`Jobs::store_kept`]).
+@@ -5674,6 +6281,9 @@ impl<S: Steps> Jobs<S> {
+             Stage::Units(build) if build.held.iter().any(|(task, _)| task.id == node) => {
+                 Some("a task held until its job's write is applied (Jobs::apply_writes)")
+             }
++            Stage::Units(build) if build.held_runs.contains(&node) => {
++                Some("a build script's run parked until its job's write is applied (Jobs::after_write)")
++            }
+             _ => None,
+         }
+     }
+@@ -5711,6 +6321,9 @@ impl<S: Steps> Jobs<S> {
+         format!("{}: {what}; job {id} is {}", run_named(job, node), stage_name(&job.stage))
+     }
+ 
++    /// The daemon's tasks stalled ([`blaze_profile::Stall`]): every job with a plane request
++    /// under way ends now, failed with `error`, its request cancelled and its build written
++    /// to the history as stalled. Nothing of it is waited for: the daemon stops after this.
+     pub fn stalled(&mut self, w: &mut World<'_, S>, error: &ApiError) {
+         let jobs = &self.jobs;
+         let stalled: Vec<JobId> = self
+@@ -6224,7 +6837,11 @@ fn fail_over(over: &mut Option<(bool, Option<ApiError>)>, error: ApiError) {
+ /// nothing in flight, a stall (the 2026-11-02 self-build's). The job's own error, when it has
+ /// one, is said with each.
+ fn end_held_runs<S: Steps>(w: &mut World<'_, S>, job: &mut Job<S>, how: &str) {
+-    if job.held.is_empty() {
++    let parked = match &mut job.stage {
++        Stage::Units(build) => std::mem::take(&mut build.held_runs),
++        _ => Vec::new(),
++    };
++    if job.held.is_empty() && parked.is_empty() {
+         return;
+     }
+     let held = std::mem::take(&mut job.held);
+@@ -6244,6 +6861,20 @@ fn end_held_runs<S: Steps>(w: &mut World<'_, S>, job: &mut Job<S>, how: &str) {
+         ENDED_HELD.with_borrow_mut(|it| it.push((node, why.clone()))); // clone: a test's record
+         w.plane.ended(w.now, node, Outcome::Failed { why });
+     }
++    for node in parked {
++        // alloc: a failure, once per run held
++        let mut why = format!(
++            "{} never started: its job {how} while its write was still being applied",
++            run_named(job, node)
++        );
++        if let Some(because) = because {
++            why.push_str(": ");
++            why.push_str(because);
++        }
++        #[cfg(test)]
++        ENDED_HELD.with_borrow_mut(|it| it.push((node, why.clone()))); // clone: a test's record
++        w.plane.ended(w.now, node, Outcome::Failed { why });
++    }
+ }
+ 
+ /// Build script run `node` of `job` as an error names it: its package and unit while the job
+diff --git a/crates/blaze-cargo/src/serve/plane.rs b/crates/blaze-cargo/src/serve/plane.rs
+index e7fceabb..9e340471 100644
+--- a/crates/blaze-cargo/src/serve/plane.rs
++++ b/crates/blaze-cargo/src/serve/plane.rs
+@@ -808,6 +808,26 @@ impl<W: Work, P: Predict> Plane<W, P> {
+         self.push_predicted(fresh, node, task, learn)
+     }
+ 
++    /// The next node of `fresh`, as [`Plane::push`], but with the memory and cost `node` says
++    /// and no prediction: for a task that runs so a build's front-end write never waits behind
++    /// a predicted peak of its own.
++    ///
++    /// # Panics
++    ///
++    /// As [`Plane::push`].
++    pub fn push_free(&self, fresh: &mut Fresh, node: NodeRef<'_>, task: Task) -> NodeId {
++        assert!(
++            (fresh.tasks.len() as u32) < fresh.count,
++            "a batch of {} nodes given another",
++            fresh.count
++        );
++        assert!(task != Task::Gone, "node {} is pushed with no task", node.name);
++        fresh.tasks.push(task);
++        fresh.keys.push(node.key);
++        fresh.sizes.push(0);
++        fresh.nodes.push(node)
++    }
++
+     /// The next node of `fresh`, as [`Plane::push`], but predicted and taught by `learn`, a
+     /// key of the predictor's alone: the node has no key of the plane's, so nothing
+     /// single-flights or memoizes it by `learn`. A unit's phase is so given the cost of its own
+@@ -1171,6 +1191,30 @@ impl<W: Work, P: Predict> Plane<W, P> {
+             .unwrap_or_else(|error| panic!("the plane refused the end of loop task {id}: {error}"));
+     }
+ 
++    /// Frees running task `id`'s thread and memory at the plane without ending it: its job holds
++    /// it until a write's outcome ([`super::job::Jobs`]), and ends or resumes it then.
++    pub fn park(&mut self, at: Duration, id: NodeId) {
++        self.now_ns = ns(at);
++        let parked = self.graph.park(ns(at), id);
++        match parked {
++            Ok(outputs) => {
++                let mut said = std::mem::take(&mut self.said);
++                said.extend(outputs);
++                self.outputs(&mut said);
++                said.clear();
++                self.said = said;
++            }
++            Err(error) => panic!("the plane refused to park task {id}: {error}"),
++        }
++    }
++
++    /// Counts a task parked by [`Plane::park`] as running again; one that is running stays so.
++    pub fn resume(&mut self, id: NodeId) {
++        if let Err(error) = self.graph.resume(id) {
++            panic!("the plane refused to resume task {id}: {error}");
++        }
++    }
++
+     /// A thread task of [`Happened::Post`] posted with the readers the loop made for it.
+     pub fn post(&mut self, task: Posting, again: bool, readers: W::Readers) {
+         let Some((batch, Task::Thread { .. })) = self.task(task.id) else {
+diff --git a/crates/blaze-cargo/src/serve/still.rs b/crates/blaze-cargo/src/serve/still.rs
+index e090f053..9cb8b996 100644
+--- a/crates/blaze-cargo/src/serve/still.rs
++++ b/crates/blaze-cargo/src/serve/still.rs
+@@ -9,6 +9,15 @@
+ //! stall of 2026-11-02, a job dropped unrun, sat "running" for ten minutes). With jobs parked,
+ //! the task moves while a wait of theirs can end; once the loop is still too, a wait nothing in
+ //! the graph can end ([`blaze_graph::sched::stuck_while_quiet`]) is no movement either.
++//!
++//! A job's write waiting is not movement of its own ([`Facts::write_waited_ns`]): while it
++//! waits, the loop holds every new reading task of its job, so a reader parked on what only a
++//! held task (or the write) makes never ends. That wait the graph cannot see as stuck (an event
++//! some task fires, `macro.thread.replied` among them), so the stillness of a write is its
++//! own: past [`WRITE_STILL_FOR`] of waiting, with the pool idle, no IO thread, no expansion
++//! thread running and the loop still for [`STILL_FOR`], it is [`Why::WriteWaits`]. The bound is
++//! checked here, each turn of the loop on its driver's clock (`Daemon::still`); the loop wakes
++//! for it on the timer [`Turn::Began`] names.
+ 
+ use std::time::Duration;
+ 
+@@ -16,12 +25,28 @@ use std::time::Duration;
+ /// turn and a worker's wake, short of anyone waiting on it.
+ pub(super) const STILL_FOR: Duration = Duration::from_secs(2);
+ 
++/// How long a job's write may wait for its readers, with nothing else moving, before the
++/// stretch counts toward [`STILL_FOR`]: a reader parked with the pool idle wakes only on what
++/// a thread outside the pool fires (an expansion thread, an IO thread, the loop, each counted
++/// in [`Facts`]) or on a timed wait of its own, and a timed wait in a reader that holds its
++/// job's write back is itself the bug this names. Ten seconds is past any timed wait a task
++/// of a build makes and well short of the minutes the watchdog takes.
++pub(super) const WRITE_STILL_FOR: Duration = Duration::from_secs(10);
++
+ /// What the loop sees this turn.
+ #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+ pub(super) struct Facts {
+     /// The loop's own work can move it: a task ended and not taken, an effect pending or in
+-    /// flight, a job's write waiting on readers.
++    /// flight.
+     pub(super) loop_moves: bool,
++    /// How long the longest-waiting job's write has waited for its readers, or on its own task
++    /// (`job::Jobs::write_waited`); `None` while none waits. Movement only while younger than
++    /// [`WRITE_STILL_FOR`].
++    pub(super) write_waited_ns: Option<u64>,
++    /// Expansion threads running a proc macro or with one queued for them
++    /// (`blaze_macro_eval::expansion_counts`): each runs off the pool and ends on its own, or
++    /// fires what a parked job waits on. A count the loop could not read counts as one.
++    pub(super) expanding: usize,
+     /// Thread tasks on IO threads: each waits on files, the network or a process, which end on
+     /// their own.
+     pub(super) off_pool: usize,
+@@ -45,6 +70,10 @@ pub(super) enum Why {
+     /// Thread tasks posted to the pool whose jobs wait, or wait on jobs that wait, on what
+     /// nothing will end: every wait of the graph is stuck with the loop still.
+     Stuck { tasks: usize, parked: usize },
++    /// A job's write has waited `waited_ns`, past [`WRITE_STILL_FOR`], for readers whose tasks
++    /// (`tasks` on the pool, `parked` of the pool's jobs parked) nothing moves, while the loop
++    /// holds the tasks they may wait on.
++    WriteWaits { tasks: usize, parked: usize, waited_ns: u64 },
+ }
+ 
+ /// What the loop does this turn.
+@@ -52,8 +81,9 @@ pub(super) enum Why {
+ pub(super) enum Turn {
+     /// Something can move the build.
+     Moves,
+-    /// Nothing can, from this turn: arm a timer of [`STILL_FOR`] so the loop wakes to look again.
+-    Began,
++    /// Nothing can, from this turn: arm a timer of `after` ([`STILL_FOR`], or longer for a
++    /// write younger than [`WRITE_STILL_FOR`]) so the loop wakes to look again.
++    Began { after: Duration },
+     /// Nothing can, for less than [`STILL_FOR`] so far; or nothing is open to move.
+     Holds,
+     /// Nothing could for `quiet_ns`, at least [`STILL_FOR`]: the build fails, naming `why`.
+@@ -85,17 +115,27 @@ impl Stillness {
+             }
+             Some(why) => why,
+         };
++        // A write younger than its bound is still at the bound, not before.
++        let young = match why {
++            Why::WriteWaits { waited_ns, .. } => WRITE_STILL_FOR.saturating_sub(nanos(waited_ns)),
++            Why::NoTask | Why::Lost { .. } | Why::Stuck { .. } => Duration::ZERO,
++        };
+         let Some(since) = self.since else {
+             if !open() {
+                 return Turn::Holds;
+             }
+             self.since = Some(now_ns);
+-            return Turn::Began;
++            return Turn::Began { after: STILL_FOR.max(young) };
+         };
+         let quiet_ns = now_ns.saturating_sub(since);
+-        if quiet_ns < u64::try_from(STILL_FOR.as_nanos()).unwrap_or(u64::MAX) {
++        if nanos(quiet_ns) < STILL_FOR {
+             return Turn::Holds;
+         }
++        if !young.is_zero() {
++            // The stretch turned into a young write's after its timer was armed: wake again
++            // at the write's bound, one timer a wake.
++            return Turn::Began { after: young };
++        }
+         Turn::Still { quiet_ns, why }
+     }
+ 
+@@ -107,9 +147,14 @@ impl Stillness {
+ 
+ /// Why nothing can move the build, or `None` when something can.
+ fn why(facts: &Facts, stuck: impl FnOnce() -> bool) -> Option<Why> {
+-    if facts.loop_moves || facts.off_pool > 0 || !facts.pool_idle {
++    if facts.loop_moves || facts.off_pool > 0 || !facts.pool_idle || facts.expanding > 0 {
+         return None;
+     }
++    if let Some(waited_ns) = facts.write_waited_ns {
++        // Whatever the graph says of its waits: the loop holds the tasks a parked reader may
++        // wait on, and the graph cannot see them.
++        return Some(Why::WriteWaits { tasks: facts.on_pool, parked: facts.parked, waited_ns });
++    }
+     if facts.on_pool == 0 {
+         return Some(Why::NoTask);
+     }
+@@ -119,6 +164,10 @@ fn why(facts: &Facts, stuck: impl FnOnce() -> bool) -> Option<Why> {
+     stuck().then_some(Why::Stuck { tasks: facts.on_pool, parked: facts.parked })
+ }
+ 
++fn nanos(ns: u64) -> Duration {
++    Duration::from_nanos(ns)
++}
++
+ #[cfg(test)]
+ mod tests {
+     use super::*;
+@@ -126,14 +175,19 @@ mod tests {
+     const MS: u64 = 1_000_000;
+ 
+     /// Turns of the loop every 50 ms of a virtual clock from 0, each told `facts`, until the
+-    /// stillness is said or 10 s of the clock went by: when it was said, and what.
++    /// stillness is said or 20 s of the clock went by: when it was said, and what.
+     fn run(facts: Facts, stuck: bool) -> Option<(u64, Turn)> {
++        run_with(|_| facts, stuck)
++    }
++
++    /// As [`run`], told the facts at each turn's time.
++    fn run_with(facts: impl Fn(u64) -> Facts, stuck: bool) -> Option<(u64, Turn)> {
+         let mut stillness = Stillness::default();
+         let mut began = false;
+-        for turn in 0..200 {
++        for turn in 0..400 {
+             let now = turn * 50 * MS;
+-            match stillness.tick(now, &facts, || stuck, || true) {
+-                Turn::Began => began = true,
++            match stillness.tick(now, &facts(now), || stuck, || true) {
++                Turn::Began { .. } => began = true,
+                 still @ Turn::Still { .. } => {
+                     assert!(began, "said still before the stretch began");
+                     return Some((now, still));
+@@ -144,6 +198,97 @@ mod tests {
+         None
+     }
+ 
++    /// A loop that turns once at 0 and then only when a timer it armed fires, as a loop with
++    /// nothing else to wake it does: when it said still, and what; `None` past 60 s of the
++    /// clock. Proves the timers alone bring the loop to its verdict.
++    fn on_timers(facts: impl Fn(u64) -> Facts, stuck: bool) -> Option<(u64, Turn)> {
++        let mut stillness = Stillness::default();
++        let mut timers = vec![0u64];
++        while let Some(now) = timers.iter().copied().min() {
++            timers.retain(|it| *it != now);
++            if now > 60_000 * MS {
++                return None;
++            }
++            match stillness.tick(now, &facts(now), || stuck, || true) {
++                Turn::Began { after } => {
++                    timers.push(now + u64::try_from(after.as_nanos()).expect("a short timer"));
++                }
++                still @ Turn::Still { .. } => return Some((now, still)),
++                Turn::Moves | Turn::Holds => {}
++            }
++        }
++        None
++    }
++
++    const WRITE_MS: u64 = 10_000;
++
++    /// The hang of 2026-11-12: a proc macro's codegen task parked on what only a task its
++    /// job's loop held back could make, while the job's write waited on that task to end. The
++    /// old check counted the waiting write as the loop's movement and the graph cannot see an
++    /// event wait as stuck, so nothing ever said it. A write waiting past [`WRITE_STILL_FOR`],
++    /// with its reader parked and nothing else moving, is still at its bound, on the loop's
++    /// timers alone.
++    ///
++    /// The invariant: a write nothing can let apply fails its build within
++    /// `WRITE_STILL_FOR + STILL_FOR` of its first wait, and at `WRITE_STILL_FOR` when the
++    /// rest was already still. The control: the old fact (the waiting write as loop movement)
++    /// never says it.
++    #[test]
++    fn a_write_held_back_by_a_parked_reader_is_still_at_its_bound() {
++        // Waiting since 0: the reader's task is on the pool, parked; its wait is an event.
++        let held = held_at;
++        let said = Turn::Still {
++            quiet_ns: WRITE_MS * MS,
++            why: Why::WriteWaits { tasks: 1, parked: 1, waited_ns: WRITE_MS * MS },
++        };
++        assert_eq!(run_with(held, false), Some((WRITE_MS * MS, said)), "a loop that turns");
++        assert_eq!(on_timers(held, false), Some((WRITE_MS * MS, said)), "a loop on its timers");
++        // Waiting since 9 s when the rest goes still at 9 s: still STILL_FOR later, not before.
++        let late = |now: u64| Facts { write_waited_ns: Some(now + 9_000 * MS), ..held(now) };
++        let (at, _) = on_timers(late, false).expect("still");
++        assert_eq!(at, 2_000 * MS, "a write past its bound is still at STILL_FOR");
++        // The control, the planted bug: a waiting write as loop movement is never still.
++        let old = |now: u64| Facts { loop_moves: true, write_waited_ns: None, ..held(now) };
++        assert_eq!(run_with(old, false), None, "the old fact hides the hang");
++    }
++
++    /// A write that applies, a write whose readers work, or an expansion thread that runs is
++    /// movement, however long the write waited before.
++    #[test]
++    fn a_write_that_can_apply_moves() {
++        let held = held_at;
++        // Applied at 5 s: its held tasks run on the pool from then.
++        let applied = |now: u64| {
++            if now < 5_000 * MS {
++                held(now)
++            } else {
++                Facts { write_waited_ns: None, pool_idle: false, parked: 0, ..held(now) }
++            }
++        };
++        assert_eq!(run_with(applied, false), None, "a write that applies");
++        assert_eq!(on_timers(applied, false), None, "a write that applies, on the timers");
++        let moving: [fn(u64) -> Facts; 4] = [
++            |now: u64| Facts { pool_idle: false, ..held_at(now) },
++            |now: u64| Facts { expanding: 1, ..held_at(now) },
++            |now: u64| Facts { off_pool: 1, ..held_at(now) },
++            |now: u64| Facts { loop_moves: true, ..held_at(now) },
++        ];
++        for moving in moving {
++            assert_eq!(run_with(moving, false), None, "{:?}", moving(0));
++        }
++    }
++
++    /// A write waiting since 0, its one reader's task on the pool and parked.
++    fn held_at(now: u64) -> Facts {
++        Facts {
++            write_waited_ns: Some(now),
++            on_pool: 1,
++            pool_idle: true,
++            parked: 1,
++            ..Facts::default()
++        }
++    }
++
+     /// The poolborrow stall (2026-11-02): a lost pool job's task stayed "running" with the pool
+     /// idle and nothing parked, and the old check counted any running task as movement, so the
+     /// build sat still for ten minutes. Now it fails at [`STILL_FOR`], naming the lost tasks.
+@@ -182,13 +327,16 @@ mod tests {
+             assert_eq!(run(moving, true), None, "{moving:?}");
+         }
+         let mut stillness = Stillness::default();
+-        assert_eq!(stillness.tick(0, &lost, || false, || true), Turn::Began);
++        assert_eq!(stillness.tick(0, &lost, || false, || true), Turn::Began { after: STILL_FOR });
+         assert_eq!(stillness.tick(1_900 * MS, &lost, || false, || true), Turn::Holds);
+         assert_eq!(
+             stillness.tick(1_950 * MS, &Facts { pool_idle: false, ..lost }, || false, || true),
+             Turn::Moves
+         );
+-        assert_eq!(stillness.tick(2_000 * MS, &lost, || false, || true), Turn::Began);
++        assert_eq!(
++            stillness.tick(2_000 * MS, &lost, || false, || true),
++            Turn::Began { after: STILL_FOR }
++        );
+         assert_eq!(stillness.tick(3_999 * MS, &lost, || false, || true), Turn::Holds);
+         assert!(matches!(stillness.tick(4_000 * MS, &lost, || false, || true), Turn::Still { .. }));
+         // Nothing open is nothing to move.
+diff --git a/crates/blaze-cargo/src/serve/tests.rs b/crates/blaze-cargo/src/serve/tests.rs
+index ee3de327..6abe6aa3 100644
+--- a/crates/blaze-cargo/src/serve/tests.rs
++++ b/crates/blaze-cargo/src/serve/tests.rs
+@@ -38,11 +38,7 @@ use super::{
+     Daemon, Options,
+     job::{DURABLE_WITHIN, ENDED_ROWS, RECHECK},
+     plane::{Inline, Runner},
+-    work::{
+-        Broke, Compiled, Failed, Front, FrontEnd, Goal, Image, JobInput, Kept, KeptDb, KeptPut,
+-        Library, Output, Phase, Put, RunPuts, Runs, Selection, Source, SourceFile, Steps, Writer,
+-        applying_fallible,
+-    },
++    work::{Broke, Compiled, Failed, Front, FrontEnd, Goal, Image, JobInput, Kept, KeptDb, KeptPut, Library, Output, Phase, Put, RunPuts, Runs, Selection, Source, SourceFile, Steps, Writer, applying_fallible, Asks, WriteWait},
+ };
+ 
+ const SOCKET: &str = "run/blaze/v2.sock";
+@@ -78,6 +74,9 @@ thread_local! {
+     static FAILS_FETCHES: Cell<bool> = const { Cell::new(false) };
+     /// How many times a writer applied what was asked of it.
+     static APPLIES: Cell<usize> = const { Cell::new(0) };
++    /// How many of a writer's applies ran outside a write's task (`job::IN_WRITE_TASK`): on
++    /// the loop, in its turn.
++    static LOOP_APPLIES: Cell<usize> = const { Cell::new(0) };
+     /// The build script's run whose write panics as it is applied, as a maintainer's would.
+     static PANICS_RUN: Cell<Option<usize>> = const { Cell::new(None) };
+     /// The build script's run whose write fails with an error as it is applied, as a real
+@@ -703,6 +702,18 @@ impl Writer<Fake> for FakeWriter {
+         (!self.waiting()).then(|| FakeReader(Arc::clone(&self.inputs)))
+     }
+ 
++    fn idle(&self) -> bool {
++        Arc::strong_count(&self.inputs) == 1
++    }
++
++    fn write_wait(&self) -> WriteWait {
++        WriteWait {
++            runs: self.asked.len() as u32,
++            readers: (Arc::strong_count(&self.inputs) - 1) as u32,
++            ..WriteWait::default()
++        }
++    }
++
+     fn ran(&mut self, run: usize, _: blaze_lower::Ran) -> Result<(), ApiError> {
+         ASKED.with(|it| it.set(it.get() + 1));
+         self.asked.push(run);
+@@ -732,6 +743,10 @@ impl Writer<Fake> for FakeWriter {
+         if self.asked.is_empty() {
+             return Ok(true);
+         }
++        // A write with something to apply, as `UnitWriter::apply` does only then.
++        if !super::job::IN_WRITE_TASK.get() {
++            LOOP_APPLIES.with(|it| it.set(it.get() + 1));
++        }
+         if FAILS_APPLY.get() {
+             return Err(ApiError::new(
+                 format!("serve-test: applying runs {:?} fails", self.asked),
+@@ -800,7 +815,7 @@ impl Runs<Fake> for FakeRuns {
+     fn start(
+         &mut self,
+         store: &Store,
+-        writer: Option<&mut FakeWriter>,
++        writer: Option<&mut dyn Asks>,
+         effects: &mut Vec<Effect>,
+         out: &mut Vec<Response>,
+     ) -> Option<bool> {
+@@ -827,7 +842,7 @@ impl Runs<Fake> for FakeRuns {
+         &mut self,
+         completion: Completion,
+         store: &mut Store,
+-        writer: Option<&mut FakeWriter>,
++        writer: Option<&mut dyn Asks>,
+         effects: &mut Vec<Effect>,
+         out: &mut Vec<Response>,
+     ) -> Option<bool> {
+@@ -868,7 +883,7 @@ impl Runs<Fake> for Script {
+     fn start(
+         &mut self,
+         _: &Store,
+-        writer: Option<&mut FakeWriter>,
++        writer: Option<&mut dyn Asks>,
+         _: &mut Vec<Effect>,
+         _: &mut Vec<Response>,
+     ) -> Option<bool> {
+@@ -884,7 +899,7 @@ impl Runs<Fake> for Script {
+         &mut self,
+         _: Completion,
+         _: &mut Store,
+-        _: Option<&mut FakeWriter>,
++        _: Option<&mut dyn Asks>,
+         _: &mut Vec<Effect>,
+         _: &mut Vec<Response>,
+     ) -> Option<bool> {
+@@ -912,7 +927,7 @@ impl Runs<Fake> for Slow {
+     fn start(
+         &mut self,
+         _: &Store,
+-        _: Option<&mut FakeWriter>,
++        _: Option<&mut dyn Asks>,
+         effects: &mut Vec<Effect>,
+         _: &mut Vec<Response>,
+     ) -> Option<bool> {
+@@ -928,7 +943,7 @@ impl Runs<Fake> for Slow {
+         &mut self,
+         _: Completion,
+         _: &mut Store,
+-        writer: Option<&mut FakeWriter>,
++        writer: Option<&mut dyn Asks>,
+         _: &mut Vec<Effect>,
+         _: &mut Vec<Response>,
+     ) -> Option<bool> {
+@@ -955,7 +970,7 @@ impl Runs<Fake> for Lost {
+     fn start(
+         &mut self,
+         _: &Store,
+-        _: Option<&mut FakeWriter>,
++        _: Option<&mut dyn Asks>,
+         _: &mut Vec<Effect>,
+         _: &mut Vec<Response>,
+     ) -> Option<bool> {
+@@ -970,7 +985,7 @@ impl Runs<Fake> for Lost {
+         &mut self,
+         _: Completion,
+         _: &mut Store,
+-        _: Option<&mut FakeWriter>,
++        _: Option<&mut dyn Asks>,
+         _: &mut Vec<Effect>,
+         _: &mut Vec<Response>,
+     ) -> Option<bool> {
+@@ -1007,7 +1022,7 @@ impl Runs<Fake> for Keeps {
+     fn start(
+         &mut self,
+         _: &Store,
+-        _: Option<&mut FakeWriter>,
++        _: Option<&mut dyn Asks>,
+         effects: &mut Vec<Effect>,
+         _: &mut Vec<Response>,
+     ) -> Option<bool> {
+@@ -1024,7 +1039,7 @@ impl Runs<Fake> for Keeps {
+         &mut self,
+         _: Completion,
+         store: &mut Store,
+-        _: Option<&mut FakeWriter>,
++        _: Option<&mut dyn Asks>,
+         _: &mut Vec<Effect>,
+         _: &mut Vec<Response>,
+     ) -> Option<bool> {
+@@ -1064,7 +1079,7 @@ impl Runs<Fake> for Over {
+     fn start(
+         &mut self,
+         _: &Store,
+-        _: Option<&mut FakeWriter>,
++        _: Option<&mut dyn Asks>,
+         _: &mut Vec<Effect>,
+         out: &mut Vec<Response>,
+     ) -> Option<bool> {
+@@ -1080,7 +1095,7 @@ impl Runs<Fake> for Over {
+         &mut self,
+         _: Completion,
+         _: &mut Store,
+-        _: Option<&mut FakeWriter>,
++        _: Option<&mut dyn Asks>,
+         _: &mut Vec<Effect>,
+         _: &mut Vec<Response>,
+     ) -> Option<bool> {
+@@ -4008,7 +4023,10 @@ fn a_wave_of_build_scripts_waits_for_the_readers_before_it_and_is_one_write() {
+     let id = client
+         .send(&mut daemon, Request::Build { view: ViewRef::Head("/w".into()), targets: agent() });
+     turn_until(&mut daemon, |_| ASKED.get() == SCRIPTS);
+-    for _ in 0..500 {
++    // Turns stay under the write's own stillness bound, past which a write held by a
++    // reader nothing moves is a stall (still::WRITE_STILL_FOR): 100 idle turns are 5 s of
++    // the driver's virtual clock.
++    for _ in 0..100 {
+         daemon.turn();
+     }
+     assert_eq!(APPLIES.get(), 0, "a write waits for the reader posted before it");
+@@ -4045,6 +4063,53 @@ fn no_reader_posted_after_a_write_sees_the_inputs_before_it_over_many_seeds() {
+     }
+ }
+ 
++/// One wave's build under `seed`, the planted bug set or not: how many applies ran on the loop,
++/// and how many in all.
++fn wave_applies(seed: u64, scripts: usize, plant: bool) -> (usize, usize) {
++    SEEN.with(|it| it.borrow_mut().clear());
++    APPLIES.set(0);
++    LOOP_APPLIES.set(0);
++    super::job::PLANT_WRITE_ON_LOOP.set(plant);
++    let mut sim = Sim::new(seed, Faults::default());
++    checkout(&mut sim, &format!("wave {scripts}\n"));
++    let steps = Arc::new(Fake::default());
++    let mut daemon = start(sim, &steps, seed);
++    let mut client = dial(&mut daemon);
++    let id = client
++        .send(&mut daemon, Request::Build { view: ViewRef::Head("/w".into()), targets: agent() });
++    let got = client.wait(&mut daemon, id);
++    super::job::PLANT_WRITE_ON_LOOP.set(false);
++    assert_eq!(got.last(), Some(&Response::Done { ok: true }), "seed {seed}: {got:#?}");
++    let all: Vec<usize> = (1..=scripts).collect();
++    assert_eq!(seen(), vec![(0, Vec::new()), (scripts + 1, all)], "seed {seed}");
++    (LOOP_APPLIES.get(), APPLIES.get())
++}
++
++/// The loop applies no front-end write in its turn: until 2026-11-13 a job's write (a proc
++/// macro's load with its harnesses' identities and its dependencies' serve, seconds a crate
++/// under a fresh store) ran whole on the loop, so one turn lasted as long as the write, every
++/// other job and client behind it, and the readers it waited on could not be told from a hang.
++/// Now it is a task of the job holding the writer (`job::Does::Write`), and the loop only posts
++/// it and takes its result, so its turn is bounded by its own work whatever a write costs, and
++/// the loop keeps polling its driver (reaping build-script children) each turn.
++///
++/// The invariant: for a wave of `N` build scripts over many seeds (each seed another order of
++/// the scripts' ends, so writes of one run up to all `N`), every apply of the writer runs on a
++/// write's task, none on the loop, and the build is the one it was: done, and the program reads
++/// every run. The control: the planted bug (`job::PLANT_WRITE_ON_LOOP`, the loop's apply of
++/// before) builds the same and the oracle sees its applies on the loop.
++#[test]
++fn the_loop_applies_no_front_end_write_over_many_seeds() {
++    const SCRIPTS: usize = 6;
++    for seed in 0..32 {
++        let (on_loop, applies) = wave_applies(seed, SCRIPTS, false);
++        assert_eq!(on_loop, 0, "seed {seed}: {on_loop} of {applies} applies ran on the loop");
++        assert!((1..=SCRIPTS).contains(&applies), "seed {seed}: {applies} writes");
++    }
++    let (on_loop, _) = wave_applies(3, SCRIPTS, true);
++    assert!(on_loop > 0, "the planted bug's applies on the loop went unseen");
++}
++
+ #[test]
+ fn a_build_of_an_unchanged_checkout_asks_no_plan_and_lowers_into_the_last_front_end() {
+     let mut sim = Sim::new(11, Faults::default());
+diff --git a/crates/blaze-cargo/src/serve/unit.rs b/crates/blaze-cargo/src/serve/unit.rs
+index 5cb85905..fd2ce178 100644
+--- a/crates/blaze-cargo/src/serve/unit.rs
++++ b/crates/blaze-cargo/src/serve/unit.rs
+@@ -88,9 +88,9 @@ use crate::serve::{
+     Paths,
+     fetch::Fetcher,
+     work::{
+-        Broke, Compiled, Failed, Front, FrontEnd, Goal, Image, JobInput, Kept, KeptDb, KeptPut,
+-        Library, Phase, Put, RunPuts, Runs, Selection, Source, SourceFile, Steps, Writer, applying,
+-        applying_fallible,
++        Asks, Broke, Compiled, Failed, Front, FrontEnd, Goal, Image, JobInput, Kept, KeptDb, KeptPut,
++        Library, Phase, Put, RunPuts, Runs, Selection, Source, SourceFile, Steps, WriteWait, Writer,
++        applying, applying_fallible,
+     },
+ };
+ 
+@@ -831,6 +831,20 @@ impl Writer<Real> for UnitWriter {
+         !self.runs.is_empty() || !self.macros.is_empty() || self.release.due()
+     }
+ 
++    fn idle(&self) -> bool {
++        Arc::strong_count(&self.front) == 1
++    }
++
++    fn write_wait(&self) -> WriteWait {
++        let count = |it: usize| u32::try_from(it).unwrap_or(u32::MAX);
++        WriteWait {
++            runs: count(self.runs.len()),
++            macros: count(self.macros.len()),
++            release: self.release.due(),
++            readers: count(Arc::strong_count(&self.front).saturating_sub(1)),
++        }
++    }
++
+     fn began(&mut self, unit: usize) {
+         self.release.began(unit);
+     }
+@@ -1820,7 +1834,7 @@ impl Runs<Real> for UnitRuns {
+     fn start(
+         &mut self,
+         store: &Store,
+-        writer: Option<&mut UnitWriter>,
++        writer: Option<&mut dyn Asks>,
+         effects: &mut Vec<Effect>,
+         out: &mut Vec<Response>,
+     ) -> Option<bool> {
+@@ -1843,7 +1857,7 @@ impl Runs<Real> for UnitRuns {
+         &mut self,
+         completion: Completion,
+         store: &mut Store,
+-        writer: Option<&mut UnitWriter>,
++        writer: Option<&mut dyn Asks>,
+         effects: &mut Vec<Effect>,
+         out: &mut Vec<Response>,
+     ) -> Option<bool> {
+diff --git a/crates/blaze-cargo/src/serve/unit/run.rs b/crates/blaze-cargo/src/serve/unit/run.rs
+index 68967459..99338c6a 100644
+--- a/crates/blaze-cargo/src/serve/unit/run.rs
++++ b/crates/blaze-cargo/src/serve/unit/run.rs
+@@ -17,11 +17,11 @@ use blaze_units::schema::Mode;
+ use std::alloc::Global;
+ 
+ use super::{
+-    Job, Real, UnitWriter, codegen,
++    Job, Real, codegen,
+     error::{UnitError, manifest_dir},
+     package_of,
+ };
+-use crate::serve::work::{RunPuts, Runs};
++use crate::serve::work::{Asks, RunPuts, Runs};
+ 
+ pub(crate) mod inproc;
+ #[cfg(test)]
+@@ -318,7 +318,7 @@ impl Runs<Real> for Program {
+     fn start(
+         &mut self,
+         _store: &Store,
+-        _writer: Option<&mut UnitWriter>,
++        _writer: Option<&mut dyn Asks>,
+         effects: &mut Vec<Effect>,
+         _out: &mut Vec<Response>,
+     ) -> Option<bool> {
+@@ -337,7 +337,7 @@ impl Runs<Real> for Program {
+         &mut self,
+         completion: Completion,
+         _store: &mut Store,
+-        _writer: Option<&mut UnitWriter>,
++        _writer: Option<&mut dyn Asks>,
+         _effects: &mut Vec<Effect>,
+         out: &mut Vec<Response>,
+     ) -> Option<bool> {
+diff --git a/crates/blaze-cargo/src/serve/unit/script.rs b/crates/blaze-cargo/src/serve/unit/script.rs
+index bd0b2ca1..0365e871 100644
+--- a/crates/blaze-cargo/src/serve/unit/script.rs
++++ b/crates/blaze-cargo/src/serve/unit/script.rs
+@@ -46,12 +46,12 @@ use blaze_usercode::{
+ };
+ 
+ use super::{
+-    Job, Real, UnitWriter,
++    Job, Real,
+     error::{UnitError, manifest_dir},
+     package_of, say,
+ };
+ use crate::serve::native::NativeDir;
+-use crate::serve::work::{RunPuts, Runs, Writer};
++use crate::serve::work::{Asks, RunPuts, Runs};
+ 
+ /// The job's variable that asks an inert script compiled and run as well, and checked against
+ /// what elision said of it: `verify`, or unset.
+@@ -1277,7 +1277,7 @@ impl ScriptRun {
+         start: &Start,
+         value: Value,
+         began: SystemTime,
+-        writer: Option<&mut UnitWriter>,
++        writer: Option<&mut dyn Asks>,
+         effects: &mut Vec<Effect>,
+         out: &mut Vec<Response>,
+     ) -> Option<bool> {
+@@ -1482,7 +1482,7 @@ impl Runs<Real> for ScriptRun {
+     fn start(
+         &mut self,
+         store: &Store,
+-        writer: Option<&mut UnitWriter>,
++        writer: Option<&mut dyn Asks>,
+         effects: &mut Vec<Effect>,
+         out: &mut Vec<Response>,
+     ) -> Option<bool> {
+@@ -1504,7 +1504,7 @@ impl Runs<Real> for ScriptRun {
+         &mut self,
+         completion: Completion,
+         store: &mut Store,
+-        writer: Option<&mut UnitWriter>,
++        writer: Option<&mut dyn Asks>,
+         effects: &mut Vec<Effect>,
+         out: &mut Vec<Response>,
+     ) -> Option<bool> {
+@@ -1521,7 +1521,7 @@ impl ScriptRun {
+     fn begin(
+         &mut self,
+         store: &Store,
+-        writer: Option<&mut UnitWriter>,
++        writer: Option<&mut dyn Asks>,
+         effects: &mut Vec<Effect>,
+         out: &mut Vec<Response>,
+     ) -> Option<bool> {
+@@ -1625,7 +1625,7 @@ impl ScriptRun {
+         &mut self,
+         completion: Completion,
+         store: &mut Store,
+-        writer: Option<&mut UnitWriter>,
++        writer: Option<&mut dyn Asks>,
+         effects: &mut Vec<Effect>,
+         out: &mut Vec<Response>,
+     ) -> Option<bool> {
+diff --git a/crates/blaze-cargo/src/serve/unit/test.rs b/crates/blaze-cargo/src/serve/unit/test.rs
+index 760aa778..9e1d5706 100644
+--- a/crates/blaze-cargo/src/serve/unit/test.rs
++++ b/crates/blaze-cargo/src/serve/unit/test.rs
+@@ -41,13 +41,13 @@ use blaze_usercode::test::{
+ };
+ 
+ use super::{
+-    Job, Real, UnitReader, UnitWriter,
++    Job, Real, UnitReader,
+     compile::TestOf,
+     error::{UnitError, manifest_dir},
+     graph::flag,
+     package_of,
+ };
+-use crate::serve::work::{Failed, RunPuts, Runs, Selection};
++use crate::serve::work::{Asks, Failed, RunPuts, Runs, Selection};
+ 
+ /// How long one test may run: libtest sets no limit, so a day, past which it is surely hung.
+ const TIMEOUT: Duration = Duration::from_secs(24 * 60 * 60);
+@@ -811,7 +811,7 @@ impl Runs<Real> for TestRun {
+     fn start(
+         &mut self,
+         store: &Store,
+-        _writer: Option<&mut UnitWriter>,
++        _writer: Option<&mut dyn Asks>,
+         effects: &mut Vec<Effect>,
+         out: &mut Vec<Response>,
+     ) -> Option<bool> {
+@@ -986,7 +986,7 @@ impl Runs<Real> for TestRun {
+         &mut self,
+         completion: Completion,
+         store: &mut Store,
+-        _writer: Option<&mut UnitWriter>,
++        _writer: Option<&mut dyn Asks>,
+         effects: &mut Vec<Effect>,
+         out: &mut Vec<Response>,
+     ) -> Option<bool> {
+diff --git a/crates/blaze-cargo/src/serve/work.rs b/crates/blaze-cargo/src/serve/work.rs
+index 4d007f0f..9d56ce1d 100644
+--- a/crates/blaze-cargo/src/serve/work.rs
++++ b/crates/blaze-cargo/src/serve/work.rs
+@@ -710,8 +710,48 @@ pub trait Kept: Send + 'static {
+     fn rest(&mut self);
+ }
+ 
++/// What a job's write waits with ([`Writer::write_wait`]): the writes asked and not applied,
++/// and the readers it waits for.
++#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
++pub struct WriteWait {
++    /// Build scripts' runs asked for.
++    pub runs: u32,
++    /// Proc macros' loads asked for.
++    pub macros: u32,
++    /// The front end asks to let go of what nothing still to compile reads.
++    pub release: bool,
++    /// The readers of the front end alive besides the writer's own hold: tasks', and any
++    /// that outlived its task.
++    pub readers: u32,
++}
++
++/// One job's write that waits.
++#[derive(Clone, Debug, PartialEq, Eq)]
++pub struct WriteWaiting {
++    /// The job's workspace root.
++    pub root: String,
++    /// How long it has waited, on the loop's clock.
++    pub waited_ms: u64,
++    /// What it waits with.
++    pub wait: WriteWait,
++    /// The tasks the loop holds until it applies.
++    pub held: u32,
++    /// The node of the task applying it, while one is.
++    pub applying: Option<u32>,
++}
++
++/// What a run of user code asks of its job's front end ([`Runs`]): a build script's run
++/// applied, as [`Writer::ran`]. The job's writer, or the loop's record of what is asked while
++/// a task holds the writer (`job::Writing`), which hands it to the writer as it comes back.
++pub trait Asks {
++    /// As [`Writer::ran`]: checked now, or as the writer comes back, and applied by its next
++    /// [`Writer::apply`].
++    fn ran(&mut self, run: usize, ran: blaze_lower::Ran) -> Result<(), ApiError>;
++}
++
+ /// What of a job's front end only the loop writes. Its writes are asked for, then applied
+-/// together by [`Writer::apply`] once no [`Steps::Reader`] of it is alive (the module's docs).
++/// together by [`Writer::apply`] once no [`Steps::Reader`] of it is alive (the module's docs),
++/// on a task of the job that holds the writer (`job::Does::Write`), never on the loop.
+ pub trait Writer<S: Steps>: Send + 'static {
+     /// A reader of the front end as it stands, for one task about to be posted; none while a
+     /// write is asked for and not applied, when the loop holds the task instead.
+@@ -731,6 +771,15 @@ pub trait Writer<S: Steps>: Send + 'static {
+     /// of what nothing still to compile reads (the daemon's `unit::release`): either way the
+     /// loop posts no reading task of the job until [`Writer::apply`] applied it.
+     fn waiting(&self) -> bool;
++    /// Whether no reader of the front end is alive, every task's dropped: one load of a
++    /// reference count. The loop posts the write [`Writer::waiting`] asks for, as a task that
++    /// holds the writer, only then (`job::Does::Write`), so [`Writer::apply`] runs off the loop
++    /// and never finds a reader.
++    fn idle(&self) -> bool;
++    /// What a write that waits waits with.
++    fn write_wait(&self) -> WriteWait {
++        WriteWait::default()
++    }
+     /// On the loop, as unit `unit`'s first task starts: it is open until [`Writer::compiled`].
+     fn began(&mut self, unit: usize) {
+         let _ = unit;
+@@ -978,7 +1027,7 @@ pub trait Runs<S: Steps>: Send + 'static {
+     fn start(
+         &mut self,
+         store: &Store,
+-        writer: Option<&mut S::Writer>,
++        writer: Option<&mut dyn Asks>,
+         effects: &mut Vec<Effect>,
+         out: &mut Vec<Response>,
+     ) -> Option<bool>;
+@@ -987,7 +1036,7 @@ pub trait Runs<S: Steps>: Send + 'static {
+         &mut self,
+         completion: Completion,
+         store: &mut Store,
+-        writer: Option<&mut S::Writer>,
++        writer: Option<&mut dyn Asks>,
+         effects: &mut Vec<Effect>,
+         out: &mut Vec<Response>,
+     ) -> Option<bool>;
+diff --git a/crates/blaze-core/src/sim.rs b/crates/blaze-core/src/sim.rs
+index 0b90eaea..8c9578e0 100644
+--- a/crates/blaze-core/src/sim.rs
++++ b/crates/blaze-core/src/sim.rs
+@@ -1705,12 +1705,19 @@ impl Driver for Sim {
+     }
+ 
+     /// Never waits: time jumps to the first completion when none is ready.
+-    fn poll(&mut self, out: &mut Vec<Completion>, _wait: Duration) -> usize {
++    fn poll(&mut self, out: &mut Vec<Completion>, wait: Duration) -> usize {
+         let first = self.pending.next_deadline().map(Duration::from_nanos);
+         let Some(first) = first.into_iter().chain(self.told.iter().map(|it| it.at)).min() else {
+             return 0;
+         };
+-        self.now = self.now.max(first);
++        if first > self.now {
++            let until = self.now.saturating_add(wait);
++            if first > until {
++                self.now = until;
++                return 0;
++            }
++            self.now = first;
++        }
+         let mut ready = mem::take(&mut self.ready);
+         self.pending.advance(wheel::ticks(self.now), |_, pending| ready.push(pending));
+         // In the order they were due; shuffled so it is the seed's.
+diff --git a/crates/blaze-graph/src/admission.rs b/crates/blaze-graph/src/admission.rs
+index b1687ce8..3b97597c 100644
+--- a/crates/blaze-graph/src/admission.rs
++++ b/crates/blaze-graph/src/admission.rs
+@@ -83,6 +83,10 @@ pub mod kinds {
+     /// What a build left for the store (dependency images, check outcomes, goals) written from
+     /// its front end as it is kept, before the build answers.
+     pub const STORE_KEPT: TaskKind = TaskKind(0x1_000f);
++    /// A build's front-end write (`blaze_cargo::serve::job`, `Does::Write`): its proc macros'
++    /// loads, build scripts' runs, harnesses and served dependencies applied on a worker
++    /// holding the job's writer once no task reads its front end, never on the loop.
++    pub const FRONT_WRITE: TaskKind = TaskKind(0x1_0010);
+ }
+ 
+ /// The name of one of the daemon's own task kinds ([`kinds`]), as a profile's `task` span
+@@ -105,6 +109,7 @@ pub const fn name_of(kind: TaskKind) -> Option<&'static str> {
+         kinds::UNIT_STORE => "unit store",
+         kinds::PROGRAM_LINK => "program link",
+         kinds::STORE_KEPT => "store kept",
++        kinds::FRONT_WRITE => "front write",
+         _ => return None,
+     })
+ }
+@@ -121,6 +126,7 @@ pub const fn tag_of(kind: TaskKind) -> Tag {
+         kinds::FETCH | kinds::UNIT_STORE | kinds::STORE_KEPT => Tag::Store,
+         kinds::LIBRARY | kinds::COMPILE | kinds::REACH | kinds::PROGRAM => Tag::Codegen,
+         kinds::UNIT_NAMES => Tag::Nameres,
++        kinds::FRONT_WRITE => Tag::Nameres,
+         kinds::UNIT_BODIES => Tag::Infer,
+         kinds::UNIT_LINK | kinds::PROGRAM_LINK => Tag::Link,
+         kinds::LOWER | kinds::UB_TESTS | kinds::EVALUATE => Tag::Mir,
+diff --git a/crates/blaze-graph/src/plane.rs b/crates/blaze-graph/src/plane.rs
+index 800c056d..93b331a8 100644
+--- a/crates/blaze-graph/src/plane.rs
++++ b/crates/blaze-graph/src/plane.rs
+@@ -1443,7 +1443,9 @@ impl<M: Memo> Plane<M> {
+             return Err(refused);
+         }
+         let t = &self.tasks[row_of(task)];
+-        if !(t.running && t.runner == me) {
++        // A parked task keeps its runner and its nodes Running until its Done; it no longer
++        // counts toward its pool's threads or memory (`Plane::park`).
++        if t.runner != me {
+             return Err(refused);
+         }
+         Ok(task)
+@@ -1510,6 +1512,70 @@ impl<M: Memo> Plane<M> {
+         Ok(())
+     }
+ 
++    /// Frees the thread and memory of the running task `id` at the plane without ending it:
++    /// the caller ends it later with [`PlaneInput::Done`] as ever, or counts it again with
++    /// [`Plane::resume`]. Used for a task its job holds until a write's outcome, so it does not
++    /// hold back another pool slot or memory.
++    pub fn park(&mut self, at_ns: u64, id: NodeId) -> Result<Vec<PlaneOutput>, Error> {
++        // alloc: as for `step`
++        let mut out = Vec::new();
++        self.park_into(at_ns, id, &mut out)?;
++        Ok(out)
++    }
++
++    /// [`Plane::park`], with its outputs appended to `out`, as [`Plane::step_into`].
++    pub fn park_into(
++        &mut self,
++        at_ns: u64,
++        id: NodeId,
++        out: &mut Vec<PlaneOutput>,
++    ) -> Result<(), Error> {
++        let at = at_ns.max(self.last_ns);
++        let task = self.running_task(id)?;
++        let row = row_of(task);
++        let t = self.tasks[row];
++        if !t.running {
++            return Ok(());
++        }
++        let p = pool_at(t.pool);
++        self.running[p] -= 1;
++        self.granted -= t.memory;
++        if t.yielding {
++            self.yielding[p] -= 1;
++            self.yielding_memory -= t.memory;
++            self.tasks[row].yielding = false;
++        }
++        if !self.idle_running.is_empty() {
++            self.idle_running.retain(|&it| it != task);
++        }
++        self.tasks[row].running = false;
++        let mut touched = std::mem::take(&mut self.touched);
++        self.after(at, out, &mut touched);
++        touched.clear();
++        self.touched = touched;
++        Ok(())
++    }
++
++    /// Counts the parked task `id` as running again, its thread and memory taken: a task not
++    /// parked is left as it is.
++    pub fn resume(&mut self, id: NodeId) -> Result<(), Error> {
++        let task = self.running_task(id)?;
++        let row = row_of(task);
++        let t = self.tasks[row];
++        if t.running {
++            return Ok(());
++        }
++        let p = pool_at(t.pool);
++        self.tasks[row].running = true;
++        self.running[p] += 1;
++        self.granted += t.memory;
++        let r = self.rows[t.runner as usize].request;
++        if self.requests[r as usize].idle {
++            self.idle_running.push(task);
++        }
++        Ok(())
++    }
++
+     /// What follows any input: the deferred nodes settled, the threads given work, and the
+     /// requests `touched` that are over finished.
+     fn after(&mut self, at: u64, out: &mut Vec<PlaneOutput>, touched: &mut Vec<u32>) {
+@@ -2167,11 +2233,13 @@ impl<M: Memo> Plane<M> {
+     ) {
+         let t = self.tasks[row_of(task)];
+         let p = pool_at(t.pool);
+-        self.running[p] -= 1;
+-        self.granted -= t.memory;
+-        if t.yielding {
+-            self.yielding[p] -= 1;
+-            self.yielding_memory -= t.memory;
++        if t.running {
++            self.running[p] -= 1;
++            self.granted -= t.memory;
++            if t.yielding {
++                self.yielding[p] -= 1;
++                self.yielding_memory -= t.memory;
++            }
+         }
+         self.idle_running.retain(|&it| it != task);
+         self.tasks[row_of(task)].running = false;
+@@ -2217,14 +2285,19 @@ impl<M: Memo> Plane<M> {
+         touched: &mut Vec<u32>,
+     ) {
+         let t = self.tasks[row_of(task)];
++        let counted = t.running;
+         self.tasks[row_of(task)].running = false;
+         let p = pool_at(t.pool);
+-        self.running[p] -= 1;
+-        self.granted -= t.memory;
++        if counted {
++            self.running[p] -= 1;
++            self.granted -= t.memory;
++        }
+         if t.yielding {
+             self.tasks[row_of(task)].yielding = false;
+-            self.yielding[p] -= 1;
+-            self.yielding_memory -= t.memory;
++            if counted {
++                self.yielding[p] -= 1;
++                self.yielding_memory -= t.memory;
++            }
+         }
+         if !self.idle_running.is_empty() {
+             self.idle_running.retain(|&it| it != task);
+diff --git a/crates/blaze-macro-eval/src/lib.rs b/crates/blaze-macro-eval/src/lib.rs
+index d79a2567..bc61c789 100644
+--- a/crates/blaze-macro-eval/src/lib.rs
++++ b/crates/blaze-macro-eval/src/lib.rs
+@@ -35,7 +35,7 @@ mod wasm;
+ mod wire;
+ 
+ pub use expander::{Macros, load, load_wasm};
+-pub use wasm::{GLUE_MODULE, Loads, Modules, wasm_glue};
++pub use wasm::{ExpansionCounts, GLUE_MODULE, Loads, Modules, expansion_counts, wasm_glue};
+ 
+ #[cfg(test)]
+ #[global_allocator]
+diff --git a/crates/blaze-macro-eval/src/wasm.rs b/crates/blaze-macro-eval/src/wasm.rs
+index e4f07fe2..8b9e12ec 100644
+--- a/crates/blaze-macro-eval/src/wasm.rs
++++ b/crates/blaze-macro-eval/src/wasm.rs
+@@ -28,6 +28,7 @@ mod glue;
+ mod host;
+ mod statics;
+ mod thread;
++pub use thread::{ExpansionCounts, expansion_counts};
+ // Wasmtime's embedder-provided TLS, where it uses `sys::custom` (the wasm seed).
+ #[cfg(not(any(unix, windows)))]
+ mod tls;
+diff --git a/crates/blaze-macro-eval/src/wasm/thread.rs b/crates/blaze-macro-eval/src/wasm/thread.rs
+index dfd19d9e..8d1fd5d4 100644
+--- a/crates/blaze-macro-eval/src/wasm/thread.rs
++++ b/crates/blaze-macro-eval/src/wasm/thread.rs
+@@ -97,10 +97,12 @@ impl<T> Link<T> {
+         }
+     }
+ 
+-    /// The job's reply to `question`, the expansion thread blocked until it comes.
++    /// The job's reply to `question`, the expansion thread blocked until it comes, counted in
++    /// [`ASKING`] for as long as it waits.
+     fn ask(&self, question: Question) -> Result<Reply, Stop> {
+         self.post(|board| board.question = Some(question));
+         let board = wait::lock(&self.board, BOARD);
++        let _asking = Asking::now();
+         let mut board = wait::wait_until(&self.replied, board, "a wasm expansion's answer", |it| {
+             it.reply.is_some() || it.gone
+         });
+@@ -217,6 +219,59 @@ static THREADS: Mutex<Threads> =
+ 
+ const THREADS_NAME: &str = "the wasm expansion threads";
+ 
++/// The expansion threads blocked in [`Link::ask`] now, on `macro.thread.replied`: each waits
++/// for the job that runs its expansion to answer a question of the database. Read by the
++/// staleness check: a thread asking is not work of its own, but it shows why a job waits on
++/// an event.
++static ASKING: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
++
++/// One count of [`ASKING`], given back however the wait ends.
++struct Asking;
++
++impl Asking {
++    fn now() -> Asking {
++        ASKING.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
++        Asking
++    }
++}
++
++impl Drop for Asking {
++    fn drop(&mut self) {
++        ASKING.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
++    }
++}
++
++/// The expansion threads at one look: what a stall says of the proc-macro lane, so a build
++/// stopped in an expansion shows whether its threads run, wait for a thread, or wait on their
++/// jobs.
++#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
++pub struct ExpansionCounts {
++    /// Threads alive, idle ones included.
++    pub alive: usize,
++    /// Of them, waiting for an expansion.
++    pub idle: usize,
++    /// Expansions handed in and waiting for a thread, the cap's threads all running others.
++    pub queued: usize,
++    /// Threads blocked on `macro.thread.replied`, each waiting for its job's answer.
++    pub asking: usize,
++    /// The most threads kept ([`cap`]).
++    pub cap: usize,
++}
++
++/// The expansion threads now, read without waiting: `None` while their lock is held, so a
++/// reader off the loop never waits on an expansion thread's hand-off (a stall still answers
++/// while everything else is stuck).
++pub fn expansion_counts() -> Option<ExpansionCounts> {
++    let threads = THREADS.try_lock()?;
++    Some(ExpansionCounts {
++        alive: threads.started,
++        idle: threads.idle.len(),
++        queued: threads.queued.len(),
++        asking: ASKING.load(std::sync::atomic::Ordering::Relaxed),
++        cap: cap(),
++    })
++}
++
+ /// The most expansion threads kept: twice the process's workers, so every worker's job can
+ /// have an expansion running and one more whose job answers its questions. Fixed for the
+ /// process, however many crates and programs a build expands at once.

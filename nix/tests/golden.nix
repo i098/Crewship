@@ -2062,6 +2062,31 @@ EOF
       test ! -e '${disabledUnits}/infinitary-blaze-prune.timer'
       touch $out
     '';
+  blazePatchedCheck =
+    pkgs.runCommand "crewship-blaze-patched" {
+      nativeBuildInputs = [ pkgs.coreutils pkgs.patchelf ];
+    } ''
+      for binary in ${localPkgs.blaze}/bin/blaze-bin ${localPkgs.blaze}/bin/blaze-engine ${localPkgs.blaze-offline}/libexec/blaze ${localPkgs.blaze-offline}/libexec/blaze-engine; do
+        first=$(patchelf --print-needed "$(readlink -f "$binary")" | head -n 1)
+        case "$first" in
+          */libblaze-ficlone-copy.so) ;;
+          *)
+            echo "first NEEDED library of $binary is $first" >&2
+            exit 1
+            ;;
+        esac
+      done
+      mkdir -p "$TMPDIR/home" "$TMPDIR/cache" "$TMPDIR/blaze-home"
+      version=$(HOME="$TMPDIR/home" XDG_CACHE_HOME="$TMPDIR/cache" BLAZE_HOME="$TMPDIR/blaze-home" ${localPkgs.blaze-offline}/bin/blaze --version 2>/dev/null | head -n 1)
+      case "$version" in
+        "blaze 0.20261105.4"*) ;;
+        *)
+          echo "unexpected blaze version: $version" >&2
+          exit 1
+          ;;
+      esac
+      touch $out
+    '';
   firstmateIdmapGuardsCheck =
     let
       idmapHomeDoc = {
@@ -2210,6 +2235,7 @@ in
     tmp-inode-guard = tmpInodeGuardCheck;
     key-sweep = keySweepCheck;
     blaze-ram-cache = blazeCheck;
+    blaze-patched = blazePatchedCheck;
     firstmate-idmap-guards = firstmateIdmapGuardsCheck;
   } // lib.mapAttrs' (role: _: lib.nameValuePair "golden-${role}" (pkgs.runCommand "golden-${role}" { } ''
     # No firstmate/state file is a home.file link: the Firstmate watcher refuses a symlink check (#1738).

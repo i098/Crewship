@@ -1,0 +1,68 @@
+diff --git a/crates/hir-ty-codegen/v2/linked.rs b/crates/hir-ty-codegen/v2/linked.rs
+index 6ee4d5c2..29135a6f 100644
+--- a/crates/hir-ty-codegen/v2/linked.rs
++++ b/crates/hir-ty-codegen/v2/linked.rs
+@@ -274,6 +274,7 @@ fn tables(
+         let owner = match resolved {
+             Some(Resolved::Item(ItemId::Function(func))) => {
+                 declared.insert(func);
++                declared.insert(crate::declared_method(db, func));
+                 DefWithBodyId::FunctionId(func)
+             }
+             Some(Resolved::Item(ItemId::Static(it))) => DefWithBodyId::StaticId(it),
+diff --git a/crates/hir-ty-codegen/v2/linked/tests.rs b/crates/hir-ty-codegen/v2/linked/tests.rs
+index ebed7cf3..f805ab85 100644
+--- a/crates/hir-ty-codegen/v2/linked/tests.rs
++++ b/crates/hir-ty-codegen/v2/linked/tests.rs
+@@ -7,7 +7,8 @@ use blaze_codegen::{Arch, CompiledFunction, Line, NativeLib, NativeLibKind, driv
+ use blaze_format::SpanRef;
+ use blaze_ids::ContentId;
+ use blaze_items::{ItemId, item_key};
+-use hir_def::{DefWithBodyId, FunctionId, expr_store::Body as BodyStore};
++use hir_def::{AssocItemId, DefWithBodyId, FunctionId, ModuleDefId, expr_store::Body as BodyStore};
++use hir_expand::name::Name;
+ use hir_expand::fixture;
+ use hir_ty_mir::mir::MirSpan;
+ 
+@@ -154,6 +155,41 @@ fn the_tables_the_code_names_are_given_with_their_positions() {
+     assert_eq!(declaration.len(), 8 + 4 + 4 + name_len + 4 + 12);
+ }
+ 
++#[test]
++fn a_vtable_shims_declared_method_has_its_table() {
++    let (db, frontend) = frontend(
++        "pub trait T { fn m(&self); }\nimpl T for u32 { fn m(&self) {} }\n",
++    );
++    let krate = fixture::test_crate(db);
++    let trait_ = hir_def::test_items::declarations(db, krate)
++        .into_iter()
++        .find_map(|it| match it {
++            ModuleDefId::TraitId(it) => Some(it),
++            _ => None,
++        })
++        .expect("the trait");
++    let declared = trait_.trait_items(db).method_by_name(&Name::new_root("m")).expect("the trait method");
++    let method = hir_def::test_items::impls(db, krate)
++        .into_iter()
++        .find_map(|it| {
++            it.impl_items(db).items.iter().find_map(|(_, item)| match item {
++                AssocItemId::FunctionId(it) => Some(*it),
++                _ => None,
++            })
++        })
++        .expect("the impl method");
++    assert_eq!(crate::declared_method(db, method), declared);
++    let declared = frontend.hashes.declaration(db, declared).unwrap();
++    let built = Built {
++        functions: vec![compiled(1, vec![Line { at: 0, span: declared }])],
++        items: vec![item_key(db, ItemId::Function(method))],
++        debug_names: vec![(InstanceKey(ContentId([1; 32])), "{vtable}".to_owned())],
++        ..Built::default()
++    };
++    let inputs = frontend.link_inputs(&built).unwrap();
++    assert!(inputs.spans.iter().any(|(anchor, _)| *anchor == declared.anchor));
++}
++
+ #[test]
+ fn a_position_of_no_table_the_build_has_is_an_error() {
+     let (db, frontend) = frontend(SPANNED);
