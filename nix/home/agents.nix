@@ -116,7 +116,7 @@ let
 
   # Memory caps: cap Rex (the terminal server) from the host RAM and swap (docs/fleet-guards.md#memory-caps).
   memoryCapsLib = import ../system/memory-caps-lib.nix { inherit lib; };
-  memoryCapsOn = (((doc.fleet or { }).memory_caps or { }).enabled or false);
+  memoryCapsOn = (((doc.fleet or { }).memory_caps or { }).enabled or true);
   memoryCaps = memoryCapsLib.compute {
     memtotal_mb = config.crewship.facts.memtotal_mb or null;
     swaptotal_mb = config.crewship.facts.swaptotal_mb or null;
