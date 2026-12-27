@@ -10,7 +10,7 @@ let
       ({
         crewship = {
           config = doc;
-          facts = { processor_vcpus = 8; memtotal_mb = 16384; distribution_release = "noble"; };
+          facts = { processor_vcpus = 8; memtotal_mb = 16384; swaptotal_mb = 0; distribution_release = "noble"; };
         } // extra;
       })
     ];
@@ -23,7 +23,7 @@ let
       ({
         crewship = {
           config = doc;
-          facts = { processor_vcpus = 8; memtotal_mb = 16384; distribution_release = "noble"; };
+          facts = { processor_vcpus = 8; memtotal_mb = 16384; swaptotal_mb = 0; distribution_release = "noble"; };
         } // extra;
       })
     ];
@@ -161,7 +161,7 @@ let
     in
     builtins.filter (a: !a.assertion) evaled.config.assertions;
 
-  baseFacts = { processor_vcpus = 8; memtotal_mb = 16384; distribution = "Ubuntu"; distribution_version = "24.04"; };
+  baseFacts = { processor_vcpus = 8; memtotal_mb = 16384; swaptotal_mb = 0; distribution = "Ubuntu"; distribution_version = "24.04"; };
 
   invalidCases = [
     { name = "runner-up-no-docker"; expect = "requires the docker profile"; doc = { profiles.docker = false; runner_up.repos = [ { repo = "a/b"; slots = 1; labels = [ "x" ]; } ]; }; facts = baseFacts; ci = { }; }

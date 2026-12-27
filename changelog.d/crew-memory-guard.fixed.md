@@ -1,0 +1,1 @@
+Crewship now holds all crew runs, plain SSH sessions and tmpfs under one `user.slice` memory cap, reserves memory and OOM protection for SSH, Tailscale and Infinitary, caps `/tmp` and `/dev/shm`, runs earlyoom to stop the largest run near the limit, and sends a low-memory Inbox alert naming the largest runs; `fleet.memory_caps` is on by default.
