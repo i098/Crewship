@@ -2254,7 +2254,7 @@ def test_native_credentials_are_removed_before_evidence_voice_and_delivery(tmp_p
 def test_native_parent_credentials_stay_out_of_providers_and_tool_environment(tmp_path, native_desk):
     rig, replies, requests = native_desk
     fake, state, notes, err, start, receive, cli, text, records = rig
-    secrets = {"PHOTON_PROJECT_SECRET": "fake", **{
+    secrets = {**{
         name: os.environ[name] for name in
         ("BLUEBUBBLES_PASSWORD", "ALTERNATE_RELAY_LOGIN", "WORKER_ACCESS_TOKEN", "ESCAPED_SECRET")
     }, "CONNECTION_PASSWORD": "connection-pass-opaque"}

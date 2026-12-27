@@ -35,6 +35,7 @@ import { app as appCard, attachment, edit, Spectrum } from "spectrum-ts";
 import { imessage } from "spectrum-ts/providers/imessage";
 import { DEFAULT_HOME_ZONE, ZoneFollower } from "./zone.ts";
 import { BlueBubbles } from "./bluebubbles.ts";
+import { photonProjectSecret } from "./photon-secret.ts";
 import { cardLayout, cardRoutes, Cards, letter, type Layout, parseCard, type Stored } from "./cards.ts";
 import { MIN_SECRET, WEB_MARK, webchatRoutes } from "./webchat.ts";
 import { authorizedWritePath, createBurst, FRONT_TIMEOUT_REPLY, steChecked, TURN_MAX_MS, timeOutTurn, typingOutlivesTurn, withDeadline, type BasicAnswer, basicAnswer, bubbles, compactChat, describe, type DeskProc, DeskTiming, deskInput, directApi, deskPrompt, failover, handoffPrompt, handoffTarget, inbound, type LineMessage, localCommand, notSent, type Route, readDesk, type Saveable, type Secondmate, mateStatusLines, secondmates, socialOnly, spawnDesk, guardedText, approvalContext, typingPause, voiceAnswer, voicePrompt, type VoiceSource } from "./desk.ts";
@@ -349,7 +350,7 @@ async function startLine(name: string): Promise<Line> {
     try {
       return await Spectrum({
         projectId: need("PHOTON_PROJECT_ID"),
-        projectSecret: need("PHOTON_PROJECT_SECRET"),
+        projectSecret: photonProjectSecret(env),
         providers: [imessage.config()],
       });
     } finally {

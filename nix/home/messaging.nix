@@ -69,7 +69,7 @@ let
     "desk-sandbox.ts" "desk-scripts.ts" "desk-session.ts" "desk-session-turn.ts" "desk-tools.yml"
     "dispatch-policy.ts" "errands.ts" "front.ts" "heic.ts" "rex-watch.ts" "image.ts"
     "inception-desk.ts" "instagram-webhook.ts" "mac-tasks.ts" "memory.ts" "outbox.ts"
-    "ownership.ts" "proposal.ts" "quiet-places.ts" "relay.ts" "standby.ts" "reply-target.ts"
+    "ownership.ts" "photon-secret.ts" "proposal.ts" "quiet-places.ts" "relay.ts" "standby.ts" "reply-target.ts"
     "selfheal.ts" "sender-log.ts" "ste.ts" "stuck-watch.ts" "subagent.ts" "tokenlog.ts"
     "transcribe.ts" "webchat.ts" "zone.ts" "zoom.ts"
   ];
@@ -197,6 +197,7 @@ let
     StateDirectory=fm-imessage
     StateDirectoryMode=0700
     UMask=0077
+    LoadCredentialEncrypted=photon-project-secret:${home}/.config/credstore.encrypted/photon-project-secret.cred
     ${fmMountPreLines [ "state" "config" "data" ]}ExecStartPre=/bin/sh -c 'exec "${bunPkg}/bin/bun" selfheal.ts start'
     ExecStart=${bunPkg}/bin/bun bridge.ts
     WatchdogSec=300

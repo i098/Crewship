@@ -10,7 +10,15 @@ import threading
 import time
 
 import pytest
-from test_imessage import FAKE_UPSTREAM, ROOT, SEND, free_port, publish_json, wait_for
+from test_imessage import (
+    FAKE_UPSTREAM,
+    ROOT,
+    SEND,
+    free_port,
+    photon_credential_dir,
+    publish_json,
+    wait_for,
+)
 
 pytestmark = pytest.mark.skipif(not (shutil.which("bun") and shutil.which("curl") and shutil.which("flock")),
                                 reason="needs bun, curl and flock")
@@ -91,7 +99,8 @@ class Rig:
             "FM_HOME": str(tmp_path), "FM_INBOX_CMD": str(bin_dir / "fm-inbox"),
             "FM_IMESSAGE_OWNER": "+10000000000", "FM_IMESSAGE_PORT": str(self.port), "FM_IMESSAGE_NEXT_PORT": str(self.next_port),
             "FM_IMESSAGE_CARD_URL": f"http://127.0.0.1:{card}", "FM_IMESSAGE_CARD_PORT": str(card),
-            "FM_IMESSAGE_RETRY_MS": "20", "PHOTON_PROJECT_ID": "fake", "PHOTON_PROJECT_SECRET": "fake",
+            "FM_IMESSAGE_RETRY_MS": "20", "PHOTON_PROJECT_ID": "fake",
+            "CREDENTIALS_DIRECTORY": str(photon_credential_dir(tmp_path)),
             "STATE_DIRECTORY": str(self.state), "FM_IMESSAGE_DIR": str(self.dir),
             "FM_IMESSAGE_TEST": "1", "FM_IMESSAGE_TEST_QUIET_MS": "2000",
             "FM_IMESSAGE_TEST_NATIVES": f"test ! -e {self.fake}/natives-broken",

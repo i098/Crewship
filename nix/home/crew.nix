@@ -194,22 +194,25 @@ let
               exit 1
             }
           }
+          credential_file="$HOME/.config/credstore.encrypted/photon-project-secret.cred"
           has_credentials=0
-          if [ -n "''${PHOTON_PROJECT_ID:-}" ] && [ -n "''${PHOTON_PROJECT_SECRET:-}" ]; then
-            has_credentials=1
-            # The slot inherits the user manager's environment, so pass only the names when activation has the
-            # credentials but the manager does not; systemctl reads their values from this process.
-            if ! manager_has PHOTON_PROJECT_ID || ! manager_has PHOTON_PROJECT_SECRET; then
-              if ! "$ctl" --user import-environment PHOTON_PROJECT_ID PHOTON_PROJECT_SECRET >/dev/null 2>&1; then
-                echo "crewship: iMessage deploy skipped: could not pass the Photon credentials to the user manager" >&2
-                has_credentials=0
+          if [ -s "$credential_file" ]; then
+            if [ -n "''${PHOTON_PROJECT_ID:-}" ]; then
+              has_credentials=1
+              # The slot inherits the user manager's environment, so pass the ID when activation has it but the
+              # manager does not; systemctl reads its value from this process.
+              if ! manager_has PHOTON_PROJECT_ID; then
+                if ! "$ctl" --user import-environment PHOTON_PROJECT_ID >/dev/null 2>&1; then
+                  echo "crewship: iMessage deploy skipped: could not pass PHOTON_PROJECT_ID to the user manager" >&2
+                  has_credentials=0
+                fi
               fi
+            elif manager_has PHOTON_PROJECT_ID; then
+              has_credentials=1
             fi
-          elif manager_has PHOTON_PROJECT_ID && manager_has PHOTON_PROJECT_SECRET; then
-            has_credentials=1
           fi
           if [ "$has_credentials" -eq 0 ]; then
-            echo "crewship: iMessage deploy skipped: PHOTON_PROJECT_ID and PHOTON_PROJECT_SECRET are not set" >&2
+            echo "crewship: iMessage deploy skipped: PHOTON_PROJECT_ID is not set or the photon-project-secret credential file is missing or empty" >&2
           else
             export FM_DEPLOY_SYSTEMCTL=${config.systemd.user.systemctlPath} FM_IMESSAGE_DIR="$HOME/.local/share/crewship/imessage" PATH="${pkgs.util-linux}/bin:$PATH"
             bun_bin="${cs.callPkg ../pkgs/bun.nix { }}/bin/bun"

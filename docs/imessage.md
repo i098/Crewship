@@ -757,9 +757,11 @@ Skip this section when `transports` is `[bluebubbles]`.
 
 1. Sign in to the [Photon dashboard](https://app.photon.codes) and create a project with the iMessage provider. The free plan gives a shared line.
 2. In the project settings, copy the project ID and the project secret.
-3. Provide `PHOTON_PROJECT_ID` and `PHOTON_PROJECT_SECRET` in the service environment from the host's existing non-plaintext secret source.
-   Do not write them to `~/super.env`, a tracked unit file, or `.local/host.yml`.
-   When both are absent, `./ship.sh switch` logs that the iMessage deploy is skipped and leaves the host healthy.
+3. Provide `PHOTON_PROJECT_ID` in the service environment from the host's existing non-plaintext secret source, and `PHOTON_PROJECT_SECRET` as an encrypted systemd user credential named `photon-project-secret` at `~/.config/credstore.encrypted/photon-project-secret.cred`.
+   Create `~/.config/credstore.encrypted` with mode 0700 if absent, then encrypt the secret from standard input with `systemd-creds encrypt --user --name=photon-project-secret - ~/.config/credstore.encrypted/photon-project-secret.cred` under `umask 077`; never pass it as a command-line argument.
+   The slot unit loads the credential with `LoadCredentialEncrypted=`, and the bridge reads `$CREDENTIALS_DIRECTORY/photon-project-secret`.
+   Do not write either value to `~/super.env`, a tracked unit file, a plaintext file, or `.local/host.yml`.
+   When `PHOTON_PROJECT_ID` is absent or the credential file is missing or empty, `./ship.sh switch` logs that the iMessage deploy is skipped and leaves the host healthy.
 
 See [Enable it](#enable-it) for credential loading.
 
@@ -943,10 +945,11 @@ One card per trip: a card goes out once, and the next card waits until that trip
 
 ## Enable it
 
-The iMessage bridge and optional card tunnel read credentials from the service environment; they never source a file.
-Provide `PHOTON_PROJECT_ID` and `PHOTON_PROJECT_SECRET` (or the BlueBubbles relay password variables), and `CARDS_TUNNEL_TOKEN` when cards are on, from the host's existing non-plaintext secret source.
-The credentials never go into the repository, a unit file, `~/super.env`, or `.local/host.yml`.
-When the Photon credentials are absent, `./ship.sh switch` logs that the iMessage deploy is skipped and still ends healthy.
+The iMessage bridge reads `PHOTON_PROJECT_ID` from the service environment and `PHOTON_PROJECT_SECRET` from the systemd credential `$CREDENTIALS_DIRECTORY/photon-project-secret`, loaded encrypted by `fm-imessage@.service` from `~/.config/credstore.encrypted/photon-project-secret.cred`; it never puts the secret in an environment variable and never sources a file.
+The optional card tunnel reads `CARDS_TUNNEL_TOKEN` from the service environment, and BlueBubbles relays read their password variables from it.
+Provide them from the host's existing non-plaintext secret source, with the Photon secret encrypted as described in [Set up the Photon project](#set-up-the-photon-project).
+The credentials never go into the repository, a unit file, a plaintext file, `~/super.env`, or `.local/host.yml`.
+When `PHOTON_PROJECT_ID` is absent or the encrypted credential file is missing or empty, `./ship.sh switch` logs that the iMessage deploy is skipped and still ends healthy.
 
 Add this block to `.local/host.yml`, then run `./ship.sh switch`. The `firstmate` profile must be on.
 
