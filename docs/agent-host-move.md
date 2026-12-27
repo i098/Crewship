@@ -262,6 +262,7 @@ Set `crewship.tmpInodeGuard.enable = false` and switch to disable and remove the
 The guard scans the configured Blaze account's `~/.cache/blaze/{build,std,sandbox,sources}`, `~/.blaze`, `$BLAZE_HOME`, `/tmp`, `/var/tmp`, `/dev/shm`, `${data_dir}/tmp`, `$BLAZE_XFS_MOUNT/targets`, and every target path registered by builds through `blaze-output-lock`.
 It removes outputs unused for `crewship.blaze.outputMaxAgeMinutes` (default 720 minutes; registry source crates are kept until the cap needs space) and then removes the oldest unused outputs until their total fits under `crewship.blaze.outputMaxBytes` (default 32 GiB).
 It never removes an output that is recent, open by a process, named in a process argument or environment, locked through `.blaze-lease` or `.blaze-guard-lock`, or a mount point.
+It also stops an idle private `blaze serve` daemon whose `BLAZE_HOME` is under `/tmp` or `/dev/shm` through `blaze stop`, and removes that build folder only when its `v2/serve.lock` named the daemon, the daemon had no client or child process, and no process has the folder open after it stops; it never touches the shared daemon, its `~/blaze-home`, or another tool's process.
 Blaze's own `~/.cache/blaze/v2` store and database stay owned by Blaze and are not pruned by this guard; hosts with the RAM-backed XFS cache cap them with its 16 GiB image.
 
 Both the offline `blaze` wrapper and `blaze-gate` pass custom `CARGO_TARGET_DIR` or `--target-dir` values through `blaze-output-lock`.
