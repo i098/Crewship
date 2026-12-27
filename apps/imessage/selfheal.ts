@@ -141,14 +141,10 @@ export class Turns {
   }
 }
 
-// One alert per failure run: a text through the line when it answers, then an optional out-of-band relay command
-// (FM_IMESSAGE_ALERT_RELAY_CMD, invoked as `<cmd...> -- <message>` with no shell), else one status line for Firstmate.
-// preferStatus skips fm-imessage (whose exit 0 only means queued) when the transport itself may be down.
-export async function alert(env: Env, message: string, key = "selfheal-failed", preferStatus = false) {
-  if (!preferStatus) {
-    const sent = await run([env.FM_IMESSAGE_SEND || "fm-imessage", "--key", key, "--", message], { ...env, FM_IMESSAGE_WAIT_S: "0" }, 30_000).catch(() => undefined);
-    if (sent?.code === 0) return "text";
-  }
+// One alert per outage: try the optional out-of-band relay command (FM_IMESSAGE_ALERT_RELAY_CMD, invoked as
+// `<cmd...> -- <message>` with no shell), else append one status line for Firstmate. Never calls fm-imessage because
+// exit 0 only means queued when the transport itself may be down.
+export async function alert(env: Env, message: string) {
   const relay = env.FM_IMESSAGE_ALERT_RELAY_CMD?.trim();
   if (relay) {
     const sent = await run([...relay.split(/\s+/), "--", message], env, 30_000).catch(() => undefined);
@@ -171,7 +167,7 @@ export async function onDeployFailed(env: Env = process.env, reason = "unknown r
   }
   state.alerted = true;
   saveState(env, state);
-  return alert(env, `iMessage deploy stopped: ${reason}`, "deploy-failed", true);
+  return alert(env, `iMessage deploy stopped: ${reason}`);
 }
 
 // Re-arm deploy outage alerts after a deploy succeeds.
@@ -220,12 +216,12 @@ export async function onCheck(env: Env = process.env) {
     }
     return "ok";
   }
-  if (state.alerted || state.checkAlerted || state.deployAlerted) return "suppressed";
+  if (state.alerted || state.checkAlerted) return "suppressed";
   state.checkAlerted = true;
   state.alerted = true;
   saveState(env, state);
   const reason = slot ? `slot ${slot} ${probe.reason}` : probe.reason;
-  return alert(env, `iMessage bridge is down: ${reason}`, "check-failed", true);
+  return alert(env, `iMessage bridge is down: ${reason}`);
 }
 
 async function alertIfNeeded(env: Env, state: State, exhaustedSlot?: string) {
@@ -237,7 +233,7 @@ async function alertIfNeeded(env: Env, state: State, exhaustedSlot?: string) {
   state.alerted = true;
   saveState(env, state);
   await alert(env, exhaustedSlot ? `iMessage slot ${exhaustedSlot} exhausted its retries; the bridge needs a human`
-    : `iMessage self-heal failed ${state.fails} times in a row; the bridge needs a human`, "selfheal-failed", true);
+    : `iMessage self-heal failed ${state.fails} times in a row; the bridge needs a human`);
 }
 
 // ExecStartPre: count a previous start that never became healthy, then check and repair the natives.

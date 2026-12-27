@@ -163,26 +163,28 @@ test("periodic bridge check alerts once on missing slot or disconnected transpor
   mkdirSync(env.STATE_DIRECTORY, { recursive: true });
   writeFileSync(`${env.STATE_DIRECTORY}/active`, "blue\n");
   let connected = false;
+  let sawTransportQuery = false;
   const server = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
-    fetch: () => Response.json({ ok: connected, transports: { photon: { connected } } }, { status: connected ? 200 : 503 }),
+    fetch: (req) => {
+      if (new URL(req.url).searchParams.get("transport") === "1") sawTransportQuery = true;
+      return Response.json({ ok: connected, transports: { photon: { connected } } }, { status: connected ? 200 : 503 });
+    },
   });
   try {
     const live = { ...env, FM_IMESSAGE_PORT: String(server.port) };
     // Disconnected transport while bridge HTTP answers must not clear the outage.
     expect(await onCheck(live)).toBe("suppressed");
+    expect(sawTransportQuery).toBe(true);
     expect(loadState(live).alerted).toBe(true);
     connected = true;
     expect(await onCheck(live)).toBe("ok");
     expect(loadState(live).checkAlerted).toBe(false);
     expect(loadState(live).alerted).toBe(false);
-    // deployAlerted stays set until deploy-ok runs.
+    // deployAlerted stays set until deploy-ok runs, but must not silence a new bridge outage.
     expect(loadState(live).deployAlerted).toBe(true);
     connected = false;
-    expect(await onCheck(live)).toBe("suppressed");
-    onDeployOk(live);
-    expect(loadState(live).deployAlerted).toBe(false);
     expect(await onCheck(live)).toBe("status");
     lines = readFileSync(`${dir}/alerts.status`, "utf8").trim().split("\n");
     expect(lines).toHaveLength(2);
@@ -238,8 +240,8 @@ test("bounded check: alert deduplication and deployAlerted ownership hold for al
       const afterAlerts = countAlerts();
       const afterState = loadState(env);
       const sent = afterAlerts - beforeAlerts;
-      if (ev === "check-down" && (beforeState.alerted || beforeState.deployAlerted)) {
-        expect(sent).toBe(0);
+      if (ev === "check-down") {
+        expect(sent).toBe(beforeState.alerted || beforeState.checkAlerted ? 0 : 1);
       }
       if (ev === "deploy-failed" && (beforeState.alerted || beforeState.deployAlerted)) {
         expect(sent).toBe(0);

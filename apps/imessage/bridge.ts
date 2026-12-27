@@ -434,7 +434,17 @@ const startups = TRANSPORTS.map((name) => {
     ...(name === "photon" ? { sendCard: notReady, sendImage: notReady } : {}),
     messages: (async function* () {
       const ready = await started;
-      if (ready) yield* ready.messages;
+      if (!ready) return;
+      try {
+        for await (const message of ready.messages) {
+          lineHealth.set(name, { connected: true });
+          yield message;
+        }
+        lineHealth.set(name, { connected: false, lastError: "message stream ended" });
+      } catch (e) {
+        lineHealth.set(name, { connected: false, lastError: brief(e) });
+        throw e;
+      }
     })(),
   };
   lines.push(line);
