@@ -166,7 +166,12 @@ for pid in $(pgrep -x 'node|bun|MainThread|next-server' 2>/dev/null) $(pgrep -f 
   tree_kb=0; kill_tree "$root"; kb=$tree_kb
   reaped=$((reaped+1)); freed_kb=$((freed_kb + kb))
   reaped_wt[$wt]=1
-  log "${DRY:+DRY }REAPED pid=$root ($((kb/1024)) MB) [$desc] in ${wt#"$HOME"/} - $reason"
+  if [ "$DRY" = 1 ]; then
+    log_label="DRY REAPED"
+  else
+    log_label="REAPED"
+  fi
+  log "$log_label pid=$root ($((kb/1024)) MB) [$desc] in ${wt#"$HOME"/} - $reason"
 done
 
 # Stragglers that ignored TERM.

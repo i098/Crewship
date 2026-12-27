@@ -1,8 +1,9 @@
-"""Reaper discovery uses only fixture PIDs and never sends a signal."""
+"""Reaper tests use only disposable fixture PIDs."""
 
 import json
 import os
 import shutil
+import signal
 import subprocess
 import sys
 from contextlib import contextmanager
@@ -125,3 +126,36 @@ def test_busy_agent_is_preserved_but_idle_agent_is_eligible(reaper, layout):
         assert run(reaper, target, agent.pid) == ""
         os.utime(transcript, (1, 1))
         assert "agent idle" in run(reaper, target, agent.pid)
+
+
+@pytest.mark.parametrize("dry_run", [None, "", "0", "1", "2", "false"])
+def test_dry_run_mode_matches_signal_and_log_label(reaper, dry_run):
+    home, _, doctor, bin_dir = reaper
+    wt = worktree(reaper, "no-mistakes")
+    with process(wt, "next-server") as target:
+        env = {
+            "HOME": str(home),
+            "PATH": host_path(bin_dir),
+            "TARGET_PID": str(target.pid),
+            "AGENT_PID": "",
+        }
+        if dry_run is not None:
+            env["REAPER_DRY_RUN"] = dry_run
+        subprocess.run(
+            [str(doctor / "dev-server-reaper.sh")],
+            env=env,
+            check=True,
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        log_text = (doctor / "dev-server-reaper.log").read_text()
+        if dry_run == "1":
+            assert target.poll() is None
+            assert not (doctor / "COMMS.md").exists()
+            assert f"] DRY REAPED pid={target.pid} " in log_text
+        else:
+            assert target.wait(timeout=5) == -signal.SIGTERM
+            assert (doctor / "COMMS.md").exists()
+            assert f"] REAPED pid={target.pid} " in log_text
+            assert "DRY REAPED" not in log_text
