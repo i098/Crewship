@@ -33,7 +33,7 @@ let
   };
   on = name: (doc.profiles.${name} or false);
   memoryCapsLib = import ./memory-caps-lib.nix { inherit lib; };
-  memoryCapsOn = (((cfg.config.fleet or { }).memory_caps or { }).enabled or false);
+  memoryCapsOn = (((cfg.config.fleet or { }).memory_caps or { }).enabled or true);
   memoryCaps = memoryCapsLib.compute {
     memtotal_mb = cfg.facts.memtotal_mb or null;
     swaptotal_mb = cfg.facts.swaptotal_mb or null;
@@ -149,7 +149,7 @@ let
     }
     {
       assertion = !memoryCapsOn || memoryCaps.enoughRam;
-      message = "crewship.config.fleet.memory_caps needs more than ${toString memoryCaps.reserveMiB} MiB of RAM for the host plus 1 GiB for the account; this host has ${toString memoryCaps.memTotalMiB} MiB (crewship.facts.memtotal_mb)";
+      message = "crewship.config.fleet.memory_caps needs more than ${toString memoryCaps.reserveMiB} MiB of RAM for the host reserve plus 1 GiB for crew runs; this host has ${toString memoryCaps.memTotalMiB} MiB (crewship.facts.memtotal_mb)";
     }
     {
       assertion = !memoryCapsOn || memoryCaps.swapKnown;

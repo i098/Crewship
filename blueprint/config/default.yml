@@ -46,6 +46,8 @@ crewship:
     init: true
     live_restore: true
   fleet:
+    memory_caps:
+      enabled: true
     # Docker guard: remove stopped containers this many hours after they
     # exit; report running ones this old that nothing claims.
     docker_guard:
