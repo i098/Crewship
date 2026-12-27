@@ -190,6 +190,24 @@ test("periodic bridge check alerts once on missing slot or disconnected transpor
   } finally { server.stop(true); }
 }));
 
+test("out-of-band relay command receives outage alerts without calling fm-imessage and falls back on failure", () => withHome(async (env, dir) => {
+  const relayLog = `${dir}/relay.log`;
+  const okRelay = `${dir}/relay-ok`;
+  writeFileSync(okRelay, `#!/bin/sh\nprintf '%s\\n' "$*" > ${JSON.stringify(relayLog)}\n`);
+  chmodSync(okRelay, 0o755);
+  expect(await onDeployFailed({ ...env, FM_IMESSAGE_ALERT_RELAY_CMD: okRelay }, "missing creds")).toBe("relay");
+  expect(existsSync(`${dir}/alerts.status`)).toBe(false);
+  expect(readFileSync(relayLog, "utf8").trim()).toBe("-- iMessage deploy stopped: missing creds");
+
+  expect(await onDeployFailed({ ...env, FM_IMESSAGE_ALERT_RELAY_CMD: okRelay }, "missing creds")).toBe("suppressed");
+  onDeployOk(env);
+  const badRelay = `${dir}/relay-fail`;
+  writeFileSync(badRelay, "#!/bin/sh\nexit 1\n");
+  chmodSync(badRelay, 0o755);
+  expect(await onDeployFailed({ ...env, FM_IMESSAGE_ALERT_RELAY_CMD: badRelay }, "deploy exit 1")).toBe("status");
+  expect(readFileSync(`${dir}/alerts.status`, "utf8")).toContain("iMessage deploy stopped: deploy exit 1");
+}));
+
 // Bounded check over event sequences (length <= 3) on real selfheal.ts functions:
 // 1. At most one bridge-down alert fires per outage across deploy-failed, check-down, and onStart.
 // 2. markHealthy and check-up never clear deployAlerted; only deploy-ok clears deployAlerted.

@@ -141,12 +141,18 @@ export class Turns {
   }
 }
 
-// One alert per failure run: a text through the line when it answers, else one status line for Firstmate.
+// One alert per failure run: a text through the line when it answers, then an optional out-of-band relay command
+// (FM_IMESSAGE_ALERT_RELAY_CMD, invoked as `<cmd...> -- <message>` with no shell), else one status line for Firstmate.
 // preferStatus skips fm-imessage (whose exit 0 only means queued) when the transport itself may be down.
 export async function alert(env: Env, message: string, key = "selfheal-failed", preferStatus = false) {
   if (!preferStatus) {
     const sent = await run([env.FM_IMESSAGE_SEND || "fm-imessage", "--key", key, "--", message], { ...env, FM_IMESSAGE_WAIT_S: "0" }, 30_000).catch(() => undefined);
     if (sent?.code === 0) return "text";
+  }
+  const relay = env.FM_IMESSAGE_ALERT_RELAY_CMD?.trim();
+  if (relay) {
+    const sent = await run([...relay.split(/\s+/), "--", message], env, 30_000).catch(() => undefined);
+    if (sent?.code === 0) return "relay";
   }
   const file = env.FM_IMESSAGE_ALERT_STATUS || `${env.FM_HOME || home(env)}/state/imessage-selfheal.status`;
   mkdirSync(join(file, ".."), { recursive: true });
