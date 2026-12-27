@@ -33,11 +33,11 @@ last=$(cat "$STAMP" 2>/dev/null || echo 0)
 [ $((now - last)) -lt "$GAP" ] && exit 0
 
 oldest_note=$(stat -c %Y "$STATE"/inbox/*.note 2>/dev/null | sort -n | head -1)
-oldest_wake=$(cut -f1 "$STATE/.wake-queue" 2>/dev/null | sort -n | head -1)
+oldest_wake=$(LC_ALL=C awk -F'\t' '$1 ~ /^[0-9]+$/ { print $1 }' "$STATE/.wake-queue" 2>/dev/null | LC_ALL=C sort -n | head -1)
 reason=
 board_key=
 [ -n "$oldest_note" ] && [ $((now - oldest_note)) -gt "$NOTE_MAX" ] && reason="an operator note waits $((now - oldest_note))s"
-[ -z "$reason" ] && [ -n "$oldest_wake" ] && [ $((now - oldest_wake)) -gt "$WAKE_MAX" ] && reason="a wake waits $((now - oldest_wake))s"
+[ -z "$reason" ] && [ -n "$oldest_wake" ] && [ $((now - 10#$oldest_wake)) -gt "$WAKE_MAX" ] && reason="a wake waits $((now - 10#$oldest_wake))s"
 if [ -z "$reason" ]; then
   # First non-ended board whose newest chat entry is an unlatched user answer, as "<session> <key>".
   read -r board board_key < <(BOARD_MAX=$BOARD_MAX LATCH=$LATCH LAVISH_STATE=$LAVISH_STATE python3 - <<'PY'
