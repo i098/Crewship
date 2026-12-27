@@ -326,7 +326,8 @@ EOF
       assertCheck = cond: msg: if cond then true else throw "tmp-hardening check failed: ${msg}";
       evalOk =
         assertCheck (systemConfigs.agent.config.crewship.lockdown.tmpMounts.tmpNoexec == false) "agents profile must keep /tmp executable"
-        && assertCheck (!(systemConfigs.agent.config.systemd.units ? "tmp.mount")) "agents profile must not emit tmp.mount"
+        && assertCheck (systemConfigs.agent.config.systemd.units ? "tmp.mount") "agents profile missing tmp.mount"
+        && assertCheck (lib.hasInfix "usrquota_block_hardlimit=32g" systemConfigs.agent.config.systemd.units."tmp.mount".text) "agents tmp.mount missing block hardlimit"
         && assertCheck (systemConfigs.agent.config.systemd.units ? "var-tmp.mount") "agents profile missing var-tmp.mount"
         && assertCheck (noAgentsCfg.config.crewship.lockdown.tmpMounts.tmpNoexec == true) "non-agents profile must set tmpNoexec"
         && assertCheck (noAgentsCfg.config.systemd.units ? "tmp.mount") "non-agents profile missing tmp.mount"
@@ -337,8 +338,15 @@ EOF
     in
     assert evalOk;
     pkgs.runCommand "crewship-tmp-hardening-check" { } ''
-      # Agents: /tmp left alone (no tmp.mount) and /var/tmp hardened.
-      test ! -e '${agentUnits}/tmp.mount'
+      # Agents: /tmp mounted executable with a per-user block hardlimit and /var/tmp hardened.
+      tmp_agent='${agentUnits}/tmp.mount'
+      test -e "$tmp_agent"
+      grep -q 'What=tmpfs' "$tmp_agent"
+      grep -q 'Where=/tmp' "$tmp_agent"
+      grep -q 'Type=tmpfs' "$tmp_agent"
+      grep -q 'Options=mode=1777,strictatime,nosuid,nodev,size=50%%,nr_inodes=1m,x-systemd.graceful-option=usrquota,x-systemd.graceful-option=usrquota_block_hardlimit=32g' "$tmp_agent"
+      test -L '${agentUnits}/local-fs.target.wants/tmp.mount'
+      test -L '${agentUnits}/system-manager.target.wants/tmp.mount'
       var_tmp='${agentUnits}/var-tmp.mount'
       test -e "$var_tmp"
       grep -q 'What=/var/tmp' "$var_tmp"
@@ -355,7 +363,7 @@ EOF
       grep -q 'What=tmpfs' "$tmp"
       grep -q 'Where=/tmp' "$tmp"
       grep -q 'Type=tmpfs' "$tmp"
-      grep -q 'Options=mode=1777,strictatime,nosuid,nodev,noexec,size=50%%,nr_inodes=1m,x-systemd.graceful-option=usrquota' "$tmp"
+      grep -q 'Options=mode=1777,strictatime,nosuid,nodev,noexec,size=50%%,nr_inodes=1m,x-systemd.graceful-option=usrquota,x-systemd.graceful-option=usrquota_block_hardlimit=32g' "$tmp"
       grep -q 'ConditionPathIsSymbolicLink=!/tmp' "$tmp"
       grep -q 'DefaultDependencies=false' "$tmp"
       test -L '${noAgentsUnits}/local-fs.target.wants/tmp.mount'
@@ -1795,8 +1803,11 @@ EOF
         && assertUnit (lib.hasInfix "infinitary-blaze-seed-toolchain" systemConfigs.agent.config.systemd.units."infinitary-blaze-seed.service".text) "default blaze seed missing toolchain helper"
         && assertUnit (lib.hasInfix "blaze toolchain --json" systemConfigs.agent.config.systemd.units."infinitary-blaze-seed.service".text) "default blaze seed missing offline toolchain check"
         && assertUnit (lib.hasInfix "User=1000" systemConfigs.agent.config.systemd.units."infinitary-blaze-prune.service".text) "default blaze prune missing User=1000"
-        && assertUnit (lib.hasInfix "blaze cache gc" systemConfigs.agent.config.systemd.units."infinitary-blaze-prune.service".text) "default blaze prune missing blaze cache gc"
-        && assertUnit (lib.hasInfix "OnCalendar=hourly" systemConfigs.agent.config.systemd.units."infinitary-blaze-prune.timer".text) "default blaze prune timer missing OnCalendar=hourly"
+        && assertUnit (lib.hasInfix "infinitary-blaze-output-guard" systemConfigs.agent.config.systemd.units."infinitary-blaze-prune.service".text) "default blaze prune missing output guard"
+        && assertUnit (lib.hasInfix "--max-bytes 34359738368" systemConfigs.agent.config.systemd.units."infinitary-blaze-prune.service".text) "default blaze prune missing output cap"
+        && assertUnit (lib.hasInfix "--cache-root /home/crew/.cache/blaze" systemConfigs.agent.config.systemd.units."infinitary-blaze-prune.service".text) "default blaze prune missing cache root"
+        && assertUnit (lib.hasInfix "--scan-root /tmp" systemConfigs.agent.config.systemd.units."infinitary-blaze-prune.service".text) "default blaze prune missing /tmp scan root"
+        && assertUnit (lib.hasInfix "OnCalendar=minutely" systemConfigs.agent.config.systemd.units."infinitary-blaze-prune.timer".text) "default blaze prune timer missing OnCalendar=minutely"
         && assertUnit (lib.hasInfix "User=987" customCfg.config.systemd.units."infinitary-blaze-seed.service".text) "custom blaze seed missing User=987"
         && assertUnit (lib.hasInfix "Group=infworker" customCfg.config.systemd.units."infinitary-blaze-seed.service".text) "custom blaze seed missing Group=infworker"
         && assertUnit (lib.hasInfix "Environment=HOME=/var/lib/infinitary-worker" customCfg.config.systemd.units."infinitary-blaze-seed.service".text) "custom blaze seed missing custom HOME"
@@ -1811,7 +1822,7 @@ EOF
     in
     assert evalOk;
     pkgs.runCommand "crewship-blaze-check" { } ''
-      # Default agent host: 17 GiB RAM backing tmpfs + 16 GiB XFS reflink loopback mount, offline seed, and hourly prune timer.
+      # Default agent host: 17 GiB RAM backing tmpfs + 16 GiB XFS reflink loopback mount, offline seed, and minutely output guard.
       mount_file='${defaultUnits}/${ramMount}'
       test -e "$mount_file"
       grep -q 'ConditionMemory=>=240G' "$mount_file"
@@ -1850,8 +1861,13 @@ EOF
       grep -q 'User=1000' "$prune_svc"
       grep -q 'NoNewPrivileges=true' "$prune_svc"
       grep -q 'Environment=HOME=/home/crew' "$prune_svc"
-      grep -q -- 'blaze cache gc' "$prune_svc"
-      grep -q 'OnCalendar=hourly' "$prune_timer"
+      grep -q -- 'infinitary-blaze-output-guard' "$prune_svc"
+      grep -q -- '--max-bytes 34359738368' "$prune_svc"
+      grep -q -- '--max-age-minutes 720' "$prune_svc"
+      grep -q -- '--cache-root /home/crew/.cache/blaze' "$prune_svc"
+      grep -q -- '--scan-root /tmp' "$prune_svc"
+      grep -q 'OnCalendar=minutely' "$prune_timer"
+      grep -q 'AccuracySec=5s' "$prune_timer"
       test -L '${defaultUnits}/system-manager.target.wants/infinitary-blaze-prune.timer'
 
       # Custom crew-session worker override (uid 987, /var/lib/infinitary-worker).
@@ -1861,6 +1877,7 @@ EOF
       grep -q 'User=987' '${customUnits}/infinitary-blaze-prune.service'
       grep -q 'Group=infworker' '${customUnits}/infinitary-blaze-prune.service'
       grep -q 'Environment=HOME=/var/lib/infinitary-worker' '${customUnits}/infinitary-blaze-prune.service'
+      grep -q -- '--cache-root /var/lib/infinitary-worker/.cache/blaze' '${customUnits}/infinitary-blaze-prune.service'
 
       # Disabled omits all five units.
       test ! -e '${disabledUnits}/${ramMount}'

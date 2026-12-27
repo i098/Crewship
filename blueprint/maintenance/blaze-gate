@@ -28,7 +28,34 @@ if [ "$real" = "$here/blaze-bin" ] && [ -r "$xfs" ]; then
       ;;
   esac
 fi
+target_arg=
+want_target=0
+for arg in "$@"; do
+  if [ "$want_target" = 1 ]; then
+    target_arg=$arg
+    want_target=0
+    continue
+  fi
+  case "$arg" in
+    --target-dir) want_target=1 ;;
+    --target-dir=*) target_arg=${arg#--target-dir=} ;;
+  esac
+done
+target=${target_arg:-${CARGO_TARGET_DIR-}}
 case "${1-}" in
-  build | test | check) BUILD_GATE_WORKER=1 exec "$here/build-gate" "$real" "$@" ;;
+  build | test | check)
+    BUILD_GATE_WORKER=1
+    export BUILD_GATE_WORKER
+    if [ -n "$target" ] && [ -x "$here/blaze-output-lock" ]; then
+      exec "$here/blaze-output-lock" "$target" "$here/build-gate" "$real" "$@"
+    fi
+    exec "$here/build-gate" "$real" "$@"
+    ;;
+  run | bench)
+    if [ -n "$target" ] && [ -x "$here/blaze-output-lock" ]; then
+      exec "$here/blaze-output-lock" "$target" "$real" "$@"
+    fi
+    exec "$real" "$@"
+    ;;
   *) exec "$real" "$@" ;;
 esac

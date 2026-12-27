@@ -1,0 +1,611 @@
+#!/usr/bin/env python3
+import argparse
+import bisect
+import dataclasses
+import fcntl
+import json
+import os
+import shutil
+import stat
+import sys
+import time
+from collections.abc import Iterable
+
+DEFAULT_MAX_BYTES = 32 * 1024 * 1024 * 1024
+DEFAULT_MAX_AGE_MINUTES = 720
+DEFAULT_ACTIVE_SECONDS = 300
+DEFAULT_SCAN_DEPTH = 6
+CACHEDIR_SIGNATURE = b"Signature: 8a477f597d28d172789f06886806bc55"
+SKIP_DIR_NAMES = {
+    ".git",
+    "node_modules",
+    "proc",
+    "sys",
+    "lost+found",
+}
+CACHE_SKIP_DIRS = {".blaze-trash", ".blaze-trash-of-blaze", "toolchains"}
+FIXED_PROTECTED_PATHS = {
+    "/",
+    "/boot",
+    "/dev",
+    "/dev/shm",
+    "/etc",
+    "/home",
+    "/nix",
+    "/opt",
+    "/proc",
+    "/run",
+    "/sys",
+    "/tmp",
+    "/usr",
+    "/var",
+    "/var/tmp",
+}
+PROTECTED_PREFIXES = (
+    "/boot/",
+    "/etc/",
+    "/nix/",
+    "/opt/",
+    "/proc/",
+    "/run/",
+    "/sys/",
+    "/usr/",
+)
+
+
+@dataclasses.dataclass
+class Unit:
+    path: str
+    kind: str
+    size: int = 0
+    last_used: float = 0.0
+
+
+class ProcessRefs:
+    def __init__(self, proc_root: str) -> None:
+        self.paths: set[str] = set()
+        self._collect(proc_root)
+        self.sorted_paths = sorted(self.paths)
+
+    def _add(self, raw: str) -> None:
+        if not raw:
+            return
+        if raw.endswith(" (deleted)"):
+            raw = raw[: -len(" (deleted)")]
+        if raw.startswith("/"):
+            normalized = os.path.normpath(raw)
+            if normalized.startswith("/"):
+                self.paths.add(normalized)
+
+    def _add_value(self, raw: str) -> None:
+        value = raw
+        if "=" in value and not value.startswith("/"):
+            value = value.split("=", 1)[1]
+        elif "=" in value and value.startswith("/"):
+            parts = value.split("=")
+            for part in parts:
+                self._add(part)
+            return
+        for part in value.split(":"):
+            self._add(part)
+
+    def _collect(self, proc_root: str) -> None:
+        try:
+            entries = list(os.scandir(proc_root))
+        except OSError:
+            return
+        for entry in entries:
+            if not entry.name.isdigit():
+                continue
+            pid_path = entry.path
+            if pid_path == f"/proc/{os.getpid()}":
+                continue
+            for link_name in ("cwd", "exe", "root"):
+                try:
+                    self._add(os.readlink(os.path.join(pid_path, link_name)))
+                except OSError:
+                    pass
+            fd_dir = os.path.join(pid_path, "fd")
+            try:
+                fd_entries = list(os.scandir(fd_dir))
+            except OSError:
+                fd_entries = []
+            for fd_entry in fd_entries:
+                try:
+                    self._add(os.readlink(fd_entry.path))
+                except OSError:
+                    pass
+            try:
+                with open(
+                    os.path.join(pid_path, "maps"), encoding="utf-8", errors="replace"
+                ) as handle:
+                    for line in handle:
+                        parts = line.rstrip("\n").split(None, 5)
+                        if len(parts) == 6:
+                            self._add(parts[5])
+            except OSError:
+                pass
+            for name in ("cmdline", "environ"):
+                try:
+                    with open(os.path.join(pid_path, name), "rb") as handle:
+                        data = handle.read()
+                except OSError:
+                    continue
+                for raw in data.split(b"\0"):
+                    if not raw:
+                        continue
+                    text = raw.decode("utf-8", errors="surrogateescape")
+                    if name == "cmdline":
+                        self._add(text)
+                        if "=" in text:
+                            self._add_value(text.split("=", 1)[1])
+                    else:
+                        if "=" in text:
+                            self._add_value(text.split("=", 1)[1])
+
+    def refers(self, path: str) -> bool:
+        if path in self.paths:
+            return True
+        prefix = path.rstrip("/") + "/"
+        index = bisect.bisect_left(self.sorted_paths, prefix)
+        return index < len(self.sorted_paths) and self.sorted_paths[index].startswith(prefix)
+
+
+def parse_bytes(value: str) -> int:
+    text = value.strip().lower()
+    multipliers = {
+        "k": 1024,
+        "kb": 1024,
+        "kib": 1024,
+        "m": 1024**2,
+        "mb": 1024**2,
+        "mib": 1024**2,
+        "g": 1024**3,
+        "gb": 1024**3,
+        "gib": 1024**3,
+        "t": 1024**4,
+        "tb": 1024**4,
+        "tib": 1024**4,
+    }
+    for suffix, multiplier in sorted(multipliers.items(), key=lambda item: -len(item[0])):
+        if text.endswith(suffix) and text[: -len(suffix)]:
+            return int(float(text[: -len(suffix)]) * multiplier)
+    return int(text)
+
+
+def read_record_used_ns(tree: str) -> float | None:
+    try:
+        with open(os.path.join(tree, ".blaze-record"), encoding="utf-8") as handle:
+            data = json.load(handle)
+    except (OSError, ValueError):
+        return None
+    used_ns = data.get("used_ns") if isinstance(data, dict) else None
+    if isinstance(used_ns, (int, float)):
+        return float(used_ns) / 1_000_000_000
+    return None
+
+
+def measure_tree(path: str) -> tuple[int, float]:
+    total_size = 0
+    latest = 0.0
+    try:
+        latest = os.lstat(path).st_mtime
+    except OSError:
+        pass
+    stack = [path]
+    while stack:
+        current = stack.pop()
+        try:
+            entries = list(os.scandir(current))
+        except OSError:
+            continue
+        for entry in entries:
+            try:
+                info = entry.stat(follow_symlinks=False)
+            except OSError:
+                continue
+            if stat.S_ISLNK(info.st_mode):
+                continue
+            if stat.S_ISDIR(info.st_mode):
+                latest = max(latest, info.st_mtime)
+                stack.append(entry.path)
+            elif stat.S_ISREG(info.st_mode):
+                total_size += info.st_size
+                latest = max(latest, info.st_mtime)
+    record_used = read_record_used_ns(path)
+    if record_used is not None:
+        latest = max(latest, record_used)
+    return total_size, latest
+
+
+def has_cachedir_tag(path: str) -> bool:
+    tag_path = os.path.join(path, "CACHEDIR.TAG")
+    try:
+        with open(tag_path, "rb") as handle:
+            return handle.read(len(CACHEDIR_SIGNATURE)) == CACHEDIR_SIGNATURE
+    except OSError:
+        return False
+
+
+def is_build_tree(path: str) -> bool:
+    try:
+        info = os.lstat(path)
+    except OSError:
+        return False
+    if not stat.S_ISDIR(info.st_mode):
+        return False
+    if os.path.isfile(os.path.join(path, ".blaze-record")) or os.path.isfile(
+        os.path.join(path, ".blaze-lease")
+    ):
+        return True
+    if not has_cachedir_tag(path):
+        return False
+    name = os.path.basename(path)
+    if name in {".pytest_cache", ".ruff_cache", ".mypy_cache", ".venv", "venv"}:
+        return False
+    try:
+        names = set(os.listdir(path))
+    except OSError:
+        return False
+    if ".rustc_info.json" in names:
+        return True
+    for entry_name in names:
+        if entry_name in {"debug", "release"} or entry_name.endswith("-unknown-linux-gnu"):
+            return True
+    return False
+
+
+def safe_children(path: str) -> list[str]:
+    try:
+        entries = list(os.scandir(path))
+    except OSError:
+        return []
+    children = []
+    for entry in entries:
+        try:
+            if entry.is_dir(follow_symlinks=False):
+                children.append(entry.path)
+        except OSError:
+            continue
+    return children
+
+
+def cache_units(root: str) -> list[Unit]:
+    units: list[Unit] = []
+    if not os.path.isdir(root):
+        return units
+    for subdir, kind in (
+        ("build", "cache-build"),
+        ("std", "cache-std"),
+        ("sandbox", "cache-sandbox"),
+    ):
+        for child in safe_children(os.path.join(root, subdir)):
+            units.append(Unit(path=os.path.realpath(child), kind=kind))
+    registry_src = os.path.join(root, "sources", "registry", "src")
+    for index_dir in safe_children(registry_src):
+        for crate_dir in safe_children(index_dir):
+            units.append(Unit(path=os.path.realpath(crate_dir), kind="source"))
+    git_checkouts = os.path.join(root, "sources", "git", "checkouts")
+    for repo_dir in safe_children(git_checkouts):
+        for checkout_dir in safe_children(repo_dir):
+            units.append(Unit(path=os.path.realpath(checkout_dir), kind="source"))
+    return units
+
+
+def scan_units(root: str, depth: int) -> list[Unit]:
+    units: list[Unit] = []
+    if not os.path.isdir(root) or os.path.islink(root):
+        return units
+    stack = [(root, 0)]
+    while stack:
+        current, current_depth = stack.pop()
+        if current_depth > 0 and is_build_tree(current):
+            units.append(Unit(path=os.path.realpath(current), kind="target"))
+            continue
+        if current_depth >= depth:
+            continue
+        try:
+            entries = list(os.scandir(current))
+        except OSError:
+            continue
+        for entry in entries:
+            if entry.name in SKIP_DIR_NAMES:
+                continue
+            try:
+                if entry.is_dir(follow_symlinks=False):
+                    stack.append((entry.path, current_depth + 1))
+            except OSError:
+                continue
+    return units
+
+
+def protected_paths(
+    home: str, cache_roots: Iterable[str], registry_path: str
+) -> tuple[set[str], list[str]]:
+    exact = set(FIXED_PROTECTED_PATHS)
+    ancestors: list[str] = []
+    state_dir = os.path.dirname(registry_path)
+    candidates = [home, os.path.normpath(home)]
+    candidates.extend(cache_roots)
+    candidates.append(state_dir)
+    for candidate in candidates:
+        if not candidate:
+            continue
+        normalized = os.path.normpath(os.path.abspath(candidate))
+        exact.add(normalized)
+        exact.add(os.path.realpath(normalized))
+        parts = normalized.split("/")
+        for idx in range(1, len(parts)):
+            ancestor = "/".join(parts[:idx]) or "/"
+            ancestors.append(ancestor)
+    return exact, ancestors
+
+
+def path_is_protected(path: str, exact: set[str], ancestors: list[str]) -> bool:
+    normalized = os.path.normpath(os.path.abspath(path))
+    real = os.path.realpath(normalized)
+    for candidate in (normalized, real):
+        if candidate in exact:
+            return True
+        if candidate in ancestors:
+            return True
+        if any(candidate.startswith(prefix) for prefix in PROTECTED_PREFIXES):
+            return True
+        if os.path.lexists(os.path.join(candidate, ".git")):
+            return True
+    return False
+
+
+def dedupe_units(units: Iterable[Unit]) -> list[Unit]:
+    by_path: dict[str, Unit] = {}
+    for unit in units:
+        canonical = os.path.realpath(unit.path)
+        if canonical not in by_path:
+            by_path[canonical] = Unit(path=canonical, kind=unit.kind)
+    ordered = sorted(by_path.values(), key=lambda item: (len(item.path.split("/")), item.path))
+    kept: list[Unit] = []
+    for unit in ordered:
+        if any(
+            unit.path == parent.path or unit.path.startswith(parent.path.rstrip("/") + "/")
+            for parent in kept
+        ):
+            continue
+        kept.append(unit)
+    return kept
+
+
+def read_registry(path: str) -> list[str]:
+    try:
+        with open(path, encoding="utf-8", errors="replace") as handle:
+            lines = handle.read().splitlines()
+    except OSError:
+        return []
+    paths = []
+    for line in lines:
+        stripped = line.strip()
+        if stripped:
+            paths.append(stripped)
+    return paths
+
+
+def registry_units(path: str, exact: set[str], ancestors: list[str]) -> list[Unit]:
+    units: list[Unit] = []
+    for raw in read_registry(path):
+        if not os.path.isabs(raw):
+            continue
+        normalized = os.path.normpath(raw)
+        try:
+            info = os.lstat(normalized)
+        except OSError:
+            continue
+        if stat.S_ISLNK(info.st_mode) or not stat.S_ISDIR(info.st_mode):
+            continue
+        if path_is_protected(normalized, exact, ancestors):
+            continue
+        units.append(Unit(path=os.path.realpath(normalized), kind="registered"))
+    return units
+
+
+def lock_held(lock_path: str) -> bool:
+    try:
+        fd = os.open(lock_path, os.O_RDONLY | os.O_NOFOLLOW)
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return True
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return True
+        except OSError:
+            return False
+        fcntl.flock(fd, fcntl.LOCK_UN)
+        return False
+    finally:
+        os.close(fd)
+
+
+def active_reason(unit: Unit, now: float, active_seconds: int, refs: ProcessRefs) -> str:
+    if os.path.ismount(unit.path):
+        return "mountpoint"
+    if now - unit.last_used < active_seconds:
+        return "recent"
+    for lock_name in (".blaze-guard-lock", ".blaze-lease"):
+        lock_path = os.path.join(unit.path, lock_name)
+        if os.path.lexists(lock_path) and lock_held(lock_path):
+            return "locked"
+    if refs.refers(unit.path):
+        return "open"
+    return ""
+
+
+def remove_unit(unit: Unit, dry_run: bool) -> bool:
+    if dry_run:
+        return True
+    try:
+        info = os.lstat(unit.path)
+    except OSError:
+        return True
+    if not stat.S_ISDIR(info.st_mode) or stat.S_ISLNK(info.st_mode):
+        return False
+    try:
+        shutil.rmtree(unit.path)
+    except OSError as error:
+        print(f"guard: error path={unit.path} error={error}", flush=True)
+        return False
+    return True
+
+
+def build_units(
+    cache_roots: list[str],
+    scan_roots: list[str],
+    registry_path: str,
+    scan_depth: int,
+    exact_protected: set[str],
+    protected_ancestors: list[str],
+) -> list[Unit]:
+    units: list[Unit] = []
+    seen_cache_roots: set[str] = set()
+    for root in cache_roots:
+        normalized = os.path.normpath(os.path.abspath(root))
+        if normalized in seen_cache_roots:
+            continue
+        seen_cache_roots.add(normalized)
+        for unit in cache_units(normalized):
+            if not path_is_protected(unit.path, exact_protected, protected_ancestors):
+                units.append(unit)
+    for root in scan_roots:
+        normalized = os.path.normpath(os.path.abspath(root))
+        for unit in scan_units(normalized, scan_depth):
+            if not path_is_protected(unit.path, exact_protected, protected_ancestors):
+                units.append(unit)
+    units.extend(registry_units(registry_path, exact_protected, protected_ancestors))
+    return dedupe_units(units)
+
+
+def default_cache_roots() -> list[str]:
+    home = os.environ.get("HOME", "")
+    roots = []
+    if home:
+        xdg_cache = os.environ.get("XDG_CACHE_HOME")
+        if xdg_cache:
+            roots.append(os.path.join(xdg_cache, "blaze"))
+        else:
+            roots.append(os.path.join(home, ".cache", "blaze"))
+        roots.append(os.path.join(home, ".blaze"))
+    blaze_home = os.environ.get("BLAZE_HOME", "")
+    if blaze_home:
+        roots.append(blaze_home)
+    return roots
+
+
+def default_scan_roots() -> list[str]:
+    roots = ["/tmp", "/var/tmp", "/dev/shm"]
+    tmpdir = os.environ.get("TMPDIR", "")
+    if tmpdir and tmpdir not in roots:
+        roots.append(tmpdir)
+    return roots
+
+
+def default_registry_path() -> str:
+    home = os.environ.get("HOME", "")
+    state_home = os.environ.get("XDG_STATE_HOME")
+    if state_home:
+        base = state_home
+    else:
+        base = os.path.join(home, ".local", "state")
+    return os.path.join(base, "crewship", "blaze-outputs.txt")
+
+
+def parse_args(argv: list[str]) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(
+        prog="blaze-output-guard",
+        description="Prune old Blaze build outputs and enforce the Blaze output size cap.",
+    )
+    parser.add_argument("--max-bytes", type=parse_bytes, default=DEFAULT_MAX_BYTES)
+    parser.add_argument("--max-age-minutes", type=float, default=DEFAULT_MAX_AGE_MINUTES)
+    parser.add_argument("--active-seconds", type=int, default=DEFAULT_ACTIVE_SECONDS)
+    parser.add_argument("--scan-depth", type=int, default=DEFAULT_SCAN_DEPTH)
+    parser.add_argument("--cache-root", action="append", default=[])
+    parser.add_argument("--scan-root", action="append", default=[])
+    parser.add_argument("--registry", default="")
+    parser.add_argument("--proc-root", default="/proc")
+    parser.add_argument("--dry-run", action="store_true")
+    return parser.parse_args(argv)
+
+
+def main(argv: list[str]) -> int:
+    args = parse_args(argv)
+    home = os.environ.get("HOME", "")
+    cache_roots = args.cache_root or default_cache_roots()
+    scan_roots = args.scan_root or default_scan_roots()
+    registry_path = args.registry or default_registry_path()
+    exact_protected, protected_ancestors = protected_paths(home, cache_roots, registry_path)
+    now = time.time()
+    units = build_units(
+        cache_roots,
+        scan_roots,
+        registry_path,
+        args.scan_depth,
+        exact_protected,
+        protected_ancestors,
+    )
+    for unit in units:
+        unit.size, unit.last_used = measure_tree(unit.path)
+    refs = ProcessRefs(args.proc_root)
+    max_age_seconds = args.max_age_minutes * 60
+    total_bytes = sum(unit.size for unit in units)
+    removed_units = 0
+    removed_bytes = 0
+    active_units = 0
+
+    def try_remove(unit: Unit, reason: str) -> bool:
+        nonlocal total_bytes, removed_units, removed_bytes
+        hold = active_reason(unit, now, args.active_seconds, refs)
+        if hold:
+            print(f"guard: keep path={unit.path} reason={hold} bytes={unit.size}", flush=True)
+            return False
+        if remove_unit(unit, args.dry_run):
+            total_bytes -= unit.size
+            removed_units += 1
+            removed_bytes += unit.size
+            action = "would_remove" if args.dry_run else "remove"
+            print(
+                f"guard: {action} path={unit.path} reason={reason} bytes={unit.size} "
+                f"last_used={int(unit.last_used)}",
+                flush=True,
+            )
+            return True
+        return False
+
+    unused: list[Unit] = []
+    for unit in units:
+        hold = active_reason(unit, now, args.active_seconds, refs)
+        if hold:
+            active_units += 1
+            print(f"guard: keep path={unit.path} reason={hold} bytes={unit.size}", flush=True)
+            continue
+        if max_age_seconds > 0 and unit.kind != "source" and now - unit.last_used > max_age_seconds:
+            if try_remove(unit, "expired"):
+                continue
+        unused.append(unit)
+    unused.sort(key=lambda item: (item.last_used, item.path))
+    for unit in unused:
+        if total_bytes <= args.max_bytes:
+            break
+        try_remove(unit, "cap")
+
+    over_cap = max(0, total_bytes - args.max_bytes)
+    print(
+        f"guard: total_bytes={total_bytes} cap_bytes={args.max_bytes} units={len(units)} "
+        f"removed_units={removed_units} removed_bytes={removed_bytes} "
+        f"active_units={active_units} over_cap_bytes={over_cap} dry_run={int(args.dry_run)}",
+        flush=True,
+    )
+    return 0
+
+
+if __name__ == "__main__":
+    sys.argv[0] = "blaze-output-guard"
+    raise SystemExit(main(sys.argv[1:]))

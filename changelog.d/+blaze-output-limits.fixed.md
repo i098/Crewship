@@ -1,0 +1,1 @@
+Blaze build targets outside `~/.cache/blaze`, including custom `CARGO_TARGET_DIR` and `--target-dir` folders and temporary directories, now prune automatically and stay under a 32 GiB account cap, `/tmp` mounts carry a per-user block hard limit, and the output guard no longer depends on `blaze cache gc`; active build outputs locked or opened by a running build are never removed.

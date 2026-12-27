@@ -1,0 +1,93 @@
+#!/bin/sh
+set -eu
+
+target=${1-}
+if [ -z "$target" ] || [ "$#" -lt 2 ]; then
+  echo "usage: blaze-output-lock <target-dir> <command...>" >&2
+  exit 2
+fi
+shift
+
+canonical() {
+  if command -v realpath >/dev/null 2>&1; then
+    realpath -m -- "$1"
+  else
+    printf '%s\n' "$1"
+  fi
+}
+
+case "$target" in
+  /*) ;;
+  *) target="$PWD/$target" ;;
+esac
+target=$(canonical "$target")
+
+protected=0
+case "$target" in
+  /|/home|/tmp|/var|/var/tmp|/dev/shm|/etc|/usr|/opt|/run|/nix|/boot|/proc|/sys|\
+  /etc/*|/usr/*|/opt/*|/run/*|/nix/*|/boot/*|/proc/*|/sys/*)
+    protected=1
+    ;;
+esac
+
+home=${HOME:-}
+if [ -n "$home" ]; then
+  home=$(canonical "$home")
+  if [ "$target" = "$home" ]; then
+    protected=1
+  fi
+  case "$home/" in
+    "$target"/*) protected=1 ;;
+  esac
+fi
+
+check_cache_root() {
+  cache=$1
+  [ -n "$cache" ] || return 0
+  cache=$(canonical "$cache")
+  if [ "$target" = "$cache" ]; then
+    protected=1
+  fi
+  case "$cache/" in
+    "$target"/*) protected=1 ;;
+  esac
+  case "$target" in
+    "$cache/toolchains"|"$cache/toolchains/"*|"$cache/v2"|"$cache/v2/"*)
+      protected=1
+      ;;
+  esac
+}
+
+if [ -n "$home" ]; then
+  check_cache_root "$home/.cache/blaze"
+  check_cache_root "$home/.blaze"
+fi
+check_cache_root "${XDG_CACHE_HOME:+$XDG_CACHE_HOME/blaze}"
+check_cache_root "${BLAZE_HOME:-}"
+
+if [ -e "$target/.git" ]; then
+  protected=1
+fi
+
+if [ "$protected" = 1 ]; then
+  echo "blaze-output-lock: not locking protected target $target" >&2
+  exec "$@"
+fi
+
+state_home=${XDG_STATE_HOME:-${HOME:-}/.local/state}
+state_dir=${state_home}/crewship
+registry=${state_dir}/blaze-outputs.txt
+if ! mkdir -p -- "$target" "$state_dir" 2>/dev/null; then
+  exec "$@"
+fi
+if [ ! -f "$registry" ] || ! grep -Fqx -- "$target" "$registry" 2>/dev/null; then
+  printf '%s\n' "$target" >> "$registry" 2>/dev/null || true
+fi
+
+lock="$target/.blaze-guard-lock"
+if : >> "$lock" 2>/dev/null; then
+  if command -v flock >/dev/null 2>&1; then
+    exec flock -s "$lock" "$@"
+  fi
+fi
+exec "$@"
