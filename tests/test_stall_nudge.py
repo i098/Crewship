@@ -2,6 +2,7 @@
 
 import json
 import os
+import random
 import subprocess
 import time
 from datetime import datetime, timezone
@@ -299,3 +300,117 @@ def test_board_clause_only_for_board_reason(host):
     host.note(400)
     assert host.run().returncode == 0
     assert "Lavish" not in host.sends[0]
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        "header\twake\n",
+        "now\twake\n",
+        "WAKE_MAX\twake\n",
+        "-100\tw\n",
+        "+100\tw\n",
+        "12.5\tw\n",
+        "\t1000\n",
+        "\n",
+        " 100\tw\n",
+        "123abc\tw\n",
+    ],
+)
+def test_non_numeric_wake_queue_line_is_ignored(host, content):
+    (host.home / "state/.wake-queue").write_text(content)
+    result = host.run()
+    assert result.returncode == 0
+    assert result.stderr == ""
+    assert host.sends == []
+
+
+@pytest.mark.parametrize("bad_line", ["header\twake\n", "now\twake\n"])
+def test_non_numeric_wake_queue_line_does_not_block_valid_wake(host, bad_line):
+    overdue = int(time.time() - 700)
+    (host.home / "state/.wake-queue").write_text(f"{bad_line}{overdue}\tw\n")
+    result = host.run()
+    assert result.returncode == 0
+    assert result.stderr == ""
+    assert "nudged default:w2:pZ: a wake waits" in result.stdout
+    assert len(host.sends) == 1
+
+
+def test_non_numeric_wake_queue_line_does_not_block_note_or_board(host):
+    (host.home / "state/.wake-queue").write_text("header\twake\n")
+    host.note(50)
+    note_result = host.run()
+    assert note_result.returncode == 0
+    assert "an operator note waits" in note_result.stdout
+    assert len(host.sends) == 1
+
+    (host.home / "state/inbox/a.note").unlink()
+    host.stamp(400)
+    host.board(age=400)
+    board_result = host.run()
+    assert board_result.returncode == 0
+    assert "Lavish board" in board_result.stdout
+    assert len(host.sends) == 2
+
+
+@pytest.mark.parametrize("epoch", ["08", "09"])
+def test_leading_zero_wake_epoch_is_parsed_as_decimal(host, epoch):
+    (host.home / "state/.wake-queue").write_text(f"{epoch}\tw\n")
+    result = host.run()
+    assert result.returncode == 0
+    assert result.stderr == ""
+    assert "nudged default:w2:pZ: a wake waits" in result.stdout
+    assert len(host.sends) == 1
+
+
+def test_wake_queue_mixed_lines_select_smallest_numeric_epoch(host):
+    rng = random.Random(1947)
+    bad_fields = [
+        "header",
+        "now",
+        "WAKE_MAX",
+        "GAP",
+        "last",
+        "oldest_wake",
+        "foo",
+        "",
+        "-5",
+        "+5",
+        "12.3",
+        " 100",
+        "100 ",
+        "12x",
+        "\t1",
+    ]
+    queue = host.home / "state/.wake-queue"
+    for _ in range(100):
+        host.stamp(400)
+        now = int(time.time())
+        rows = []
+        valid = []
+        for _ in range(rng.randint(1, 6)):
+            kind = rng.choice(["bad", "fresh", "overdue", "leading_zero"])
+            if kind == "bad":
+                rows.append(f"{rng.choice(bad_fields)}\twake")
+            elif kind == "fresh":
+                epoch = now - rng.randint(10, 550)
+                valid.append(epoch)
+                rows.append(f"{epoch}\tw" if rng.random() < 0.5 else f"{epoch}\t1\tcheck\tk\tmsg")
+            elif kind == "overdue":
+                epoch = now - rng.randint(650, 50000)
+                valid.append(epoch)
+                rows.append(f"{epoch}\tw" if rng.random() < 0.5 else f"{epoch}\t2\tcheck\tk\tmsg")
+            else:
+                epoch_text = rng.choice(["08", "09"])
+                valid.append(int(epoch_text))
+                rows.append(f"{epoch_text}\tw")
+        rng.shuffle(rows)
+        queue.write_text("\n".join(rows) + "\n")
+        before = len(host.sends)
+        result = host.run()
+        assert result.returncode == 0, rows
+        assert result.stderr == "", rows
+        expected_send = bool(valid) and (now - min(valid)) > 600
+        assert (len(host.sends) > before) is expected_send, rows
+        if expected_send:
+            assert "a wake waits" in result.stdout, rows
