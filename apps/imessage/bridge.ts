@@ -449,7 +449,9 @@ const startups = TRANSPORTS.map((name) => {
   };
   lines.push(line);
   const started = startLine(name).then((ready) => {
-    Object.assign(line, ready);
+    // Keep the lineHealth-tracking messages wrapper defined above instead of overwriting it with ready.messages.
+    const { messages: _messages, ...rest } = ready;
+    Object.assign(line, rest);
     lineHealth.set(name, { connected: true });
     return ready;
   }).catch((e) => {
