@@ -4,10 +4,13 @@ The reporter runs against a fixture home and a stub `herdr` command that
 records what would be reported, so the live Herdr session is never touched.
 """
 
+import base64
 import importlib.util
 import json
 import os
+import pty
 import re
+import select
 import shutil
 import subprocess
 import time
@@ -15,6 +18,7 @@ import tomllib
 from pathlib import Path
 
 import pytest
+import yaml
 
 ROOT = Path(__file__).parents[1]
 REPORTER = ROOT / "blueprint/maintenance/herdr-spaces.py"
@@ -47,6 +51,22 @@ def rex_eval(expr):
     return ts(expr, "rex-sidebar.ts")
 
 
+def osc_pairs(sequence):
+    assert sequence.startswith("\x1b]7501;") and sequence.endswith("\x1b\\")
+    pairs = {}
+    for part in sequence[7:-2].split(":"):
+        key, sep, value = part.partition("=")
+        assert sep and key and key not in pairs
+        assert len(key.encode()) <= 16
+        assert re.fullmatch(r"[A-Za-z0-9_.,+/=-]*", value)
+        pairs[key] = value
+    return pairs
+
+
+def osc_decoded(pairs, key):
+    return base64.b64decode(pairs[key], validate=True).decode("utf-8")
+
+
 needs_bun = pytest.mark.skipif(not shutil.which("bun"), reason="needs bun")
 
 
@@ -75,6 +95,13 @@ def test_rex_progress_tracks_omp_todos_across_phases():
                                                "isError": True, "details": {"phases": []}}}]
     assert ts(f'm.rexResume({json.dumps(entries)})') == plan
     assert ts('m.rexPlan([])') == {}
+
+
+@needs_bun
+def test_rex_question_decodes_html_entities_once():
+    ts = rex_eval
+    assert ts('m.rexQuestion({html:"<legend>Use &amp;lt;tag&amp;gt; now</legend>"})') == "Use &lt;tag&gt; now"
+    assert ts('m.rexQuestion({html:"<legend>A &amp;amp; B &lt;ok&gt; &#39;x&#39;</legend>"})') == "A &amp; B <ok> 'x'"
 
 
 @needs_bun
@@ -141,6 +168,7 @@ await on.session_shutdown();
     raw = subprocess.check_output(["bun", "-e", code], env=env, cwd=tmp_path, text=True, timeout=10)
     row = json.loads(raw)
     assert (row["name"], row["detail"], row["progress"], row["icon"]) == ("Auth", "Check refresh", "1/2", "\uf0c3")
+    assert (row["state"], row["kind"], row["block"]) == ("idle", "worker", "block:demo")
     assert "PRIVATE_ARGUMENT" not in raw
     assert not list((tmp_path / "crewship/rex").iterdir())
 
@@ -174,7 +202,8 @@ case "$1 $2" in
   "window rename") [ "$3 $4 $5 $6" = "-s session:demo window:abcd1234 --" ] || exit 1
                    printf '%s\\n' "$7" >> "{tmp_path}/labels" ;;
   "block call") echo '{{"records":[{{"app":"omp","state":"working"}}]}}' ;;
-  "do "*) echo '{{"working":2,"total":5,"blocked":1}}' ;;
+  "do "*) [ "$2 $3" = "-b block:demo" ] || exit 1
+          echo '{{"working":2,"total":5,"blocked":1}}' ;;
 esac
 """, 0o755)
     view = tmp_path / "view"
@@ -237,6 +266,337 @@ def test_rex_crew_view_groups_workers_and_ignores_expired_reports(tmp_path):
     assert [line[-1] for line in rows[::2]] == ["○", "!", "×", "●", "✓"]
     assert len({len(line) for line in output.splitlines()[::2]}) == 1
     assert all("Run tests" in row for row in rows[1::2])
+
+
+@needs_bun
+def test_rex_osc_reports_map_states_kinds_and_progress():
+    sequences = rex_eval("""(() => {
+      const work = {worker: true};
+      const report = (topic, value, role = work) => m.oscReport(m.rexRow(topic, value, role));
+      return {
+        working: report("Fix login", {state:"working", done:2, total:5, step:"Run regression tests", tool:"test"}),
+        fallback: report("Build", {state:"working", tool:"build"}),
+        supervisor: report("firstmate", {state:"working", tool:"work", peers:{working:2, total:5, blocked:1}}, {}),
+        blocked: report("Tests", {state:"blocked", kind:"permission", reason:"Approve the command", done:1, total:2}),
+        question: report("Tests", {state:"blocked"}),
+        auth: report("Tests", {state:"blocked", kind:"auth"}),
+        error: report("Auth", {state:"error", reason:"Token expired", done:1, total:2}),
+        failed: report("Auth", {state:"error"}),
+        done: report("Auth", {state:"done", done:3, total:3}),
+        idle: report("Auth", {state:"idle", step:"Review the diff"}),
+        clamped: report("Auth", {state:"working", progress:165}),
+        negative: report("Auth", {state:"working", progress:-4}),
+        unknown: report("Auth", {state:"running"}),
+      };
+    })()""")
+    records = {name: osc_pairs(sequence) for name, sequence in sequences.items()}
+    for sequence in sequences.values():
+        assert len(sequence.encode()) <= 4096
+    for pairs in records.values():
+        assert pairs["app"] == "omp" and "id" not in pairs
+        assert len(osc_decoded(pairs, "title")) > 0
+    working = records["working"]
+    assert working["state"] == "working" and working["progress"] == "40"
+    assert "kind" not in working
+    assert osc_decoded(working, "title") == "Fix login"
+    assert osc_decoded(working, "msg") == "Run regression tests"
+    fallback = records["fallback"]
+    assert fallback["state"] == "working" and "progress" not in fallback and "kind" not in fallback
+    assert osc_decoded(fallback, "title") == "Build"
+    assert osc_decoded(fallback, "msg") == "Building"
+    supervisor = records["supervisor"]
+    assert supervisor["state"] == "working" and supervisor["progress"] == "40"
+    assert osc_decoded(supervisor, "msg") == "2/5 active · 1 waiting"
+    for name, kind, message in (
+        ("blocked", "permission", "Approve the command"),
+        ("question", "question", "Waiting for input"),
+        ("auth", "auth", "Waiting for sign-in"),
+    ):
+        pairs = records[name]
+        assert pairs["state"] == "blocked" and pairs["kind"] == kind
+        assert "progress" not in pairs
+        assert osc_decoded(pairs, "msg") == message
+    error = records["error"]
+    assert error["state"] == "error" and "kind" not in error and "progress" not in error
+    assert osc_decoded(error, "msg") == "Token expired"
+    assert osc_decoded(records["failed"], "msg") == "Run failed"
+    done = records["done"]
+    assert done["state"] == "done" and "progress" not in done and "kind" not in done
+    assert osc_decoded(done, "msg") == "Turn finished"
+    idle = records["idle"]
+    assert idle["state"] == "idle" and "progress" not in idle
+    assert osc_decoded(idle, "msg") == "Review the diff"
+    assert records["clamped"]["progress"] == "100"
+    assert records["negative"]["progress"] == "0"
+    assert records["unknown"]["state"] == "idle"
+    assert osc_decoded(records["unknown"], "msg") == "Idle"
+
+
+@needs_bun
+def test_rex_status_mapping_keeps_tab_progress_and_wait_kinds():
+    mapped = rex_eval("""(() => {
+      const work = {worker: true};
+      const rows = {
+        blocked: m.rexRow("Tests", {state:"blocked", kind:"permission", reason:"Approve", done:1, total:2, tool:"test"}, work),
+        error: m.rexRow("Tests", {state:"error", reason:"Token\\nexpired", done:1, total:2, tool:"test"}, work),
+        idle: m.rexRow("Auth", {state:"idle", step:"Check refresh", tool:"test"}, work),
+        working: m.rexRow("Auth", {state:"working", step:"Check refresh", tool:"test"}, work),
+        unknown: m.rexRow("Auth", {state:"weird", tool:"test"}, work),
+      };
+      return {rows, titles: Object.fromEntries(Object.entries(rows).map(([k, r]) => [k, m.rexTitle(r)]))};
+    })()""")
+    rows = mapped["rows"]
+    assert (rows["blocked"]["detail"], rows["blocked"]["waitKind"]) == ("Approve", "permission")
+    assert rows["blocked"]["progress"] == "1/2"
+    assert rows["blocked"]["icon"] == "\uf0c3"
+    assert "percent" not in rows["blocked"]
+    assert mapped["titles"]["blocked"] == f"{BLANK}\uf0c3 Tests · 1/2 !"
+    assert rows["error"]["detail"] == "Token expired"
+    assert rows["error"]["progress"] == "1/2"
+    assert "percent" not in rows["error"]
+    assert mapped["titles"]["error"] == f"{BLANK}\uf0c3 Tests · 1/2 ×"
+    assert (rows["idle"]["detail"], rows["idle"]["progress"]) == ("Check refresh", "")
+    assert (rows["working"]["detail"], rows["working"]["progress"]) == ("Check refresh", "")
+    assert rows["unknown"]["state"] == "idle" and rows["unknown"]["detail"] == "Idle"
+
+
+@needs_bun
+def test_rex_osc_report_limits_and_control_character_stripping():
+    title = "a" * 191 + "é"
+    message = "a" * 2047 + "é"
+    rows = {
+        "boundary": {"state": "working", "name": title, "detail": message},
+        "huge": {"state": "blocked", "waitKind": "permission", "name": "😀" * 200, "detail": "😀" * 1200},
+        "weird": {
+            "state": "working",
+            "name": "Bad\nName\t\x1b[31m\u202e",
+            "detail": "Line one\r\nline two\x00\x7f\x85\u202e end",
+        },
+        "empty": {"state": "working", "name": "\x00\n\u202e", "detail": "\x00\t\u202e"},
+    }
+    sequences = rex_eval(
+        f"Object.fromEntries(Object.entries({json.dumps(rows)}).map(([k, row]) => [k, m.oscReport(row)]))"
+    )
+    parsed = {}
+    for name, sequence in sequences.items():
+        assert len(sequence.encode()) <= 4096
+        parsed[name] = osc_pairs(sequence)
+    boundary = parsed["boundary"]
+    assert osc_decoded(boundary, "title") == "a" * 191
+    assert osc_decoded(boundary, "msg") == "a" * 2047
+    huge = parsed["huge"]
+    assert huge["state"] == "blocked" and huge["kind"] == "permission"
+    assert len(huge["title"]) <= 256 and len(huge["msg"]) <= 2732
+    huge_title = osc_decoded(huge, "title")
+    huge_msg = osc_decoded(huge, "msg")
+    assert len(huge_title.encode()) <= 192 and len(huge_msg.encode()) <= 2048
+    assert "\ufffd" not in huge_title and "\ufffd" not in huge_msg
+    weird = parsed["weird"]
+    for key in ("title", "msg"):
+        decoded = osc_decoded(weird, key)
+        assert decoded
+        assert not any(ord(ch) < 32 or ord(ch) == 127 or 0x80 <= ord(ch) <= 0x9F or ch == "\u202e" for ch in decoded)
+    assert osc_decoded(weird, "title").startswith("Bad Name")
+    assert osc_decoded(weird, "msg").startswith("Line one line two")
+    empty = parsed["empty"]
+    assert empty["state"] == "working" and "title" not in empty and "msg" not in empty
+
+
+@needs_bun
+def test_rex_events_emit_osc_status_and_clear_on_shutdown(tmp_path):
+    view = tmp_path / "view"
+    view.write_text(json.dumps(dict(
+        window_id="window:abcd1234", session_id="session:demo", label="fm-test",
+        layers=[dict(blocks=[dict(block_id="block:demo")])],
+    )))
+    write(tmp_path / "rex", f"""#!/bin/sh
+case "$2 $3" in
+  "window inspect") cat "{view}" ;;
+  "window rename") : ;;
+  "do "*) echo '{{"working":0,"total":0,"blocked":0}}' ;;
+esac
+""", 0o755)
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("HERDR_", "OMPCODE", "FM_", "REX_"))}
+    env.update(XDG_RUNTIME_DIR=str(tmp_path), TERM_PROGRAM="rex", REX_BLOCK="block:demo",
+               REX_BIN_DIR=str(tmp_path), FM_TASK_ID="test", FM_HOME=str(tmp_path))
+    code = """
+import ext from __EXT__;
+import fs from "node:fs";
+const on = {};
+ext({on: (key, handler) => on[key] = handler});
+const ctx = {hasUI: true, cwd: process.cwd(), sessionManager: {getSessionName: () => "Auth PR #123"}};
+const dir = "crewship/rex";
+async function waitFor(check) {
+  for (let i = 0; i < 600; i++) {
+    const file = fs.existsSync(dir) && fs.readdirSync(dir).find(f => f.endsWith(".json"));
+    if (file) {
+      try {
+        const row = JSON.parse(fs.readFileSync(dir + "/" + file, "utf8"));
+        if (check(row)) return row;
+      } catch {}
+    }
+    await Bun.sleep(5);
+  }
+  throw new Error("timeout");
+}
+on.session_start({}, ctx);
+await waitFor(r => r.state === "idle");
+on.agent_start({}, ctx);
+await waitFor(r => r.state === "working");
+on.tool_execution_end({toolName: "todo", result: {details: {phases: [{tasks: [
+  {status: "completed"}, {status: "completed"},
+  {status: "in_progress", content: "Run regression tests"}, {status: "pending"}, {status: "pending"}
+]}]}}}, ctx);
+await waitFor(r => r.progress === "2/5" && r.detail === "Run regression tests");
+on.tool_execution_start({toolCallId: "bash1", toolName: "bash", args: {command: "pytest"}}, ctx);
+await waitFor(r => r.icon === "\uf0c3" && r.percent === 40 && r.progress === "2/5");
+on.tool_approval_requested({approvalId: "a1", toolName: "bash", prompt: {compact: "Approve command: rm -rf tmp"}}, ctx);
+await waitFor(r => r.state === "blocked" && r.waitKind === "permission" && r.detail === "Approve command: rm -rf tmp");
+on.tool_approval_resolved({approvalId: "a1"}, ctx);
+await waitFor(r => r.state === "working" && r.percent === 40);
+on.tool_execution_start({toolCallId: "ask1", toolName: "ask", args: {html: "<form><fieldset><legend>Which color?</legend></fieldset></form>"}}, ctx);
+await waitFor(r => r.state === "blocked" && r.waitKind === "question" && r.detail === "Which color?");
+on.tool_execution_end({toolCallId: "ask1", toolName: "ask", result: {}}, ctx);
+await waitFor(r => r.state === "working");
+on.plan_review_requested({reviewId: "r1", title: "Ship it?"}, ctx);
+await waitFor(r => r.state === "blocked" && r.waitKind === "permission" && r.detail === "Review plan: Ship it?");
+on.plan_review_resolved({reviewId: "r1"}, ctx);
+await waitFor(r => r.state === "working");
+on.agent_end({messages: [{role: "assistant", stopReason: "error", errorMessage: "Provider failed"}]}, ctx);
+await waitFor(r => r.state === "error" && r.detail === "Provider failed");
+on.agent_start({}, ctx);
+await waitFor(r => r.state === "working");
+on.agent_end({messages: [{role: "assistant", stopReason: "stop"}]}, ctx);
+await waitFor(r => r.state === "done" && r.detail === "Turn finished");
+await on.session_shutdown();
+""".replace("__EXT__", json.dumps(str(ROOT / "blueprint/config/rex-sidebar.ts")))
+    master, slave = pty.openpty()
+    proc = subprocess.Popen(
+        ["bun", "-e", code], env=env, cwd=tmp_path, stdin=subprocess.DEVNULL,
+        stdout=slave, stderr=subprocess.PIPE, close_fds=True,
+    )
+    os.close(slave)
+    output = b""
+    deadline = time.monotonic() + 20
+    while True:
+        ready, _, _ = select.select([master], [], [], 0.05)
+        if ready:
+            try:
+                chunk = os.read(master, 4096)
+            except OSError:
+                chunk = b""
+            if chunk:
+                output += chunk
+                continue
+        if proc.poll() is not None:
+            while True:
+                try:
+                    chunk = os.read(master, 4096)
+                except OSError:
+                    break
+                if not chunk:
+                    break
+                output += chunk
+            break
+        if time.monotonic() > deadline:
+            proc.kill()
+            proc.wait()
+            os.close(master)
+            pytest.fail("rex extension did not finish")
+    os.close(master)
+    stderr = proc.stderr.read().decode("utf-8", "replace")
+    assert proc.returncode == 0, stderr
+    text = output.decode("utf-8", "replace")
+    sequences = re.findall(r"\x1b\]7501;.*?\x1b\\", text)
+    assert sequences
+    records = [osc_pairs(sequence) for sequence in sequences[:-1]]
+    assert osc_pairs(sequences[-1]) == {"state": "clear"}
+    assert records[0]["state"] == "idle"
+    for sequence, record in zip(sequences[:-1], records):
+        assert len(sequence.encode()) <= 4096
+        assert record["app"] == "omp" and "id" not in record
+        for key in ("title", "msg"):
+            if key in record:
+                decoded = osc_decoded(record, key)
+                assert not any(ord(ch) < 32 or ord(ch) == 127 or 0x80 <= ord(ch) <= 0x9F or ch == "\u202e" for ch in decoded)
+    working = [r for r in records if r["state"] == "working"]
+    assert all("kind" not in r for r in working)
+    assert any(osc_decoded(r, "title") == "Auth" for r in working)
+    assert any(r.get("progress") == "40" and osc_decoded(r, "msg") == "Run regression tests" for r in working)
+    blocked = [r for r in records if r["state"] == "blocked"]
+    assert [(r["kind"], osc_decoded(r, "msg")) for r in blocked] == [
+        ("permission", "Approve command: rm -rf tmp"),
+        ("question", "Which color?"),
+        ("permission", "Review plan: Ship it?"),
+    ]
+    assert all("progress" not in r for r in blocked)
+    errors = [r for r in records if r["state"] == "error"]
+    assert len(errors) == 1 and "progress" not in errors[0] and "kind" not in errors[0]
+    assert osc_decoded(errors[0], "msg") == "Provider failed"
+    done = [r for r in records if r["state"] == "done"]
+    assert len(done) == 1 and "progress" not in done[0] and osc_decoded(done[0], "msg") == "Turn finished"
+    assert not list((tmp_path / "crewship/rex").iterdir())
+
+
+@needs_bun
+def test_rex_crew_agents_reads_runtime_reports(tmp_path):
+    folder = tmp_path / "crewship/rex"
+    folder.mkdir(parents=True)
+    now = time.time() * 1000
+    rows = [
+        dict(kind="worker", group="a", name="Login", detail="Run tests", state="working", progress="2/5",
+             icon="\uf0c3", block="block:11111111-1111-1111-1111-111111111111", cwd="/home/crew/a", started=1, at=now),
+        dict(kind="secondmate", group="b", name="api", detail="Waiting for input", state="blocked", progress="",
+             waitKind="question", block="block:22222222-2222-2222-2222-222222222222", cwd="/home/crew/b", started=2, at=now),
+        dict(kind="firstmate", group="root", name="Firstmate", detail="Idle", state="idle", progress="",
+             block="block:33333333-3333-3333-3333-333333333333", cwd="/home/crew/root", started=0, at=now),
+        dict(kind="worker", group="a", name="Expired", detail="Run tests", state="working", progress="1/2",
+             block="block:44444444-4444-4444-4444-444444444444", cwd="/home/crew/e", started=3, at=0),
+        dict(kind="worker", group="a", name="NoBlock", detail="Run tests", state="working", progress="1/2",
+             block="", cwd="/home/crew/n", started=4, at=now),
+    ]
+    for index, row in enumerate(rows):
+        (folder / f"{index}.json").write_text(json.dumps(row))
+    output = subprocess.check_output(
+        ["bun", ROOT / "blueprint/maintenance/rex-crew", "--agents"],
+        text=True, env={**os.environ, "XDG_RUNTIME_DIR": str(tmp_path)},
+    )
+    agents = json.loads(output)["result"]["agents"]
+    assert [agent["terminal_title_stripped"] for agent in agents] == ["Firstmate", "api", "Login"]
+    assert [agent["tokens"]["who"] for agent in agents] == ["firstmate", "api", ""]
+    assert [agent["agent_status"] for agent in agents] == ["idle", "blocked", "working"]
+    assert [agent["pane_id"] for agent in agents] == [
+        "block:33333333-3333-3333-3333-333333333333",
+        "block:22222222-2222-2222-2222-222222222222",
+        "block:11111111-1111-1111-1111-111111111111",
+    ]
+    assert [agent["cwd"] for agent in agents] == ["/home/crew/root", "/home/crew/b", "/home/crew/a"]
+    assert all(set(agent) == {"pane_id", "agent_status", "cwd", "terminal_title_stripped", "tokens"} for agent in agents)
+    assert all(set(agent["tokens"]) == {"who"} for agent in agents)
+
+
+@needs_bun
+def test_rex_box_instructions_are_removed_and_omp_root_status_is_disabled():
+    def read(name):
+        return (ROOT / name).read_text()
+
+    assert "rex-crew" not in read("SETUP.md")
+    assert "rex-crew" not in read("docs/rex.md")
+    assert "split-pane" not in read("docs/rex.md")
+    configuration = read("docs/configuration.md")
+    for phrase in ("#### Two-line crew view", "rex split", "--split=left", "rex-crew --once", "| `rex-crew`"):
+        assert phrase not in configuration
+    assert "rex-crew --agents" in configuration
+    assert "terminal.programStatus: false" in configuration
+    assert "rex-crew" not in read("tools/npm/crewship.js")
+    assert "rex-crew" not in read("tools/npm/README.md")
+    readme = read("README.md")
+    highlights = readme.split("## Features", 1)[1].split("\n## ", 1)[0]
+    assert "Rex crew view" not in highlights
+    assert "Rex sidebar" in highlights and "Activity view" in highlights
+    omp = yaml.safe_load(read("blueprint/config/omp.yml"))
+    assert omp["terminal"]["programStatus"] is False
+
 
 
 @needs_bun

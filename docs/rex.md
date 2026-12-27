@@ -91,10 +91,9 @@ Sessions reach only localhost, unless the host sends the `agent` account's web t
 
 Firstmate runs in the first tab.
 Each secondmate gets its own session with its crewmates below it.
-Choose **All Tabs** for that order or **Activity** to group tasks by state.
-For a live two-line view, run `rex-crew` in another tab on the VPS.
+Choose **All Tabs** for that order or **Activity** to group tasks by state and see each agent's current step, wait reason and error.
 Use the arrow keys and Enter to open an agent.
-See [sidebar settings and progress](configuration.md#rex-sidebar) for icon settings and the split-pane command.
+See [sidebar settings and progress](configuration.md#rex-sidebar) for icon and status settings.
 
 ## Troubleshooting
 

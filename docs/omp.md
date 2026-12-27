@@ -428,4 +428,10 @@ Because the seed is first-write-only, an edit to `blueprint/config/omp.yml` neve
 
 2. Merge the changes you want into `~/.omp/agent/config.yml` by hand, or use `/settings` and `/model` in a session.
 
+3. To let the Crewship Rex sidebar extension own the root OSC 7501 record, turn off omp's own root record and start a new interactive omp session:
+
+   ```bash
+   omp config set terminal.programStatus false
+   ```
+
 To upgrade omp itself, update Crewship (the bump-nix-pins job moves the omp pin in `nix/pkgs/pins.json`), then run `./ship.sh switch`: it links the pinned omp into `~/.local/bin/omp`.
