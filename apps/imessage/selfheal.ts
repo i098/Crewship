@@ -11,17 +11,18 @@ import { pathToFileURL } from "node:url";
 import { readActive } from "./ownership.ts";
 
 type Env = Record<string, string | undefined>;
-type State = { pending: boolean; fails: number; alerted: boolean };
+type State = { pending: boolean; fails: number; alerted: boolean; deployAlerted: boolean; checkAlerted: boolean };
 
 const home = (env: Env) => env.HOME || homedir();
 export const stateDir = (env: Env = process.env) => env.STATE_DIRECTORY || `${home(env)}/.local/state/fm-imessage`;
 const stateFile = (env: Env) => `${stateDir(env)}/selfheal.json`;
+const emptyState = (): State => ({ pending: false, fails: 0, alerted: false, deployAlerted: false, checkAlerted: false });
 
 export function loadState(env: Env = process.env): State {
   try {
-    return { pending: false, fails: 0, alerted: false, ...JSON.parse(readFileSync(stateFile(env), "utf8")) };
+    return { ...emptyState(), ...JSON.parse(readFileSync(stateFile(env), "utf8")) };
   } catch {
-    return { pending: false, fails: 0, alerted: false };
+    return emptyState();
   }
 }
 function saveState(env: Env, state: State) {
@@ -30,10 +31,12 @@ function saveState(env: Env, state: State) {
   renameSync(`${stateFile(env)}.tmp`, stateFile(env));
 }
 
-// The bridge reached a healthy beat: the last start worked.
+// The bridge reached a healthy beat: the last start worked. deployAlerted stays owned by deploy-failed/deploy-ok.
 export function markHealthy(env: Env = process.env) {
   const state = loadState(env);
-  if (state.pending || state.fails || state.alerted) saveState(env, { pending: false, fails: 0, alerted: false });
+  if (state.pending || state.fails || state.alerted || state.checkAlerted) {
+    saveState(env, { ...emptyState(), deployAlerted: state.deployAlerted });
+  }
 }
 
 const run = async (cmd: string[], env: Env, timeout = 30_000) => {
@@ -138,22 +141,95 @@ export class Turns {
   }
 }
 
-// One alert per failure run: a text through the line when it answers, else one status line for Firstmate.
+// One alert per outage: try the optional out-of-band relay command (FM_IMESSAGE_ALERT_RELAY_CMD, invoked as
+// `<cmd...> -- <message>` with no shell), else append one status line for Firstmate. Never calls fm-imessage because
+// exit 0 only means queued when the transport itself may be down.
 export async function alert(env: Env, message: string) {
-  const sent = await run([env.FM_IMESSAGE_SEND || "fm-imessage", "--key", "selfheal-failed", "--", message], { ...env, FM_IMESSAGE_WAIT_S: "0" }, 30_000).catch(() => undefined);
-  if (sent?.code === 0) return "text";
+  const relay = env.FM_IMESSAGE_ALERT_RELAY_CMD?.trim();
+  if (relay) {
+    const sent = await run([...relay.split(/\s+/), "--", message], env, 30_000).catch(() => undefined);
+    if (sent?.code === 0) return "relay";
+  }
   const file = env.FM_IMESSAGE_ALERT_STATUS || `${env.FM_HOME || home(env)}/state/imessage-selfheal.status`;
   mkdirSync(join(file, ".."), { recursive: true });
   appendFileSync(file, `failed [at=${Math.floor(Date.now() / 1000)}]: ${message}\n`);
   return "status";
 }
 
+// Report a skipped or failed deploy once per outage without blocking unrelated host switches on missing credentials.
+export async function onDeployFailed(env: Env = process.env, reason = "unknown reason") {
+  const state = loadState(env);
+  if (state.deployAlerted) return "suppressed";
+  state.deployAlerted = true;
+  if (state.alerted) {
+    saveState(env, state);
+    return "suppressed";
+  }
+  state.alerted = true;
+  saveState(env, state);
+  return alert(env, `iMessage deploy stopped: ${reason}`);
+}
+
+// Re-arm deploy outage alerts after a deploy succeeds.
+export function onDeployOk(env: Env = process.env) {
+  const state = loadState(env);
+  if (state.deployAlerted) {
+    state.deployAlerted = false;
+    saveState(env, state);
+  }
+}
+
+async function probeBridgeHealth(port: number): Promise<{ up: boolean; reason?: string }> {
+  try {
+    const res = await fetch(`http://127.0.0.1:${port}/health?transport=1`, {
+      headers: { "X-Firstmate": "1" },
+      signal: AbortSignal.timeout(5000),
+    });
+    const text = (await res.text()).trim();
+    if (!res.ok) {
+      return { up: false, reason: `transport health answered ${res.status}` };
+    }
+    if (text.startsWith("{")) {
+      const data = JSON.parse(text) as { ok?: boolean; transports?: Record<string, { connected?: boolean; lastError?: string }> };
+      if (data.ok === false) {
+        const down = Object.entries(data.transports || {}).filter(([, t]) => !t.connected).map(([n]) => n);
+        return { up: false, reason: down.length ? `disconnected transport: ${down.join(", ")}` : "no connected transport" };
+      }
+    }
+    return { up: true };
+  } catch {
+    return { up: false, reason: `does not answer /health on port ${port}` };
+  }
+}
+
+// Periodic check for the bridge outside the slot process: catches skipped deploys and disconnected transports once per outage.
+export async function onCheck(env: Env = process.env) {
+  const slot = readActive(stateDir(env));
+  const port = Number(env.FM_IMESSAGE_PORT || 8765);
+  const probe = slot ? await probeBridgeHealth(port) : { up: false, reason: "no active slot is deployed" };
+  const state = loadState(env);
+  if (probe.up) {
+    if (state.checkAlerted || state.alerted) {
+      state.checkAlerted = false;
+      state.alerted = false;
+      saveState(env, state);
+    }
+    return "ok";
+  }
+  if (state.alerted || state.checkAlerted) return "suppressed";
+  state.checkAlerted = true;
+  state.alerted = true;
+  saveState(env, state);
+  const reason = slot ? `slot ${slot} ${probe.reason}` : probe.reason;
+  return alert(env, `iMessage bridge is down: ${reason}`);
+}
+
 async function alertIfNeeded(env: Env, state: State, exhaustedSlot?: string) {
   if (state.alerted || (!exhaustedSlot && state.fails < 2)) return;
-  // A bridge that answers is healed: send nothing and forget the failures.
+  // A bridge that answers with a connected transport is healed: send nothing and forget the bridge failure.
   const port = Number(env.FM_IMESSAGE_PORT || 8765);
-  const up = await fetch(`http://127.0.0.1:${port}/health`, { headers: { "X-Firstmate": "1" }, signal: AbortSignal.timeout(5000) }).then((r) => r.ok, () => false);
-  if (up) return saveState(env, { pending: false, fails: 0, alerted: false });
+  const probe = await probeBridgeHealth(port);
+  if (probe.up) return saveState(env, { ...emptyState(), deployAlerted: state.deployAlerted });
   state.alerted = true;
   saveState(env, state);
   await alert(env, exhaustedSlot ? `iMessage slot ${exhaustedSlot} exhausted its retries; the bridge needs a human`
@@ -219,6 +295,10 @@ export function heartbeat(o: { env: Env; port: number; turns: Turns; stopping: (
 
 if (import.meta.main) {
   const mode = process.argv[2];
-  if (mode !== "start" && mode !== "failed") throw new Error("usage: selfheal.ts start|failed");
-  await (mode === "start" ? onStart() : onFailed()).catch(() => process.exit(1));
+  if (mode === "start") await onStart().catch(() => process.exit(1));
+  else if (mode === "failed") await onFailed().catch(() => process.exit(1));
+  else if (mode === "deploy-failed") await onDeployFailed(process.env, process.argv.slice(3).join(" ") || "unknown reason").catch(() => process.exit(1));
+  else if (mode === "deploy-ok") onDeployOk(process.env);
+  else if (mode === "check") await onCheck(process.env).catch(() => process.exit(1));
+  else throw new Error("usage: selfheal.ts start|failed|deploy-failed <reason>|deploy-ok|check");
 }

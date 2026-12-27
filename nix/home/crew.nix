@@ -8,7 +8,8 @@
 # generation or are no longer enabled.
 { lib, cs, config, pkgs, ... }:
 let
-  inherit (cs.doc) user home;
+  inherit (cs.doc) user home workspace;
+  firstmateDir = "${workspace}/firstmate";
   manageUserUnitsScript = pkgs.writeScript "crewship-manage-user-units" ''
     #!${pkgs.python3}/bin/python3
     import hashlib
@@ -196,6 +197,18 @@ let
           }
           credential_file="$HOME/.config/credstore.encrypted/photon-project-secret.cred"
           has_credentials=0
+          skip_reason="PHOTON_PROJECT_ID is not set or the photon-project-secret credential file is missing or empty"
+          bun_bin="${cs.callPkg ../pkgs/bun.nix { }}/bin/bun"
+          alert_deploy() {
+            [ -x "$HOME/.local/bin/imessage-selfheal.ts" ] || return 0
+            # Keep unrelated switches passing, but surface alert-script failures on stderr instead of discarding them.
+            # FM_IMESSAGE_SEND=false writes the status file directly so activation never waits on a live bridge.
+            arc=0
+            FM_HOME="${firstmateDir}" FM_IMESSAGE_SEND=false "$bun_bin" "$HOME/.local/bin/imessage-selfheal.ts" "$@" || arc=$?
+            if [ "$arc" -ne 0 ]; then
+              echo "crewship: warning: imessage-selfheal.ts $* exited $arc" >&2
+            fi
+          }
           if [ -s "$credential_file" ]; then
             if [ -n "''${PHOTON_PROJECT_ID:-}" ]; then
               has_credentials=1
@@ -203,7 +216,8 @@ let
               # manager does not; systemctl reads its value from this process.
               if ! manager_has PHOTON_PROJECT_ID; then
                 if ! "$ctl" --user import-environment PHOTON_PROJECT_ID >/dev/null 2>&1; then
-                  echo "crewship: iMessage deploy skipped: could not pass PHOTON_PROJECT_ID to the user manager" >&2
+                  skip_reason="could not pass PHOTON_PROJECT_ID to the user manager"
+                  echo "crewship: iMessage deploy skipped: $skip_reason" >&2
                   has_credentials=0
                 fi
               fi
@@ -212,17 +226,28 @@ let
             fi
           fi
           if [ "$has_credentials" -eq 0 ]; then
-            echo "crewship: iMessage deploy skipped: PHOTON_PROJECT_ID is not set or the photon-project-secret credential file is missing or empty" >&2
+            if [ "$skip_reason" = "PHOTON_PROJECT_ID is not set or the photon-project-secret credential file is missing or empty" ]; then
+              echo "crewship: iMessage deploy skipped: $skip_reason" >&2
+            fi
+            alert_deploy deploy-failed "$skip_reason"
           else
             export FM_DEPLOY_SYSTEMCTL=${config.systemd.user.systemctlPath} FM_IMESSAGE_DIR="$HOME/.local/share/crewship/imessage" PATH="${pkgs.util-linux}/bin:$PATH"
-            bun_bin="${cs.callPkg ../pkgs/bun.nix { }}/bin/bun"
             rc=0
             "$bun_bin" "$HOME/.local/bin/imessage-deploy.ts" needed || rc=$?
             # 3 means a staged bridge waits, 0 means none; any other code fails the switch.
             if [ "$rc" -eq 3 ]; then
-              "$bun_bin" "$HOME/.local/bin/imessage-deploy.ts"
-            elif [ "$rc" -ne 0 ]; then
+              drc=0
+              "$bun_bin" "$HOME/.local/bin/imessage-deploy.ts" || drc=$?
+              if [ "$drc" -ne 0 ]; then
+                alert_deploy deploy-failed "imessage-deploy.ts failed with exit code $drc"
+                exit "$drc"
+              fi
+              alert_deploy deploy-ok
+            elif [ "$rc" -eq 0 ]; then
+              alert_deploy deploy-ok
+            else
               echo "crewship: imessage-deploy.ts needed failed with exit code $rc" >&2
+              alert_deploy deploy-failed "imessage-deploy.ts needed failed with exit code $rc"
               exit "$rc"
             fi
           fi
