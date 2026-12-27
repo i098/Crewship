@@ -58,4 +58,4 @@ Run `npx crewship update` on the Crewship server for later updates.
 
 In the Rex app, choose **Add Remote Host** and use the SSH address printed by setup.
 In a remote terminal, start Firstmate with `cd ~/Dev/firstmate && exec omp` for the default workspace.
-Run `rex-crew` on the same VPS for the live worker tree.
+Open the Activity view in Rex on the same VPS to see each agent's live step and progress.

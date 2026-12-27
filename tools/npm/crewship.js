@@ -110,7 +110,7 @@ async function laptopClient(ask) {
 
 function rexConnection(address) {
   console.log(`After setup, open Rex on your laptop, choose Add Remote Host and enter ${address}`);
-  console.log("Open a terminal on that host and run rex-crew to see live agent progress.");
+  console.log("Open the Activity view in Rex to see each agent's live step and progress.");
 }
 
 async function setup(ask, { size, selected }, terminal) {
