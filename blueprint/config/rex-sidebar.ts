@@ -233,7 +233,7 @@ async function publish(row, role, started) {
 
 async function activity() {
   if (taskId) return {};
-  const peers = JSON.parse(await rex("do", "-s", rexBlock, "-b", rexBlock, "-e", rexActivity, "--json"));
+  const peers = JSON.parse(await rex("do", "-b", rexBlock, "-e", rexActivity, "--json"));
   return { peers };
 }
 

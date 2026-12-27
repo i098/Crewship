@@ -195,7 +195,8 @@ case "$1 $2" in
   "window rename") [ "$3 $4 $5 $6" = "-s session:demo window:abcd1234 --" ] || exit 1
                    printf '%s\\n' "$7" >> "{tmp_path}/labels" ;;
   "block call") echo '{{"records":[{{"app":"omp","state":"working"}}]}}' ;;
-  "do "*) echo '{{"working":2,"total":5,"blocked":1}}' ;;
+  "do "*) [ "$2 $3" = "-b block:demo" ] || exit 1
+          echo '{{"working":2,"total":5,"blocked":1}}' ;;
 esac
 """, 0o755)
     view = tmp_path / "view"
