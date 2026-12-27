@@ -17,6 +17,7 @@ import argparse
 import hashlib
 import json
 import os
+import stat
 import time
 from pathlib import Path
 
@@ -51,12 +52,32 @@ def with_block(current, want):
     return current[:start] + block.rstrip("\n") + current[end + len(END):]
 
 
+def read_regular(target):
+    if not stat.S_ISREG(target.lstat().st_mode):
+        return None
+    with os.fdopen(os.open(target, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)) as handle:
+        return handle.read() if stat.S_ISREG(os.fstat(handle.fileno()).st_mode) else None
+
+
+def write_regular(target, content):
+    target.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o666)
+    with os.fdopen(fd, "w") as handle:
+        handle.write(content)
+
+
 def place(target, rel, want, mode, written, stamp):
     """Bring one target to want; return (changed, backup, note)."""
-    exists = target.exists() or target.is_symlink()
-    current = target.read_text() if target.is_file() else None
+    exists = target.is_symlink() or target.exists()
     if exists and mode == "skip":
         return False, None, None
+    current = (
+        read_regular(target)
+        if mode == "append" and exists
+        else target.read_text()
+        if mode == "overwrite" and target.is_file()
+        else None
+    )
     own = current is not None and sha(current) == written.get(rel)
     if mode == "overwrite":
         if current == want:
@@ -82,8 +103,7 @@ def place(target, rel, want, mode, written, stamp):
             return False, None, None
         if own:
             target.unlink()
-    target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_text(content)
+    write_regular(target, content)
     return True, backup, None
 
 

@@ -1,4 +1,7 @@
+import errno
 import importlib.util
+import json
+import os
 from pathlib import Path
 
 import pytest
@@ -131,3 +134,140 @@ def test_a_failed_target_still_records_the_earlier_writes(host):
     (home / ".codex").unlink()
     text.write_text("generic v3\n")
     assert instructions.install(home, text, "overwrite")["backups"] == []
+
+
+def test_append_leaves_symlink_targets_unchanged(host, tmp_path):
+    home, text = host
+    originals = {
+        CLAUDE: "# operator file outside home\n",
+        CODEX: "mine\n\n" + block("old\n"),
+        OMP: "@~/.claude/CLAUDE.md\n",
+    }
+    links = {}
+    for rel, content in originals.items():
+        outside = tmp_path / f"outside-{rel.replace('/', '-')}"
+        outside.write_text(content)
+        target = home / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.symlink_to(outside)
+        links[rel] = (target, outside)
+
+    result = instructions.install(home, text)
+    assert result["changed"] is False
+    assert result["backups"] == []
+    for rel, (target, outside) in links.items():
+        assert target.is_symlink() and target.readlink() == outside
+        assert outside.read_text() == originals[rel]
+        assert any(rel in note for note in result["skipped"])
+
+    (home / OMP).unlink()
+    auto_result = instructions.install(home, text, enabled="auto")
+    assert auto_result["changed"] is True
+    assert (home / OMP).read_text() == block("@~/.claude/CLAUDE.md\n")
+    assert (home / CLAUDE).is_symlink() and (home / CODEX).is_symlink()
+    assert links[CLAUDE][1].read_text() == originals[CLAUDE]
+    assert links[CODEX][1].read_text() == originals[CODEX]
+    assert any(CLAUDE in note for note in auto_result["skipped"])
+    assert any(CODEX in note for note in auto_result["skipped"])
+
+
+def test_append_skips_broken_symlink_directory_link_and_owned_symlink(host, tmp_path):
+    home, text = host
+    instructions.install(home, text, "overwrite")
+    manifest = home / instructions.MANIFEST
+    before_manifest = json.loads(manifest.read_text())
+
+    outside_owned = tmp_path / "owned.md"
+    outside_owned.write_text((home / OMP).read_text())
+    (home / OMP).unlink()
+    (home / OMP).symlink_to(outside_owned)
+
+    missing = tmp_path / "does-not-exist.md"
+    (home / CLAUDE).unlink()
+    (home / CLAUDE).symlink_to(missing)
+
+    outside_dir = tmp_path / "outside-dir"
+    outside_dir.mkdir()
+    (home / CODEX).unlink()
+    (home / CODEX).symlink_to(outside_dir)
+
+    result = instructions.install(home, text, "append")
+    assert result["changed"] is False
+    assert result["backups"] == []
+    assert len(result["skipped"]) == 3
+    for rel, expected in ((CLAUDE, missing), (CODEX, outside_dir), (OMP, outside_owned)):
+        target = home / rel
+        assert target.is_symlink() and target.readlink() == expected
+        assert any(rel in note for note in result["skipped"])
+    assert not missing.exists()
+    assert list(outside_dir.iterdir()) == []
+    assert outside_owned.read_text() == "@~/.claude/CLAUDE.md\n"
+    assert json.loads(manifest.read_text()) == before_manifest
+
+
+@pytest.mark.parametrize("mode", instructions.MODES)
+@pytest.mark.parametrize("shape", ("plain", "with_block", "exact_want", "broken", "dir"))
+@pytest.mark.parametrize("owned", (False, True))
+def test_symlink_target_never_changes_across_modes_and_shapes(host, tmp_path, mode, shape, owned):
+    home, text = host
+    target = home / CLAUDE
+    target.parent.mkdir(parents=True, exist_ok=True)
+    outside = tmp_path / "outside"
+    contents = {
+        "plain": "operator text\n",
+        "with_block": "before\n\n" + block("old\n") + "after\n",
+        "exact_want": "generic v1\n",
+    }
+    if shape in contents:
+        outside.write_text(contents[shape])
+        if owned:
+            manifest = home / instructions.MANIFEST
+            manifest.parent.mkdir(parents=True, exist_ok=True)
+            manifest.write_text(json.dumps({CLAUDE: instructions.sha(contents[shape])}) + "\n")
+    elif shape == "dir":
+        outside.mkdir()
+    target.symlink_to(outside)
+
+    result = instructions.install(home, text, mode)
+
+    if shape in contents:
+        assert outside.read_text() == contents[shape]
+    elif shape == "dir":
+        assert outside.is_dir() and list(outside.iterdir()) == []
+    else:
+        assert not outside.exists()
+
+    if mode == "append":
+        assert target.is_symlink() and target.readlink() == outside
+        assert result["backups"] == []
+        assert any(CLAUDE in note for note in result["skipped"])
+    elif mode == "skip":
+        assert target.is_symlink() and target.readlink() == outside
+        assert result["skipped"] == []
+    elif shape == "exact_want":
+        assert target.is_symlink() and target.readlink() == outside
+        assert result["backups"] == []
+    else:
+        assert not target.is_symlink() and target.read_text() == "generic v1\n"
+        has_owned_match = owned and shape in contents
+        assert len(result["backups"]) == (0 if has_owned_match else 1)
+        if result["backups"]:
+            backup = Path(result["backups"][0])
+            assert backup.is_symlink() and backup.readlink() == outside
+
+
+def test_read_and_write_regular_refuse_symlinks_and_fifos(tmp_path):
+    outside = tmp_path / "outside.bin"
+    outside.write_bytes(b"\xff\xfe")
+    link = tmp_path / "link.md"
+    link.symlink_to(outside)
+    assert instructions.read_regular(link) is None
+    with pytest.raises(OSError) as caught:
+        instructions.write_regular(link, "updated\n")
+    assert caught.value.errno == errno.ELOOP
+    assert outside.read_bytes() == b"\xff\xfe"
+
+    fifo = tmp_path / "pipe.md"
+    os.mkfifo(fifo)
+    assert instructions.read_regular(fifo) is None
+
