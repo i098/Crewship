@@ -338,29 +338,25 @@ export default function (pi) {
     refreshRex();
   });
 
-  async function labelRex(restore = false) {
-    if (restore && (custom || !owned)) return;
-    let label = owned?.original;
-    if (!restore) {
-      const status = role.name && !role.id ? {} : await activity().catch(() => ({}));
-      if (!current) return;
-      const topic = current.sessionManager?.getSessionName?.() || taskId || path.basename(current.cwd);
-      const block = Array.from(blocks.values()).at(-1);
-      const state = block ? "blocked" : runState;
-      const row = rexRow(topic, {
-        state,
-        tool,
-        ...plan,
-        ...status,
-        ...(block ? { kind: block.kind, reason: block.reason } : {}),
-        ...(state === "error" ? { reason: runError } : {}),
-      }, role);
-      emitStatus(row);
-      await publish(row, role, started).catch(() => {});
-      if (custom || !current) return;
-      label = rexTitle(row);
-      if (owned?.label === label) return;
-    }
+  function statusRow(status) {
+    const topic = current.sessionManager?.getSessionName?.() || taskId || path.basename(current.cwd);
+    const block = Array.from(blocks.values()).at(-1);
+    const state = block ? "blocked" : runState;
+    const extra = block ? { kind: block.kind, reason: block.reason } : {};
+    if (state === "error") extra.reason = runError;
+    return rexRow(topic, { state, tool, ...plan, ...status, ...extra }, role);
+  }
+
+  async function emitRow() {
+    const status = role.name && !role.id ? {} : await activity().catch(() => ({}));
+    if (!current) return;
+    const row = statusRow(status);
+    emitStatus(row);
+    await publish(row, role, started).catch(() => {});
+    return row;
+  }
+
+  async function renameWindow(label) {
     const w = JSON.parse(await rex("window", "inspect", "--json"));
     if (!canLabel(w, owned, role.id)) {
       custom = true;
@@ -370,6 +366,18 @@ export default function (pi) {
     if (w.label === label) return;
     await rex("window", "rename", "-s", w.session_id, w.window_id, "--", label);
     owned = { id: w.window_id, label, original };
+  }
+
+  async function labelRex(restore = false) {
+    if (restore && (custom || !owned)) return;
+    let label = owned?.original;
+    if (!restore) {
+      const row = await emitRow();
+      if (!row || custom || !current) return;
+      label = rexTitle(row);
+      if (owned?.label === label) return;
+    }
+    await renameWindow(label);
   }
 
   function refreshRex() {
