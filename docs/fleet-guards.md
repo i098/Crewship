@@ -215,7 +215,7 @@ tmpfs pages count against the cap of the cgroup that writes them.
 `crewship-memory-guard` also remounts `/tmp` and `/dev/shm` with their cap at boot and when a host changes it, and counts their use in the alert.
 `crewship-earlyoom` uses earlyoom with `-s 100,100` so swap does not postpone a stop or SIGKILL, and ignores `sshd`, `tailmux`, `tailscaled`, `infinitary` and `systemd-journal`.
 It sends SIGTERM at the trigger and SIGKILL at the reserve.
-The guard sends the low-memory alert through `FM_HOME/bin/fm-inbox.sh note`, falling back to `notify-master.sh` and `wall`, at most every 30 minutes.
+The guard sends the low-memory alert through `FM_HOME/bin/fm-inbox.sh note`, then `MEMORY_NOTIFY_AXI` when set, falling back to `notify-master.sh` and `wall`, at most every 30 minutes.
 It triggers when available memory is at or below the reserve plus 8% of RAM (at least 1 GiB) or when `/tmp` or `/dev/shm` reaches 80% of its cap, and names the four largest processes with PID, command and cgroup.
 
 Apply sets a changed `MemoryMax` or `MemoryMin` on the running unit with `systemctl set-property --runtime` and reloads systemd for the rest; it restarts nothing.
@@ -237,6 +237,16 @@ systemctl status crewship-earlyoom crewship-memory-guard.timer
 Rollback: set `enabled: false`, stop `crewship-earlyoom.service` and `crewship-memory-guard.timer`, remove the drop-ins and the guard and earlyoom unit files, and reload: `sudo rm /etc/systemd/system/user.slice.d/60-crewship-memory.conf /etc/systemd/system/system.slice.d/60-crewship-memory.conf /etc/systemd/system/infinitary.service.d/60-crewship-memory.conf && sudo rm -r /etc/systemd/system/crew-recovery-ssh.service.d /etc/systemd/system/tailmux.service.d /etc/systemd/system/tailscaled.service.d /etc/systemd/system/crewship-tailscaled.service.d /etc/systemd/system/ssh.service.d /etc/systemd/system/sshd.service.d && sudo systemctl daemon-reload`, and `rm ~/.config/systemd/user/rex.service.d/6[01]-crewship-*.conf /etc/systemd/user/app.slice.d/60-crewship-memory.conf /etc/systemd/user/infinitary.service.d/60-crewship-memory.conf && systemctl --user daemon-reload`.
 To lift the memory caps on the running units at once (until the next boot): `sudo systemctl set-property --runtime user.slice MemoryMax=infinity`, `sudo systemctl set-property --runtime system.slice MemoryMin=0`, `sudo systemctl set-property --runtime crew-recovery-ssh.service MemoryMin=0 OOMScoreAdjust=0`, `sudo systemctl set-property --runtime tailmux.service MemoryMin=0 OOMScoreAdjust=0`, stop `crewship-earlyoom` and set `systemctl --user set-property --runtime rex.service MemoryMax=infinity MemorySwapMax=infinity`.
 To widen a tmpfs cap until the next boot: `sudo mount -o remount,size=50% /tmp`.
+
+### Hosts outside Crewship
+
+A systemd host that Crewship does not manage, such as `baremetal-wqvj`, gets the same limits from `blueprint/maintenance/crewship-memory-guard-install`:
+`sudo blueprint/maintenance/crewship-memory-guard-install install --user crew` computes the sizes from `/proc/meminfo` with the table above, writes `/usr/local/lib/crew-memory-guard/memory-guard.sh` and `apply-caps.sh`, installs `/etc/systemd/system/crew-memory-{guard,caps,earlyoom}` units, `crew-memory-guard.timer`, the `60-crew-memory.conf` drop-ins under `/etc/systemd/system` and `/etc/systemd/user`, and a `tmp.mount` drop-in that keeps the current `/tmp` flags with `size` at the tmpfs cap.
+The user drop-ins cover `infinitary.service`, `com.getinfinitary.infinitary.run.service` and `app.slice`; the installer also masks the packaged `earlyoom.service` and runs `/usr/bin/earlyoom` from `crew-memory-earlyoom.service` with the same `-M`, `-s 100,100` and ignore list as `crewship-earlyoom`. On an older `earlyoom` without `--ignore` (Ubuntu 24.04 ships 1.7), the installer uses `--avoid` with the same pattern.
+The guard sends its Inbox alert with `/usr/bin/infinitary-axi note --json --request-id <id> --source memory-guard` as the account, so the notice arrives in the Infinitary Inbox on a host with no Firstmate home.
+`--dry-run` prints the files and sizes without changing anything; `--root DIR` stages a tree and `--skip-apt` skips the earlyoom package install.
+The installer is idempotent; run it again after RAM changes so the sizes follow `MemTotal`.
+Undo is `sudo blueprint/maintenance/crewship-memory-guard-install uninstall --user crew`, which stops the units, lifts the runtime cap, restores the 50% tmpfs mounts, removes the files and drop-ins, and removes earlyoom when this installer added it; `/usr/local/lib/crew-memory-guard/UNDO` records the same steps.
 
 ## Docker guard
 
