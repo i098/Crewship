@@ -17,7 +17,7 @@ let
       swapTotalMiB = if swapKnown then swaptotal_mb else 0;
       reserveMiB = lib.max 1024 (memTotalMiB * 8 / 100);
       userMaxMiB = memTotalMiB - reserveMiB;
-      tmpfsMaxMiB = lib.max 512 (memTotalMiB * 5 / 100);
+      tmpfsMaxMiB = lib.min 32768 (lib.max 512 (memTotalMiB * 13 / 100));
       earlyoomMarginMiB = lib.max 512 (memTotalMiB * 2 / 100);
       alertMarginMiB = lib.max 1024 (memTotalMiB * 8 / 100);
     in

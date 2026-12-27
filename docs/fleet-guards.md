@@ -204,11 +204,13 @@ Sizes come from the host's `MemTotal` and `SwapTotal` at switch time:
 | `/etc/systemd/system/{tailmux,tailscaled,crewship-tailscaled}.service.d/60-crewship-memory.conf` | `MemoryMin` and `OOMScoreAdjust=-900` | 512 MiB |
 | `/etc/systemd/system/infinitary.service.d/60-crewship-memory.conf` and `/etc/systemd/user/app.slice.d/60-crewship-memory.conf` | `MemoryMin` and service `OOMScoreAdjust=-900` | 512 MiB |
 | `crewship-earlyoom.service` | earlyoom stops the largest eligible run before the limit | available memory at reserve plus 2% of RAM, at least 512 MiB; SIGKILL at reserve |
-| `crewship-memory-guard.timer` | applies protection, caps tmpfs, remounts `/tmp` and `/dev/shm` at 5% of RAM (at least 512 MiB) and alerts | every 5 seconds |
+| `crewship-memory-guard.timer` | applies protection, caps tmpfs, remounts `/tmp` and `/dev/shm` at 13% of RAM, at most 32 GiB (at least 512 MiB), and alerts | every 5 seconds |
 | `/etc/systemd/system/system.slice.d/` and `/etc/systemd/user/rex.service.d/` limits | Rex `TasksMax=8192`, `OOMPolicy=continue`, at most 5 starts in 15 minutes | |
 | `~/.config/systemd/user/rex.service.d/61-crewship-memory.conf` | Rex `MemoryMax` and `MemorySwapMax` | 90% of the account cap, 90% of swap |
 
 One cap on `user.slice` covers every user account on the host, including plain SSH session scopes under `user.slice/user-<uid>.slice/session-*.scope`, Infinitary app and crew scopes under `user@<uid>.service`, and load-manager scopes. It also covers crew runs under a separate worker account whose UID differs from the Crewship account.
+On a host with 270 GB of RAM (257558 MiB), this cap is 236954 MiB (248 GB) and leaves a 20604 MiB (21.6 GB) reserve; the protected minimums total 2304 MiB and the tmpfs cap is 32 GiB.
+Long runs should still start through `infinitary-load-axi run` so the load manager counts them; the cap also covers runs that start in a plain SSH session.
 tmpfs pages count against the cap of the cgroup that writes them.
 `crewship-memory-guard` also remounts `/tmp` and `/dev/shm` with their cap at boot and when a host changes it, and counts their use in the alert.
 `crewship-earlyoom` uses earlyoom with `-s 100,100` so swap does not postpone a stop or SIGKILL, and ignores `sshd`, `tailmux`, `tailscaled`, `infinitary` and `systemd-journal`.

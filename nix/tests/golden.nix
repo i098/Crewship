@@ -363,7 +363,7 @@ EOF
       grep -q 'What=tmpfs' "$tmp"
       grep -q 'Where=/tmp' "$tmp"
       grep -q 'Type=tmpfs' "$tmp"
-      grep -q 'Options=mode=1777,strictatime,nosuid,nodev,noexec,size=819M,nr_inodes=1m,x-systemd.graceful-option=usrquota,x-systemd.graceful-option=usrquota_block_hardlimit=32g' "$tmp"
+      grep -q 'Options=mode=1777,strictatime,nosuid,nodev,noexec,size=2129M,nr_inodes=1m,x-systemd.graceful-option=usrquota,x-systemd.graceful-option=usrquota_block_hardlimit=32g' "$tmp"
       grep -q 'ConditionPathIsSymbolicLink=!/tmp' "$tmp"
       grep -q 'DefaultDependencies=false' "$tmp"
       test -L '${noAgentsUnits}/local-fs.target.wants/tmp.mount'
@@ -789,6 +789,7 @@ PY
       userInfinitaryTxt = enabled.environment.etc."systemd/user/app.slice.d/60-crewship-memory.conf".text;
       userInfinitaryServiceTxt = enabled.environment.etc."systemd/user/infinitary.service.d/60-crewship-memory.conf".text;
       assertCaps = cond: msg: if cond then true else throw "memory-caps check failed: ${msg}";
+      agentHost = memoryCapsLib.compute { memtotal_mb = 257558; swaptotal_mb = 0; };
       evalOk =
         assertCaps (lib.any (p: (p.name or "") == "crewship-memory-caps-units") enabled.systemd.packages) "enabled system config lacks memory-caps units package"
         && assertCaps (!(lib.any (p: (p.name or "") == "crewship-memory-caps-units") disabled.systemd.packages)) "disabled system config emits memory-caps units package"
@@ -800,7 +801,12 @@ PY
         && assertCaps (enabled.systemd.timers ? crewship-memory-guard) "enabled system config lacks crewship-memory-guard timer"
         && assertCaps (!(disabled.systemd.services ? crewship-memory-guard)) "disabled system config emits crewship-memory-guard service"
         && assertCaps (!(disabled.systemd.timers ? crewship-memory-guard)) "disabled system config emits crewship-memory-guard timer"
-        && assertCaps (guardEnv.MEMORY_TMPFS_MAX_MIB == "1172") "guard tmpfs cap is not the computed 5 percent cap"
+        && assertCaps (guardEnv.MEMORY_TMPFS_MAX_MIB == "3049") "guard tmpfs cap is not the computed tmpfs cap"
+        && assertCaps (agentHost.userMaxMiB == 236954) "270 GB host user.slice cap is not RAM minus 8 percent"
+        && assertCaps (agentHost.tmpfsMaxMiB == 32768) "270 GB host tmpfs cap is not 32 GiB"
+        && assertCaps (agentHost.earlyoomTriggerMiB == 25755) "270 GB host earlyoom trigger is not reserve plus 2 percent"
+        && assertCaps (agentHost.alertAvailMiB == 41208) "270 GB host alert threshold is not reserve plus 8 percent"
+        && assertCaps (agentHost.systemMinMiB + agentHost.sshMinMiB + agentHost.tailscaleMinMiB + agentHost.infinitaryMinMiB <= agentHost.reserveMiB) "protected minimums exceed the host reserve"
         && assertCaps (guardEnv.MEMORY_ALERT_AVAIL_MIB == "3752") "guard alert threshold is not reserve plus reserve"
         && assertCaps (guardEnv.MEMORY_SYSTEM_MIN_MIB == "1024") "guard system reserve is not set"
         && assertCaps (guardEnv.MEMORY_SSH_MIN_MIB == "256") "guard ssh reserve is not set"
