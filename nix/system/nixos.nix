@@ -41,10 +41,25 @@ in
   };
 
   config = {
+    assertions =
+      let
+        forbidden = lib.filter
+          (name: lib.hasPrefix "systemd/user/" name || lib.hasPrefix "systemd/system/" name)
+          (lib.attrNames config.environment.etc);
+      in
+      [
+        {
+          assertion = forbidden == [ ];
+          message = "NixOS hosts must install systemd/user and systemd/system drop-ins through systemd.packages, not environment.etc: ${lib.concatStringsSep ", " forbidden}";
+        }
+      ];
+
     crewship.facts = {
       distribution = "NixOS";
       distribution_version = config.system.nixos.release;
     };
+
+    nix.settings.experimental-features = lib.mkDefault [ "nix-command" "flakes" ];
 
     system.preSwitchChecks = lib.mapAttrs' (_: a: lib.nameValuePair a.name a.script) assertions;
 

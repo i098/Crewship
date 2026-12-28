@@ -1688,12 +1688,41 @@ EOF
   # one fails the home switch with Permission denied and the host rolls back. The build-gate PATH order and the fleet
   # browser defaults come from programs.bash instead: run each home's own files in a login and an interactive shell.
   shellRcCheck = let
+    forbiddenFiles = [ ".profile" ".bashrc" ".bash_profile" ];
+    writesFileLine = file: line:
+      lib.hasInfix file line
+      && (let
+        q = builtins.replaceStrings [ "." ] [ "\\." ] file;
+        pat = "((touch|mv|cp|install|tee|sed|rm|ln)[[:space:]][^;]*${q}|>>?[[:space:]]*[\"']?[^[:space:];]*${q})";
+      in builtins.match ".*${pat}.*" line != null);
+    writesShellRc = text:
+      let lines = lib.splitString "\n" text; in
+      lib.any (f: lib.any (writesFileLine f) lines) forbiddenFiles;
     rcWriters = h: lib.attrNames (lib.filterAttrs
-      (_: e: lib.any (f: lib.hasInfix f (e.data or "")) [ "/.profile\"" "/.bashrc\"" ])
+      (_: e: writesShellRc (e.data or ""))
       h.home.activation);
+    symlinkWriters = h:
+      let
+        managed = lib.attrNames (lib.filterAttrs (name: val:
+          !(lib.hasInfix "out-of-store" (toString (val.source or "")))
+          && lib.hasPrefix ".config/systemd/user/" name
+        ) h.home.file);
+        writesTarget = text: target:
+          lib.hasInfix target text
+          && lib.any (writesFileLine target) (lib.splitString "\n" text);
+      in
+      lib.attrNames (lib.filterAttrs (step: e:
+        step != "crewshipBackupOldPaths"
+        && lib.any (writesTarget (e.data or "")) managed
+      ) h.home.activation);
     writers = rcWriters allHome ++ rcWriters fleetHome;
+    hmWriters = symlinkWriters allHome ++ symlinkWriters fleetHome;
   in
-  assert writers == [ ] || throw "activation steps write the Home Manager .profile or .bashrc: ${toString writers}";
+  assert writers == [ ] || throw "activation steps write the Home Manager .profile, .bashrc, or .bash_profile: ${toString writers}";
+  assert hmWriters == [ ] || throw "activation steps write a Home Manager systemd symlink: ${toString hmWriters}";
+  assert writesShellRc "touch \"$HOME/.profile\"";
+  assert writesShellRc "mv -f x '$HOME/.bashrc'";
+  assert writesShellRc "echo hi >> $HOME/.bash_profile";
   pkgs.runCommand "crewship-shell-rc-from-programs-bash" { } ''
     set -euo pipefail
     # Runs bash on the home's own .bash_profile (login) or .bashrc (interactive) and prints what $2 expands to.
@@ -1715,6 +1744,63 @@ EOF
     done
     touch $out
   '';
+  hostModuleRulesCheck =
+    let
+      nixosMod = import ../system/nixos.nix { inherit home-manager; };
+      evalNixos = extra: (import (pkgs.path + "/nixos/lib/eval-config.nix") {
+        system = pkgs.stdenv.hostPlatform.system;
+        modules = [
+          nixosMod
+          {
+            system.stateVersion = "26.11";
+            boot.loader.grub.enable = false;
+            fileSystems."/" = { device = "/dev/null"; fsType = "ext4"; };
+            crewship = {
+              config.profiles = { agents = true; firstmate = true; };
+              facts = { processor_vcpus = 2; memtotal_mb = 4096; swaptotal_mb = 0; };
+            };
+          }
+          extra
+        ];
+      }).config;
+      systemdDropInFailures = extra:
+        builtins.filter (a: !a.assertion && lib.hasInfix "systemd.packages" a.message)
+          (evalNixos extra).assertions;
+      cleanOk = systemdDropInFailures { } == [ ];
+      badUserRejected = systemdDropInFailures {
+        environment.etc."systemd/user/app.slice.d/bad.conf".text = "x\n";
+      } != [ ];
+      badSystemRejected = systemdDropInFailures {
+        environment.etc."systemd/system/foo.service.d/bad.conf".text = "x\n";
+      } != [ ];
+      parityChecks = lib.concatMap (role:
+        let
+          sys = systemConfigs.${role}.config;
+          etcDropIns = lib.filter
+            (name: lib.hasPrefix "systemd/user/" name || lib.hasPrefix "systemd/system/" name)
+            (lib.attrNames sys.environment.etc);
+          pkgDirs = map (p: "${p}") sys.systemd.packages;
+        in
+        map (name: ''
+          found=0
+          for d in ${lib.escapeShellArgs pkgDirs}; do
+            if [ -e "$d/lib/${name}" ]; then found=1; break; fi
+          done
+          if [ "$found" != 1 ]; then
+            echo "${role}: environment.etc.${name} lacks a matching systemd.packages entry at lib/${name}" >&2
+            exit 1
+          fi
+        '') etcDropIns
+      ) [ "agent" "fleet" ];
+    in
+    assert cleanOk || throw "clean NixOS evaluation failed systemd.packages assertion";
+    assert badUserRejected || throw "NixOS evaluation accepted environment.etc.systemd/user drop-in";
+    assert badSystemRejected || throw "NixOS evaluation accepted environment.etc.systemd/system drop-in";
+    pkgs.runCommand "crewship-host-module-rules" { } ''
+      set -euo pipefail
+      ${lib.concatStringsSep "\n" parityChecks}
+      touch $out
+    '';
   rollbackCheck = let
     managed = "${homeConfigurations.agent.activationPackage}/crewship-home-rollback";
     offline = "${offlineAgentHome.activationPackage}/crewship-home-rollback";
@@ -2529,6 +2615,7 @@ in
     token-suggestions-removal = tsRemovalCheck;
     worker-caps = workerCapsCheck;
     home-rollback = rollbackCheck;
+    host-module-rules = hostModuleRulesCheck;
     shell-rc-from-programs-bash = shellRcCheck;
     omp-as-pi-finds-omp = ompAsPiCheck;
     tmp-inode-guard = tmpInodeGuardCheck;

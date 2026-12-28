@@ -1187,7 +1187,7 @@ def test_crewship_pull_clears_state_directory_on_every_runuser_call(
     pull_copy = libexec / "crewship-pull"
     pull_copy.write_bytes(PULL_BIN.read_bytes())
     pull_copy.chmod(0o755)
-    for helper in ("crewship-firewall-release", "crewship-health"):
+    for helper in ("crewship-firewall-release", "crewship-health", "crewship-switch-lib.sh"):
         (libexec / helper).symlink_to(ROOT / "blueprint/maintenance" / helper)
     _write_exe(
         libexec / "crewship-restore-pre-nix-paths",
@@ -1532,6 +1532,7 @@ def test_crewship_nixos_switch_rolls_back_to_exact_saved_generation(tmp_path: Pa
     log_file = tmp_path / "nixos.log"
     switch_bin = libexec / "crewship-nixos-switch"
     switch_bin.symlink_to(NIXOS_SWITCH_BIN)
+    (libexec / "crewship-switch-lib.sh").symlink_to(ROOT / "blueprint/maintenance/crewship-switch-lib.sh")
     health_rc = 1 if case in {"fail-health", "old-gen-deleted", "old-gen-repointed", "same-gen-fail"} else 0
     _write_exe(libexec / "crewship-health", f"#!/bin/sh\necho health:{health_rc} >> {_q(log_file)}\nexit {health_rc}\n")
 
@@ -1850,6 +1851,63 @@ def test_bootstrap_rolls_back_when_verify_fails(tmp_path: Path, old_env_in_store
     _assert_firewall_released(tmp_path, events, "activate:sys-old")
     restored_voxl = home_dir / "oss-fleet/browsers/voxl"
     assert restored_voxl.is_file() and restored_voxl.read_text(encoding="utf-8") == "legacy-voxl\n"
+
+
+def test_bootstrap_clears_state_directory_and_sets_current_home_on_fallback_rollback(
+    tmp_path: Path,
+) -> None:
+    """Unifying bootstrap.sh on crewship-switch-lib.sh clears STATE_DIRECTORY on every user call
+    and points current-home at the failed generation when crewship-home-rollback is absent."""
+    env, sys_profile, home_profile, log_file = _setup_bootstrap_env(
+        tmp_path, verify_rc=1, new_firewall=True
+    )
+    home_dir = tmp_path / "home"
+    check_log = tmp_path / "bootstrap-state-dir.log"
+    record = (
+        f'if [ -n "${{STATE_DIRECTORY+x}}" ]; then '
+        f'echo "$1:SET=$STATE_DIRECTORY" >> {_q(check_log)}; '
+        f'else echo "$1:UNSET" >> {_q(check_log)}; fi'
+    )
+    probe = tmp_path / "probe-state-dir"
+    _write_exe(probe, f"#!/bin/sh\n{record}\n")
+    nix_stub = tmp_path / "bin/nix"
+    nix_stub.write_text(
+        nix_stub.read_text(encoding="utf-8").replace(
+            "  *home-manager*switch*)\n",
+            f"  *home-manager*switch*)\n    {_q(probe)} home-switch\n",
+            1,
+        ),
+        encoding="utf-8",
+    )
+    old_activate = tmp_path / "home-gen-1/activate"
+    old_activate.write_text(
+        "#!/bin/sh\n"
+        f"{_q(probe)} home-activate\n"
+        f"readlink {_q(home_dir / '.local/state/home-manager/gcroots/current-home')} > {_q(tmp_path / 'current-home')}\n"
+        f"nix-env -i {_q(tmp_path / 'home-gen-1')} || exit 1\n"
+        f"echo 'activate:home-old' >> {_q(log_file)}\n",
+        encoding="utf-8",
+    )
+    old_activate.chmod(0o755)
+    env["STATE_DIRECTORY"] = str(tmp_path / "caller-state")
+
+    res = subprocess.run(
+        ["sh", str(BOOTSTRAP_BIN), "--flake", "path:/tmp/fake#test-host", "--user", "crew"],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res.returncode == 1, res.stdout + res.stderr
+    assert sys_profile.resolve().name == "sys-gen-1"
+    assert home_profile.resolve().name == "home-gen-2"
+    assert (tmp_path / "current-home").read_text(encoding="utf-8").strip() == str(
+        (tmp_path / "home-gen-2").resolve()
+    )
+    assert check_log.read_text(encoding="utf-8").splitlines() == [
+        "home-switch:UNSET",
+        "home-activate:UNSET",
+    ]
 
 
 def test_restore_pre_nix_paths_replaces_nix_home_link_only_on_undo(tmp_path: Path) -> None:

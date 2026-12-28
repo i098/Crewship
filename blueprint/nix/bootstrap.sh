@@ -67,17 +67,10 @@ ref=path:$(nix flake archive --json "$ref" | sed 's/.*"path":"\(\/nix\/store\/[^
 
 # System then home. nix.enable in the flake owns /etc/nix/nix.conf; the installer's nix-daemon reads it after a restart.
 P=${CREWSHIP_BOOTSTRAP_SYSTEM_PROFILE:-/nix/var/nix/profiles/system-manager-profiles/system-manager}
-# readlink -f prints a missing last path part too, so a host whose profile folder exists without a profile is caught.
-old=''; [ ! -e "$P" ] || old=$(readlink -f "$P")
-old_gen=''
-if [ -n "$old" ]; then
-  old_link=$(readlink "$P" 2>/dev/null || true)
-  case "${old_link##*/}" in
-    "${P##*/}"-*-link)
-      old_cand=${old_link##*/}; old_cand=${old_cand#"${P##*/}"-}; old_cand=${old_cand%-link}
-      case "$old_cand" in *[!0-9]*|"") ;; *) old_gen=$old_cand ;; esac ;;
-  esac
-fi
+maint_dir=$(cd "$(dirname "$0")/../maintenance" && pwd)
+. "$maint_dir/crewship-switch-lib.sh"
+crewship_read_generation "$P"
+old=$CREWSHIP_OLD_PATH old_gen=$CREWSHIP_OLD_GEN
 home_dir=$(getent passwd "$user" 2>/dev/null | cut -d: -f6 || true)
 old_home=''
 if [ -n "$home_dir" ] && [ -e "$home_dir/.local/state/nix/profiles/home-manager" ]; then
@@ -106,28 +99,17 @@ rollback() {
   fi
   if [ -n "$old" ] && [ "$(readlink -f "$P" 2>/dev/null || true)" != "$old" ]; then
     keep_nft
-    # Restore the exact pre-switch generation; --rollback steps to current - 1 and misses $old when a higher generation existed.
-    # Switch to $old_gen instead of appending a new link, so a later manual --rollback does not land on the failed generation;
-    # fall back to --set only if $old_gen vanished or moved.
-    if [ -n "$old_gen" ]; then nix-env -p "$P" --switch-generation "$old_gen" || true; fi
-    if [ "$(readlink -f "$P" 2>/dev/null || true)" != "$old" ]; then nix-env -p "$P" --set "$old" || true; fi
-    if [ "$(readlink -f "$P" 2>/dev/null || true)" != "$old" ]; then
+    crewship_restore_generation "$P" "$old" "$old_gen" || {
       echo "bootstrap: rollback did not reach $old" >&2
       exit 1
-    fi
+    }
     "$old/bin/activate"
     systemctl restart nix-daemon
     release || echo "bootstrap: firewall release failed" >&2
   fi
   home_dir=$(getent passwd "$user" 2>/dev/null | cut -d: -f6 || true)
-  failed_home=$(readlink -f "$home_dir/.local/state/nix/profiles/home-manager" 2>/dev/null || true)
-  if [ -n "$old_home" ] && [ -n "$home_dir" ] && [ "$failed_home" != "$old_home" ]; then
-    # The switch's job count: the old activate's nix-env builds its user-environment again when the store lacks it.
-    sudo -u "$user" -H sh -c '. "$3" && export NIX_CONFIG="max-jobs = $4" && if [ -x "$1/crewship-home-rollback" ]; then exec "$1/crewship-home-rollback" "$1" "$2"; fi; exec "$2/activate"' \
-      sh "$failed_home" "$old_home" "$nix_daemon_sh" "${hjobs:-1}"
-  fi
-  # Root reads the script and the account runs it from stdin: the account cannot open root's clone.
-  [ -z "$home_dir" ] || sudo -u "$user" -H sh -s "$home_dir" < "$(dirname "$0")/../maintenance/crewship-restore-pre-nix-paths"
+  crewship_restore_home sudo "$user" "$home_dir" "$old_home" "$nix_daemon_sh" "${hjobs:-1}"
+  [ -z "$home_dir" ] || crewship_as_user sudo "$user" sh -s "$home_dir" < "$maint_dir/crewship-restore-pre-nix-paths"
   exit 1
 }
 # A first switch has no generation to roll back to, so first-switch-undo.sh takes it back: now if a step below fails,
@@ -152,15 +134,9 @@ linger=${CREWSHIP_BOOTSTRAP_LINGER_DIR:-/var/lib/systemd/linger}
 nix build --max-jobs "$maxjobs" --no-link "$ref#homeConfigurations.\"$user@$host\".activationPackage" "$ref#home-manager" ||
   rollback "the home build failed"
 hjobs=$maxjobs; [ "$hjobs" != 0 ] || hjobs=1
-sudo -u "$user" -H sh -c '. "$5" && NIX_CONFIG="max-jobs = $4" exec nix run "$1#home-manager" -- switch -b crewship-bak --flake "$1#$2@$3" --max-jobs "$4"' \
+crewship_as_user sudo "$user" sh -c '. "$5" && NIX_CONFIG="max-jobs = $4" exec nix run "$1#home-manager" -- switch -b crewship-bak --flake "$1#$2@$3" --max-jobs "$4"' \
   sh "$ref" "$user" "$host" "$hjobs" "$nix_daemon_sh" || rollback "the home switch failed"
-# The home switch's activation reloads the user manager and starts the enabled sockets and timers (nix/home/crew.nix).
-
-# crewship-sysctl loads its files only at boot or when they change, but a hand-run `ufw enable` loads
-# /etc/ufw/sysctl.conf (log_martians 0) behind systemd: load them again, so verify sees the declared values.
-if systemctl is-active --quiet crewship-sysctl.service && ! systemctl restart crewship-sysctl.service; then
-  rollback "crewship-sysctl failed"
-fi
+crewship_reload_sysctl || rollback "crewship-sysctl failed"
 # Run post-switch verification; roll back both generations if crewship-verify fails.
 systemctl start crewship-verify.service || rollback "crewship-verify failed"
 [ -n "$old" ] || { systemctl stop crewship-first-switch-undo.timer; sh "$undo" --user "$user" --keep; }
