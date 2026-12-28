@@ -83,6 +83,9 @@ statusLine:
   transparent: true
 composer:
   shape: borderless
+  # A prediction can add a billed request over the whole conversation after a
+  # completed turn, and its ghost text can look like a typed draft.
+  predictions: false
   tokenRate: true
 mnemopi:
   noEmbeddings: true
