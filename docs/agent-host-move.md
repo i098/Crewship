@@ -242,13 +242,14 @@ Set `crewship.rustRamDisk.enable = false` to opt out on a host.
 
 ### Temporary directory hardening
 
-`nix/system/tmp-hardening.nix` mounts `/tmp` as tmpfs with `nosuid,nodev`, adds `noexec` when `crewship.lockdown.tmpMounts.tmpNoexec` is true, applies a per-user tmpfs block hard limit (`crewship.lockdown.tmpMounts.blockHardlimit`, default `32g`) through `usrquota_block_hardlimit`, bind-mounts `/var/tmp` with `nosuid,nodev,noexec`, and sets `fs.suid_dumpable = 0` on NixOS hosts through `boot.kernel.sysctl`.
+`nix/system/tmp-hardening.nix` mounts `/tmp` as tmpfs with `nosuid,nodev`, adds `noexec` when `crewship.lockdown.tmpMounts.tmpNoexec` is true, applies a per-user tmpfs block hard limit (`crewship.lockdown.tmpMounts.blockHardlimit`, default `32g`, matching `^[1-9][0-9]*[kKmMgGtT]$`) through `usrquota_block_hardlimit`, escapes the fallback `size=50%%` for systemd unit files when memory caps are off, sets `X-StopOnRemoval=false` on `tmp.mount`, bind-mounts `/var/tmp` with `nosuid,nodev,noexec`, and sets `fs.suid_dumpable = 0` on NixOS hosts through `boot.kernel.sysctl`.
+When `/tmp` management is enabled, the module also adds a `user-runtime-dir@.service.d/60-crewship-tmp-quota.conf` drop-in (`ExecStartPost=-... %i`) and `crewship-tmp-quota.service` (`--active`) so systemd 258+ `systemd-user-runtime-dir` cannot leave `/tmp` quotas overwritten to 80% for regular users or unlimited for system users; the helper skips non-`tmpfs` `/tmp`, `/tmp` without `usrquota`, and UID 0.
 The module is standalone, so standalone NixOS hosts can import the file directly; Crewship Nix hosts import it from `base.nix`.
 
 `crewship.lockdown.tmpMounts.tmpNoexec` defaults to `true` and is set to `false` on the `agents` profile, because the app sandbox binds its home from `/tmp/cf-sandbox.*` and a bind mount inherits `noexec`.
 With `tmpNoexec = false` the module still mounts `/tmp` as tmpfs with the per-user block hard limit and leaves it executable, and still hardens `/var/tmp`.
 The tmpfs options apply when `/tmp` mounts at boot; tmpfs refuses quota limits on remount, so an already-mounted `/tmp` keeps its earlier options until the next boot.
-Set `crewship.lockdown.tmpMounts.enable = false` to opt out on a host.
+Set `crewship.lockdown.tmpMounts.enable = false` to disable both mounts by default, or set `tmpEnable` and `varTmpEnable` separately to manage `tmp.mount` and `var-tmp.mount` independently.
 
 On the `agents` profile, `nix/system/agents-system.nix` also enables `tmp-inode-guard.service`, its 30-minute `tmp-inode-guard.timer`, `/usr/local/sbin/tmp-inode-guard`, and `/usr/local/share/tmp-inode-guard/UNDO`.
 When `/tmp` inode use reaches 60% (`crewship.tmpInodeGuard.thresholdPercent`), the guard removes stale, unopened throwaway test entries older than 12 hours (`crewship.tmpInodeGuard.ageMinutes = 720`).
