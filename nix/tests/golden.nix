@@ -1937,6 +1937,104 @@ EOF
       fi
       touch $out
     '';
+  sentruxPluginsCheck =
+    let
+      workerDoc = { infinitary.account = "infworker"; };
+      workerCfg = mkSystem workerDoc { };
+      workerUnits = workerCfg.config.environment.etc."systemd/system".source;
+      workerRules = workerCfg.config.systemd.tmpfiles.rules;
+      defaultCfg = mkSystem { } { };
+      defaultUnits = defaultCfg.config.environment.etc."systemd/system".source;
+      sameUserCfg = mkSystem { infinitary.account = "crew"; } { };
+      sameUserUnits = sameUserCfg.config.environment.etc."systemd/system".source;
+      noAgentsCfg = mkSystem { profiles.agents = false; infinitary.account = "infworker"; } { };
+      noAgentsUnits = noAgentsCfg.config.environment.etc."systemd/system".source;
+      disabledCfg = mkSystem workerDoc { crewship.sentruxPlugins.enable = false; };
+      disabledUnits = disabledCfg.config.environment.etc."systemd/system".source;
+      offlineCfg = mkSystem (workerDoc // { start_services = false; }) { };
+      offlineStaged = offlineCfg.config.build.etc.staticEnv;
+      assertSync = cond: msg: if cond then true else throw "sentrux-plugins-sync check failed: ${msg}";
+      sbinRule = lib.findFirst (r: lib.hasPrefix "L+ /usr/local/sbin/sentrux-plugins-sync - root root - " r) "" workerRules;
+      undoRule = lib.findFirst (r: lib.hasPrefix "L+ /usr/local/share/sentrux-plugins-sync/UNDO - root root - " r) "" workerRules;
+      sbinPath = lib.removePrefix "L+ /usr/local/sbin/sentrux-plugins-sync - root root - " sbinRule;
+      undoPath = lib.removePrefix "L+ /usr/local/share/sentrux-plugins-sync/UNDO - root root - " undoRule;
+      fakeBundleV2 = pkgs.runCommand "fake-sentrux-v2" { } ''
+        mkdir -p $out/bin $out/share/sentrux/grammars/demo/queries $out/share/sentrux/grammars/demo/grammars
+        cp -a ${localPkgs.sentrux}/bin/sentrux $out/bin/sentrux
+        printf 'name = "demo"\n' > $out/share/sentrux/grammars/demo/plugin.toml
+        printf '\n' > $out/share/sentrux/grammars/demo/queries/tags.scm
+        : > $out/share/sentrux/grammars/demo/grammars/linux-x86_64.so
+      '';
+      evalOk =
+        assertSync (workerCfg.config.crewship.sentruxPlugins.enable == true) "separate infinitary.account must enable sync"
+        && assertSync (workerCfg.config.crewship.sentruxPlugins.account == "infworker") "account must match infinitary.account"
+        && assertSync (workerCfg.config.crewship.sentruxPlugins.profilePath == "/nix/var/nix/profiles/agents-tools") "default profilePath must be agents-tools"
+        && assertSync (workerCfg.config.systemd.units ? "sentrux-plugins-sync.service") "worker service missing"
+        && assertSync (workerCfg.config.systemd.units ? "sentrux-plugins-sync.path") "worker path unit missing"
+        && assertSync (sbinRule != "") "sbin tmpfiles rule missing"
+        && assertSync (undoRule != "") "UNDO tmpfiles rule missing"
+        && assertSync (defaultCfg.config.crewship.sentruxPlugins.enable == false) "empty infinitary.account must disable sync"
+        && assertSync (sameUserCfg.config.crewship.sentruxPlugins.enable == false) "same-user infinitary.account must disable sync"
+        && assertSync (noAgentsCfg.config.crewship.sentruxPlugins.enable == false) "non-agents profile must disable sync"
+        && assertSync (!(disabledCfg.config.systemd.units ? "sentrux-plugins-sync.service")) "disabled config must not emit service"
+        && assertSync (!(disabledCfg.config.systemd.units ? "sentrux-plugins-sync.path")) "disabled config must not emit path"
+        && assertSync (!(lib.any (r: lib.hasInfix "sentrux-plugins-sync" r) disabledCfg.config.systemd.tmpfiles.rules)) "disabled config must drop tmpfiles rules";
+    in
+    assert evalOk;
+    pkgs.runCommand "crewship-sentrux-plugins-sync-check" { } ''
+      svc='${workerUnits}/sentrux-plugins-sync.service'
+      pathu='${workerUnits}/sentrux-plugins-sync.path'
+      test -e "$svc"
+      test -e "$pathu"
+      grep -q '^Type=oneshot$' "$svc"
+      grep -q '^User=infworker$' "$svc"
+      grep -q '^NoNewPrivileges=true$' "$svc"
+      grep -q -- '--account infworker --profile /nix/var/nix/profiles/agents-tools' "$svc"
+      grep -q '^PathChanged=/nix/var/nix/profiles/agents-tools$' "$pathu"
+      grep -q '^Unit=sentrux-plugins-sync.service$' "$pathu"
+      test -L '${workerUnits}/system-manager.target.wants/sentrux-plugins-sync.service'
+      test -L '${workerUnits}/system-manager.target.wants/sentrux-plugins-sync.path'
+      test -x '${sbinPath}'
+      grep -q '^systemctl disable --now sentrux-plugins-sync.path$' '${undoPath}'
+      grep -q 'crewship.sentruxPlugins.enable = false' '${undoPath}'
+      grep -q '^systemctl daemon-reload$' '${undoPath}'
+
+      test ! -e '${defaultUnits}/sentrux-plugins-sync.service'
+      test ! -e '${defaultUnits}/sentrux-plugins-sync.path'
+      test ! -e '${sameUserUnits}/sentrux-plugins-sync.service'
+      test ! -e '${noAgentsUnits}/sentrux-plugins-sync.service'
+      test ! -e '${disabledUnits}/sentrux-plugins-sync.service'
+      test ! -e '${disabledUnits}/sentrux-plugins-sync.path'
+
+      test -e '${offlineStaged}/systemd/system/sentrux-plugins-sync.service'
+      test -e '${offlineStaged}/systemd/system/sentrux-plugins-sync.path'
+      test -e '${offlineStaged}/systemd/system/multi-user.target.wants/sentrux-plugins-sync.service'
+      test -e '${offlineStaged}/systemd/system/paths.target.wants/sentrux-plugins-sync.path'
+      if ls '${offlineStaged}'/systemd/system/system-manager.target.wants/ 2>/dev/null | grep -q sentrux-plugins-sync; then
+        echo "with start_services false sentrux-plugins-sync is wanted by system-manager.target" >&2
+        exit 1
+      fi
+
+      fake_home="$TMPDIR/home"
+      fake_profile="$TMPDIR/agents-tools"
+      mkdir -p "$fake_home/.sentrux/plugins/old" "$fake_profile/bin"
+      printf 'kept\n' > "$fake_home/.sentrux/plugins/old/marker.txt"
+      ln -s '${localPkgs.sentrux}/bin/sentrux' "$fake_profile/bin/sentrux"
+      '${sbinPath}' --home "$fake_home" --profile "$fake_profile"
+      test "$(readlink "$fake_home/.sentrux/plugins")" = '${localPkgs.sentrux}/share/sentrux/grammars'
+      grep -qx 'kept' "$fake_home/.local/state/crewship"/sentrux-plugins-backup-*/plugins/old/marker.txt
+      HOME="$fake_home" SENTRUX_SKIP_GRAMMAR_DOWNLOAD=1 DO_NOT_TRACK=1 '${localPkgs.sentrux}/bin/sentrux' plugin list > "$TMPDIR/plugins.txt" 2>&1
+      grep -q '^  vlang ' "$TMPDIR/plugins.txt"
+      grep -q '^  python ' "$TMPDIR/plugins.txt"
+
+      '${sbinPath}' --home "$fake_home" --profile "$fake_profile"
+      test "$(find "$fake_home/.local/state/crewship" -maxdepth 1 -name 'sentrux-plugins-backup-*' | wc -l)" -eq 1
+
+      ln -sfn '${fakeBundleV2}/bin/sentrux' "$fake_profile/bin/sentrux"
+      '${sbinPath}' --home "$fake_home" --profile "$fake_profile"
+      test "$(readlink "$fake_home/.sentrux/plugins")" = '${fakeBundleV2}/share/sentrux/grammars'
+      touch $out
+    '';
   blazeCheck =
     let
       defaultUnits = systemConfigs.agent.config.environment.etc."systemd/system".source;
@@ -2235,6 +2333,7 @@ in
     omp-as-pi-finds-omp = ompAsPiCheck;
     tmp-inode-guard = tmpInodeGuardCheck;
     key-sweep = keySweepCheck;
+    sentrux-plugins-sync = sentruxPluginsCheck;
     blaze-ram-cache = blazeCheck;
     blaze-patched = blazePatchedCheck;
     firstmate-idmap-guards = firstmateIdmapGuardsCheck;

@@ -258,6 +258,11 @@ On the `agents` profile, `crewship.keySweep.enable` installs `crew-key-sweep.ser
 The sweep runs with `CPUQuota=400%`, `CPUWeight=50`, `TimeoutStartSec=6h`, `Nice=19`, and `IOSchedulingClass=idle`.
 Before each run, `crew-key-sweep-start.service` expands `blueprint/maintenance/key-sweep/excludes.rules` into `InaccessiblePaths` drop-ins for build caches, copied sources, and per-task folders, and missing paths do not stop the sweep.
 Set `crewship.keySweep.enable = false` and switch to disable and remove the Nix-managed sweep.
+
+On the `agents` profile, when `infinitary.account` names a separate worker account (such as `infworker`), `crewship.sentruxPlugins.enable` installs `sentrux-plugins-sync.service`, `sentrux-plugins-sync.path`, `/usr/local/sbin/sentrux-plugins-sync`, and `/usr/local/share/sentrux-plugins-sync/UNDO`.
+The unit runs as `crewship.sentruxPlugins.account` on switch, boot, and whenever `crewship.sentruxPlugins.profilePath` (default `/nix/var/nix/profiles/agents-tools`) changes.
+It resolves the active sentrux package in the profile and atomically links `~/.sentrux/plugins` to that package's `share/sentrux/grammars` directory without pinning a `/nix/store` hash, backing up any pre-existing directory once to `~/.local/state/crewship/sentrux-plugins-backup-*/plugins`.
+Set `crewship.sentruxPlugins.enable = false` and switch to disable and remove the Nix-managed sync units.
 ### Blaze and RAM store
 
 `nix/pkgs/blaze-offline.nix` packages patched Blaze `0.20261105.4` (`blaze` and `blaze-engine` for `x86_64-unknown-linux-gnu`), built from source with the patch set in `nix/pkgs/blaze-x86_64-linux/` and with `libblaze-ficlone-copy.so` as the first `NEEDED` library, alongside its pinned `nightly-2026-10-27` Rust toolchain (`rustc`, `cargo`, `rust-std`, `rust-std-wasm32-wasip1`, `multirust-channel-manifest.toml`, and rustup component metadata) and standard-library source archive (`share/blaze/library`), because newer Blaze releases (`0.20261202.1` through `0.20261208.0`) do not ship a working `x86_64-unknown-linux-gnu` execution release yet (`indexable-inc/blaze#3407`, `#3588`). `nix/pkgs/blaze.nix` packages the same patched source as `blaze-bin` for the daemon service and tools.
