@@ -1,0 +1,223 @@
+blaze 0.20261105.4: a module that another crate's macro declares is read once the macro is given.
+
+This backports blaze's later commit ff48052bc. A module's round-0 log holds the expansion of a
+macro call whose path names another crate's macro, and the modules the expansion declares are
+its round-0 children. When the macro's crate got its macros after the calling crate's map was
+read, the calling module ran again on its new log with the children it had before. The new
+module had a name and no row, and the daemon panicked with "ModuleId not found in ModulesMap".
+wayland-client's `protocol` modules come from wayland-scanner's macros: the panic broke the
+write, and every unit behind schemars, thiserror and wayland-client stayed unchecked. Now the
+woken module's log is read again, so its new child is a module of the run.
+
+The test gives a macro that declares a module after the map was read, with its control.
+
+diff --git a/crates/hir-def/src/nameres/delta.rs b/crates/hir-def/src/nameres/delta.rs
+index e71d83902..877b13453 100644
+--- a/crates/hir-def/src/nameres/delta.rs
++++ b/crates/hir-def/src/nameres/delta.rs
+@@ -293,7 +293,8 @@ fn read_crate(db: &Db, written: &Written<'_>, run: &mut CrateRun) {
+         old => (true, CrateState::cold(root, old)),
+     };
+     let work = &mut run.work;
+-    let mut delta = input::read(db, krate, &mut cs, written, cold, run.deps_changed);
++    let mut wakes = std::mem::take(&mut run.wakes);
++    let mut delta = input::read(db, krate, &mut cs, written, cold, run.deps_changed, &wakes);
+     work.ops += delta.ops;
+     // The root of a crate exporting procedural macros is published censored, and its state row
+     // keeps the scope before the censor: a run makes both.
+@@ -318,7 +319,6 @@ fn read_crate(db: &Db, written: &Written<'_>, run: &mut CrateRun) {
+         true => diff::update_positions(&mut cs),
+         false => Vec::new(), // alloc: empty, allocates nothing
+     };
+-    let mut wakes = std::mem::take(&mut run.wakes);
+     enum_glob_wakes(db, &mut cs, &delta, &mut wakes);
+     let mut region = initial_region(&cs, &mut run.scratch, &delta, wakes, cold);
+     if region.is_empty() && !delta.deleted.is_empty() {
+@@ -1084,7 +1084,7 @@ fn cold(
+         included: &[],
+         proc_macros: &[],
+     };
+-    input::read(db, krate, &mut cs, &none, true, false);
++    input::read(db, krate, &mut cs, &none, true, false, &[]);
+     let mut region: HashSet<ModuleId, Global> = cs.groups.keys().copied().collect();
+     let mut work = Work::default();
+     let Cutoff { mut out, mut outside, order, .. } = cutoff(
+diff --git a/crates/hir-def/src/nameres/delta/input.rs b/crates/hir-def/src/nameres/delta/input.rs
+index 4984b902c..fb772e9f0 100644
+--- a/crates/hir-def/src/nameres/delta/input.rs
++++ b/crates/hir-def/src/nameres/delta/input.rs
+@@ -50,7 +50,11 @@ pub(super) struct Delta {
+ /// alone reads other crates at round 0 (the injected std prelude, `#[macro_use] extern crate`),
+ /// and `root_decl` holds only their roots. The root's log is read again too when the crate was
+ /// given proc macros (`written.proc_macros`): it lists their expanders, as `#[proc_macro]`
+-/// functions are only at the root.
++/// functions are only at the root. `woken`: the groups that read a binding an earlier crate's
++/// write changed. A group's round-0 log holds the expansion of a macro call whose path names
++/// another crate's macro (`pm::sol! { .. }`), with the modules the expansion declares as its
++/// round-0 children, so a woken group's log is read again too: it may have changed, and its
++/// children with it, with no file of the crate written.
+ pub(super) fn read(
+     db: &Db,
+     krate: Crate,
+@@ -58,6 +62,7 @@ pub(super) fn read(
+     written: &Written<'_>,
+     cold: bool,
+     deps_changed: bool,
++    woken: &[ModuleId],
+ ) -> Delta {
+     let mut delta = Delta::default();
+     let deps_changed = deps_changed || written.proc_macros.binary_search(&krate).is_ok();
+@@ -67,7 +72,7 @@ pub(super) fn read(
+         || !written.removed.is_empty()
+         || !written.roots.is_empty()
+         || state.groups.get(&state.root).is_none_or(|it| it.key != root_key);
+-    if full || !incremental(db, state, written, deps_changed, &mut delta) {
++    if full || !incremental(db, state, written, deps_changed, woken, &mut delta) {
+         delta = Delta::default();
+         walk(db, state, root_key, written, cold, &mut delta);
+     }
+@@ -76,6 +81,13 @@ pub(super) fn read(
+     delta
+ }
+ 
++#[cfg(test)]
++thread_local! {
++    /// The bug a test planted: a group woken by another crate's changed binding runs again
++    /// with the round-0 children its state had, its log not read again.
++    pub(in crate::nameres) static WOKEN_LOGS_ARE_NOT_READ: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
++}
++
+ /// Whether each parent from the root down to `group` still declares the key below it: a key may
+ /// name what the write took away (a `macro_rules!` its textual scope inherits), and its log,
+ /// read, would expand a call of it. The root's key is compared in [`read`].
+@@ -94,21 +106,30 @@ fn key_is_current(db: &Db, state: &CrateState, group: ModuleId) -> bool {
+     })
+ }
+ 
+-/// The groups of the written files (and the root when `deps_changed`, and those that expanded an
+-/// `include!` when a file no module is defined in was written), the parents of those whose logs
+-/// changed and the children defined in their expansions, their logs compared; `false` when a
+-/// group's round-0 children changed, which only a walk follows.
++/// The groups of the written files (and the root when `deps_changed`, the groups `woken` by
++/// another crate's changed binding, and those that expanded an `include!` when a file no module
++/// is defined in was written), the parents of those whose logs changed and the children defined
++/// in their expansions, their logs compared; `false` when a group's round-0 children changed,
++/// which only a walk follows.
+ fn incremental(
+     db: &Db,
+     state: &mut CrateState,
+     written: &Written<'_>,
+     deps_changed: bool,
++    woken: &[ModuleId],
+     delta: &mut Delta,
+ ) -> bool {
+     let mut checked: Vec<ModuleId> = Vec::new(); // alloc: the groups of the written files, once per write
+     if deps_changed {
+         checked.push(state.root);
+     }
++    #[cfg(test)]
++    let woken = if WOKEN_LOGS_ARE_NOT_READ.get() { &[][..] } else { woken };
++    for group in woken {
++        if state.groups.contains_key(group) && !checked.contains(group) {
++            checked.push(*group);
++        }
++    }
+     // A written file no module is defined in may be one an `include!` read (`include_readers`).
+     let unknown = |file: &FileId| !state.files.contains_key(file);
+     if written.set.iter().any(unknown) || !written.included.is_empty() {
+diff --git a/crates/hir-def/src/nameres/delta/tests.rs b/crates/hir-def/src/nameres/delta/tests.rs
+index 47b4bcb72..c3c945b52 100644
+--- a/crates/hir-def/src/nameres/delta/tests.rs
++++ b/crates/hir-def/src/nameres/delta/tests.rs
+@@ -1233,3 +1233,91 @@ fn a_proc_macro_crate_given_its_macros_after_its_map_was_read_resolves_them_agai
+     check_db(&loaded.db, "given built macros", &Exempt::NONE, true, &mut failures);
+     assert!(failures.is_empty(), "{failures}");
+ }
++
++/// A crate `main` whose module `multicall::bindings` calls another crate's macro on a module
++/// (`pm::sol! { pub mod made { .. } }`), with imports from that module beside it and in a
++/// sibling; `pm`, with no macros given yet; and its macro given, an identity.
++fn a_macro_that_declares_a_module() -> (Loaded, Crate, Crate, Vec<hir_expand::proc_macro::ProcMacro>)
++{
++    use hir_expand::proc_macro::{ProcMacro, ProcMacroKind, ProcMacros};
++    let loaded = Loaded::new(
++        "//- proc_macros: identity\n//- /pm.rs crate:proc-macro:pm\n#[proc_macro]\npub fn sol(input: TokenStream) -> TokenStream { input }\n//- /main.rs crate:main deps:pm\npub mod multicall {\n    pub mod bindings {\n        pm::sol! {\n            pub mod made {\n                pub struct Call;\n                pub struct Result;\n            }\n        }\n    }\n    pub mod inner {\n        use super::bindings::made::Call;\n        pub fn f(_: &Call) {}\n    }\n    use bindings::made::Result as R;\n    pub fn g(_: &R) {}\n}\n",
++    );
++    let (main, pm) = (loaded.file("/main.rs"), loaded.file("/pm.rs"));
++    let db = &loaded.db;
++    let krate =
++        |file| *all_crates(db).iter().find(|it| it.data(db).root_file_id == file).expect("a crate");
++    let (main, pm) = (krate(main), krate(pm));
++    let fixtures = *all_crates(db)
++        .iter()
++        .find(|it| **it != pm && it.data(db).target_kind.is_proc_macro())
++        .expect("`proc_macros`");
++    let identity = ProcMacros::get_for_crate(db, fixtures)
++        .and_then(|it| it.macros().map(<[_]>::to_vec))
++        .expect("listed")
++        .into_iter()
++        .next()
++        .expect("`identity`");
++    let given = vec![ProcMacro {
++        name: Symbol::intern("sol"),
++        kind: ProcMacroKind::Bang,
++        expander: identity.expander,
++        disabled: false,
++    }];
++    (loaded, main, pm, given)
++}
++
++/// Whether `multicall` names `R` and `multicall::inner` names `Call`, in `main`'s map.
++fn imports_from_the_made_module(db: &Db, main: Crate) -> [bool; 2] {
++    let map = crate_local_def_map(db, main).def_map(db);
++    let child = |of: ModuleId, it: &str| match map.module(db, of).scope(db).get(&name(it)).take_types() {
++        Some(crate::ModuleDefId::ModuleId(it)) => it,
++        other => panic!("`{it}` is not a module: {other:?}"),
++    };
++    let multicall = child(map.root, "multicall");
++    let inner = child(multicall, "inner");
++    [
++        map.module(db, multicall).scope(db).get(&name("R")).take_types().is_some(),
++        map.module(db, inner).scope(db).get(&name("Call")).take_types().is_some(),
++    ]
++}
++
++/// The invariant: a module that another crate's macro declares, once that crate is given its
++/// macros, is read by the modules that import from it. The calling module's round-0 log holds
++/// the expansion, the module it declares a round-0 child, so the group woken by the macro's
++/// new binding has its log read again and its new child is a group of the run. alloy-provider's
++/// `sol! { interface IMulticall3 { .. } }` in `multicall::bindings`, with `use
++/// bindings::IMulticall3::Result` beside it, panicked the builds of tempo and of reth:
++/// "ModuleId not found in ModulesMap".
++#[test]
++fn a_module_an_expansion_declares_once_its_macro_is_given_is_read_by_its_importers() {
++    use hir_expand::proc_macro::ProcMacros;
++    let (mut loaded, main, pm, given) = a_macro_that_declares_a_module();
++    assert_eq!(
++        imports_from_the_made_module(&loaded.db, main),
++        [false, false],
++        "before its macros are built"
++    );
++    ProcMacros::give(&mut loaded.db, [(pm, Ok(given))]);
++    assert_eq!(
++        imports_from_the_made_module(&loaded.db, main),
++        [true, true],
++        "given its built macros after its map was read"
++    );
++    let mut failures = String::new();
++    check_db(&loaded.db, "given built macros", &Exempt::NONE, true, &mut failures);
++    assert!(failures.is_empty(), "{failures}");
++}
++
++/// The control of the invariant above: with a woken group run again on the round-0 children
++/// its state had, the module its new log declares has a name and no row, and the import that
++/// reads through it panics as the builds did.
++#[test]
++#[should_panic(expected = "ModuleId not found in ModulesMap")]
++fn the_oracle_catches_a_woken_group_whose_log_is_not_read_again() {
++    use hir_expand::proc_macro::ProcMacros;
++    let (mut loaded, main, pm, given) = a_macro_that_declares_a_module();
++    let _ = imports_from_the_made_module(&loaded.db, main);
++    super::input::WOKEN_LOGS_ARE_NOT_READ.set(true);
++    ProcMacros::give(&mut loaded.db, [(pm, Ok(given))]);
++}

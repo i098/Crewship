@@ -1,0 +1,37 @@
+blaze 0.20261105.4: a caller extends a 32-bit integer argument in its eight-byte slot.
+
+Blaze's stencil backend keeps each value in an eight-byte slot. A 32-bit integer writes only
+its low four bytes, so the upper four bytes of its slot can hold whatever the slot held before.
+When a signature gives an integer argument no extension, the stencil call code moves all eight
+bytes of the slot to the argument register. For a 32-bit integer the upper half of the register
+was therefore garbage. glibc's mprotect passes its `int prot` on to the kernel in the whole
+register, and the kernel reads it as an unsigned long, so a valid prot such as 3 with garbage
+above it returns EINVAL. A 16 MiB corosensei stack could not be mapped:
+
+  error: a 16 MiB stack: Invalid argument (os error 22)
+
+AbiScalar::param extended only integers narrower than 32 bits. It now extends every integer
+narrower than a word: a signed integer sign-extends and an unsigned one zero-extends. Both the
+stencil and Cranelift call code apply the signature's extension, so every 32-bit argument, its
+return value and stack arguments arrive with defined upper bits.
+
+check.sh runs and compares crates/corosensei-stack, whose program calls
+DefaultStack::new(16 << 20). Unpatched blaze prints the error above and exits 1; with the patch
+it prints 'ok: a 16 MiB stack' and its test maps the stack.
+
+diff --git a/crates/hir-ty-codegen/mod.rs b/crates/hir-ty-codegen/mod.rs
+index 178fe46fa1..9c75614ef4 100644
+--- a/crates/hir-ty-codegen/mod.rs
++++ b/crates/hir-ty-codegen/mod.rs
+@@ -657,7 +657,10 @@ struct AbiScalar {
+ impl AbiScalar {
+     fn param(self) -> AbiParam {
+         let param = AbiParam::new(self.ty);
+-        match (self.ty.is_int() && self.ty.bits() < 32, self.signed) {
++        // Every integer narrower than a word is extended by the side that passes it: `i32` and
++        // `u32` too, since a 32-bit value in an eight-byte slot can carry whatever the slot held
++        // above its low 32 bits, and an argument move that copies the slot whole would pass it on.
++        match (self.ty.is_int() && self.ty.bits() < 64, self.signed) {
+             (false, _) => param,
+             (true, true) => param.sext(),
+             (true, false) => param.uext(),

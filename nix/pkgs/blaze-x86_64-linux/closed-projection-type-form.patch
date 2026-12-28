@@ -1,0 +1,179 @@
+diff --git a/crates/blaze-items/src/form.rs b/crates/blaze-items/src/form.rs
+index 552da94..73d7196 100644
+--- a/crates/blaze-items/src/form.rs
++++ b/crates/blaze-items/src/form.rs
+@@ -63,7 +63,8 @@ use hir_ty::{
+         DbInterner, FnSig, FreeConstAliasId, GenericArg, GenericArgs, ImplTraitIdx,
+         InherentAssocConstId, OpaqueTyIdWrapper, ParamEnv, Pattern, Region, StoredTy, Term, TermId,
+         TraitAssocConstId, TraitRef, Ty, TyKind, TypingMode, ValTree,
+-        infer::DbInternerInferExt as _, references_non_lt_error,
++        infer::{DbInternerInferExt as _, traits::ObligationCause},
++        references_non_lt_error,
+     },
+     rpit_hidden_types,
+     traits::{ParamEnvAndCrate, implements_traits_unique},
+@@ -1840,6 +1841,14 @@ impl<'db> Cx<'db> {
+     }
+ 
+     fn spell(&self, f: &mut Form, ty: Ty<'db>) {
++        if !self.leak_free
++            && !f.quiet
++            && ty.has_aliases()
++            && let Some(normalized) = self.closed_normal(ty)
++        {
++            self.spell(f, normalized);
++            return;
++        }
+         let db = self.db;
+         match ty.kind() {
+             TyKind::Bool => f.u8(0),
+@@ -2100,6 +2109,67 @@ impl<'db> Cx<'db> {
+         }
+     }
+ 
++    fn closed_normal(&self, ty: Ty<'db>) -> Option<Ty<'db>> {
++        if references_non_lt_error(&ty) || !ty.is_global() || ty.has_escaping_bound_vars() {
++            return None;
++        }
++        let db = self.db;
++        let mut named = SmallVec::<[Crate; 4]>::new();
++        let mut aliases = SmallVec::<[Crate; 4]>::new();
++        for arg in ty.walk() {
++            if let Some(c) = arg.konst()
++                && matches!(c.kind(), ConstKind::Alias(..))
++            {
++                return None;
++            }
++            let Some(inner) = arg.ty() else { continue };
++            let (krate, is_named) = match inner.kind() {
++                TyKind::Adt(def, _) => (def.def_id().krate(db), true),
++                TyKind::Alias(_, alias) => match alias.kind {
++                    AliasTyKind::Projection { def_id } => match def_id.0 {
++                        AssocTyId::TypeAliasId(it)
++                            if matches!(
++                                it.lookup(db).container,
++                                ItemContainerId::TraitId(_)
++                            ) =>
++                        {
++                            (it.krate(db), false)
++                        }
++                        AssocTyId::TypeAliasId(_) | AssocTyId::RpititId(_) => return None,
++                    },
++                    AliasTyKind::Inherent { .. }
++                    | AliasTyKind::Free { .. }
++                    | AliasTyKind::Opaque { .. } => return None,
++                },
++                _ => continue,
++            };
++            let list = if is_named { &mut named } else { &mut aliases };
++            if !list.contains(&krate) {
++                list.push(krate);
++            }
++        }
++        aliases.retain(|it| !named.contains(it));
++        for krate in named.into_iter().chain(aliases) {
++            let infcx =
++                DbInterner::new_with(db, krate).infer_ctxt().build(TypingMode::PostAnalysis);
++            let unnormalized =
++                rustc_type_ir::set_aliases_to_non_rigid(infcx.interner, ty).skip_normalization();
++            let Ok(normalized) = infcx
++                .at(&ObligationCause::dummy(), ParamEnv::empty())
++                .deeply_normalize(unnormalized)
++            else {
++                continue;
++            };
++            if normalized != ty
++                && !normalized.has_aliases()
++                && !references_non_lt_error(&normalized)
++            {
++                return Some(normalized);
++            }
++        }
++        None
++    }
++
+     /// A trait's or impl's associated type: a type alias, or a method's `impl Trait` item by
+     /// its method and index.
+     fn assoc_ty_at(&self, f: &mut Form, def: AssocTyId) {
+diff --git a/crates/blaze-items/src/tests/hashes.rs b/crates/blaze-items/src/tests/hashes.rs
+index 37dab18..c094fc6 100644
+--- a/crates/blaze-items/src/tests/hashes.rs
++++ b/crates/blaze-items/src/tests/hashes.rs
+@@ -1,14 +1,21 @@
+ //! The four hashes and the keys: what an edit changes and what it keeps.
+ 
+-use hir_def::{AdtId, DefWithBodyId, ItemContainerId, Lookup, expr_store::Body, hir::Expr};
++use hir_def::{
++    AdtId, DefWithBodyId, ItemContainerId, Lookup, expr_store::Body, hir::Expr,
++    signatures::FunctionSignature,
++};
+ use hir_expand::fixture;
+-use hir_ty::db::{InternedClosure, InternedClosureId};
++use hir_ty::{
++    db::{HirDatabase, InternedClosure, InternedClosureId},
++    next_solver::TyKind,
++};
++use rustc_type_ir::inherent::IntoKind as _;
+ 
+ use super::{TestDB, edit, item, single};
+ use crate::{
+-    ItemHashes, ItemId, Resolved,
++    ItemHashes, ItemId, Resolved, code_hash,
+     hash::{self, Graph, Members},
+-    hashes, item_key, key, layout_hash, resolve, signature_hash,
++    hashes, interface_hash, item_key, key, layout_hash, resolve, signature_hash,
+ };
+ 
+ fn of(db: &TestDB, path: &str) -> ItemHashes {
+@@ -246,6 +253,51 @@ impl B { fn get(&self) -> u8 { self.x as u8 } }
+     assert_ne!(layout_hash(&db, adt(&db, "A")).unwrap(), a, "a field's field is in a layout");
+ }
+ 
++#[test]
++fn derived_clones_of_projected_fields_get_their_own_codes() {
++    let (mut db, _) = single(
++        r#"
++//- minicore: sized, copy, clone, derive
++trait Flags { type Internal; }
++#[derive(Clone)]
++struct P(<P as Flags>::Internal);
++#[derive(Clone)]
++struct D(<D as Flags>::Internal);
++#[derive(Clone)]
++struct PInternal(u32);
++#[derive(Clone)]
++struct DInternal(u8);
++impl Flags for P { type Internal = PInternal; }
++impl Flags for D { type Internal = DInternal; }
++"#,
++    );
++    hir_def::nameres::set_expand_builtin_derives(&mut db, true);
++    let (p, d) = (adt(&db, "P"), adt(&db, "D"));
++    let interface = |it: AdtId| {
++        interface_hash(&db, ItemId::Adt(it.into()))
++            .unwrap_or_else(|err| panic!("{}", err.describe(&db)))
++    };
++    assert_ne!(interface(p), interface(d), "an interface resolves each field projection");
++    let layout = |it: AdtId| {
++        layout_hash(&db, it).unwrap_or_else(|err| panic!("{}", err.describe(&db)))
++    };
++    assert_ne!(layout(p), layout(d), "a layout resolves each field projection");
++    let clone = |it: AdtId| {
++        let found = super::items(&db).into_iter().find(|&id| {
++            let ItemId::Function(func) = id else { return false };
++            if FunctionSignature::of(&db, func).name.as_str() != "clone" {
++                return false;
++            }
++            let ItemContainerId::ImplId(imp) = func.lookup(&db).container else { return false };
++            let self_ty = db.impl_self_ty(imp).skip_binder();
++            matches!(self_ty.kind(), TyKind::Adt(def, _) if def.def_id() == it)
++        });
++        let id = found.unwrap_or_else(|| panic!("no derived clone of {it:?}"));
++        code_hash(&db, id).unwrap_or_else(|err| panic!("{}", err.describe(&db))).expect("a body")
++    };
++    assert_ne!(clone(p), clone(d), "a derived clone's code resolves each field projection");
++}
++
+ #[test]
+ fn a_cycle_hashes_by_content() {
+     let (mut db, file) = single(

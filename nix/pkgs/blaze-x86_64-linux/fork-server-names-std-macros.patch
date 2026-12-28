@@ -1,0 +1,413 @@
+blaze 0.20261105.4: the fork server's text names std's macros by path.
+
+Blaze appends its fork server to the root of each test crate. The server's text called
+`eprintln!`, `format!`, `vec!` and `write!` by their bare names, so a crate that defines its own
+`eprintln!` at its root took the crate's macro in the server. codex-gpui's app has such a macro,
+which calls its own `logging` module, and its library test stopped with 8 errors: "cannot find
+module or crate `logging` in this scope". Now the server's text calls `std::eprintln!`,
+`std::format!`, `std::vec!` and `std::write!`, so a crate's own macros do not change it.
+
+check.sh runs `check` and `test` on crates/app-test-targets, whose library has its own
+`eprintln!` that calls its `logging` module.
+
+diff --git a/crates/blaze-usercode/src/test/fork_server.rs b/crates/blaze-usercode/src/test/fork_server.rs
+index 3e07d35181..f64aa0bf8b 100644
+--- a/crates/blaze-usercode/src/test/fork_server.rs
++++ b/crates/blaze-usercode/src/test/fork_server.rs
+@@ -22,7 +22,7 @@ pub fn serve(tests: &'static [&'static super::test::TestDescAndFn], socket: std:
+     let code = match unix::serve(tests, &socket) {
+         Ok(()) => 0,
+         Err(why) => {
+-            eprintln!("blaze's fork server: {}", why);
++            std::eprintln!("blaze's fork server: {}", why);
+             101
+         }
+     };
+@@ -32,7 +32,7 @@ pub fn serve(tests: &'static [&'static super::test::TestDescAndFn], socket: std:
+ #[cfg(not(unix))]
+ pub fn serve(tests: &'static [&'static super::test::TestDescAndFn], socket: std::ffi::OsString) -> ! {
+     let _ = (tests, socket);
+-    eprintln!("blaze's fork server: this platform has no fork; the package must run its tests as libtest's threads");
++    std::eprintln!("blaze's fork server: this platform has no fork; the package must run its tests as libtest's threads");
+     std::process::exit(101)
+ }
+ 
+@@ -129,7 +129,7 @@ mod unix {
+             // A wrong number would run another syscall, which is why `PIDFD_OPEN` is pinned.
+             let fd = unsafe { syscall(PIDFD_OPEN, pid as ::core::ffi::c_long, 0 as ::core::ffi::c_long) };
+             if fd < 0 {
+-                return Err(format!("pidfd_open: {}", std::io::Error::last_os_error())); // alloc: error path
++                return Err(std::format!("pidfd_open: {}", std::io::Error::last_os_error())); // alloc: error path
+             }
+             // SAFETY: `fd` is >= 0, so `pidfd_open` just made it, and no other owner of it
+             // exists; were there one, the two would close it twice.
+@@ -192,7 +192,7 @@ mod unix {
+             // SAFETY: `kqueue` takes no arguments and touches no memory of ours.
+             let fd = unsafe { kqueue() };
+             if fd < 0 {
+-                return Err(format!("kqueue: {}", std::io::Error::last_os_error())); // alloc: error path
++                return Err(std::format!("kqueue: {}", std::io::Error::last_os_error())); // alloc: error path
+             }
+             // SAFETY: `fd` is >= 0, so `kqueue` just made it, and no other owner of it
+             // exists; were there one, the two would close it twice.
+@@ -220,7 +220,7 @@ mod unix {
+                 if error.raw_os_error() == Some(ESRCH) {
+                     return Ok((None, true));
+                 }
+-                return Err(format!("kevent: {}", error)); // alloc: error path
++                return Err(std::format!("kevent: {}", error)); // alloc: error path
+             }
+             Ok((None, false))
+         }
+@@ -327,12 +327,12 @@ mod unix {
+                     syscall(CLOSE_RANGE, u32::MAX as ::core::ffi::c_long, u32::MAX as ::core::ffi::c_long, 0 as ::core::ffi::c_long)
+                 };
+                 if asked != 0 {
+-                    return Err(format!("close_range: {} (blaze's fork server needs Linux 5.9 or later)", std::io::Error::last_os_error())); // alloc: error path
++                    return Err(std::format!("close_range: {} (blaze's fork server needs Linux 5.9 or later)", std::io::Error::last_os_error())); // alloc: error path
+                 }
+                 let mut open: Vec<u32> = Vec::new(); // alloc: setup, once per server
+-                let listing = std::fs::read_dir("/proc/self/fd").map_err(|error| format!("listing /proc/self/fd: {}", error))?; // alloc: error path
++                let listing = std::fs::read_dir("/proc/self/fd").map_err(|error| std::format!("listing /proc/self/fd: {}", error))?; // alloc: error path
+                 for entry in listing {
+-                    let entry = entry.map_err(|error| format!("listing /proc/self/fd: {}", error))?; // alloc: error path
++                    let entry = entry.map_err(|error| std::format!("listing /proc/self/fd: {}", error))?; // alloc: error path
+                     if let Some(fd) = entry.file_name().to_str().and_then(|it| it.parse::<u32>().ok()) {
+                         open.push(fd);
+                     }
+@@ -432,7 +432,7 @@ mod unix {
+         // Whether blaze's first frame has come: replicas are made only before it, so a copy
+         // has no test running, no region of the server's and no frame meant for the server.
+         let mut first = true;
+-        let mut buffer = vec![0u8; 1 << 16]; // alloc: setup, once per server
++        let mut buffer = std::vec![0u8; 1 << 16]; // alloc: setup, once per server
+         loop {
+             if quitting && children.is_empty() {
+                 return Ok(());
+@@ -462,7 +462,7 @@ mod unix {
+                     continue;
+                 }
+                 kill_all(&mut children);
+-                return Err(format!("poll: {}", error)); // alloc: error path
++                return Err(std::format!("poll: {}", error)); // alloc: error path
+             }
+             if fds[0].revents != 0 {
+                 match stream.read(&mut buffer) {
+@@ -475,7 +475,7 @@ mod unix {
+                     Err(ref error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+                     Err(error) => {
+                         kill_all(&mut children);
+-                        return Err(format!("reading the socket: {}", error)); // alloc: error path
++                        return Err(std::format!("reading the socket: {}", error)); // alloc: error path
+                     }
+                 }
+                 loop {
+@@ -492,7 +492,7 @@ mod unix {
+                         View::Replicate { count } => {
+                             if !was_first {
+                                 kill_all(&mut children);
+-                                return Err(format!("blaze asked for {} replicas after its first frame", count)); // alloc: error path
++                                return Err(std::format!("blaze asked for {} replicas after its first frame", count)); // alloc: error path
+                             }
+                             if replicate(count)? {
+                                 // A copy: what came after the request is the server's, not its.
+@@ -528,7 +528,7 @@ mod unix {
+                         View::Quit => quitting = true,
+                         other => {
+                             kill_all(&mut children);
+-                            return Err(format!("blaze sent {:?}, which only a server sends", other)); // alloc: error path
++                            return Err(std::format!("blaze sent {:?}, which only a server sends", other)); // alloc: error path
+                         }
+                     }
+                 }
+@@ -557,7 +557,7 @@ mod unix {
+                 drain(&mut child);
+                 if child.cut {
+                     // Written into the output's own buffer: a `Vec` takes it whole.
+-                    let _ = write!(child.bytes, "\n[blaze: the output was cut at {} bytes]\n", LONGEST_OUTPUT);
++                    let _ = std::write!(child.bytes, "\n[blaze: the output was cut at {} bytes]\n", LONGEST_OUTPUT);
+                 }
+                 let end = end_of(status);
+                 let read = child.region.read(&end, &mut hits);
+@@ -577,7 +577,7 @@ mod unix {
+             if !out.is_empty() {
+                 if let Err(error) = stream.write_all(&out) {
+                     kill_all(&mut children);
+-                    return Err(format!("writing to the socket: {}", error)); // alloc: error path
++                    return Err(std::format!("writing to the socket: {}", error)); // alloc: error path
+                 }
+                 out.clear();
+                 if out.capacity() > KEPT {
+@@ -604,7 +604,7 @@ mod unix {
+                     tries += 1;
+                     std::thread::sleep(std::time::Duration::from_millis(25));
+                 }
+-                Err(error) => return Err(format!("connecting to {:?}: {}", socket, error)), // alloc: error path
++                Err(error) => return Err(std::format!("connecting to {:?}: {}", socket, error)), // alloc: error path
+             }
+         }
+     }
+@@ -618,7 +618,7 @@ mod unix {
+     ) -> Result<(), String> {
+         out.clear();
+         encode_hello(out, VERSION, std::process::id(), fork, tests.iter().map(|it| it.desc.name.as_slice()));
+-        let sent = stream.write_all(&out[..]).map_err(|error| format!("writing to the socket: {}", error)); // alloc: error path
++        let sent = stream.write_all(&out[..]).map_err(|error| std::format!("writing to the socket: {}", error)); // alloc: error path
+         out.clear();
+         sent
+     }
+@@ -636,7 +636,7 @@ mod unix {
+             // twice.
+             let pid = unsafe { fork() };
+             if pid < 0 {
+-                return Err(format!("fork: {}", std::io::Error::last_os_error())); // alloc: error path
++                return Err(std::format!("fork: {}", std::io::Error::last_os_error())); // alloc: error path
+             }
+             if pid == 0 {
+                 // SAFETY: as above.
+@@ -667,7 +667,7 @@ mod unix {
+             // the server; its socket to blaze is the server's until it connects its own.
+             let pid = unsafe { fork() };
+             if pid < 0 {
+-                return Err(format!("forking a replica: {}", std::io::Error::last_os_error())); // alloc: error path
++                return Err(std::format!("forking a replica: {}", std::io::Error::last_os_error())); // alloc: error path
+             }
+             if pid == 0 {
+                 left = given;
+@@ -691,10 +691,10 @@ mod unix {
+     ) -> Result<Child, String> {
+         let test: &'static test::TestDescAndFn = match tests.get(index as usize) {
+             Some(test) => *test,
+-            None => return Err(format!("the binary has {} tests, and no test {}", tests.len(), index)), // alloc: error path
++            None => return Err(std::format!("the binary has {} tests, and no test {}", tests.len(), index)), // alloc: error path
+         };
+         let (ours, theirs) =
+-            UnixStream::pair().map_err(|error| format!("a socket pair for the test's output: {}", error))?; // alloc: error path
++            UnixStream::pair().map_err(|error| std::format!("a socket pair for the test's output: {}", error))?; // alloc: error path
+         // Mapped before the fork, so the child shares it; given back once the server has read
+         // it, unmapped by its drop when the fork fails.
+         let region = exec.map()?;
+@@ -704,7 +704,7 @@ mod unix {
+         // the test (which allocates and may start threads) and leaves by `_exit`.
+         let pid = unsafe { fork() };
+         if pid < 0 {
+-            return Err(format!("fork: {}", std::io::Error::last_os_error())); // alloc: error path
++            return Err(std::format!("fork: {}", std::io::Error::last_os_error())); // alloc: error path
+         }
+         if pid == 0 {
+             // The child closes the server's descriptors under the owners that hold them: it
+@@ -721,7 +721,7 @@ mod unix {
+             kept.into_child(theirs.as_raw_fd(), servers);
+             let armed = region.arm();
+             if armed != 0 {
+-                eprintln!("blaze's fork server: the runtime did not arm the execution record ({}); what this test executed is not known", armed);
++                std::eprintln!("blaze's fork server: the runtime did not arm the execution record ({}); what this test executed is not known", armed);
+             }
+             let code = run(test);
+             let _ = std::io::stdout().flush();
+@@ -736,7 +736,7 @@ mod unix {
+         // just forked, not yet reaped, so it can't name another process.
+         unsafe { setpgid(pid, pid) };
+         drop(theirs);
+-        ours.set_nonblocking(true).map_err(|error| format!("the test's output socket: {}", error))?; // alloc: error path
++        ours.set_nonblocking(true).map_err(|error| std::format!("the test's output socket: {}", error))?; // alloc: error path
+         Ok(Child { id: id, pid: pid, output: ours, bytes: bytes, cut: false, open: true, status: None, exit: None, region: region })
+     }
+ 
+@@ -856,13 +856,13 @@ mod unix {
+             Ran::Returned => match *panics {
+                 Panics::No => return 0,
+                 _ => {
+-                    eprintln!("note: test did not panic as expected");
++                    std::eprintln!("note: test did not panic as expected");
+                     return 1;
+                 }
+             },
+             Ran::Errored(message) => {
+                 if let Panics::No = *panics {
+-                    eprintln!("{}", message);
++                    std::eprintln!("{}", message);
+                     return 1;
+                 }
+                 Some(message)
+@@ -875,14 +875,14 @@ mod unix {
+             Panics::WithMessage(expected) => match payload {
+                 Some(message) if message.contains(expected) => 0,
+                 Some(message) => {
+-                    eprintln!(
++                    std::eprintln!(
+                         "note: panic did not contain expected string\n      panic message: {:?}\n expected substring: {:?}",
+                         message, expected
+                     );
+                     1
+                 }
+                 None => {
+-                    eprintln!(
++                    std::eprintln!(
+                         "note: expected panic with string value,\n found non-string value\n     expected substring: {:?}",
+                         expected
+                     );
+@@ -906,11 +906,11 @@ mod unix {
+             test::StaticTestFn(f) => Body::Test(f),
+             test::StaticBenchFn(f) => Body::Bench(f),
+             _ => {
+-                eprintln!("blaze's fork server runs static tests only, and `{}` is not one", name);
++                std::eprintln!("blaze's fork server runs static tests only, and `{}` is not one", name);
+                 return 1;
+             }
+         };
+-        if cfg!(panic = "abort") {
++        if std::cfg!(panic = "abort") {
+             // No unwinding to catch: the first panic is judged where it happens.
+             let judged = panics;
+             let default = std::panic::take_hook();
+@@ -928,7 +928,7 @@ mod unix {
+         let handle = match thread {
+             Ok(handle) => handle,
+             Err(error) => {
+-                eprintln!("blaze's fork server: the test's thread could not start: {}", error);
++                std::eprintln!("blaze's fork server: the test's thread could not start: {}", error);
+                 return 1;
+             }
+         };
+diff --git a/crates/blaze-usercode/src/test/fork_server/recorded.rs b/crates/blaze-usercode/src/test/fork_server/recorded.rs
+index 58f1f4e989..05d72d9f41 100644
+--- a/crates/blaze-usercode/src/test/fork_server/recorded.rs
++++ b/crates/blaze-usercode/src/test/fork_server/recorded.rs
+@@ -90,7 +90,7 @@ mod exec {
+                 mmap(::core::ptr::null_mut(), len, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0)
+             };
+             if at as usize == usize::MAX {
+-                return Err(format!("mapping the execution record: {}", std::io::Error::last_os_error())); // alloc: error path
++                return Err(std::format!("mapping the execution record: {}", std::io::Error::last_os_error())); // alloc: error path
+             }
+             let region = Region { at: at as *mut u8, len, slots: self.slots };
+             let head = header(self.slots);
+@@ -112,7 +112,7 @@ mod exec {
+                 true => {
+                     for hit in hits.chunks_exact(4) {
+                         let slot = u32::from_le_bytes([hit[0], hit[1], hit[2], hit[3]]) as usize;
+-                        assert!(HEADER + slot < region.len, "a hit past the execution record's region");
++                        std::assert!(HEADER + slot < region.len, "a hit past the execution record's region");
+                         // SAFETY: the byte is inside the live mapping (checked above); a byte
+                         // has no alignment. Volatile, as a left-running process may share it.
+                         unsafe { ::core::ptr::write_volatile((base + slot) as *mut u8, 0) };
+@@ -149,7 +149,7 @@ mod exec {
+         pub fn read(&self, end: &End, hits: &mut Vec<u8>) -> Result<u32, Cow<'static, str>> {
+             let ended = match end {
+                 End::Exited(_) => Ok(()),
+-                End::Signaled(signal) => Err(format!("it was ended by signal {}", signal)), // alloc: error path
++                End::Signaled(signal) => Err(std::format!("it was ended by signal {}", signal)), // alloc: error path
+                 End::NotStarted(why) => Err(why.clone()), // clone: error path
+             };
+             let ended = match &ended {
+@@ -163,7 +163,7 @@ mod exec {
+             let words = self.len - HEADER;
+             let base = self.at as usize + HEADER;
+             read_region(head, self.slots, ended, |n| {
+-                assert!(8 * n + 8 <= words, "a word past the execution record's region");
++                std::assert!(8 * n + 8 <= words, "a word past the execution record's region");
+                 // SAFETY: the word is inside the mapping (checked above), and 8-aligned: the
+                 // mapping is page aligned and `HEADER` is 16.
+                 u64::from_le(unsafe { ::core::ptr::read_volatile((base + 8 * n) as *const u64) })
+diff --git a/crates/blaze-usercode/src/test/wire.rs b/crates/blaze-usercode/src/test/wire.rs
+index ad7cc4e4c7..35f9192fcc 100644
+--- a/crates/blaze-usercode/src/test/wire.rs
++++ b/crates/blaze-usercode/src/test/wire.rs
+@@ -205,7 +205,7 @@ pub fn read_region(
+ ) -> Result<u32, String> {
+     hits.clear();
+     if let Err(why) = ended {
+-        return Err(format!("its execution record is not whole: {}", why)); // alloc: error path
++        return Err(std::format!("its execution record is not whole: {}", why)); // alloc: error path
+     }
+     if head[..8] != MAGIC {
+         return Err("its execution record does not start with blaze's magic".to_owned()); // alloc: error path
+@@ -213,10 +213,10 @@ pub fn read_region(
+     let slots = u32::from_le_bytes([head[8], head[9], head[10], head[11]]);
+     let armed = u32::from_le_bytes([head[12], head[13], head[14], head[15]]);
+     if armed != slots {
+-        return Err(format!("the runtime armed {} of its {} slots", armed, slots)); // alloc: error path
++        return Err(std::format!("the runtime armed {} of its {} slots", armed, slots)); // alloc: error path
+     }
+     if slots > mapped {
+-        return Err(format!("its execution record holds fewer than its {} slots", slots)); // alloc: error path
++        return Err(std::format!("its execution record holds fewer than its {} slots", slots)); // alloc: error path
+     }
+     let words = (slots as usize).div_ceil(8);
+     let tail = slots % 8;
+@@ -542,7 +542,7 @@ impl<'a> View<'a> {
+                     0 => EndView::Exited(at.u32("exit code")? as i32),
+                     1 => EndView::Signaled(at.u32("signal")? as i32),
+                     2 => EndView::NotStarted(at.string("reason it did not start")?),
+-                    other => return Err(format!("no end is of kind {}", other)), // alloc: error path
++                    other => return Err(std::format!("no end is of kind {}", other)), // alloc: error path
+                 };
+                 let output = at.bytes("output")?;
+                 let executed = match at.u8("execution record kind")? {
+@@ -552,13 +552,13 @@ impl<'a> View<'a> {
+                         let hits = "slots hit";
+                         let len = count
+                             .checked_mul(4)
+-                            .ok_or_else(|| format!("a frame ends early, in its {}", hits))?; // alloc: error path
++                            .ok_or_else(|| std::format!("a frame ends early, in its {}", hits))?; // alloc: error path
+                         let bytes = at.take(len, hits)?;
+                         let hits = Hits(bytes);
+                         let mut last: Option<u32> = None;
+                         for hit in hits.iter() {
+                             if hit >= slots || last.is_some_and(|it| it >= hit) {
+-                                return Err(format!(
++                                return Err(std::format!(
+                                     // alloc: error path
+                                     "an execution record names slot {} out of order or past its {} slots",
+                                     hit, slots
+@@ -569,7 +569,7 @@ impl<'a> View<'a> {
+                         ExecView::Hits { slots, hits }
+                     }
+                     1 => ExecView::Not(at.string("reason it has no execution record")?),
+-                    other => return Err(format!("no execution record is of kind {}", other)), // alloc: error path
++                    other => return Err(std::format!("no execution record is of kind {}", other)), // alloc: error path
+                 };
+                 View::Ended { id, end, output, executed }
+             }
+@@ -580,11 +580,11 @@ impl<'a> View<'a> {
+             KILL => View::Kill { id: at.u64("run id")? },
+             QUIT => View::Quit,
+             REPLICATE => View::Replicate { count: at.u32("replica count")? },
+-            other => return Err(format!("no frame is of kind {}", other)), // alloc: error path
++            other => return Err(std::format!("no frame is of kind {}", other)), // alloc: error path
+         };
+         match at.at == body.len() {
+             true => Ok(frame),
+-            false => Err(format!("a frame has {} bytes after its end", body.len() - at.at)), // alloc: error path
++            false => Err(std::format!("a frame has {} bytes after its end", body.len() - at.at)), // alloc: error path
+         }
+     }
+ 
+@@ -621,7 +621,7 @@ struct Cursor<'a> {
+ impl<'a> Cursor<'a> {
+     fn take(&mut self, len: usize, what: &str) -> Result<&'a [u8], String> {
+         if self.bytes.len() - self.at < len {
+-            return Err(format!("a frame ends early, in its {}", what)); // alloc: error path
++            return Err(std::format!("a frame ends early, in its {}", what)); // alloc: error path
+         }
+         let taken = &self.bytes[self.at..self.at + len];
+         self.at += len;
+@@ -651,7 +651,7 @@ impl<'a> Cursor<'a> {
+         let bytes = self.bytes(what)?;
+         match std::str::from_utf8(bytes) {
+             Ok(text) => Ok(text),
+-            Err(_) => Err(format!("the {} of a frame is not UTF-8", what)), // alloc: error path
++            Err(_) => Err(std::format!("the {} of a frame is not UTF-8", what)), // alloc: error path
+         }
+     }
+ }
+@@ -708,7 +708,7 @@ impl Frames {
+         }
+         let len = u32::from_le_bytes([rest[0], rest[1], rest[2], rest[3]]);
+         if len > LONGEST {
+-            return Err(format!("a frame of {} bytes, past the most of {}", len, LONGEST)); // alloc: error path
++            return Err(std::format!("a frame of {} bytes, past the most of {}", len, LONGEST)); // alloc: error path
+         }
+         let len = len as usize;
+         if rest.len() < 4 + len {

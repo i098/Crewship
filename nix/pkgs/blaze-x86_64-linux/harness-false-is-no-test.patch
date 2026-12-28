@@ -1,0 +1,69 @@
+blaze 0.20261105.4: a `harness = false` test is an executable with no `cfg(test)`.
+
+Cargo builds a test target with `--test` only when it is in libtest's harness. A
+`[[test]] harness = false` target is a program with its own `main`, built without `cfg(test)`.
+Blaze gave such a target `cfg(test)` and tried to append a harness to its root. In a check of
+codex-gpui's app, whose `tests/flows.rs` has its own `main`, it stopped: "applying the harness of
+flows ... the root of `flows` ... can't have a module appended: FileId(...) is not an alias".
+Now a unit is compiled as a test only when its target has the harness, and its root is the file
+on disk.
+
+The test lowers a library's test unit with `harness = false` and checks that its crate has no
+`cfg(test)` and that its root is no alias. check.sh runs `test --test flows` in
+crates/app-test-targets, which must print the test's own line.
+
+diff --git a/crates/blaze-lower/src/crates.rs b/crates/blaze-lower/src/crates.rs
+index 80d0e31b33..dfb8bff467 100644
+--- a/crates/blaze-lower/src/crates.rs
++++ b/crates/blaze-lower/src/crates.rs
+@@ -44,9 +44,10 @@ pub(crate) fn describe(package: &PackagePlan, unit: &Unit) -> String {
+     )
+ }
+ 
+-/// Whether rustc compiles the unit with `--test`.
++/// Whether rustc compiles the unit with `--test`: cargo passes it only for a target in
++/// libtest's harness, so a `harness = false` test is an executable with no `cfg(test)`.
+ pub(crate) fn is_test(unit: &Unit, plan: &UnitPlan) -> bool {
+-    unit.mode == Mode::Test || plan.checked_as_test
++    (unit.mode == Mode::Test || plan.checked_as_test) && plan.harness
+ }
+ 
+ /// Whether the package is a path package (a member, or one cargo names by its directory), as
+diff --git a/crates/blaze-lower/src/lib.rs b/crates/blaze-lower/src/lib.rs
+index 6280a5b0fa..4273672c9a 100644
+--- a/crates/blaze-lower/src/lib.rs
++++ b/crates/blaze-lower/src/lib.rs
+@@ -828,7 +828,7 @@ fn lower_writes<T: blaze_query::Tree>(
+         // A crate whose root blaze appends a module to ([`Lowered::append_roots`]: a test's
+         // harness, a wasm proc macro's list of macros and bridge glue) has a root of its own,
+         // an alias of the file on disk, so no other crate of that file reads the module.
+-        let aliased = (crates::is_test(unit, plan) && plan.harness) || wasm_macro(unit, plan);
++        let aliased = crates::is_test(unit, plan) || wasm_macro(unit, plan);
+         // Units cargo keeps apart for what the front end does not read (a profile's opt-level
+         // or debuginfo, and which run of a run class they depend on) are one crate: two
+         // crates of one key would name each other's items (`blaze_items::key::check_crate_keys`).
+diff --git a/crates/blaze-lower/src/tests.rs b/crates/blaze-lower/src/tests.rs
+index 9529d046fa..fedb73b6ae 100644
+--- a/crates/blaze-lower/src/tests.rs
++++ b/crates/blaze-lower/src/tests.rs
+@@ -606,6 +606,20 @@ fn cfgs_are_the_targets_with_the_units() {
+     assert!(krate(&built, MACRO).cfg_options(db).check_atom(&flag("proc_macro")));
+ }
+ 
++/// codex-gpui's app has a `[[test]] harness = false` target: cargo builds it without `--test`,
++/// so it has no `cfg(test)` and its root is the file on disk, to which no harness is appended.
++#[test]
++fn a_test_with_harness_false_is_an_executable_without_cfg_test() {
++    let mut units = units();
++    units.plans[LIB_TEST].harness = false;
++    let built = lowered(&units).unwrap();
++    let db = built.lowered.db();
++    let test = krate(&built, LIB_TEST);
++    assert!(!test.cfg_options(db).check_atom(&flag("test")));
++    let root = test.data(db).root_file_id;
++    assert_eq!(db.files().alias_of(root), None, "its root is the file on disk, no alias");
++}
++
+ #[test]
+ fn env_is_the_units() {
+     let built = lowered(&units()).unwrap();

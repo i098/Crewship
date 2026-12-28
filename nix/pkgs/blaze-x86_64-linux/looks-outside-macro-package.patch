@@ -1,0 +1,204 @@
+blaze 0.20261105.4: a proc macro's look outside its package where nothing is answers as missing,
+and a look at a directory above its package says it is a directory.
+
+A wasm proc macro may read below the calling crate's CARGO_MANIFEST_DIR and OUT_DIR only, and
+any path outside them stopped the expansion. zbus-lockstep-macros 0.5.2 looks for its XML with
+`Path::exists` in `xml/` beside the calling crate, then in `../xml`, `../XML` and more. Under
+rustc the look at `../xml` finds nothing, and the macro uses `xml/`. Under blaze it stopped
+atspi-common 0.13 with "reads `.../atspi-common-0.13.0/../xml` ..., outside the directories a
+proc macro may read", and the crates that use atspi-common stayed unchecked. Now a path outside
+the package where nothing is answers as missing, as the kernel answers, and the expansion is
+keyed by its absence, as by a missing path inside: it runs again when something is put there.
+
+The macro then canonicalizes the folder it found. wasi-libc's `realpath`, under std's
+`canonicalize`, reads the link of each directory on the way down to it, and blaze stopped the
+expansion at the first one: "reads `…` (which is `/…`), outside the directories a proc macro
+may read". Now a look (`stat` or `readlink`) at a directory above a root says it is a
+directory, noted as nothing, as the look at the working directory is: the directory is there
+while the root is. A read or a listing of a path outside the package where something is still
+stops the expansion.
+
+The tests look at `../xml`, read the link of `/` and of the directory above the package, and
+open `../secret.txt` and list the directory above from a wasm macro's machine. check.sh builds a
+crate whose `#[validate]` finds its XML so (crates/xml-beside-macro).
+
+diff --git a/crates/blaze-macro-eval/src/os.rs b/crates/blaze-macro-eval/src/os.rs
+index a8855b0bc..3151f1fa6 100644
+--- a/crates/blaze-macro-eval/src/os.rs
++++ b/crates/blaze-macro-eval/src/os.rs
+@@ -7,8 +7,9 @@
+ //! crate's `CARGO_MANIFEST_DIR` and `OUT_DIR` and nothing else, writes nothing, and sets no
+ //! variable.
+ //! A path outside them fails with `EACCES` and is noted as refused, which is not an input: the
+-//! refusal is the same every run. A write, a variable set or a system call no shim knows stops
+-//! the expansion ([`Stop`]).
++//! refusal is the same every run. One where nothing is fails as missing and is an input, as a
++//! missing path in them is; a look at a directory above them says it is a directory. A write,
++//! a variable set or a system call no shim knows stops the expansion ([`Stop`]).
+ //!
+ //! A `stat` says a file's kind and size and an inode of its real path, and nothing else of the
+ //! machine (no times, owner or permissions), so that a look at a file says no more than what
+diff --git a/crates/blaze-macro-eval/src/os/files.rs b/crates/blaze-macro-eval/src/os/files.rs
+index 1de456803..34d68a366 100644
+--- a/crates/blaze-macro-eval/src/os/files.rs
++++ b/crates/blaze-macro-eval/src/os/files.rs
+@@ -1,6 +1,7 @@
+ //! The files a macro reads: its descriptors and directory streams, each path walked as the
+ //! kernel walks it (made absolute against the working directory or an `*at` call's directory,
+-//! each `..` and link followed), and refused when where it leads is outside the roots.
++//! each `..` and link followed), and refused when where it leads is outside the roots and
++//! something is there, unless it is a look at a directory above a root.
+ //!
+ //! A descriptor holds what it names whole, read at its open: a file's bytes, so a `read` is a
+ //! copy from them, or a directory's sorted names, listed at its first `readdir`. Its slot is
+@@ -54,6 +55,16 @@ impl Roots {
+     fn holding(&self, path: &str) -> Option<&str> {
+         self.dirs.iter().flatten().map(String::as_str).find(|root| under(path, root))
+     }
++
++    /// The directory above a root that the absolute `path` names as [`same_dir`] spells it,
++    /// when it names one: a part of the root's real path, so a directory while the root is one.
++    fn above(&self, path: &str) -> Option<&str> {
++        self.dirs.iter().flatten().find_map(|root| {
++            root.match_indices('/')
++                .map(|(at, _)| if at == 0 { "/" } else { &root[..at] })
++                .find(|dir| same_dir(path, dir))
++        })
++    }
+ }
+ 
+ /// Whether the absolute `path` names the real directory `dir` as it is spelt: `dir` with any
+@@ -375,7 +386,8 @@ impl<'a> Os<'a> {
+ 
+     /// What `path` from the directory `at` names, walked to [`Os::real`] and noted as `seen`:
+     /// the real path, and the path as given when it differs (a link or a `..` on the way,
+-    /// which a change can make lead elsewhere). A path outside the roots is refused.
++    /// which a change can make lead elsewhere). A path outside the roots is refused, unless
++    /// nothing is there or it is a look at a directory above a root.
+     fn locate(
+         &mut self,
+         (at, path): (At, &str),
+@@ -407,6 +419,17 @@ impl<'a> Os<'a> {
+             }
+         }
+         self.ready();
++        // A look at a directory above a root says it is a directory, noted as nothing, as the
++        // look at the working directory does: wasi-libc's `realpath`, under std's
++        // `canonicalize`, reads the link of each directory on the way to a path in the package
++        // (zbus-lockstep's `canonicalize` of its XML folder).
++        if seen == Seen::Looked
++            && let Some(dir) = self.roots.as_ref().and_then(|roots| roots.above(&self.given))
++        {
++            self.real.clear();
++            self.real.push_str(dir);
++            return Ok(Ok((Kind::Dir, 0)));
++        }
+         let roots = self.roots.as_ref();
+         let start = roots.and_then(|roots| roots.holding(&self.given));
+         let walked = walk(&self.given, follow, start, &mut self.real, &mut self.rest);
+@@ -433,7 +456,13 @@ impl<'a> Os<'a> {
+                 )));
+             }
+         };
+-        if !self.roots.as_ref().is_some_and(|roots| roots.holding(&self.real).is_some()) {
++        // A path outside the roots where nothing is answers as missing, as the kernel answers
++        // rustc's macro, and is noted as a path it found missing is: keyed by its absence, so
++        // the expansion runs again when something is put there. A macro that looks for its data
++        // in several places (zbus-lockstep-macros' `../xml`) goes on to the next one.
++        if !matches!(found, Found::Missing(_))
++            && !self.roots.as_ref().is_some_and(|roots| roots.holding(&self.real).is_some())
++        {
+             self.trace.note(Noted::RefusedRead, &self.real);
+             if self.refusal_stops {
+                 return Err(self.refusal(path));
+diff --git a/crates/blaze-macro-eval/src/os/tests.rs b/crates/blaze-macro-eval/src/os/tests.rs
+index 094533845..969a0045c 100644
+--- a/crates/blaze-macro-eval/src/os/tests.rs
++++ b/crates/blaze-macro-eval/src/os/tests.rs
+@@ -94,6 +94,11 @@ impl<'e> Run<'e> {
+         })
+     }
+ 
++    /// [`Run::in_dir`]'s, with the machine of a wasm macro's WASI ([`Os::wasm_in`]).
++    fn wasm_in(env: &'e Env, cwd: &'e str) -> Option<Run<'e>> {
++        Run::in_dir(env, cwd).map(|run| Run { os: Os::wasm_in(env, cwd), ..run })
++    }
++
+     /// Calls `call` with a return place of `ret` bytes: what it returned, sign-extended.
+     fn call(&mut self, call: Call, args: &[&[u8]], ret: usize) -> Result<i64, Stop> {
+         let mut out = [0u8; 16];
+@@ -245,6 +250,59 @@ fn a_dot_dot_that_climbs_out_is_refused() {
+     assert!(seen.contains(&(Seen::Read, format!("{}/src/../data/a.txt", scratch.pkg))), "{seen:?}");
+ }
+ 
++/// zbus-lockstep-macros 0.5.2 looks for its XML in `xml/` beside the calling crate and then in
++/// `../xml` above it, where a registry package has nothing: so atspi-common 0.13 stopped the
++/// check of a workspace on that look. A wasm macro's look at a path outside its package where
++/// nothing is answers as missing and keys the expansion, and one where something is still stops.
++#[test]
++fn a_wasm_macros_look_where_nothing_is_outside_its_package_answers_missing() {
++    let scratch = Scratch::new("probe");
++    let env = scratch.env();
++    let Some(mut run) = Run::wasm_in(&env, &scratch.pkg) else { return };
++    let path = run.c_str("../xml");
++    let buf = run.room(STAT_MAX);
++    assert_eq!(run.call(Call::Stat, &[&path.to_le_bytes(), &buf.to_le_bytes()], 4).unwrap(), -1);
++    assert_eq!(run.g.errno, run.errno(Errno::Noent));
++    let missing = format!("{}/xml", scratch.top.to_str().unwrap());
++    assert!(run.seen().contains(&(Seen::Looked, missing)), "{:?}", run.seen());
++    assert_eq!(run.os.refused().count(), 0);
++    let stop = run.open("../secret.txt", 0).unwrap_err();
++    assert!(stop.0.contains(&format!("(which is `{}`)", scratch.secret)), "{}", stop.0);
++}
++
++/// zbus-lockstep-macros 0.5.2 then canonicalizes the XML folder it found, and wasi-libc's
++/// `realpath` under std's `canonicalize` reads the link of each directory on the way down to it:
++/// so the look at `/` and at each directory above the package stopped the expansion. Such a
++/// look says it is a directory, as a real `readlink` and `stat` do, and a listing still stops.
++#[test]
++fn a_wasm_macros_look_at_a_directory_above_its_package_says_it_is_a_directory() {
++    let scratch = Scratch::new("above");
++    let env = scratch.env();
++    let Some(mut run) = Run::wasm_in(&env, &scratch.pkg) else { return };
++    let top = scratch.top.to_str().unwrap();
++    for dir in ["/", top] {
++        let path = run.c_str(dir);
++        let buf = run.room(64);
++        let len = run.call(
++            Call::Readlink,
++            &[&path.to_le_bytes(), &buf.to_le_bytes(), &64u64.to_le_bytes()],
++            8,
++        );
++        assert_eq!(len.unwrap(), -1, "{dir} is not a link");
++        assert_eq!(run.g.errno, run.errno(Errno::Inval), "{dir}");
++    }
++    let path = run.c_str(top);
++    let stat = run.room(STAT_MAX);
++    assert_eq!(run.call(Call::Stat, &[&path.to_le_bytes(), &stat.to_le_bytes()], 4).unwrap(), 0);
++    let Field(at, width) = run.t.stat_layout().mode;
++    let mut word = [0; 8];
++    word[..width].copy_from_slice(run.g.read(stat + at as u64, width).unwrap());
++    assert_eq!(u64::from_le_bytes(word) & 0o170000, 0o040000, "{top} is a directory");
++    assert_eq!(run.os.refused().count(), 0);
++    let stop = run.call(Call::Opendir, &[&path.to_le_bytes()], 8).unwrap_err();
++    assert!(stop.0.contains(&format!("`{top}`")), "{}", stop.0);
++}
++
+ #[cfg(unix)]
+ #[test]
+ fn a_link_out_of_the_package_is_refused_and_one_in_it_is_followed() {
+diff --git a/crates/blaze-macro-eval/src/wasm/wasi.rs b/crates/blaze-macro-eval/src/wasm/wasi.rs
+index 0aa9ec98c..1264d7345 100644
+--- a/crates/blaze-macro-eval/src/wasm/wasi.rs
++++ b/crates/blaze-macro-eval/src/wasm/wasi.rs
+@@ -21,7 +21,9 @@
+ //!   the evaluator's own files ([`Os`]'s `os/files.rs`): walked on the real file system, read
+ //!   below the calling crate's `CARGO_MANIFEST_DIR` and `OUT_DIR` only, noted so the expansion
+ //!   is keyed by what it read, and a span each. A path outside them stops the expansion, naming
+-//!   it; a write stops it too. A file the macro opens is descriptor [`ROOT_FD`] + 1 and up.
++//!   it, unless nothing is there, which answers as missing, or it is a look at a directory
++//!   above them, which answers as a directory; a write stops it too. A file the macro opens is
++//!   descriptor [`ROOT_FD`] + 1 and up.
+ //!   wasi-libc makes a relative path absolute against its own working directory before the
+ //!   host sees it, so the glue enters the directory cargo runs rustc in (`Os::current_dir`,
+ //!   through the bridge's `current_dir`) before its macro runs: a relative path then starts
