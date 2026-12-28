@@ -48,31 +48,68 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
+      - name: Check lane selection
+        id: gate
+        env:
+          LANE_ONLY: ${{ matrix.lane.only }}
+          INPUT_ONLY: ${{ github.event.inputs.only || '' }}
+        run: |
+          python3 - <<'PY' >> "$GITHUB_OUTPUT"
+          import os
+          lane = os.environ["LANE_ONLY"].strip()
+          raw = os.environ["INPUT_ONLY"].strip()
+          if not raw:
+              print("run=true")
+              print(f"only={lane}")
+          else:
+              items = [x.strip() for x in raw.split(",") if x.strip()]
+              if lane:
+                  if lane in items:
+                      print("run=true")
+                      print(f"only={lane}")
+                  else:
+                      print("run=false")
+                      print("only=")
+              else:
+                  rest = [x for x in items if x != "blaze-offline"]
+                  if rest:
+                      print("run=true")
+                      print("only=" + ",".join(rest))
+                  else:
+                      print("run=false")
+                      print("only=")
+          PY
+
       - name: Mint GitHub App token
         id: app-token
+        if: steps.gate.outputs.run == 'true'
         uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
           client-id: ${{ vars.BUMP_NIX_PINS_APP_ID }}
           private-key: ${{ secrets.BUMP_NIX_PINS_APP_PRIVATE_KEY }}
 
       - name: Checkout
+        if: steps.gate.outputs.run == 'true'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           token: ${{ steps.app-token.outputs.token }}
 
       - name: Install latest uv
+        if: steps.gate.outputs.run == 'true'
         uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           version: latest
 
       - name: Sync locked dependencies
+        if: steps.gate.outputs.run == 'true'
         run: uv sync --locked --no-dev
 
       - name: Resolve eligible releases (>= 72 hours old)
         id: bump
+        if: steps.gate.outputs.run == 'true'
         env:
           GITHUB_TOKEN: ${{ steps.app-token.outputs.token }}
-          ONLY: ${{ matrix.lane.only || github.event.inputs.only || '' }}
+          ONLY: ${{ steps.gate.outputs.only }}
           TRACKING_ISSUE: ${{ vars.BUMP_NIX_PINS_TRACKING_ISSUE }}
         run: |
           if [[ -z "$TRACKING_ISSUE" ]]; then
@@ -93,7 +130,7 @@ jobs:
           echo "rc=$rc" >> "$GITHUB_OUTPUT"
 
       - name: Open or update pull request
-        if: steps.bump.outputs.changed != '0'
+        if: steps.gate.outputs.run == 'true' && steps.bump.outputs.changed != '0'
         env:
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
           BRANCH: ${{ matrix.lane.branch }}
@@ -121,7 +158,7 @@ jobs:
           fi
 
       - name: Fail if any resolver reported errors
-        if: steps.bump.outputs.rc != '0'
+        if: steps.gate.outputs.run == 'true' && steps.bump.outputs.rc != '0'
         run: |
           echo "One or more pin resolvers failed; see step summary and bump.json above." >&2
           exit 1

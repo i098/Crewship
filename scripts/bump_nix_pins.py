@@ -433,33 +433,45 @@ def _resolve_github_tool(
     return entry
 
 
-def _resolve_blaze_offline(now: dt.datetime, min_age_hours: float) -> dict[str, Any] | None:
-    """The newest mature Blaze release, prereleases included, that ships an x86-64 Linux archive.
-
-    Most Blaze releases ship no x86-64 Linux archive, so releases without one are passed over
-    rather than failing the run. The archive's line in SHA256SUMS must match GitHub's digest.
-    """
-    releases = _fetch_json(
-        f"{provisions.GITHUB_API.format(BLAZE_OFFLINE_REPO)}?per_page=30", "blaze releases"
-    )
+def _resolve_blaze_offline(
+    now: dt.datetime,
+    min_age_hours: float,
+    *,
+    ignore_pin_lock: bool = False,
+) -> dict[str, Any] | None:
+    pin_locked = not ignore_pin_lock
+    api = provisions.GITHUB_API.format(BLAZE_OFFLINE_REPO)
 
     def _asset_name(rel: dict[str, Any]) -> str:
         return BLAZE_OFFLINE_ASSET.format(v=rel["tag_name"].removeprefix("v"))
 
-    with_archive = [
-        rel
-        for rel in releases
-        if any(a.get("name") == _asset_name(rel) for a in rel.get("assets", []))
-    ]
-    release = select_eligible_github_release(
-        with_archive, now, prerelease=True, min_age_hours=min_age_hours, asset_name_fn=_asset_name
-    )
-    if release is None:
-        return None
+    if pin_locked:
+        release = _fetch_json(
+            f"{api}/tags/{urllib.parse.quote(BLAZE_PINNED_TAG, safe='')}",
+            "blaze-offline",
+        )
+    else:
+        releases = _fetch_json(f"{api}?per_page=30", "blaze releases")
+        with_archive = [
+            rel
+            for rel in releases
+            if any(a.get("name") == _asset_name(rel) for a in rel.get("assets", []))
+        ]
+        release = select_eligible_github_release(
+            with_archive,
+            now,
+            prerelease=True,
+            min_age_hours=min_age_hours,
+            asset_name_fn=_asset_name,
+        )
+        if release is None:
+            return None
     version = release["tag_name"].removeprefix("v")
     name = _asset_name(release)
     assets = {a["name"]: a for a in release.get("assets", [])}
-    asset = assets[name]
+    asset = assets.get(name)
+    if not asset:
+        raise ValueError(f"blaze-offline {version} has no asset {name}")
     sums = assets.get("SHA256SUMS")
     if not sums:
         raise ValueError(f"blaze-offline {version} publishes no SHA256SUMS")
@@ -483,8 +495,6 @@ def _resolve_blaze_offline(now: dt.datetime, min_age_hours: float) -> dict[str, 
         "sha256": checksum,
         "asset": name,
     }
-    # Releases up to 0.20261202 ship the standard-library source the package bundles for offline
-    # use; SHA256SUMS does not list it, so GitHub's digest is the publisher checksum.
     library = next(
         (a for n, a in assets.items() if n.startswith("library-") and n.endswith(".tar.xz")), None
     )
@@ -497,6 +507,8 @@ def _resolve_blaze_offline(now: dt.datetime, min_age_hours: float) -> dict[str, 
             "sha256": lib_sha,
             "asset": library["name"],
         }
+    if pin_locked:
+        entry["pin_locked"] = True
     return entry
 
 
@@ -1121,7 +1133,7 @@ def resolve_one(
             tool, now, platform_key, min_age_hours, existing, ignore_pin_lock
         )
     if tool == "blaze-offline":
-        return _resolve_blaze_offline(now, min_age_hours)
+        return _resolve_blaze_offline(now, min_age_hours, ignore_pin_lock=ignore_pin_lock)
     if tool == "rex":
         return _resolve_rex(now, platform_key, min_age_hours)
     if tool == "node":

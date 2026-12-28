@@ -7,7 +7,7 @@ let
   dataDir = cs.doc.data_dir;
   runnerUp = cs.doc.runner_up or { };
   blazeXfsMount = runnerUp.blaze_xfs_mount or "";
-  blazePkg = pkgs.callPackage ../pkgs/blaze-offline.nix { };
+  blazePkg = (pkgs.callPackage ../pkgs/blaze.nix { }).offline;
   toolchainName = blazePkg.toolchainName;
   toolchainsDir = "${b.home}/.blaze/toolchains";
   ramBackingDir = "/run/infinitary-blaze-ram";
@@ -22,6 +22,8 @@ let
       (toString b.outputMaxBytes)
       "--max-age-minutes"
       (toString b.outputMaxAgeMinutes)
+      "--cache-root"
+      b.cacheMount
       "--cache-root"
       "${b.home}/.cache/blaze"
       "--cache-root"
@@ -57,11 +59,18 @@ let
     export PATH=${lib.makeBinPath [ pkgs.coreutils pkgs.gawk pkgs.getent pkgs.gnugrep pkgs.util-linux pkgs.xfsprogs ]}
     exec ${pkgs.bash}/bin/bash ${../../blueprint/maintenance/infinitary-blaze-ram-xfs} "$@"
   '';
-  mountRamXfs = lib.escapeShellArgs [ ramXfs "mount" b.home (toString b.uid) b.group ramImagePath gcSettingsFile ];
-  unmountRamXfs = lib.escapeShellArgs [ ramXfs "unmount" b.home ramImagePath ];
+  mountRamXfs = lib.escapeShellArgs [ ramXfs "mount" b.cacheMount (toString b.uid) b.group ramImagePath gcSettingsFile ];
+  unmountRamXfs = lib.escapeShellArgs [ ramXfs "unmount" b.cacheMount ramImagePath ];
 
   seedBlazeToolchain = pkgs.writeShellScript "infinitary-blaze-seed-toolchain" ''
     set -eu
+    if ${pkgs.util-linux}/bin/mountpoint -q ${lib.escapeShellArg b.cacheMount}; then
+      ${pkgs.coreutils}/bin/mkdir -p -m 0700 ${lib.escapeShellArg "${b.home}/.cache"}
+      cache_link=${lib.escapeShellArg "${b.home}/.cache/blaze"}
+      if [ -L "$cache_link" ] || [ ! -e "$cache_link" ]; then
+        ${pkgs.coreutils}/bin/ln -sfn ${lib.escapeShellArg b.cacheMount} "$cache_link"
+      fi
+    fi
     ${pkgs.coreutils}/bin/mkdir -p -m 0700 ${lib.escapeShellArg "${b.home}/.blaze"} ${lib.escapeShellArg toolchainsDir}
     ${pkgs.coreutils}/bin/ln -sfn ${blazePkg}/share/blaze/toolchains/${toolchainName} ${lib.escapeShellArg "${toolchainsDir}/${toolchainName}"}
   '';

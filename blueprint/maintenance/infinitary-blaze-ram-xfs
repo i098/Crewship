@@ -1,11 +1,4 @@
 #!/bin/bash
-# Mount or unmount the RAM-backed XFS (reflink=1) Blaze cache at <home>/.cache/blaze.
-# Usage: infinitary-blaze-ram-xfs mount <home> <uid> <group> <image> <gc.json>
-#        infinitary-blaze-ram-xfs unmount <home> <image>
-# Runs as root, but the account owns <home> and can turn any part of .cache/blaze into a
-# symlink at any moment. So root never resolves that path and acts on the result: the account
-# creates the directories itself, root acts only on one open directory handle that the account
-# owns, mkfs sets the volume's owner and mode, and the account writes gc.json itself.
 set -euo pipefail
 
 die() {
@@ -17,7 +10,6 @@ mnt_id() {
   awk '/^mnt_id:/ { print $2 }' "/proc/self/fdinfo/$1"
 }
 
-# The mount id of our loop-mounted image, if it is mounted anywhere.
 image_mount_ids() {
   local dev
   for dev in $(losetup -n -O NAME -j "$1"); do
@@ -25,16 +17,52 @@ image_mount_ids() {
   done
 }
 
+verify_root_mount_path() {
+  local target=$1 home_dir=${2-} cur="" part owner last_idx i
+  local -a parts
+  [[ "$target" == /* ]] || die "mount point must be absolute: $target"
+  case "$target" in
+    /|/root|/home|/tmp|/var|/var/tmp|/dev/shm)
+      die "refusing system path as mount point: $target"
+      ;;
+  esac
+  if [ -n "$home_dir" ]; then
+    home_dir="${home_dir%/}"
+    case "$target" in
+      "$home_dir"|"$home_dir"/*)
+        die "refusing mount point inside user home: $target"
+        ;;
+    esac
+  fi
+  IFS='/' read -r -a parts <<<"${target#/}"
+  last_idx=$(( ${#parts[@]} - 1 ))
+  for i in "${!parts[@]}"; do
+    part="${parts[$i]}"
+    [ -n "$part" ] && [ "$part" != "." ] && [ "$part" != ".." ] \
+      || die "non-canonical mount point: $target"
+    cur="$cur/$part"
+    if [ -L "$cur" ]; then
+      die "refusing symlink component $cur for mount point $target"
+    fi
+    if [ -e "$cur" ]; then
+      [ -d "$cur" ] || die "non-directory component $cur for mount point $target"
+      if [ "$i" -lt "$last_idx" ]; then
+        owner=$(stat -c %u "$cur")
+        [ "$owner" = "0" ] || die "ancestor $cur is owned by uid $owner, not root"
+      fi
+    fi
+  done
+}
+
 mount_cache() {
-  local home=$1 uid=$2 group=$3 img=$4 gc=$5 gid cache owner id parent ids proto
+  local mnt=$1 uid=$2 group=$3 img=$4 gc=$5 gid owner id parent ids proto
   gid=$(getent group "$group" | cut -d: -f3)
   [ -n "$gid" ] || die "unknown group $group"
-  cache="$home/.cache/blaze"
-  setpriv --reuid="$uid" --regid="$gid" --clear-groups mkdir -p -- "$cache" \
-    || die "account $uid cannot create $cache"
-  exec 3<"$cache/." || die "cannot open $cache"
-  owner=$(stat -L -c %u /proc/self/fd/3)
-  [ "$owner" = "$uid" ] || die "$cache resolves to $(readlink /proc/self/fd/3), owned by uid $owner, not $uid"
+  verify_root_mount_path "$mnt"
+  if [ ! -e "$mnt" ]; then
+    mkdir -m 0700 -- "$mnt" || die "cannot create $mnt"
+  fi
+  exec 3<"$mnt/." || die "cannot open $mnt"
   id=$(mnt_id 3)
   exec 4<"/proc/self/fd/3/.."
   parent=$(mnt_id 4)
@@ -42,31 +70,29 @@ mount_cache() {
   ids=$(image_mount_ids "$img")
   if ! { grep -qx "$id" <<<"$ids" && [ "$id" != "$parent" ]; }; then
     [ -z "$ids" ] || die "$img is mounted elsewhere; stop infinitary-blaze-ram-xfs.service first"
-    [ "$id" = "$parent" ] || die "$(readlink /proc/self/fd/3) is already a mount point"
+    [ "$id" = "$parent" ] || die "$mnt is already a mount point"
+    owner=$(stat -L -c %u /proc/self/fd/3)
+    [ "$owner" = "0" ] || die "$mnt is owned by uid $owner, not root"
     rm -f "$img"
     truncate -s 16G "$img"
     proto=$(mktemp "$img.proto.XXXXXX")
     printf '/dev/null\n0 0\nd--700 %s %s\n$\n' "$uid" "$gid" >"$proto"
     mkfs.xfs -q -m reflink=1,crc=1 -p "$proto" "$img"
     rm -f "$proto"
-    # /proc/self/fd/3 names the directory checked above; enter it first because
-    # util-linux 2.42+'s fd-based move_mount rejects /proc/self/fd/3 with EINVAL.
     case "$img" in /*) ;; *) img="$PWD/$img" ;; esac
     env --chdir=/proc/self/fd/3 mount --no-canonicalize -t xfs -o loop,nosuid,nodev "$img" .
   fi
   exec 3<&-
-  # The account resolves the path with its own rights, so a symlink there can only reach its own files.
-  setpriv --reuid="$uid" --regid="$gid" --clear-groups install -m 0644 -- "$gc" "$cache/gc.json"
+  setpriv --reuid="$uid" --regid="$gid" --clear-groups install -m 0644 -- "$gc" "$mnt/gc.json"
 }
 
 unmount_cache() {
-  local home=$1 img=$2 dev id target
+  local mnt=$1 img=$2 dev id target
   for dev in $(losetup -n -O NAME -j "$img"); do
     while read -r id target; do
       target=$(printf '%b' "$target")
       exec 5<"$target/." || die "cannot open $target"
-      [ "$(mnt_id 5)" = "$id" ] || die "$target no longer names the Blaze cache mount; check $home/.cache"
-      # Lazy: our own handle keeps the mount busy, and a path would be resolved again.
+      [ "$(mnt_id 5)" = "$id" ] || die "$target no longer names the Blaze cache mount; check $mnt"
       umount -l --no-canonicalize /proc/self/fd/5
       exec 5<&-
     done < <(findmnt -n -r -o ID,TARGET --source "$dev" || true)
@@ -75,7 +101,7 @@ unmount_cache() {
 }
 
 case "${1:-}" in
-  mount) [ $# -eq 6 ] || die "usage: $0 mount <home> <uid> <group> <image> <gc.json>"; mount_cache "${@:2}" ;;
-  unmount) [ $# -eq 3 ] || die "usage: $0 unmount <home> <image>"; unmount_cache "${@:2}" ;;
+  mount) [ $# -eq 6 ] || die "usage: $0 mount <mount-point> <uid> <group> <image> <gc.json>"; mount_cache "${@:2}" ;;
+  unmount) [ $# -eq 3 ] || die "usage: $0 unmount <mount-point> <image>"; unmount_cache "${@:2}" ;;
   *) die "usage: $0 mount|unmount ..." ;;
 esac
