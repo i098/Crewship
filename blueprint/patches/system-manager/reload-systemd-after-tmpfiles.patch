@@ -1,0 +1,220 @@
+From 0bd5e345d25dccca58e451bfaed194d33f9a60c5 Mon Sep 17 00:00:00 2001
+From: Jerry Xiao <undeemed@icloud.com>
+Date: Mon, 28 Dec 2026 23:36:58 +0000
+Subject: [PATCH] fix(activate): reload systemd daemon after tmpfiles
+ activation
+
+The only unconditional daemon-reload in activate() ran inside
+restart_sysinit_reactivation_target() before tmp_files::activate().
+Drop-in symlinks created or updated by systemd-tmpfiles stayed
+unloaded in systemd until a later reload or switch, even for units
+that services::activate reloaded or restarted.
+
+Call services::daemon_reload() after tmp_files::activate() and before
+services::activate(), including when tmpfiles activation fails partway
+so earlier drop-ins are still loaded. Return a daemon-reload error
+after persisting state when tmpfiles activation succeeded.
+---
+ crates/system-manager-engine/src/activate.rs  | 153 ++++++++++++++----
+ .../src/activate/services.rs                  |   6 +
+ 2 files changed, 126 insertions(+), 33 deletions(-)
+
+diff --git a/crates/system-manager-engine/src/activate.rs b/crates/system-manager-engine/src/activate.rs
+index 91ca2aa..675c4c8 100644
+--- a/crates/system-manager-engine/src/activate.rs
++++ b/crates/system-manager-engine/src/activate.rs
+@@ -146,43 +146,28 @@ pub fn activate(store_path: &StorePath, ephemeral: bool) -> Result<()> {
+ 
+     match etc_files::activate(store_path, old_state.file_tree, ephemeral) {
+         Ok(etc_tree) => {
+-            log::info!("Restarting sysinit-reactivation.target...");
+-            services::restart_sysinit_reactivation_target()?;
+-
+-            // Restart userborn before tmpfiles so users exist when tmpfiles runs
+-            if let Err(e) = services::restart_userborn_if_exists() {
+-                log::error!("Error restarting userborn.service: {e}");
+-            }
+-
+-            log::info!("Activating tmp files...");
+-            let tmp_result = tmp_files::activate(&etc_tree.files);
+-            if let Err(e) = &tmp_result {
+-                log::error!("Error during activation of tmp files");
+-                log::error!("{e}");
+-            } else {
+-                log::debug!("Successfully created tmp files");
+-            }
+-
+-            log::info!("Activating systemd services...");
+-            let final_state = match services::activate(store_path, old_state.services, ephemeral) {
+-                Ok(services) => StateV1 {
+-                    file_tree: etc_tree,
+-                    services,
+-                    version: 1,
+-                },
+-                Err(ActivationError::WithPartialResult { result, source }) => {
+-                    log::error!("Error during activation: {source:?}");
+-                    StateV1 {
+-                        file_tree: etc_tree,
+-                        services: result,
+-                        version: 1,
++            let (final_services, step_error) = run_post_etc(
++                services::restart_sysinit_reactivation_target,
++                services::restart_userborn_if_exists,
++                || tmp_files::activate(&etc_tree.files).map_err(Into::into),
++                services::daemon_reload,
++                || match services::activate(store_path, old_state.services, ephemeral) {
++                    Ok(services) => services,
++                    Err(ActivationError::WithPartialResult { result, source }) => {
++                        log::error!("Error during activation: {source:?}");
++                        result
+                     }
+-                }
++                },
++            )?;
++            let final_state = StateV1 {
++                file_tree: etc_tree,
++                services: final_services,
++                version: 1,
+             };
+             final_state.write_to_file(state_file)?;
+ 
+-            if let Err(e) = tmp_result {
+-                return Err(e.into());
++            if let Some(e) = step_error {
++                return Err(e);
+             }
+ 
+             Ok(())
+@@ -260,6 +245,41 @@ fn run_preactivation_assertions(store_path: &StorePath) -> Result<process::ExitS
+     Ok(status)
+ }
+ 
++fn run_post_etc(
++    restart_sysinit: impl FnOnce() -> Result<()>,
++    restart_userborn: impl FnOnce() -> Result<()>,
++    activate_tmp_files: impl FnOnce() -> Result<()>,
++    reload_daemon: impl FnOnce() -> Result<()>,
++    activate_services: impl FnOnce() -> services::Services,
++) -> Result<(services::Services, Option<anyhow::Error>)> {
++    log::info!("Restarting sysinit-reactivation.target...");
++    restart_sysinit()?;
++
++    if let Err(e) = restart_userborn() {
++        log::error!("Error restarting userborn.service: {e}");
++    }
++
++    log::info!("Activating tmp files...");
++    let tmp_result = activate_tmp_files();
++    if let Err(e) = &tmp_result {
++        log::error!("Error during activation of tmp files");
++        log::error!("{e}");
++    } else {
++        log::debug!("Successfully created tmp files");
++    }
++
++    let reload_result = reload_daemon();
++    if let Err(e) = &reload_result {
++        log::error!("Error reloading the systemd daemon: {e}");
++    }
++
++    log::info!("Activating systemd services...");
++    let final_services = activate_services();
++
++    let step_error = tmp_result.err().or_else(|| reload_result.err());
++    Ok((final_services, step_error))
++}
++
+ pub(crate) fn get_state_file() -> Result<PathBuf> {
+     let state_file = Path::new(SYSTEM_MANAGER_STATE_DIR).join(STATE_FILE_NAME);
+     DirBuilder::new()
+@@ -267,3 +287,70 @@ pub(crate) fn get_state_file() -> Result<PathBuf> {
+         .create(SYSTEM_MANAGER_STATE_DIR)?;
+     Ok(state_file)
+ }
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use std::cell::RefCell;
++
++    fn run_with_failure(fail_at: Option<&'static str>) -> (Vec<&'static str>, Result<Option<anyhow::Error>>) {
++        let log = RefCell::new(Vec::new());
++        let step = |name: &'static str| -> Result<()> {
++            log.borrow_mut().push(name);
++            if fail_at == Some(name) {
++                Err(anyhow!("{name} failed"))
++            } else {
++                Ok(())
++            }
++        };
++
++        let result = run_post_etc(
++            || step("sysinit"),
++            || step("userborn"),
++            || step("tmpfiles"),
++            || step("daemon_reload"),
++            || {
++                log.borrow_mut().push("services");
++                services::Services::default()
++            },
++        )
++        .map(|(_, err)| err);
++
++        (log.into_inner(), result)
++    }
++
++    #[test]
++    fn daemon_reload_runs_after_tmp_files_and_before_services() {
++        let (steps, result) = run_with_failure(None);
++        assert_eq!(steps, vec!["sysinit", "userborn", "tmpfiles", "daemon_reload", "services"]);
++        assert!(result.unwrap().is_none());
++    }
++
++    #[test]
++    fn daemon_reload_and_services_still_run_when_tmp_files_fails() {
++        let (steps, result) = run_with_failure(Some("tmpfiles"));
++        assert_eq!(steps, vec!["sysinit", "userborn", "tmpfiles", "daemon_reload", "services"]);
++        assert_eq!(result.unwrap().unwrap().to_string(), "tmpfiles failed");
++    }
++
++    #[test]
++    fn services_still_runs_and_error_is_returned_when_daemon_reload_fails() {
++        let (steps, result) = run_with_failure(Some("daemon_reload"));
++        assert_eq!(steps, vec!["sysinit", "userborn", "tmpfiles", "daemon_reload", "services"]);
++        assert_eq!(result.unwrap().unwrap().to_string(), "daemon_reload failed");
++    }
++
++    #[test]
++    fn sysinit_failure_stops_before_later_steps() {
++        let (steps, result) = run_with_failure(Some("sysinit"));
++        assert_eq!(steps, vec!["sysinit"]);
++        assert_eq!(result.unwrap_err().to_string(), "sysinit failed");
++    }
++
++    #[test]
++    fn userborn_failure_still_runs_tmp_files_daemon_reload_and_services() {
++        let (steps, result) = run_with_failure(Some("userborn"));
++        assert_eq!(steps, vec!["sysinit", "userborn", "tmpfiles", "daemon_reload", "services"]);
++        assert!(result.unwrap().is_none());
++    }
++}
+diff --git a/crates/system-manager-engine/src/activate/services.rs b/crates/system-manager-engine/src/activate/services.rs
+index 3b57032..7d64512 100644
+--- a/crates/system-manager-engine/src/activate/services.rs
++++ b/crates/system-manager-engine/src/activate/services.rs
+@@ -397,6 +397,12 @@ impl From<JobId> for String {
+     }
+ }
+ 
++pub fn daemon_reload() -> anyhow::Result<()> {
++    let service_manager = systemd::ServiceManager::new_session()?;
++    log::info!("Reloading the systemd daemon...");
++    service_manager.daemon_reload()
++}
++
+ pub fn restart_sysinit_reactivation_target() -> anyhow::Result<()> {
+     let service_manager = systemd::ServiceManager::new_session()?;
+     let job_monitor = service_manager.monitor_jobs_init()?;
+-- 
+2.53.0
+

@@ -9,6 +9,9 @@ It patches the package derivation, not the flake source, so evaluating a host co
   A rollback runs the older generation's own engine, so it restores files only when that generation was built with this patch.
   `nix/tests/system-manager-backups.nix` checks it in a VM.
   Upstream: [numtide/system-manager#622](https://github.com/numtide/system-manager/pull/622).
+- `reload-systemd-after-tmpfiles.patch`: after `tmp_files::activate` runs, the engine calls `daemon_reload` before `services::activate`.
+  Before this, the only unconditional `daemon_reload` ran in `restart_sysinit_reactivation_target` before `tmp_files::activate`, so drop-in symlinks created or updated by `systemd-tmpfiles` stayed unloaded until a later reload or switch.
+  `nix/tests/system-manager-tmpfiles-reload.nix` checks it in a VM.
 
 To add a patch, commit the fix on top of the pinned revision in a system-manager clone, run `git format-patch -1`, save the file here, and list it in `nix/system-manager.nix`.
 When a `flake.lock` bump brings a revision that has the fix, delete the patch file and its entry in the same pull request.

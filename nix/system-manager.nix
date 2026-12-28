@@ -8,7 +8,10 @@
 # instead would be import-from-derivation, which a fleet host with `max-jobs = 0` (nix/cache.nix) cannot evaluate.
 system-manager:
 let
-  patches = [ ../blueprint/patches/system-manager/restore-backed-up-etc-files.patch ];
+  patches = [
+    ../blueprint/patches/system-manager/restore-backed-up-etc-files.patch
+    ../blueprint/patches/system-manager/reload-systemd-after-tmpfiles.patch
+  ];
   wrap = pkgs: unwrapped:
     pkgs.callPackage "${system-manager}/nix/packages/wrapper.nix" { system-manager-unwrapped = unwrapped; };
   upstreamFor = pkgs: pkgs.callPackage "${system-manager}/package.nix" { };
