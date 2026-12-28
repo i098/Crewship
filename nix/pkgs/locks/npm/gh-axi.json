@@ -12,8 +12,8 @@
     },
     {
       "path": "node_modules/gh-axi",
-      "url": "https://registry.npmjs.org/gh-axi/-/gh-axi-0.1.53.tgz",
-      "hash": "sha512-YkJQwtv4SOE/OhMM9+EKGntfyYMjS5ziwFnJzo1P9pOzB7/jlf8Yt4bXyCHmleSQm1yzoYkprBBWk+bQHSZU1Q=="
+      "url": "https://registry.npmjs.org/gh-axi/-/gh-axi-0.1.56.tgz",
+      "hash": "sha512-A+jNjDxjd3M9Tk3lKkC0hoEhsHeznzRDTu9v6ny3Dv7pqcvDWmwYur4JTkkX94PJqd8Omt8cOs90dgBAg+gpJg=="
     }
   ],
   "bins": {

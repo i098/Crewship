@@ -168,6 +168,14 @@ let
       assertion = !cfg.blaze.enable || (builtins.isString cfg.blaze.group && cfg.blaze.group != "");
       message = "crewship.blaze.group must be a non-empty string";
     }
+    {
+      assertion = !cfg.blaze.enable
+        || (builtins.match canonicalPathRe cfg.blaze.cacheMount != null
+            && !(lib.elem cfg.blaze.cacheMount [ "/" "/root" "/home" "/tmp" "/var" "/var/tmp" "/dev/shm" ])
+            && cfg.blaze.cacheMount != cfg.blaze.home
+            && !(lib.hasPrefix "${cfg.blaze.home}/" cfg.blaze.cacheMount));
+      message = "crewship.blaze.cacheMount must be a canonical root-owned path outside crewship.blaze.home (got ${toString cfg.blaze.cacheMount})";
+    }
   ];
   repo = lib.fileset.toSource {
     root = ../..;
@@ -419,6 +427,11 @@ in
         type = types.str;
         default = "240G";
         description = "Minimum host RAM for systemd ConditionMemory=>= on the Blaze RAM-backed XFS cache.";
+      };
+      cacheMount = mkOption {
+        type = types.str;
+        default = "/var/cache/infinitary-blaze";
+        description = "Root-owned mount point outside crewship.blaze.home for the loopback XFS Blaze cache.";
       };
     };
     facts = mkOption {
