@@ -1840,6 +1840,103 @@ EOF
       fi
       touch $out
     '';
+  keySweepCheck =
+    let
+      agentUnits = systemConfigs.agent.config.environment.etc."systemd/system".source;
+      agentRules = systemConfigs.agent.config.systemd.tmpfiles.rules;
+      noAgentsCfg = mkSystem { profiles.agents = false; } { };
+      noAgentsUnits = noAgentsCfg.config.environment.etc."systemd/system".source;
+      disabledCfg = mkSystem { } { crewship.keySweep.enable = false; };
+      disabledUnits = disabledCfg.config.environment.etc."systemd/system".source;
+      offlineCfg = mkSystem { start_services = false; } { };
+      offlineStaged = offlineCfg.config.build.etc.staticEnv;
+      assertKey = cond: msg: if cond then true else throw "key-sweep check failed: ${msg}";
+      libRule = lib.findFirst (r: lib.hasPrefix "L+ /usr/local/lib/crew-key-sweep - root root - " r) "" agentRules;
+      undoRule = lib.findFirst (r: lib.hasPrefix "L+ /usr/local/share/crew-key-sweep/UNDO - root root - " r) "" agentRules;
+      libPath = lib.removePrefix "L+ /usr/local/lib/crew-key-sweep - root root - " libRule;
+      undoPath = lib.removePrefix "L+ /usr/local/share/crew-key-sweep/UNDO - root root - " undoRule;
+      evalOk =
+        assertKey (systemConfigs.agent.config.crewship.keySweep.enable == true) "agents profile must enable key-sweep"
+        && assertKey (systemConfigs.agent.config.systemd.units ? "crew-key-sweep.service") "agents sweep service missing"
+        && assertKey (systemConfigs.agent.config.systemd.units ? "crew-key-sweep-start.service") "agents sweep start service missing"
+        && assertKey (systemConfigs.agent.config.systemd.units ? "crew-key-sweep.timer") "agents sweep timer missing"
+        && assertKey (libRule != "") "lib tmpfiles rule missing"
+        && assertKey (undoRule != "") "UNDO tmpfiles rule missing"
+        && assertKey (noAgentsCfg.config.crewship.keySweep.enable == false) "non-agents profile must disable key-sweep"
+        && assertKey (!(noAgentsCfg.config.systemd.units ? "crew-key-sweep.service")) "non-agents profile must not emit sweep service"
+        && assertKey (!(noAgentsCfg.config.systemd.units ? "crew-key-sweep-start.service")) "non-agents profile must not emit start service"
+        && assertKey (!(noAgentsCfg.config.systemd.units ? "crew-key-sweep.timer")) "non-agents profile must not emit timer"
+        && assertKey (!(disabledCfg.config.systemd.units ? "crew-key-sweep.service")) "disabled config must not emit sweep service"
+        && assertKey (!(disabledCfg.config.systemd.units ? "crew-key-sweep.timer")) "disabled config must not emit timer"
+        && assertKey (!(lib.any (r: lib.hasInfix "crew-key-sweep" r) disabledCfg.config.systemd.tmpfiles.rules)) "disabled config must drop tmpfiles rules";
+    in
+    assert evalOk;
+    pkgs.runCommand "crewship-key-sweep-check" { } ''
+      svc='${agentUnits}/crew-key-sweep.service'
+      start='${agentUnits}/crew-key-sweep-start.service'
+      timer='${agentUnits}/crew-key-sweep.timer'
+      test -e "$svc"
+      test -e "$start"
+      test -e "$timer"
+      grep -q '^Type=oneshot$' "$svc"
+      grep -q '^CPUQuota=400%$' "$svc"
+      grep -q '^CPUWeight=50$' "$svc"
+      grep -q '^TimeoutStartSec=6h$' "$svc"
+      grep -q '^Nice=19$' "$svc"
+      grep -q '^IOSchedulingClass=idle$' "$svc"
+      grep -q '^PrivateNetwork=true$' "$svc"
+      grep -q '^ProtectHome=read-only$' "$svc"
+      grep -q '^ProtectSystem=strict$' "$svc"
+      grep -q '^CapabilityBoundingSet=CAP_DAC_READ_SEARCH$' "$svc"
+      grep -q '^StateDirectory=crew-key-sweep$' "$svc"
+      grep -q '^SyslogIdentifier=crew-key-sweep$' "$svc"
+      grep -q '^InaccessiblePaths=-/root/backups-archive$' "$svc"
+      grep -q '^InaccessiblePaths=-/home/administrator/ops-secrets$' "$svc"
+      grep -q '^InaccessiblePaths=-/opt/secrets$' "$svc"
+      grep -Eq '^ExecStart=/nix/store/[^ ]+-crew-key-sweep-run$' "$svc"
+      runStore=$(sed -n 's|^ExecStart=||p' "$svc")
+      test -x "$runStore"
+      grep -q '^export PATH=/nix/store/.*coreutils.*findutils.*gnugrep.*gnused.*gawk.*getent.*bash' "$runStore"
+      grep -Eq '^ExecStart=/nix/store/[^ ]+-crew-key-sweep-start$' "$start"
+      startStore=$(sed -n 's|^ExecStart=||p' "$start")
+      test -x "$startStore"
+      grep -q '^export PATH=/nix/store/.*coreutils.*systemd.*bash' "$startStore"
+      grep -q '^Type=oneshot$' "$start"
+      grep -q '^TimeoutStartSec=2min$' "$start"
+      grep -q '^OnCalendar=daily$' "$timer"
+      grep -q '^RandomizedDelaySec=1h$' "$timer"
+      grep -q '^Persistent=true$' "$timer"
+      grep -q '^Unit=crew-key-sweep-start.service$' "$timer"
+      test -L '${agentUnits}/system-manager.target.wants/crew-key-sweep.timer'
+      test -e '${libPath}/crew-key-sweep.sh'
+      test -e '${libPath}/crew-key-sweep-excludes'
+      test -e '${libPath}/crew-key-sweep-start'
+      test -e '${libPath}/excludes.rules'
+      test -e '${libPath}/gitleaks.toml'
+      test -e '${libPath}/report.tmpl'
+      test -e '${libPath}/skip.list'
+      test -L '${libPath}/gitleaks'
+      test -x '${libPath}/crew-key-sweep.sh'
+      test -x '${libPath}/crew-key-sweep-excludes'
+      test -x '${libPath}/crew-key-sweep-start'
+      grep -q '^systemctl disable --now crew-key-sweep.timer$' '${undoPath}'
+      grep -q '^systemctl daemon-reload$' '${undoPath}'
+      test ! -e '${noAgentsUnits}/crew-key-sweep.service'
+      test ! -e '${noAgentsUnits}/crew-key-sweep-start.service'
+      test ! -e '${noAgentsUnits}/crew-key-sweep.timer'
+      test ! -e '${disabledUnits}/crew-key-sweep.service'
+      test ! -e '${disabledUnits}/crew-key-sweep-start.service'
+      test ! -e '${disabledUnits}/crew-key-sweep.timer'
+      test -e '${offlineStaged}/systemd/system/crew-key-sweep.service'
+      test -e '${offlineStaged}/systemd/system/crew-key-sweep-start.service'
+      test -e '${offlineStaged}/systemd/system/crew-key-sweep.timer'
+      test -e '${offlineStaged}/systemd/system/timers.target.wants/crew-key-sweep.timer'
+      if ls '${offlineStaged}'/systemd/system/system-manager.target.wants/ 2>/dev/null | grep -q crew-key-sweep; then
+        echo "with start_services false crew-key-sweep is wanted by system-manager.target" >&2
+        exit 1
+      fi
+      touch $out
+    '';
   blazeCheck =
     let
       defaultUnits = systemConfigs.agent.config.environment.etc."systemd/system".source;
@@ -2111,6 +2208,7 @@ in
     shell-rc-from-programs-bash = shellRcCheck;
     omp-as-pi-finds-omp = ompAsPiCheck;
     tmp-inode-guard = tmpInodeGuardCheck;
+    key-sweep = keySweepCheck;
     blaze-ram-cache = blazeCheck;
     firstmate-idmap-guards = firstmateIdmapGuardsCheck;
   } // lib.mapAttrs' (role: _: lib.nameValuePair "golden-${role}" (pkgs.runCommand "golden-${role}" { } ''
