@@ -196,6 +196,9 @@ It has no path, label, author, or release exemption.
 For an Infinitary [batch of changes](../../CONTRIBUTING.md#changes-that-merge-in-a-batch) on an `infinitary-batch/` branch, the job passes `--each-commit`: each change's commit carries its issue reference and checklist in a `pr.d/*.md` file, which the checker reads from git, so the app's description needs no filled template.
 The screenshot check then reads the description's Review evidence or the views in each story's `## Before and after` section.
 Body edits do not restart the main build workflow.
+`.github/workflows/close-merged-issues.yml` runs on pushes to `main` with `contents: read` and `issues: write`.
+It reads each `pr.d/*.md` file the merge added through `scripts/close_merged_issues.py`, takes an opening `Closes`, `Fixes` or `Resolves #N` line, and comments and closes that issue when it is still open.
+`Refs #N` lines, pull requests, and issues already closed by a single pull request are skipped.
 The required `configuration and python checks` name stays unchanged.
 It succeeds only when classification, Python checks, runtime smoke, and the desk tests all pass.
 Python checks run on their own runner and keep their 20-minute limit.

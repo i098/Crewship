@@ -1,0 +1,33 @@
+name: close merged issues
+
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+  issues: write
+
+concurrency:
+  group: close-merged-issues-${{ github.sha }}
+  cancel-in-progress: false
+
+jobs:
+  close:
+    name: close issues named in pr.d
+    if: github.repository == 'i098/Crewship' && github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Close issues named by the merged changes
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          BEFORE: ${{ github.event.before }}
+          AFTER: ${{ github.event.after }}
+        run: python3 scripts/close_merged_issues.py --base "$BEFORE" --head "$AFTER"

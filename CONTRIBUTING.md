@@ -220,7 +220,7 @@ The script applies the form's label and rejects missing required fields or commi
 
 - One concern per PR.
 - The title uses the commit format, for example `docs(contributing): add git conventions and branch rules`.
-- The body starts with `Closes #N` for the issue the PR closes (also `Fixes #N` or `Resolves #N`). Use `Refs #N: <reason>` only when known work stays open after the merge: a deploy that waits, a live test that waits, or work of another person. Never write a closing keyword (`Closes`, `Fixes`, `Resolves`) with an issue number in a commit message on the branch: a merge never closes an issue. An issue closes only after the change is deployed where it runs and tested there for real; the closing comment holds the deploy proof and the test proof. The [PR template](.github/PULL_REQUEST_TEMPLATE.md) fills in the other sections.
+- The body starts with `Closes #N` for the issue the PR closes (also `Fixes #N` or `Resolves #N`). Use `Refs #N: <reason>` only when known work stays open after the merge: a deploy that waits, a live test that waits, or work of another person. Never write a closing keyword (`Closes`, `Fixes`, `Resolves`) with an issue number in a commit message on the branch. A single pull request closes its issue from the body on merge. For a batch, `.github/workflows/close-merged-issues.yml` closes the issue named by an opening closing keyword in each added `pr.d/` file when the issue is still open, and comments the fixing commit. An issue that must wait for a deploy or a live test uses `Refs #N: <reason>`. The [PR template](.github/PULL_REQUEST_TEMPLATE.md) fills in the other sections.
   Put the opening reference on its own line, outside a code block.
   Fill `Summary`, `What changed and why`, `Test evidence`, and `Checklist`.
   Follow the [Review evidence guide](docs/review-evidence.md) for what to capture and where to put it.
@@ -289,6 +289,8 @@ The description does not hold each change's filled template, so every change com
    ```
 
 3. Commit the file with the change. The batch merges each change as its own commit, so the file must be in that commit.
+
+After a batch merges to `main`, the `close merged issues` workflow reads the `pr.d/` files that merge added, closes each issue named by an opening `Closes`, `Fixes` or `Resolves` line when it is still open, and comments the fixing commit. `Refs #N` lines stay open, and an issue that a single pull request already closed is skipped.
 
 For a batch, the `pull request body` check reads the answers from `git diff base...head`, not from the description.
 Each `pr.d/` file must start with an issue reference and keep every checklist item, ticked or explained, as the body checker requires.
