@@ -1,10 +1,17 @@
+import itertools
+import json
+import os
+import shutil
+import stat
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 import pytest
 
-SCRIPT = Path(__file__).resolve().parents[1] / "scripts/check_pr.py"
+ROOT = Path(__file__).resolve().parents[1]
+SCRIPT = ROOT / "scripts/check_pr.py"
 
 
 @pytest.fixture
@@ -116,3 +123,224 @@ def test_main_rejects_closing_keyword_in_a_commit_message(check_pr, tmp_path, mo
     _git(tmp_path, "commit", "--allow-empty", "-m", "feat: y", "-m", "Closes #7")
     assert _run(check_pr, tmp_path, monkeypatch, str(body), "--base", "HEAD~1", "--no-ui") == 1
     assert "a merge never closes an issue" in capsys.readouterr().err
+
+
+VALID_PRD = """Refs #1827: adds a local pre-queue gate so batch retries stop before queueing.
+
+- [x] One concern in this PR.
+- [x] The title uses the commit format, for example `fix(provisions): check the digest before install`.
+- [x] Tests pass (`uv run pytest`).
+- [x] Lint clean (`uv run ruff check`).
+- [x] A changelog fragment, `changelog.d/<issue>.<type>.md` (not a `CHANGELOG.md` edit), or the `no changelog` label.
+- [x] `/no-mistakes` run on the branch, or left for a maintainer to run.
+"""
+
+
+def _write_tool(bin_dir, name, log_path, fail_name=None, fail_msg="boom"):
+    script = bin_dir / name
+    code = (
+        f"#!{sys.executable}\n"
+        "import json, os, sys\n"
+        f"with open({str(log_path)!r}, 'a') as fh:\n"
+        f"    fh.write(json.dumps({{'tool': {name!r}, 'argv': sys.argv[1:], 'cwd': os.getcwd()}}) + '\\n')\n"
+        f"if {fail_name!r} == {name!r}:\n"
+        f"    sys.stderr.write({fail_msg!r} + '\\n')\n"
+        "    raise SystemExit(1)\n"
+    )
+    script.write_text(code)
+    script.chmod(script.stat().st_mode | stat.S_IXUSR)
+
+
+def _init_pre_queue_repo(tmp_path):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _git(repo, "init", "-b", "main")
+    checker_dst = repo / "scripts/check_pr_body.py"
+    checker_dst.parent.mkdir(parents=True)
+    checker_dst.write_bytes((ROOT / "scripts/check_pr_body.py").read_bytes())
+    (repo / "nix/system").mkdir(parents=True)
+    (repo / "nix/system/memory-caps.nix").write_text("{}\n")
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-m", "chore: base")
+    _git(repo, "tag", "base")
+    return repo
+
+
+def _tool_bin(bin_dir, names, log_path, fail_map=None):
+    git_bin = shutil.which("git")
+    assert git_bin is not None
+    git_link = bin_dir / "git"
+    if not git_link.exists():
+        git_link.symlink_to(git_bin)
+    fail_map = fail_map or {}
+    for name in names:
+        msg = fail_map.get(name)
+        _write_tool(bin_dir, name, log_path, name if msg else None, msg or "")
+    return bin_dir
+
+
+@pytest.fixture
+def exec_bin_dir():
+    with tempfile.TemporaryDirectory(dir=ROOT) as directory:
+        yield Path(directory)
+
+
+def _run_cli(cwd, bin_dir, *argv):
+    env = {**os.environ, "PATH": str(bin_dir)}
+    return subprocess.run(
+        [sys.executable, str(SCRIPT), *argv],
+        cwd=cwd,
+        env=env,
+        text=True,
+        capture_output=True,
+        timeout=30,
+    )
+
+
+def _read_log(log_path):
+    if not log_path.exists():
+        return []
+    return [json.loads(line) for line in log_path.read_text().splitlines() if line]
+
+
+def test_select_nix_checks_bounded_categories(check_pr):
+    nix_paths = [
+        *check_pr.NIX_EXACT_CHECKS.keys(),
+        "nix/pkgs/backpass.nix",
+        "nix/pkgs/locks/npm/omp.json",
+        "nix/pkgs/locks/sgrep.Cargo.lock",
+        "nix/pkgs/blaze-x86_64-linux/foo.patch",
+        "nix/tests/model/Pull.tla",
+        "nix/pkgs/pins.json",
+        "nix/pkgs/lib/mk-pinned.nix",
+        "nix/unknown-future.nix",
+        "flake.nix",
+        "flake.lock",
+        ".github/workflows/nix.yml",
+    ]
+    non_nix_paths = ["scripts/check_pr.py", "docs/notes.md", "CHANGELOG.md", "tests/test_check_pr.py"]
+    for path in nix_paths:
+        flake_eval, names = check_pr.select_nix_checks([path], ROOT)
+        assert flake_eval or names, f"skipped Nix path: {path}"
+    for path in non_nix_paths:
+        assert check_pr.select_nix_checks([path], ROOT) == (False, ()), path
+
+    assert check_pr.select_nix_checks(["nix/pkgs/backpass.nix"], ROOT) == (False, ("backpass",))
+    assert check_pr.select_nix_checks(["nix/pkgs/locks/npm/omp.json"], ROOT) == (False, ("omp",))
+    assert check_pr.select_nix_checks(["nix/pkgs/locks/sgrep.Cargo.lock"], ROOT) == (False, ("sgrep",))
+    assert check_pr.select_nix_checks(["nix/pkgs/blaze-x86_64-linux/foo.patch"], ROOT) == (
+        False,
+        ("blaze-offline", "blaze-patched"),
+    )
+    assert check_pr.select_nix_checks(["nix/system/memory-caps.nix"], ROOT) == (False, ("memory-caps",))
+    assert check_pr.select_nix_checks(["nix/tests/nixos-vm.nix"], ROOT) == (False, ("nixos-host",))
+    assert check_pr.select_nix_checks(["nix/pkgs/pins.json"], ROOT) == (True, ())
+    assert check_pr.select_nix_checks(["flake.nix"], ROOT) == (True, ())
+    assert check_pr.select_nix_checks([".github/workflows/nix.yml"], ROOT) == (True, ())
+    assert check_pr.select_nix_checks(["nix/pkgs/removed.nix"], ROOT) == (True, ())
+
+
+def test_collect_gate_failures_bounded_all_subsets(check_pr):
+    names = ("pr.d", "changelog", "ruff", "sentrux", "fallow", "ratchet", "nix-build")
+    for outcomes in itertools.product((True, False), repeat=len(names)):
+        results = [(n, None if ok else "failed") for n, ok in zip(names, outcomes, strict=True)]
+        failures = check_pr.collect_gate_failures(results)
+        expected_failed = [n for n, ok in zip(names, outcomes, strict=True) if not ok]
+        assert (failures == []) == (not expected_failed)
+        assert [line.partition(":")[0] for line in failures] == expected_failed
+
+
+def test_pre_queue_reports_missing_prd_and_still_runs_other_checks(tmp_path, exec_bin_dir):
+    repo = _init_pre_queue_repo(tmp_path)
+    (repo / "app.py").write_text("x = 1\n")
+    _git(repo, "add", "app.py")
+    _git(repo, "commit", "-m", "feat(app): add x")
+    log_path = tmp_path / "calls.jsonl"
+    bin_dir = _tool_bin(exec_bin_dir, ("uv", "bun", "fallow", "ratchet", "nix"), log_path)
+    res = _run_cli(repo, bin_dir, "--pre-queue", "--base", "base")
+    assert res.returncode == 1
+    assert "this commit adds no pr.d/**/*.md answers file." in res.stderr
+    assert "[FAIL] pr.d" in res.stdout
+    assert "[SKIP] nix" in res.stdout
+    called = [entry["tool"] for entry in _read_log(log_path)]
+    assert called == ["uv", "uv", "bun", "fallow", "ratchet"]
+
+
+def test_pre_queue_runs_touched_nix_check_from_subdirectory(tmp_path, exec_bin_dir):
+    repo = _init_pre_queue_repo(tmp_path)
+    prd = repo / "pr.d/mem-cap.md"
+    prd.parent.mkdir(parents=True)
+    prd.write_text(VALID_PRD)
+    (repo / "nix/system/memory-caps.nix").write_text("{ updated = true; }\n")
+    sub = repo / "subdir"
+    sub.mkdir()
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-m", "fix(nix): tighten memory cap")
+    log_path = tmp_path / "calls.jsonl"
+    bin_dir = _tool_bin(exec_bin_dir, ("uv", "bun", "fallow", "ratchet", "nix"), log_path)
+    res = _run_cli(sub, bin_dir, "--pre-queue", "--base", "base")
+    assert res.returncode == 0, res.stderr
+    assert "Pre-queue checks passed." in res.stdout
+    calls = _read_log(log_path)
+    assert all(Path(c["cwd"]) == repo for c in calls)
+    nix_call = next(c for c in calls if c["tool"] == "nix")
+    assert nix_call["argv"] == [
+        "build",
+        "--no-link",
+        "--print-build-logs",
+        ".#checks.x86_64-linux.memory-caps",
+    ]
+
+
+def test_pre_queue_fails_closed_on_missing_or_failing_tools(tmp_path, exec_bin_dir):
+    repo = _init_pre_queue_repo(tmp_path)
+    prd = repo / "pr.d/ok.md"
+    prd.parent.mkdir(parents=True)
+    prd.write_text(VALID_PRD)
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-m", "fix(ci): update check")
+    log_path = tmp_path / "calls.jsonl"
+    bin_dir = _tool_bin(
+        exec_bin_dir,
+        ("uv", "ratchet", "nix"),
+        log_path,
+        fail_map={"uv": "lint failed"},
+    )
+    res = _run_cli(repo, bin_dir, "--pre-queue", "--base", "base")
+    assert res.returncode == 1
+    assert "changelog: exited 1" in res.stderr
+    assert "ruff: exited 1" in res.stderr
+    assert "lint failed" in res.stderr
+    assert "sentrux: command not found: bun" in res.stderr
+    assert "fallow: command not found: fallow" in res.stderr
+
+
+def test_pre_queue_argument_and_head_guards(tmp_path, exec_bin_dir):
+    repo = _init_pre_queue_repo(tmp_path)
+    _git(repo, "commit", "--allow-empty", "-m", "feat(ci): second")
+    log_path = tmp_path / "calls.jsonl"
+    bin_dir = _tool_bin(exec_bin_dir, ("uv", "bun", "fallow", "ratchet", "nix"), log_path)
+    no_body = _run_cli(repo, bin_dir, "--base", "base")
+    assert no_body.returncode == 2
+    assert "body_file is required" in no_body.stderr
+    wrong_head = _run_cli(repo, bin_dir, "--pre-queue", "--base", "base", "--head", "base")
+    assert wrong_head.returncode == 1
+    assert "check out base" in wrong_head.stderr
+    ui_no_body = _run_cli(repo, bin_dir, "--pre-queue", "--base", "base", "--ui")
+    assert ui_no_body.returncode == 1
+    assert "--ui requires BODY_FILE" in ui_no_body.stderr
+
+
+def test_run_command_check_fails_closed_on_timeout_and_oserror(check_pr, tmp_path):
+    err = check_pr.run_command_check(
+        "slow",
+        [sys.executable, "-c", "import time; time.sleep(5)"],
+        cwd=tmp_path,
+        timeout=0.05,
+    )
+    assert err == "slow: timed out after 0.05s"
+    non_exec = tmp_path / "not-executable"
+    non_exec.write_text("#!/bin/sh\nexit 0\n")
+    non_exec.chmod(0o644)
+    os_err = check_pr.run_command_check("bad", [str(non_exec)], cwd=tmp_path)
+    assert os_err is not None and os_err.startswith("bad: cannot run ")
