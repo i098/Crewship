@@ -2,8 +2,8 @@
   "packages": [
     {
       "path": "node_modules/backpass",
-      "url": "https://registry.npmjs.org/backpass/-/backpass-0.1.47.tgz",
-      "hash": "sha512-QOaZbKV8EAPzkvT0PcF4HzyDXcdoZ+9//+J9/yjjYUdhuDqwxoczunRfIhSrBeV94i/xLcOiW7dH1QxnXw/Bgg=="
+      "url": "https://registry.npmjs.org/backpass/-/backpass-0.1.49.tgz",
+      "hash": "sha512-1NEsO5gz84ChvONGlKwUGgdojus/FbNzxIVkTJy23mgFjF828Ka5lIzndPjpskliB2FE/zyXdZYdkpAGR3Pq7Q=="
     }
   ],
   "bins": {
