@@ -4,12 +4,14 @@
 { lib, stdenvNoCC, fetchurl, gnupg, callPackage }:
 let
   pin = (callPackage ./lib/mk-pinned.nix { }).pins.forgejo;
+  mirrorUrl = url: lib.replaceStrings [ "https://codeberg.org/" ] [ "https://code.forgejo.org/" ] url;
+  releaseUrls = url: [ (mirrorUrl url) url ];
   binary = fetchurl {
-    url = pin.url;
+    urls = releaseUrls pin.url;
     sha256 = pin.sha256;
   };
   signature = fetchurl {
-    url = pin.signature_url;
+    urls = releaseUrls pin.signature_url;
     sha256 = pin.signature_sha256;
   };
   releaseKey = ./keys/forgejo-release-key.asc;

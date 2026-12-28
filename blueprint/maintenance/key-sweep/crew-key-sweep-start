@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+lib=${KEY_SWEEP_LIB:-$(cd "$(dirname "$0")" && pwd)}
+dropin_dir=${KEY_SWEEP_DROPIN_DIR:-/run/systemd/system/crew-key-sweep.service.d}
+read -r -a systemctl_cmd <<< "${KEY_SWEEP_SYSTEMCTL:-systemctl}"
+
+install -d -m 0755 "$dropin_dir"
+tmp=$(mktemp "$dropin_dir/.crewship-excludes.XXXXXX")
+trap 'rm -f "$tmp"' EXIT
+bash "$lib/crew-key-sweep-excludes" "$lib/excludes.rules" > "$tmp"
+mv -f "$tmp" "$dropin_dir/crewship-excludes.conf"
+trap - EXIT
+"${systemctl_cmd[@]}" daemon-reload
+"${systemctl_cmd[@]}" start --no-block crew-key-sweep.service
