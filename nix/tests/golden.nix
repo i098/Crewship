@@ -1972,7 +1972,7 @@ EOF
         && assertUnit (systemConfigs.agent.config.systemd.units ? "infinitary-blaze-ram-xfs.service") "default blaze RAM XFS service missing"
         && assertUnit (lib.hasInfix "ConditionMemory=>=240G" systemConfigs.agent.config.systemd.units."infinitary-blaze-ram-xfs.service".text) "default blaze RAM XFS service missing ConditionMemory"
         && assertUnit (lib.hasInfix "RequiresMountsFor=/run/infinitary-blaze-ram" systemConfigs.agent.config.systemd.units."infinitary-blaze-ram-xfs.service".text) "default blaze RAM XFS service missing RequiresMountsFor"
-        && assertUnit (lib.hasInfix "-infinitary-blaze-ram-xfs mount /home/crew 1000 crew /run/infinitary-blaze-ram/cache.xfs " systemConfigs.agent.config.systemd.units."infinitary-blaze-ram-xfs.service".text) "default blaze RAM XFS service missing mount helper"
+        && assertUnit (lib.hasInfix "-infinitary-blaze-ram-xfs mount /var/cache/infinitary-blaze 1000 crew /run/infinitary-blaze-ram/cache.xfs " systemConfigs.agent.config.systemd.units."infinitary-blaze-ram-xfs.service".text) "default blaze RAM XFS service missing mount helper"
         && assertUnit (lib.hasInfix "User=1000" systemConfigs.agent.config.systemd.units."infinitary-blaze-seed.service".text) "default blaze seed missing User=1000"
         && assertUnit (lib.hasInfix "Environment=HOME=/home/crew" systemConfigs.agent.config.systemd.units."infinitary-blaze-seed.service".text) "default blaze seed missing HOME"
         && assertUnit (lib.hasInfix "infinitary-blaze-seed-toolchain" systemConfigs.agent.config.systemd.units."infinitary-blaze-seed.service".text) "default blaze seed missing toolchain helper"
@@ -1980,6 +1980,7 @@ EOF
         && assertUnit (lib.hasInfix "User=1000" systemConfigs.agent.config.systemd.units."infinitary-blaze-prune.service".text) "default blaze prune missing User=1000"
         && assertUnit (lib.hasInfix "infinitary-blaze-output-guard" systemConfigs.agent.config.systemd.units."infinitary-blaze-prune.service".text) "default blaze prune missing output guard"
         && assertUnit (lib.hasInfix "--max-bytes 34359738368" systemConfigs.agent.config.systemd.units."infinitary-blaze-prune.service".text) "default blaze prune missing output cap"
+        && assertUnit (lib.hasInfix "--cache-root /var/cache/infinitary-blaze" systemConfigs.agent.config.systemd.units."infinitary-blaze-prune.service".text) "default blaze prune missing root cache mount"
         && assertUnit (lib.hasInfix "--cache-root /home/crew/.cache/blaze" systemConfigs.agent.config.systemd.units."infinitary-blaze-prune.service".text) "default blaze prune missing cache root"
         && assertUnit (lib.hasInfix "--scan-root /tmp" systemConfigs.agent.config.systemd.units."infinitary-blaze-prune.service".text) "default blaze prune missing /tmp scan root"
         && assertUnit (lib.hasInfix "OnCalendar=minutely" systemConfigs.agent.config.systemd.units."infinitary-blaze-prune.timer".text) "default blaze prune timer missing OnCalendar=minutely"
@@ -2012,8 +2013,8 @@ EOF
       test -e "$xfs_svc"
       grep -q 'ConditionMemory=>=240G' "$xfs_svc"
       grep -q 'RequiresMountsFor=/run/infinitary-blaze-ram' "$xfs_svc"
-      grep -q '^ExecStart=.*-infinitary-blaze-ram-xfs mount /home/crew 1000 crew ' "$xfs_svc"
-      grep -q '^ExecStop=.*-infinitary-blaze-ram-xfs unmount /home/crew /run/infinitary-blaze-ram/cache.xfs$' "$xfs_svc"
+      grep -q '^ExecStart=.*-infinitary-blaze-ram-xfs mount /var/cache/infinitary-blaze 1000 crew ' "$xfs_svc"
+      grep -q '^ExecStop=.*-infinitary-blaze-ram-xfs unmount /var/cache/infinitary-blaze /run/infinitary-blaze-ram/cache.xfs$' "$xfs_svc"
       test -L '${defaultUnits}/system-manager.target.wants/infinitary-blaze-ram-xfs.service'
 
       seed_svc='${defaultUnits}/infinitary-blaze-seed.service'
@@ -2025,6 +2026,8 @@ EOF
       seed_helper=$(sed -n 's/^ExecStartPre=//p' "$seed_svc")
       test -x "$seed_helper"
       grep -q -- 'ln -sfn' "$seed_helper"
+      grep -q -- '/var/cache/infinitary-blaze' "$seed_helper"
+      grep -q -- 'mountpoint -q' "$seed_helper"
       grep -q -- 'nightly-2026-10-27-x86_64-unknown-linux-gnu' "$seed_helper"
       grep -q -- 'blaze toolchain --json' "$seed_svc"
       test -L '${defaultUnits}/system-manager.target.wants/infinitary-blaze-seed.service'
@@ -2039,6 +2042,7 @@ EOF
       grep -q -- 'infinitary-blaze-output-guard' "$prune_svc"
       grep -q -- '--max-bytes 34359738368' "$prune_svc"
       grep -q -- '--max-age-minutes 720' "$prune_svc"
+      grep -q -- '--cache-root /var/cache/infinitary-blaze' "$prune_svc"
       grep -q -- '--cache-root /home/crew/.cache/blaze' "$prune_svc"
       grep -q -- '--scan-root /tmp' "$prune_svc"
       grep -q 'OnCalendar=minutely' "$prune_timer"
@@ -2063,9 +2067,12 @@ EOF
       touch $out
     '';
   blazePatchedCheck =
+    assert lib.assertMsg (localPkgs.blaze.offline == localPkgs.blaze-offline)
+      "blaze.offline and blaze-offline must share one derivation";
     pkgs.runCommand "crewship-blaze-patched" {
       nativeBuildInputs = [ pkgs.coreutils pkgs.patchelf ];
     } ''
+      test -x ${localPkgs.blaze-offline}/libexec/blaze-private-scope
       for binary in ${localPkgs.blaze}/bin/blaze-bin ${localPkgs.blaze}/bin/blaze-engine ${localPkgs.blaze-offline}/libexec/blaze ${localPkgs.blaze-offline}/libexec/blaze-engine; do
         first=$(patchelf --print-needed "$(readlink -f "$binary")" | head -n 1)
         case "$first" in

@@ -1289,10 +1289,9 @@ def _blaze_fetch(sums: dict[str, str]):
         ),
     ],
 )
-def test_blaze_offline_follows_newest_mature_x86_64_archive(
+def test_blaze_offline_unlocked_follows_newest_mature_x86_64_archive(
     now: dt.datetime, version: str, sha256: str, library: str | None
 ) -> None:
-    """d:d-71s7dk: the Blaze lane moves blaze-offline to the newest x86-64 Linux release."""
     with mock.patch.object(provisions, "fetch", side_effect=_blaze_fetch(BLAZE_SUMS)):
         entry = bmp.resolve_one(
             "blaze-offline",
@@ -1301,7 +1300,7 @@ def test_blaze_offline_follows_newest_mature_x86_64_archive(
             72.0,
             None,
             verify_gpg=False,
-            ignore_pin_lock=False,
+            ignore_pin_lock=True,
         )
     asset = f"blaze-v{version}-x86_64-unknown-linux-gnu.tar.gz"
     assert entry["version"] == version
@@ -1311,6 +1310,64 @@ def test_blaze_offline_follows_newest_mature_x86_64_archive(
     )
     assert entry["sha256"] == sha256
     assert entry.get("library", {}).get("sha256") == library
+    assert "pin_locked" not in entry
+
+
+def test_blaze_offline_pin_locks_to_vendored_fork_by_default() -> None:
+    pinned_ver = bmp.BLAZE_PINNED_TAG.removeprefix("v")
+    pinned_asset = f"blaze-v{pinned_ver}-x86_64-unknown-linux-gnu.tar.gz"
+    pinned_sha = "a" * 64
+    lib_sha = "b" * 64
+    lib_asset = "library-7583968753f8b40892d4906a9627af6870a73eb90525c9f0712cd843cc621691.tar.xz"
+    tag_release = {
+        "tag_name": bmp.BLAZE_PINNED_TAG,
+        "published_at": "2026-11-05T20:03:00Z",
+        "assets": [
+            {
+                "name": pinned_asset,
+                "browser_download_url": f"https://github.com/indexable-inc/blaze/releases/download/{bmp.BLAZE_PINNED_TAG}/{pinned_asset}",
+                "digest": f"sha256:{pinned_sha}",
+                "updated_at": "2026-11-05T20:03:00Z",
+            },
+            {
+                "name": "SHA256SUMS",
+                "browser_download_url": f"https://github.com/indexable-inc/blaze/releases/download/{bmp.BLAZE_PINNED_TAG}/SHA256SUMS",
+                "updated_at": "2026-11-05T20:03:00Z",
+            },
+            {
+                "name": lib_asset,
+                "browser_download_url": f"https://github.com/indexable-inc/blaze/releases/download/{bmp.BLAZE_PINNED_TAG}/{lib_asset}",
+                "digest": f"sha256:{lib_sha}",
+                "updated_at": "2026-11-05T20:03:00Z",
+            },
+        ],
+    }
+    requested: list[str] = []
+
+    def fake_fetch(url: str, what: str) -> bytes:
+        requested.append(url)
+        if url.endswith(f"/tags/{bmp.BLAZE_PINNED_TAG}"):
+            return json.dumps(tag_release).encode()
+        if url.endswith("/SHA256SUMS"):
+            return f"{pinned_sha}  {pinned_asset}\n".encode()
+        raise AssertionError(f"unexpected url: {url}")
+
+    with mock.patch.object(provisions, "fetch", side_effect=fake_fetch):
+        entry = bmp.resolve_one(
+            "blaze-offline",
+            dt.datetime(2026, 12, 28, 21, tzinfo=UTC),
+            "linux-x86_64",
+            72.0,
+            None,
+            verify_gpg=False,
+            ignore_pin_lock=False,
+        )
+    assert entry is not None
+    assert entry["version"] == pinned_ver
+    assert entry["sha256"] == pinned_sha
+    assert entry["library"]["sha256"] == lib_sha
+    assert entry["pin_locked"] is True
+    assert all("/releases?" not in u for u in requested)
 
 
 def test_blaze_offline_refuses_sha256sums_that_disagree_with_github_digest() -> None:
@@ -1327,8 +1384,83 @@ def test_blaze_offline_refuses_sha256sums_that_disagree_with_github_digest() -> 
             72.0,
             None,
             verify_gpg=False,
-            ignore_pin_lock=False,
+            ignore_pin_lock=True,
         )
+
+
+def test_property_blaze_offline_pin_lock_never_moves_past_fork() -> None:
+    rng = random.Random("crewship-blaze-pin-lock-v1")
+    pinned_ver = bmp.BLAZE_PINNED_TAG.removeprefix("v")
+    pinned_asset = f"blaze-v{pinned_ver}-x86_64-unknown-linux-gnu.tar.gz"
+    for _ in range(400):
+        pinned_sha = "".join(rng.choice("0123456789abcdef") for _ in range(64))
+        bad_sum = rng.random() < 0.25
+        sum_sha = ("0" if pinned_sha[0] != "0" else "1") + pinned_sha[1:] if bad_sum else pinned_sha
+        has_lib = rng.random() < 0.8
+        lib_sha = "".join(rng.choice("0123456789abcdef") for _ in range(64))
+        assets = [
+            {
+                "name": pinned_asset,
+                "browser_download_url": f"https://github.com/indexable-inc/blaze/releases/download/{bmp.BLAZE_PINNED_TAG}/{pinned_asset}",
+                "digest": f"sha256:{pinned_sha}",
+                "updated_at": "2026-11-05T20:03:00Z",
+            },
+            {
+                "name": "SHA256SUMS",
+                "browser_download_url": f"https://github.com/indexable-inc/blaze/releases/download/{bmp.BLAZE_PINNED_TAG}/SHA256SUMS",
+                "updated_at": "2026-11-05T20:03:00Z",
+            },
+        ]
+        if has_lib:
+            assets.append(
+                {
+                    "name": "library-test.tar.xz",
+                    "browser_download_url": f"https://github.com/indexable-inc/blaze/releases/download/{bmp.BLAZE_PINNED_TAG}/library-test.tar.xz",
+                    "digest": f"sha256:{lib_sha}",
+                    "updated_at": "2026-11-05T20:03:00Z",
+                }
+            )
+        tag_release = {
+            "tag_name": bmp.BLAZE_PINNED_TAG,
+            "published_at": "2026-11-05T20:03:00Z",
+            "assets": assets,
+        }
+        now = dt.datetime(2026, 12, 28, tzinfo=UTC) + dt.timedelta(days=rng.randint(0, 365))
+
+        def fake_fetch(url: str, what: str) -> bytes:
+            if url.endswith(f"/tags/{bmp.BLAZE_PINNED_TAG}"):
+                return json.dumps(tag_release).encode()
+            if url.endswith("/SHA256SUMS"):
+                return f"{sum_sha}  {pinned_asset}\n".encode()
+            raise AssertionError(f"pin-locked resolver must not query {url}")
+
+        with mock.patch.object(provisions, "fetch", side_effect=fake_fetch):
+            if bad_sum:
+                with pytest.raises(ValueError, match="does not match GitHub digest"):
+                    bmp.resolve_one(
+                        "blaze-offline",
+                        now,
+                        "linux-x86_64",
+                        72.0,
+                        None,
+                        verify_gpg=False,
+                        ignore_pin_lock=False,
+                    )
+            else:
+                entry = bmp.resolve_one(
+                    "blaze-offline",
+                    now,
+                    "linux-x86_64",
+                    72.0,
+                    None,
+                    verify_gpg=False,
+                    ignore_pin_lock=False,
+                )
+                assert entry is not None
+                assert entry["version"] == pinned_ver
+                assert entry["pin_locked"] is True
+                assert entry["sha256"] == pinned_sha
+                assert (entry.get("library") or {}).get("sha256") == (lib_sha if has_lib else None)
 
 
 def test_blaze_offline_bumps_only_in_its_own_lane(tmp_path: Path) -> None:
@@ -1417,7 +1549,7 @@ def test_property_blaze_offline_picks_newest_mature_x86_64_release() -> None:
                 72.0,
                 None,
                 verify_gpg=False,
-                ignore_pin_lock=False,
+                ignore_pin_lock=True,
             )
         if not expected:
             assert entry is None

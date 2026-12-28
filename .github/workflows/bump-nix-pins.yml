@@ -33,6 +33,7 @@ concurrency:
 jobs:
   bump:
     name: bump ${{ matrix.lane.what }} (3-day delay)
+    if: ${{ (github.event.inputs.only || '') == '' || (matrix.lane.only == '' && github.event.inputs.only != 'blaze-offline') || (matrix.lane.only != '' && github.event.inputs.only == matrix.lane.only) }}
     strategy:
       fail-fast: false
       matrix:

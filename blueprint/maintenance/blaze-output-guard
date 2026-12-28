@@ -7,7 +7,6 @@ import json
 import os
 import shutil
 import stat
-import subprocess
 import sys
 import time
 from collections.abc import Iterable
@@ -52,9 +51,6 @@ PROTECTED_PREFIXES = (
     "/sys/",
     "/usr/",
 )
-PRIVATE_DAEMON_ROOTS = ("/tmp", "/dev/shm")
-BLAZE_BINARY_NAMES = {"blaze", ".blaze-wrapped", "blaze-engine"}
-DEFAULT_DAEMON_STOP_TIMEOUT = 30.0
 
 
 @dataclasses.dataclass
@@ -63,14 +59,6 @@ class Unit:
     kind: str
     size: int = 0
     last_used: float = 0.0
-
-
-@dataclasses.dataclass
-class PrivateDaemon:
-    pid: int
-    home: str
-    socket: str
-    executable: str
 
 
 class ProcessRefs:
@@ -170,16 +158,6 @@ class ProcessRefs:
         index = bisect.bisect_left(self.sorted_paths, prefix)
         return index < len(self.sorted_paths) and self.sorted_paths[index].startswith(prefix)
 
-    def refers_except(self, path: str, exclude_pid: int) -> bool:
-        prefix = path.rstrip("/") + "/"
-        for pid, paths in self.pid_paths.items():
-            if pid == exclude_pid:
-                continue
-            for item in paths:
-                if item == path or item.startswith(prefix):
-                    return True
-        return False
-
 
 def parse_bytes(value: str) -> int:
     text = value.strip().lower()
@@ -266,6 +244,10 @@ def is_build_tree(path: str) -> bool:
         return False
     if os.path.isfile(os.path.join(path, ".blaze-record")) or os.path.isfile(
         os.path.join(path, ".blaze-lease")
+    ):
+        return True
+    if os.path.isfile(os.path.join(path, ".blaze-collector")) and os.path.isfile(
+        os.path.join(path, "v2", "serve.lock")
     ):
         return True
     if not has_cachedir_tag(path):
@@ -461,7 +443,7 @@ def active_reason(unit: Unit, now: float, active_seconds: int, refs: ProcessRefs
         return "mountpoint"
     if now - unit.last_used < active_seconds:
         return "recent"
-    for lock_name in (".blaze-guard-lock", ".blaze-lease"):
+    for lock_name in (".blaze-guard-lock", ".blaze-lease", os.path.join("v2", "serve.lock")):
         lock_path = os.path.join(unit.path, lock_name)
         if os.path.lexists(lock_path) and lock_held(lock_path):
             return "locked"
@@ -485,342 +467,6 @@ def remove_unit(unit: Unit, dry_run: bool) -> bool:
         print(f"guard: error path={unit.path} error={error}", flush=True)
         return False
     return True
-
-
-def read_nul_tokens(path: str) -> list[str]:
-    try:
-        with open(path, "rb") as handle:
-            data = handle.read()
-    except OSError:
-        return []
-    return [
-        raw.decode("utf-8", errors="surrogateescape")
-        for raw in data.split(b"\0")
-        if raw
-    ]
-
-
-def read_status(pid_path: str) -> dict[str, str]:
-    fields: dict[str, str] = {}
-    try:
-        with open(os.path.join(pid_path, "status"), encoding="utf-8", errors="replace") as handle:
-            for line in handle:
-                if ":" in line:
-                    key, value = line.split(":", 1)
-                    fields[key.strip()] = value.strip()
-    except OSError:
-        pass
-    return fields
-
-
-def read_ppids(proc_root: str) -> dict[int, int]:
-    ppids: dict[int, int] = {}
-    try:
-        entries = list(os.scandir(proc_root))
-    except OSError:
-        return ppids
-    for entry in entries:
-        if not entry.name.isdigit():
-            continue
-        status = read_status(entry.path)
-        raw = status.get("PPid", "")
-        if raw.isdigit():
-            ppids[int(entry.name)] = int(raw)
-    return ppids
-
-
-def path_under_root(path: str, root: str) -> bool:
-    if path == root:
-        return False
-    return path.startswith(root.rstrip("/") + "/")
-
-
-def private_daemon_from_pid(
-    pid: int,
-    pid_path: str,
-    private_roots: list[str],
-    exact_protected: set[str],
-    protected_ancestors: list[str],
-) -> PrivateDaemon | None:
-    status = read_status(pid_path)
-    if status.get("State", "").startswith("Z"):
-        return None
-    cmdline = read_nul_tokens(os.path.join(pid_path, "cmdline"))
-    executable = ""
-    serve_index = -1
-    for index in range(len(cmdline) - 1):
-        if os.path.basename(cmdline[index]) in BLAZE_BINARY_NAMES and cmdline[index + 1] == "serve":
-            executable = cmdline[index]
-            serve_index = index + 1
-            break
-    if serve_index < 0 or not os.path.isabs(executable):
-        return None
-    if not os.path.isfile(executable) or not os.access(executable, os.X_OK):
-        return None
-    socket_path = ""
-    for index in range(serve_index + 1, len(cmdline)):
-        token = cmdline[index]
-        if token == "--socket" and index + 1 < len(cmdline):
-            socket_path = cmdline[index + 1]
-            break
-        if token.startswith("--socket="):
-            socket_path = token.split("=", 1)[1]
-            break
-    blaze_home = ""
-    for token in read_nul_tokens(os.path.join(pid_path, "environ")):
-        if token.startswith("BLAZE_HOME="):
-            blaze_home = token.split("=", 1)[1]
-            break
-    if not blaze_home and socket_path:
-        blaze_home = os.path.dirname(os.path.abspath(socket_path))
-    if not blaze_home:
-        return None
-    home = os.path.normpath(os.path.abspath(blaze_home))
-    socket = (
-        os.path.normpath(os.path.abspath(socket_path))
-        if socket_path
-        else os.path.join(home, "v2.sock")
-    )
-    if os.path.dirname(socket) != home:
-        return None
-    if not any(path_under_root(home, root) for root in private_roots):
-        return None
-    if os.path.islink(home) or os.path.ismount(home):
-        return None
-    if path_is_protected(home, exact_protected, protected_ancestors):
-        return None
-    try:
-        with open(os.path.join(home, "v2", "serve.lock"), encoding="utf-8") as handle:
-            lock_pid = handle.read().strip()
-    except OSError:
-        return None
-    if lock_pid != str(pid):
-        return None
-    return PrivateDaemon(pid=pid, home=home, socket=socket, executable=executable)
-
-
-def discover_private_daemons(
-    proc_root: str,
-    private_roots: list[str],
-    exact_protected: set[str],
-    protected_ancestors: list[str],
-) -> list[PrivateDaemon]:
-    daemons: list[PrivateDaemon] = []
-    try:
-        entries = list(os.scandir(proc_root))
-    except OSError:
-        return daemons
-    for entry in entries:
-        if not entry.name.isdigit():
-            continue
-        pid = int(entry.name)
-        if proc_root == "/proc" and pid == os.getpid():
-            continue
-        daemon = private_daemon_from_pid(
-            pid, entry.path, private_roots, exact_protected, protected_ancestors
-        )
-        if daemon is not None:
-            daemons.append(daemon)
-    return daemons
-
-
-def daemon_process_alive(pid: int, proc_root: str) -> bool:
-    pid_path = os.path.join(proc_root, str(pid))
-    if not os.path.isdir(pid_path):
-        return False
-    if read_status(pid_path).get("State", "").startswith("Z"):
-        return False
-    return True
-
-
-def stop_private_daemon(daemon: PrivateDaemon, proc_root: str, timeout: float) -> str:
-    env = os.environ.copy()
-    env["BLAZE_HOME"] = daemon.home
-    try:
-        result = subprocess.run(
-            [daemon.executable, "stop"],
-            env=env,
-            capture_output=True,
-            text=True,
-            timeout=max(timeout, 0.1),
-            check=False,
-        )
-    except subprocess.TimeoutExpired:
-        return "stop_timeout"
-    except OSError:
-        return "stop_error"
-    if result.returncode != 0:
-        return f"stop_exit_{result.returncode}"
-    deadline = time.monotonic() + max(timeout, 0.1)
-    while daemon_process_alive(daemon.pid, proc_root):
-        if time.monotonic() >= deadline:
-            return "still_running"
-        time.sleep(0.05)
-    return ""
-
-def load_daemon_state(path: str) -> dict[str, dict[str, float | int]]:
-    try:
-        with open(path, encoding="utf-8") as handle:
-            data = json.load(handle)
-    except (OSError, ValueError):
-        return {}
-    if not isinstance(data, dict):
-        return {}
-    state: dict[str, dict[str, float | int]] = {}
-    for key, value in data.items():
-        if isinstance(key, str) and isinstance(value, dict):
-            pid = value.get("pid")
-            since = value.get("since")
-            if isinstance(pid, int) and isinstance(since, (int, float)):
-                state[key] = {"pid": pid, "since": float(since)}
-    return state
-
-
-def save_daemon_state(path: str, state: dict[str, dict[str, float | int]]) -> None:
-    parent = os.path.dirname(path)
-    try:
-        if parent:
-            os.makedirs(parent, exist_ok=True)
-        with open(path, "w", encoding="utf-8") as handle:
-            json.dump(state, handle, sort_keys=True)
-    except OSError as error:
-        print(f"guard: error path={path} error={error}", flush=True)
-
-
-def reap_private_daemons(
-    args: argparse.Namespace,
-    now: float,
-    refs: ProcessRefs,
-    registry_path: str,
-    exact_protected: set[str],
-    protected_ancestors: list[str],
-) -> tuple[int, int, int]:
-    roots = [
-        os.path.normpath(os.path.abspath(root))
-        for root in (args.private_daemon_root or list(PRIVATE_DAEMON_ROOTS))
-    ]
-    state_path = os.path.join(os.path.dirname(registry_path), "blaze-private-daemons.json")
-    state = load_daemon_state(state_path)
-    daemons = discover_private_daemons(
-        args.proc_root, roots, exact_protected, protected_ancestors
-    )
-    ppids = read_ppids(args.proc_root)
-    active_state: dict[str, dict[str, float | int]] = {}
-    stopped = 0
-    removed_homes = 0
-    for daemon in sorted(daemons, key=lambda item: item.pid):
-        if any(parent == daemon.pid for pid, parent in ppids.items() if pid != daemon.pid):
-            print(
-                f"guard: keep private_daemon pid={daemon.pid} home={daemon.home} reason=child",
-                flush=True,
-            )
-            continue
-        if refs.refers_except(daemon.home, daemon.pid) or refs.refers_except(
-            daemon.socket, daemon.pid
-        ):
-            print(
-                f"guard: keep private_daemon pid={daemon.pid} home={daemon.home} reason=busy",
-                flush=True,
-            )
-            continue
-        if args.active_seconds > 0:
-            record = state.get(daemon.home)
-            if not record or record.get("pid") != daemon.pid:
-                active_state[daemon.home] = {"pid": daemon.pid, "since": now}
-                print(
-                    f"guard: keep private_daemon pid={daemon.pid} home={daemon.home} "
-                    "reason=idle_wait",
-                    flush=True,
-                )
-                continue
-            if now - float(record["since"]) < args.active_seconds:
-                active_state[daemon.home] = record
-                print(
-                    f"guard: keep private_daemon pid={daemon.pid} home={daemon.home} "
-                    "reason=idle_wait",
-                    flush=True,
-                )
-                continue
-        if args.dry_run:
-            print(
-                f"guard: would_stop_private_daemon pid={daemon.pid} home={daemon.home}",
-                flush=True,
-            )
-            stopped += 1
-            continue
-        current = private_daemon_from_pid(
-            daemon.pid,
-            os.path.join(args.proc_root, str(daemon.pid)),
-            roots,
-            exact_protected,
-            protected_ancestors,
-        )
-        if current is None or current.home != daemon.home:
-            print(
-                f"guard: keep private_daemon pid={daemon.pid} home={daemon.home} "
-                "reason=changed",
-                flush=True,
-            )
-            continue
-        error = stop_private_daemon(daemon, args.proc_root, args.daemon_stop_timeout)
-        if error:
-            print(
-                f"guard: keep private_daemon pid={daemon.pid} home={daemon.home} "
-                f"reason={error}",
-                flush=True,
-            )
-            continue
-        stopped += 1
-        print(
-            f"guard: stop_private_daemon pid={daemon.pid} home={daemon.home}",
-            flush=True,
-        )
-        refs_after = ProcessRefs(args.proc_root)
-        if refs_after.refers_except(
-            daemon.home, daemon.pid
-        ) or refs_after.refers_except(daemon.socket, daemon.pid):
-            print(
-                f"guard: keep private_home path={daemon.home} reason=open",
-                flush=True,
-            )
-            continue
-        if os.path.islink(daemon.home) or os.path.ismount(daemon.home):
-            print(
-                f"guard: keep private_home path={daemon.home} reason=protected",
-                flush=True,
-            )
-            continue
-        if path_is_protected(daemon.home, exact_protected, protected_ancestors):
-            print(
-                f"guard: keep private_home path={daemon.home} reason=protected",
-                flush=True,
-            )
-            continue
-        try:
-            info = os.lstat(daemon.home)
-        except OSError:
-            continue
-        if not stat.S_ISDIR(info.st_mode):
-            continue
-        size, _last_used = measure_tree(daemon.home)
-        try:
-            shutil.rmtree(daemon.home)
-        except OSError as error:
-            print(f"guard: error path={daemon.home} error={error}", flush=True)
-            continue
-        removed_homes += 1
-        print(
-            f"guard: remove_private_home home={daemon.home} bytes={size}",
-            flush=True,
-        )
-    if not args.dry_run:
-        save_daemon_state(state_path, active_state)
-    print(
-        f"guard: private_daemons={len(daemons)} stopped_daemons={stopped} "
-        f"removed_private_homes={removed_homes}",
-        flush=True,
-    )
-    return len(daemons), stopped, removed_homes
 
 
 def build_units(
@@ -897,10 +543,6 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     parser.add_argument("--scan-root", action="append", default=[])
     parser.add_argument("--registry", default="")
     parser.add_argument("--proc-root", default="/proc")
-    parser.add_argument("--private-daemon-root", action="append", default=[])
-    parser.add_argument(
-        "--daemon-stop-timeout", type=float, default=DEFAULT_DAEMON_STOP_TIMEOUT
-    )
     parser.add_argument("--dry-run", action="store_true")
     return parser.parse_args(argv)
 
@@ -966,9 +608,6 @@ def main(argv: list[str]) -> int:
             break
         try_remove(unit, "cap")
 
-    reap_private_daemons(
-        args, now, refs, registry_path, exact_protected, protected_ancestors
-    )
     over_cap = max(0, total_bytes - args.max_bytes)
     print(
         f"guard: total_bytes={total_bytes} cap_bytes={args.max_bytes} units={len(units)} "
