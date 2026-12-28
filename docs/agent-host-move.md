@@ -253,6 +253,11 @@ Set `crewship.lockdown.tmpMounts.enable = false` to opt out on a host.
 On the `agents` profile, `nix/system/agents-system.nix` also enables `tmp-inode-guard.service`, its 30-minute `tmp-inode-guard.timer`, `/usr/local/sbin/tmp-inode-guard`, and `/usr/local/share/tmp-inode-guard/UNDO`.
 When `/tmp` inode use reaches 60% (`crewship.tmpInodeGuard.thresholdPercent`), the guard removes stale, unopened throwaway test entries older than 12 hours (`crewship.tmpInodeGuard.ageMinutes = 720`).
 Set `crewship.tmpInodeGuard.enable = false` and switch to disable and remove the Nix-managed guard.
+
+On the `agents` profile, `crewship.keySweep.enable` installs `crew-key-sweep.service`, `crew-key-sweep-start.service`, the daily `crew-key-sweep.timer`, `/usr/local/lib/crew-key-sweep`, and `/usr/local/share/crew-key-sweep/UNDO`.
+The sweep runs with `CPUQuota=400%`, `CPUWeight=50`, `TimeoutStartSec=6h`, `Nice=19`, and `IOSchedulingClass=idle`.
+Before each run, `crew-key-sweep-start.service` expands `blueprint/maintenance/key-sweep/excludes.rules` into `InaccessiblePaths` drop-ins for build caches, copied sources, and per-task folders, and missing paths do not stop the sweep.
+Set `crewship.keySweep.enable = false` and switch to disable and remove the Nix-managed sweep.
 ### Blaze and RAM store
 
 `nix/pkgs/blaze-offline.nix` packages prebuilt Blaze `0.20261105.4` (`blaze` and `blaze-engine` for `x86_64-unknown-linux-gnu`) alongside its pinned `nightly-2026-10-27` Rust toolchain (`rustc`, `cargo`, `rust-std`, `rust-std-wasm32-wasip1`, `multirust-channel-manifest.toml`, and rustup component metadata) and standard-library source archive (`share/blaze/library`), because newer Blaze releases (`0.20261202.1` through `0.20261208.0`) do not ship a working `x86_64-unknown-linux-gnu` execution release yet (`indexable-inc/blaze#3407`, `#3588`).

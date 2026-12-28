@@ -112,6 +112,15 @@ let
   tmpInodeGuardStaged = tmpInodeGuardCfg.enable && !cs.doc.start_services;
   tmpInodeGuardUnits = [ "tmp-inode-guard.service" "tmp-inode-guard.timer" ];
 
+  keySweepCfg = config.crewship.keySweep;
+  keySweepStaged = keySweepCfg.enable && !cs.doc.start_services;
+  keySweepUnits = [
+    "crew-key-sweep.service"
+    "crew-key-sweep-start.service"
+    "crew-key-sweep.timer"
+  ];
+  keySweepSkipPaths = lib.filter (s: s != "") (lib.splitString "\n" (builtins.readFile ../../blueprint/maintenance/key-sweep/skip.list));
+
   blazeRamStaged = cs.blaze.enable && !cs.doc.start_services;
   blazeRamUnits = [
     "run-infinitary\\x2dblaze\\x2dram.mount"
@@ -126,6 +135,7 @@ let
   stagedUnitNames =
     lib.optionals blazeStaged blazeUnits
     ++ lib.optionals tmpInodeGuardStaged tmpInodeGuardUnits
+    ++ lib.optionals keySweepStaged keySweepUnits
     ++ lib.optionals blazeRamStaged blazeRamUnits
     ++ lib.optionals firstmateIdmapStaged firstmateIdmapUnits;
   stagedUnits = pkgs.runCommand "crewship-agents-staged-units" { } (
@@ -161,6 +171,31 @@ let
     # Hand-installed pre-Nix cleanup (only when these paths are not Nix-managed symlinks):
     rm -f /etc/systemd/system/tmp-inode-guard.timer /etc/systemd/system/tmp-inode-guard.service /usr/local/sbin/tmp-inode-guard
     rm -rf /usr/local/share/tmp-inode-guard
+    systemctl daemon-reload
+  '';
+  keySweepLib = pkgs.runCommand "crew-key-sweep-lib" { } ''
+    mkdir -p $out
+    ln -s ${pkgs.gitleaks}/bin/gitleaks $out/gitleaks
+    install -m 755 ${../../blueprint/maintenance/key-sweep/crew-key-sweep.sh} $out/crew-key-sweep.sh
+    install -m 755 ${../../blueprint/maintenance/key-sweep/crew-key-sweep-excludes} $out/crew-key-sweep-excludes
+    install -m 755 ${../../blueprint/maintenance/key-sweep/crew-key-sweep-start} $out/crew-key-sweep-start
+    install -m 644 ${../../blueprint/maintenance/key-sweep/gitleaks.toml} $out/gitleaks.toml
+    install -m 644 ${../../blueprint/maintenance/key-sweep/report.tmpl} $out/report.tmpl
+    install -m 644 ${../../blueprint/maintenance/key-sweep/skip.list} $out/skip.list
+    install -m 644 ${../../blueprint/maintenance/key-sweep/excludes.rules} $out/excludes.rules
+  '';
+  keySweepRun = pkgs.writeShellScript "crew-key-sweep-run" ''
+    export PATH=${lib.makeBinPath [ pkgs.coreutils pkgs.findutils pkgs.gnugrep pkgs.gnused pkgs.gawk pkgs.getent pkgs.bash ]}:$PATH
+    exec ${pkgs.bash}/bin/bash ${keySweepLib}/crew-key-sweep.sh run "$@"
+  '';
+  keySweepStart = pkgs.writeShellScript "crew-key-sweep-start" ''
+    export PATH=${lib.makeBinPath [ pkgs.coreutils pkgs.systemd pkgs.bash ]}:$PATH
+    exec ${pkgs.bash}/bin/bash ${keySweepLib}/crew-key-sweep-start "$@"
+  '';
+  keySweepUndo = pkgs.writeText "crew-key-sweep-undo" ''
+    systemctl disable --now crew-key-sweep.timer
+    rm -f /usr/local/lib/crew-key-sweep
+    rm -rf /var/lib/crew-key-sweep /usr/local/share/crew-key-sweep /run/systemd/system/crew-key-sweep.service.d
     systemctl daemon-reload
   '';
 
@@ -308,6 +343,7 @@ let
 in
 {
   crewship.tmpInodeGuard.enable = lib.mkDefault (cs.on "agents");
+  crewship.keySweep.enable = lib.mkDefault (cs.on "agents");
 
   assertions = [
     {
@@ -384,6 +420,11 @@ in
       "L+ /usr/local/sbin/tmp-inode-guard - root root - ${tmpInodeGuardBin}"
       "d /usr/local/share/tmp-inode-guard 0755 root root -"
       "L+ /usr/local/share/tmp-inode-guard/UNDO - root root - ${tmpInodeGuardUndo}"
+    ]
+    ++ lib.optionals keySweepCfg.enable [
+      "L+ /usr/local/lib/crew-key-sweep - root root - ${keySweepLib}"
+      "d /usr/local/share/crew-key-sweep 0755 root root -"
+      "L+ /usr/local/share/crew-key-sweep/UNDO - root root - ${keySweepUndo}"
     ]
     ++ lib.optionals blazeXfsEnabled [
       # Parent directories under home listed explicitly so tmpfiles never creates them as root.
@@ -606,6 +647,46 @@ in
         };
       };
     })
+    (lib.mkIf keySweepCfg.enable {
+      crew-key-sweep = {
+        enable = !keySweepStaged;
+        description = "Sweep the agents box for plain-text keys (Crewship managed)";
+        restartIfChanged = false;
+        serviceConfig = {
+          Type = "oneshot";
+          ExecStart = "${keySweepRun}";
+          SyslogIdentifier = "crew-key-sweep";
+          StateDirectory = "crew-key-sweep";
+          StateDirectoryMode = "0700";
+          UMask = "0077";
+          PrivateNetwork = true;
+          PrivateTmp = true;
+          ProtectSystem = "strict";
+          ProtectHome = "read-only";
+          NoNewPrivileges = true;
+          CapabilityBoundingSet = "CAP_DAC_READ_SEARCH";
+          RestrictAddressFamilies = [ "AF_UNIX" ];
+          ProtectKernelTunables = true;
+          ProtectKernelModules = true;
+          ProtectControlGroups = true;
+          Nice = 19;
+          IOSchedulingClass = "idle";
+          TimeoutStartSec = "6h";
+          CPUQuota = "400%";
+          CPUWeight = 50;
+          InaccessiblePaths = map (p: "-${p}") keySweepSkipPaths;
+        };
+      };
+      crew-key-sweep-start = {
+        enable = !keySweepStaged;
+        description = "Generate key sweep exclusions and start the sweep (Crewship managed)";
+        serviceConfig = {
+          Type = "oneshot";
+          ExecStart = "${keySweepStart}";
+          TimeoutStartSec = "2min";
+        };
+      };
+    })
   ];
 
   systemd.timers = lib.mkMerge [
@@ -631,6 +712,19 @@ in
           OnBootSec = "10min";
           OnUnitActiveSec = "30min";
           Unit = "tmp-inode-guard.service";
+        };
+      };
+    })
+    (lib.mkIf keySweepCfg.enable {
+      crew-key-sweep = {
+        enable = !keySweepStaged;
+        description = "Sweep the agents box for plain-text keys once a day (Crewship managed)";
+        wantedBy = [ "timers.target" ];
+        timerConfig = {
+          OnCalendar = "daily";
+          RandomizedDelaySec = "1h";
+          Persistent = true;
+          Unit = "crew-key-sweep-start.service";
         };
       };
     })

@@ -1,0 +1,35 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+rules=${1:?rules file required}
+declare -a paths=()
+declare -A seen=()
+add() {
+  [ -n "${seen[$1]:-}" ] && return 0
+  seen[$1]=1
+  paths+=("$1")
+}
+
+while IFS= read -r rule || [ -n "$rule" ]; do
+  [ -n "$rule" ] || continue
+  case "$rule" in
+    /?*) ;;
+    *) echo "exclude rule is not absolute: $rule" >&2; exit 1 ;;
+  esac
+  case "$rule" in
+    */ | *//* | */./* | */../* | */. | */..) echo "exclude rule is not canonical: $rule" >&2; exit 1 ;;
+  esac
+  case "$rule" in
+    *[*?[]*)
+      while IFS= read -r match; do add "$match"; done < <(compgen -G "$rule" || true)
+      ;;
+    *)
+      add "$rule"
+      ;;
+  esac
+done < "$rules"
+
+printf '[Service]\n'
+for path in "${paths[@]}"; do
+  printf 'InaccessiblePaths=-%s\n' "$path"
+done
