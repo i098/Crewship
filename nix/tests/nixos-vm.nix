@@ -68,6 +68,10 @@ pkgs.testers.runNixOSTest {
       host.succeed("grep -qx 'MemoryMin=512M' /etc/systemd/user/app.slice.d/60-crewship-memory.conf")
       host.succeed("grep -qx 'MemoryMin=512M' /etc/systemd/user/infinitary.service.d/60-crewship-memory.conf")
       host.succeed("grep -qx 'OOMScoreAdjust=-900' /etc/systemd/user/infinitary.service.d/60-crewship-memory.conf")
+      host.succeed("grep -qx 'X-StopOnRemoval=false' /etc/systemd/system/tmp.mount")
+      host.succeed("systemctl show -p ExecStartPost user-runtime-dir@1000.service | grep -q crewship-tmp-quota")
+      host.succeed("systemctl start user-runtime-dir@1000.service")
+      host.succeed("systemctl start crewship-tmp-quota.service")
       # GHSA-6q48-6c7w-9gw2: the system trust store keeps no emSign or eMudhra root.
       host.fail("${pkgs.openssl}/bin/openssl storeutl -noout -text -certs /etc/ssl/certs/ca-certificates.crt | grep -qi 'Subject:.*\\(emsign\\|emudhra\\)'")
       first = host.succeed("${profile}").strip()

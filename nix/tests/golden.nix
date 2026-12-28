@@ -316,37 +316,109 @@ EOF
       };
       noAgentsUnits = noAgentsCfg.config.environment.etc."systemd/system".source;
       noAgentsVerify = noAgentsCfg.config.environment.etc."crewship/verify.json".source;
-      disabledCfg = system-manager.lib.makeSystemConfig {
+      noMemoryCapsCfg = system-manager.lib.makeSystemConfig {
+        modules = [
+          ../system/base.nix
+          (host { profiles.agents = false; fleet.memory_caps.enabled = false; })
+        ];
+      };
+      noMemoryCapsUnits = noMemoryCapsCfg.config.environment.etc."systemd/system".source;
+      makeToggleCfg = attrs: system-manager.lib.makeSystemConfig {
         modules = [
           ../system/base.nix
           (host { profiles.agents = false; })
-          { crewship.lockdown.tmpMounts.enable = false; }
+          { crewship.lockdown.tmpMounts = attrs; }
         ];
       };
+      toggleCases = [
+        { name = "default-on"; attrs = { enable = true; }; expectTmp = true; expectVarTmp = true; expectSysctl = true; }
+        { name = "default-off"; attrs = { enable = false; }; expectTmp = false; expectVarTmp = false; expectSysctl = false; }
+        { name = "enable-false-tmp-true"; attrs = { enable = false; tmpEnable = true; }; expectTmp = true; expectVarTmp = false; expectSysctl = true; }
+        { name = "enable-false-var-tmp-true"; attrs = { enable = false; varTmpEnable = true; }; expectTmp = false; expectVarTmp = true; expectSysctl = true; }
+        { name = "enable-false-both-true"; attrs = { enable = false; tmpEnable = true; varTmpEnable = true; }; expectTmp = true; expectVarTmp = true; expectSysctl = true; }
+        { name = "enable-true-tmp-false"; attrs = { enable = true; tmpEnable = false; }; expectTmp = false; expectVarTmp = true; expectSysctl = true; }
+        { name = "enable-true-var-tmp-false"; attrs = { enable = true; varTmpEnable = false; }; expectTmp = true; expectVarTmp = false; expectSysctl = true; }
+        { name = "enable-true-both-false"; attrs = { enable = true; tmpEnable = false; varTmpEnable = false; }; expectTmp = false; expectVarTmp = false; expectSysctl = true; }
+      ];
+      tmpOnlyCfg = makeToggleCfg { enable = false; tmpEnable = true; };
+      tmpOnlyUnits = tmpOnlyCfg.config.environment.etc."systemd/system".source;
+      tmpOnlyVerify = tmpOnlyCfg.config.environment.etc."crewship/verify.json".source;
+      varTmpOnlyCfg = makeToggleCfg { enable = true; tmpEnable = false; };
+      varTmpOnlyUnits = varTmpOnlyCfg.config.environment.etc."systemd/system".source;
+      varTmpOnlyVerify = varTmpOnlyCfg.config.environment.etc."crewship/verify.json".source;
+      invalidLimits = [ "32gb" "0g" "50%" "" "32" ];
+      invalidLimitsRejected = lib.all (bad:
+        !(builtins.tryEval (builtins.seq (makeToggleCfg { blockHardlimit = bad; }).outPath true)).success
+      ) invalidLimits;
+      validLimitCases = [
+        { raw = "1024k"; upper = "1024K"; }
+        { raw = "512m"; upper = "512M"; }
+        { raw = "32g"; upper = "32G"; }
+        { raw = "1t"; upper = "1T"; }
+        { raw = "1024K"; upper = "1024K"; }
+        { raw = "512M"; upper = "512M"; }
+        { raw = "32G"; upper = "32G"; }
+        { raw = "1T"; upper = "1T"; }
+      ];
+      validLimitUnits = map (vc: {
+        inherit (vc) raw upper;
+        units = (makeToggleCfg { blockHardlimit = vc.raw; }).config.environment.etc."systemd/system".source;
+      }) validLimitCases;
       assertCheck = cond: msg: if cond then true else throw "tmp-hardening check failed: ${msg}";
+      toggleOk = lib.all (tc:
+        let
+          c = (makeToggleCfg tc.attrs).config;
+          hasTmp = c.systemd.units ? "tmp.mount";
+          hasQuota = c.systemd.units ? "crewship-tmp-quota.service";
+          hasVarTmp = c.systemd.units ? "var-tmp.mount";
+          hasSysctl =
+            let r = builtins.tryEval c.boot.kernel.sysctl."fs.suid_dumpable"; in
+            r.success && r.value == 0;
+        in
+        assertCheck (hasTmp == tc.expectTmp) "${tc.name}: tmp.mount mismatch"
+        && assertCheck (hasQuota == tc.expectTmp) "${tc.name}: crewship-tmp-quota.service mismatch"
+        && assertCheck (hasVarTmp == tc.expectVarTmp) "${tc.name}: var-tmp.mount mismatch"
+        && assertCheck (hasSysctl == tc.expectSysctl) "${tc.name}: fs.suid_dumpable mismatch"
+      ) toggleCases;
       evalOk =
         assertCheck (systemConfigs.agent.config.crewship.lockdown.tmpMounts.tmpNoexec == false) "agents profile must keep /tmp executable"
         && assertCheck (systemConfigs.agent.config.systemd.units ? "tmp.mount") "agents profile missing tmp.mount"
         && assertCheck (lib.hasInfix "usrquota_block_hardlimit=32g" systemConfigs.agent.config.systemd.units."tmp.mount".text) "agents tmp.mount missing block hardlimit"
+        && assertCheck (lib.hasInfix "X-StopOnRemoval=false" systemConfigs.agent.config.systemd.units."tmp.mount".text) "agents tmp.mount missing X-StopOnRemoval=false"
         && assertCheck (systemConfigs.agent.config.systemd.units ? "var-tmp.mount") "agents profile missing var-tmp.mount"
         && assertCheck (noAgentsCfg.config.crewship.lockdown.tmpMounts.tmpNoexec == true) "non-agents profile must set tmpNoexec"
         && assertCheck (noAgentsCfg.config.systemd.units ? "tmp.mount") "non-agents profile missing tmp.mount"
         && assertCheck (noAgentsCfg.config.systemd.units ? "var-tmp.mount") "non-agents profile missing var-tmp.mount"
         && assertCheck (noAgentsCfg.config.boot.kernel.sysctl."fs.suid_dumpable" == 0) "fs.suid_dumpable must be 0"
-        && assertCheck (!(disabledCfg.config.systemd.units ? "tmp.mount")) "disabled config still emits tmp.mount"
-        && assertCheck (!(disabledCfg.config.systemd.units ? "var-tmp.mount")) "disabled config still emits var-tmp.mount";
+        && assertCheck (lib.hasInfix "size=50%%" noMemoryCapsCfg.config.systemd.units."tmp.mount".text) "memory_caps off must escape size=50%%"
+        && assertCheck invalidLimitsRejected "invalid blockHardlimit values must be rejected"
+        && toggleOk;
     in
     assert evalOk;
     pkgs.runCommand "crewship-tmp-hardening-check" { } ''
-      # Agents: /tmp mounted executable with a per-user block hardlimit and /var/tmp hardened.
       tmp_agent='${agentUnits}/tmp.mount'
       test -e "$tmp_agent"
       grep -q 'What=tmpfs' "$tmp_agent"
       grep -q 'Where=/tmp' "$tmp_agent"
       grep -q 'Type=tmpfs' "$tmp_agent"
       grep -q 'Options=mode=1777,strictatime,nosuid,nodev,size=2129M,nr_inodes=1m,x-systemd.graceful-option=usrquota,x-systemd.graceful-option=usrquota_block_hardlimit=32g' "$tmp_agent"
+      grep -q '^X-StopOnRemoval=false$' "$tmp_agent"
       test -L '${agentUnits}/local-fs.target.wants/tmp.mount'
       test -L '${agentUnits}/system-manager.target.wants/tmp.mount'
+      dropin_agent='${agentUnits}/user-runtime-dir@.service.d/60-crewship-tmp-quota.conf'
+      test -e "$dropin_agent"
+      grep -q '^ExecStartPost=-/nix/store/.*-crewship-tmp-quota %i$' "$dropin_agent"
+      quota_script=$(sed -n 's/^ExecStartPost=-\([^ ]*\) %i$/\1/p' "$dropin_agent")
+      test -x "$quota_script"
+      grep -q 'setquota -u "\$uid" 32G 32G 0 0 /tmp' "$quota_script"
+      grep -q 'usrquota' "$quota_script"
+      quota_svc='${agentUnits}/crewship-tmp-quota.service'
+      test -e "$quota_svc"
+      grep -q '^After=tmp.mount$' "$quota_svc"
+      grep -q "^ExecStart=$quota_script --active$" "$quota_svc"
+      grep -q '^WantedBy=multi-user.target system-manager.target$' "$quota_svc"
+      ! grep -q '^RemainAfterExit=true$' "$quota_svc"
+      test -L '${agentUnits}/system-manager.target.wants/crewship-tmp-quota.service'
       var_tmp='${agentUnits}/var-tmp.mount'
       test -e "$var_tmp"
       grep -q 'What=/var/tmp' "$var_tmp"
@@ -355,9 +427,8 @@ EOF
       grep -q 'Options=bind,nosuid,nodev,noexec' "$var_tmp"
       test -L '${agentUnits}/local-fs.target.wants/var-tmp.mount'
       test -L '${agentUnits}/system-manager.target.wants/var-tmp.mount'
-      ${pkgs.jq}/bin/jq -e '.lockdown_tmp_mounts == true and .lockdown_tmp_noexec == false and .lockdown_var_tmp_noexec == true' '${agentVerify}'
+      ${pkgs.jq}/bin/jq -e '.lockdown_tmp_mounts == true and .lockdown_tmp_mount == true and .lockdown_var_tmp_mount == true and .lockdown_tmp_noexec == false and .lockdown_var_tmp_noexec == true' '${agentVerify}'
 
-      # Non-agents: both /tmp and /var/tmp hardened.
       tmp='${noAgentsUnits}/tmp.mount'
       test -e "$tmp"
       grep -q 'What=tmpfs' "$tmp"
@@ -366,10 +437,33 @@ EOF
       grep -q 'Options=mode=1777,strictatime,nosuid,nodev,noexec,size=2129M,nr_inodes=1m,x-systemd.graceful-option=usrquota,x-systemd.graceful-option=usrquota_block_hardlimit=32g' "$tmp"
       grep -q 'ConditionPathIsSymbolicLink=!/tmp' "$tmp"
       grep -q 'DefaultDependencies=false' "$tmp"
+      grep -q '^X-StopOnRemoval=false$' "$tmp"
       test -L '${noAgentsUnits}/local-fs.target.wants/tmp.mount'
       test -L '${noAgentsUnits}/system-manager.target.wants/tmp.mount'
+      test -e '${noAgentsUnits}/user-runtime-dir@.service.d/60-crewship-tmp-quota.conf'
       grep -q 'Options=bind,nosuid,nodev,noexec' '${noAgentsUnits}/var-tmp.mount'
-      ${pkgs.jq}/bin/jq -e '.lockdown_tmp_mounts == true and .lockdown_tmp_noexec == true and .lockdown_var_tmp_noexec == true' '${noAgentsVerify}'
+      ${pkgs.jq}/bin/jq -e '.lockdown_tmp_mounts == true and .lockdown_tmp_mount == true and .lockdown_var_tmp_mount == true and .lockdown_tmp_noexec == true and .lockdown_var_tmp_noexec == true' '${noAgentsVerify}'
+
+      grep -q 'size=50%%,' '${noMemoryCapsUnits}/tmp.mount'
+      ! grep -q 'size=50%,' '${noMemoryCapsUnits}/tmp.mount'
+
+      test -e '${tmpOnlyUnits}/tmp.mount'
+      test -e '${tmpOnlyUnits}/user-runtime-dir@.service.d/60-crewship-tmp-quota.conf'
+      test -e '${tmpOnlyUnits}/crewship-tmp-quota.service'
+      test ! -e '${tmpOnlyUnits}/var-tmp.mount'
+      ${pkgs.jq}/bin/jq -e '.lockdown_tmp_mounts == false and .lockdown_tmp_mount == true and .lockdown_var_tmp_mount == false' '${tmpOnlyVerify}'
+
+      test ! -e '${varTmpOnlyUnits}/tmp.mount'
+      test ! -e '${varTmpOnlyUnits}/user-runtime-dir@.service.d/60-crewship-tmp-quota.conf'
+      test ! -e '${varTmpOnlyUnits}/crewship-tmp-quota.service'
+      test -e '${varTmpOnlyUnits}/var-tmp.mount'
+      ${pkgs.jq}/bin/jq -e '.lockdown_tmp_mounts == true and .lockdown_tmp_mount == false and .lockdown_var_tmp_mount == true' '${varTmpOnlyVerify}'
+
+      ${lib.concatMapStringsSep "\n" (vc: ''
+        vc_quota=$(sed -n 's/^ExecStartPost=-\([^ ]*\) %i$/\1/p' '${vc.units}/user-runtime-dir@.service.d/60-crewship-tmp-quota.conf')
+        grep -q 'setquota -u "\$uid" ${vc.upper} ${vc.upper} 0 0 /tmp' "$vc_quota"
+        grep -q 'usrquota_block_hardlimit=${vc.raw}' '${vc.units}/tmp.mount'
+      '') validLimitUnits}
       touch $out
     '';
   badEdgeConfigs = {
