@@ -2077,7 +2077,8 @@ EOF
         esac
       done
       mkdir -p "$TMPDIR/home" "$TMPDIR/cache" "$TMPDIR/blaze-home"
-      version=$(HOME="$TMPDIR/home" XDG_CACHE_HOME="$TMPDIR/cache" BLAZE_HOME="$TMPDIR/blaze-home" ${localPkgs.blaze-offline}/bin/blaze --version 2>/dev/null | head -n 1)
+      HOME="$TMPDIR/home" XDG_CACHE_HOME="$TMPDIR/cache" BLAZE_HOME="$TMPDIR/blaze-home" ${localPkgs.blaze-offline}/bin/blaze --version > "$TMPDIR/blaze-version"
+      version=$(head -n 1 "$TMPDIR/blaze-version")
       case "$version" in
         "blaze 0.20261105.4"*) ;;
         *)
