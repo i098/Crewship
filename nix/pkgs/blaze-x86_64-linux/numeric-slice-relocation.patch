@@ -1,0 +1,16 @@
+diff --git a/crates/hir-ty-codegen/mod.rs b/crates/hir-ty-codegen/mod.rs
+--- a/crates/hir-ty-codegen/mod.rs
++++ b/crates/hir-ty-codegen/mod.rs
+@@ -7437,7 +7437,11 @@
+                 TyKind::Slice(elem) => {
+                     let size = self.layout(elem)?.size.bytes_usize();
+                     let len = by.len.unwrap_or(0);
+-                    if !by.raw || size.checked_mul(len).is_some_and(fits) {
++                    if is_number(elem) {
++                        if !by.raw {
++                            map.number(walk.kept, at, size * len);
++                        }
++                    } else if !by.raw || size.checked_mul(len).is_some_and(fits) {
+                         for i in 0..len {
+                             self.relocate(&mut target, walk, at + i * size, elem, map)?;
+                         }

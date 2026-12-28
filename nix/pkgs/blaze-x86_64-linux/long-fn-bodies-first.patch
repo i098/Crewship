@@ -1,0 +1,101 @@
+blaze 0.20261105.4: the longest fn bodies of a file take their slots first.
+
+A node in a fn body gets its id from its body's run of hash values ("slots"), one slot for
+each 1,024 bytes of the body, out of 65,536 for the file. Each body looks for a free run from
+the hash of its owner, and the bodies took their runs in the order they were found. gpui's
+`#[derive_inspector_reflection]` on its `Styled` trait writes some 6,000 short bodies and then
+one fn, some hundreds of slots long, that lists the trait's methods. The hashes of the short
+bodies spread them over all the slots, so no free run was long enough for the long body.
+With the fuel budget of wasm-macro-fuel.patch the macro ran to its end, and the daemon then
+panicked with "the fn bodies of one file need more than 65536 slots to number their nodes"
+while it resolved gpui's names. gpui and every unit behind it stayed unchecked. Now the
+bodies take their runs longest first, and bodies of one length in the order they start.
+
+The test maps a file in the shape of that expansion.
+
+diff --git a/crates/span/src/ast_id.rs b/crates/span/src/ast_id.rs
+index ce57baa01..ea5bf45aa 100644
+--- a/crates/span/src/ast_id.rs
++++ b/crates/span/src/ast_id.rs
+@@ -32,6 +32,7 @@
+ use std::{
+     any::type_name,
+     cell::RefCell,
++    cmp::Reverse,
+     fmt,
+     hash::{BuildHasher, Hash, Hasher},
+     marker::PhantomData,
+@@ -1238,8 +1239,9 @@ fn take_slots(used: &mut Slots, start: u16, slots: u32) -> u32 {
+     panic!("the fn bodies of one file need more than {SLOTS} slots to number their nodes")
+ }
+ 
+-/// `found`'s bodies of `tree`, each with the owner it was found in, given their slots in the
+-/// order they were found.
++/// `found`'s bodies of `tree`, each with the owner it was found in, given their slots longest
++/// first: placed after many short ones, whose hashes spread them over every slot, a long body
++/// finds no run of free slots long enough, though most are free.
+ fn place_bodies(frame: &Frame, tree: &Arc<FlatTree>, found: &[(u32, ErasedFileAstId)]) -> Bodies {
+     let mut used = Slots::EMPTY;
+     let source = tree.source();
+@@ -1247,9 +1249,15 @@ fn place_bodies(frame: &Frame, tree: &Arc<FlatTree>, found: &[(u32, ErasedFileAs
+     placed.extend(found.iter().map(|&(at, owner)| {
+         let range = tree.range(at);
+         let slots = u32::from(range.len()) / (INDEX_MASK + 1) + 1;
+-        let first_slot = take_slots(&mut used, u16_hash(FixedState.hash_one(owner)), slots);
++        // The slot its search starts at, until it is placed.
++        let first_slot = u32::from(u16_hash(FixedState.hash_one(owner)));
+         Placed { range, first_slot, slots, text_hash: FixedState.hash_one(&source[range]), at }
+     }));
++    // Bodies don't overlap, so the start orders those of one length the same in every map.
++    placed.sort_unstable_by_key(|it| (Reverse(it.slots), it.range.start()));
++    for it in &mut placed {
++        it.first_slot = take_slots(&mut used, it.first_slot as u16, it.slots);
++    }
+     Bodies::new(tree, &mut placed)
+ }
+ 
+@@ -1945,6 +1953,44 @@ fn foo() {
+         }
+     }
+ 
++    /// gpui's `#[derive_inspector_reflection]` on its `Styled` trait, some 3,200 methods with
++    /// short bodies, writes a wrapper fn for each and then one fn listing them all. The short
++    /// bodies' hashes spread them over every slot, and the long one, placed last, found no run
++    /// of free slots: "the fn bodies of one file need more than 65536 slots".
++    #[test]
++    fn a_long_body_after_many_short_ones_has_its_ids() {
++        const METHODS: usize = 3200;
++        let names: Vec<String> = (0..METHODS).map(|i| format!("m_neg_{i}")).collect();
++        let mut text = String::from("pub trait Styled: Sized {\n");
++        for name in &names {
++            text += &format!(
++                "    #[doc = \"Sets the margin of the element. [Docs](https://tailwindcss.com/docs/margin)\\n\\n4px (0.25rem)\"]\n    fn {name}(mut self) -> Self {{\n        let style = self.style();\n        style.margin.top = Some((-gpui::rems(0.25)).into());\n        style.margin.bottom = Some((-gpui::rems(0.25)).into());\n        self\n    }}\n"
++            );
++        }
++        text += "}\npub mod styled_reflection {\n    use super::*;\n";
++        for name in &names {
++            text += &format!(
++                "    fn __wrapper_{name}<T: Styled + 'static>(value: Box<dyn std::any::Any>) -> Box<dyn std::any::Any> {{\n        if let Ok(concrete) = value.downcast::<T>() {{ Box::new(concrete.{name}()) }} else {{ panic!(\"Type mismatch in reflection wrapper\"); }}\n    }}\n"
++            );
++        }
++        text += "    pub fn methods<T: Styled + 'static>() -> Vec<crate::inspector_reflection::FunctionReflection<T>> {\n        vec![\n";
++        for name in &names {
++            text += &format!(
++                "            crate::inspector_reflection::FunctionReflection {{ name: \"{name}\", function: __wrapper_{name}::<T>, documentation: Some(\"Sets the margin of the element. [Docs](https://tailwindcss.com/docs/margin)\\n\\n4px (0.25rem)\"), _type: ::std::marker::PhantomData }},\n"
++            );
++        }
++        text += "        ]\n    }\n}\n";
++        let text: Arc<str> = text.into();
++
++        let full_map = AstIdMap::from_view(full_of(&text).root());
++        let want = ids(&full_map);
++        assert_eq!(count(&want, SyntaxKind::FN), 2 * METHODS + 1);
++        let map = AstIdMap::from_view(outline_of(&text).root());
++        for &(ptr, id) in &want {
++            assert_eq!(map.try_get_erased(id), Some(ptr));
++        }
++    }
++
+     #[test]
+     fn relative_to_an_outline_or_a_full_parse() {
+         let text: Arc<str> =

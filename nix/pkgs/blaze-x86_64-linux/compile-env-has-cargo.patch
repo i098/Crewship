@@ -1,0 +1,31 @@
+blaze 0.20261105.4: each compile has `CARGO`, the program that builds it.
+
+Cargo sets `CARGO` to its own path for each rustc it starts, so `env!("CARGO")` compiles in any
+crate. Blaze passed on only the shell's environment, where `CARGO` is often not set, and
+codex-gpui's app's tests stopped: "environment variable `CARGO` not defined at compile time".
+Now the command sets `CARGO` to blaze's own path in the environment that it sends to the
+daemon, and replaces a value from the shell, as cargo does.
+
+check.sh runs `test` on crates/app-test-targets, whose test `cargo_program` reads
+`env!("CARGO")`.
+
+diff --git a/crates/blaze-cargo/src/cli.rs b/crates/blaze-cargo/src/cli.rs
+index f8fa50019f..e7707288e6 100644
+--- a/crates/blaze-cargo/src/cli.rs
++++ b/crates/blaze-cargo/src/cli.rs
+@@ -408,7 +408,14 @@ fn prepared(asked: &Invocation, color: bool) -> Result<(Place, Request), String>
+ /// Where the command runs, and its command line as the daemon's load reads it.
+ fn prepared_cargo(asked: &Invocation, color: bool) -> Result<(Place, Cargo), String> {
+     let cwd = std::env::current_dir().map_err(|error| format!("the current directory: {error}"))?;
+-    let env = place::env(std::env::vars_os())?;
++    let mut env = place::env(std::env::vars_os())?;
++    // cargo's `fill_env`: every compile has `CARGO`, the program building it, so a crate's
++    // `env!("CARGO")` reads blaze here as it reads cargo there, whatever the shell had.
++    let exe = std::env::current_exe().map_err(|error| format!("blaze's own executable: {error}"))?;
++    let exe = exe.into_os_string().into_string().map_err(|_| "blaze's own path is not UTF-8".to_owned())?;
++    env.retain(|(name, _)| name != "CARGO");
++    let at = env.partition_point(|(name, _)| name.as_str() < "CARGO");
++    env.insert(at, ("CARGO".to_owned(), exe));
+     let place =
+         place::find(&cwd, asked.flags.manifest_path.as_deref(), place::script(&asked.args))?;
+     let home = blaze_registry::cargo_home();

@@ -1,0 +1,80 @@
+blaze 0.20261105.4: a wasm proc macro may spend four times the fuel.
+
+Blaze stops a wasm proc macro that spends more than its fuel budget, 2^34 units (about one
+unit a wasm instruction), as one that may loop forever. gpui's
+`#[derive_inspector_reflection]` expands the style macros of its `Styled` trait, some 3,200
+methods, and parses them all. Checking a workspace that uses gpui, it spent 29,408,359,019
+units in 10.5 seconds, 1.7 times the budget, and blaze stopped it: "ran out of its
+17179869184 units of fuel in its wasm module: it may loop forever". gpui and the 261 units
+behind it stayed unchecked. Now the budget is 2^36, 2.3 times what gpui's macro spends. At
+that pace, a macro that loops forever stops after some 25 seconds, not 6.
+
+The test runs a module that spends what gpui's macro spends under the budget.
+
+diff --git a/crates/blaze-macro-eval/src/wasm/engine.rs b/crates/blaze-macro-eval/src/wasm/engine.rs
+index 2a050192d..5bccfd97a 100644
+--- a/crates/blaze-macro-eval/src/wasm/engine.rs
++++ b/crates/blaze-macro-eval/src/wasm/engine.rs
+@@ -105,6 +105,7 @@ mod tests {
+     use wasmtime::{Module, Store, Trap};
+ 
+     use super::Engines;
++    use crate::wasm::host::FUEL;
+ 
+     /// A loop whose body moves its values through locals, as blaze's lowering writes every
+     /// function, costs what its operations do (a `sub` and a `br_if` a turn), not its moves
+@@ -140,4 +141,35 @@ mod tests {
+         let error = spin.call(&mut store, ()).unwrap_err();
+         assert_eq!(error.downcast_ref::<Trap>(), Some(&Trap::OutOfFuel), "{error:#}");
+     }
++
++    /// gpui's `#[derive_inspector_reflection]` spends 29,408,359,019 fuel (measured checking a
++    /// workspace that uses gpui, with the budget lifted), and the budget lets a module spend that.
++    #[test]
++    fn the_budget_runs_gpuis_inspector_expansion_to_its_end() {
++        const GPUI_INSPECTOR: u64 = 29_408_359_019;
++        const ADDS: u64 = 5000;
++        let adds = "(drop (i32.add (local.get $n) (i32.const 1)))".repeat(ADDS as usize);
++        let engines = Engines::new().unwrap();
++        let module = Module::new(
++            &engines.engine,
++            format!(
++                r#"(module
++                (func (export "count") (param $n i32)
++                  (loop $top
++                    {adds}
++                    (local.set $n (i32.sub (local.get $n) (i32.const 1)))
++                    (br_if $top (local.get $n)))))"#
++            ),
++        )
++        .unwrap();
++        let mut store = Store::new(&engines.engine, ());
++        store.set_fuel(FUEL).unwrap();
++        let instance = wasmtime::Instance::new(&mut store, &module, &[]).unwrap();
++        let count = instance.get_typed_func::<i32, ()>(&mut store, "count").unwrap();
++        // A turn spends a unit an add, one the `sub` and one the `br_if`.
++        let turns = GPUI_INSPECTOR.div_ceil(ADDS + 2);
++        count.call(&mut store, i32::try_from(turns).unwrap()).unwrap();
++        let spent = FUEL - store.get_fuel().unwrap();
++        assert!(spent >= GPUI_INSPECTOR, "{turns} turns spent {spent} fuel");
++    }
+ }
+diff --git a/crates/blaze-macro-eval/src/wasm/host.rs b/crates/blaze-macro-eval/src/wasm/host.rs
+index 13340dc44..ac49dd1ec 100644
+--- a/crates/blaze-macro-eval/src/wasm/host.rs
++++ b/crates/blaze-macro-eval/src/wasm/host.rs
+@@ -31,9 +31,11 @@ use crate::{
+ };
+ 
+ /// The fuel one expansion may spend, about one unit a wasm instruction that makes code (locals
+-/// and constants are free, `engine::fuel_cost`): a derive of serde's size runs some hundreds of
+-/// millions natively, so this is tens of times that.
+-pub(crate) const FUEL: u64 = 1 << 34;
++/// and constants are free, `engine::fuel_cost`): a derive of serde's size spends some hundreds
++/// of millions, and gpui's `#[derive_inspector_reflection]`, which expands its `Styled` trait's
++/// some 3,200 methods, 29.4 billion in 10 seconds. This is over twice that: at that pace, a
++/// module that loops forever stops after some 25 seconds.
++pub(crate) const FUEL: u64 = 1 << 36;
+ 
+ /// The most elements a module's tables may hold.
+ const TABLE_MAX: usize = 1 << 20;

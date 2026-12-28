@@ -1,0 +1,173 @@
+blaze 0.20261105.4: the stop guard counts a worker inside a job's code as work.
+
+The guard's two watchdogs (crates/blaze-cargo/src/serve/stop.rs, `guard` and `watch_turns`)
+filled Progress.working with nothing, a constant 0, while the daemon's own watchdog
+(`Daemon::watch`) counts a look that finds `blaze_graph::pool::Pool::working() > 0` or a live
+run of user code. So no change in the counts of jobs ended, queries completed or tasks ended
+meant a stall during real work: in the v4 run the guard ended the daemon 180 s into codegen
+of `rust_embed_impl` and a wasm macro expansion (about 320 to 360 s of continuous work),
+with every worker inside a job, printing "0 looks found work running".
+
+Both watchdogs now keep their own count of looks that found a worker inside a job's code
+(`pool.working() > 0`) and pass it in Progress.working, as the daemon's watchdog does, so a
+turn that has not ended while the workers compile, expand a macro or run user code is no
+stall. With nothing inside any job the count stays still and the bound still fires.
+
+The test `serve::stop::tests::a_loop_stuck_in_a_turn_with_a_worker_inside_its_job_is_no_stall`
+starts a worker inside a job that never returns while the loop's turns stop, and checks the
+guard does not end the daemon at its bound; removing the guard's count of `Pool::working`
+makes the child end at the bound, before the test signals it.
+--- a/crates/blaze-cargo/src/serve/stop.rs	2026-12-19 17:28:17.134590941 +0000
++++ b/crates/blaze-cargo/src/serve/stop.rs	2026-12-19 17:28:41.932736310 +0000
+@@ -81,12 +81,20 @@
+     let mut watchdog = Watchdog::new(bound);
+     let pool = blaze_graph::exec::shared();
+     let every = look_every(bound);
++    // A look that found a worker inside a job's code is progress, as the daemon's own
++    // watchdog counts it (`Daemon::watch`): a long compile or a wasm macro expansion ends no
++    // job and completes no query for minutes, and a stop waiting on one is no stall (2026-11-11:
++    // the guard ended a daemon 180 s into codegen of `rust_embed_impl`, every worker inside a job).
++    let mut working = 0u64;
+     loop {
++        if pool.working() > 0 {
++            working += 1;
++        }
+         let progress = Progress {
+             jobs: pool.ended(),
+             queries: blaze_query::db::completed(),
+             steps: pulse.moved(),
+-            working: 0,
++            working,
+         };
+         let now = now_ns();
+         let quiet = watchdog.tick(now, progress, true);
+@@ -131,6 +139,9 @@
+     let pool = blaze_graph::exec::shared();
+     let every = look_every(bound);
+     let pid = std::process::id();
++    // As [`guard`]: a worker inside a job's code is work, so a turn that has not ended while
++    // the workers compile, expand a macro or run user code is no stall.
++    let mut working = 0u64;
+     loop {
+         if !matches!(over.try_recv(), Err(crossbeam_channel::TryRecvError::Empty)) {
+             return false;
+@@ -143,11 +154,14 @@
+             tracing::error!(target: "blaze", "{said}");
+             eprintln!("{said}");
+         }
++        if pool.working() > 0 {
++            working += 1;
++        }
+         let progress = Progress {
+             jobs: pool.ended(),
+             queries: blaze_query::db::completed(),
+             steps: turns,
+-            working: 0,
++            working,
+         };
+         if let Some(quiet) = watchdog.tick(now, progress, look != Look::Turning) {
+             // alloc: once, as the process ends
+@@ -472,4 +486,103 @@
+             assert!(said.contains(named), "it says {named:?}:\n{said}");
+         }
+     }
++
++    const WORKING_CHILD: &str = "BLAZE_TEST_STOP_WORKING";
++    const WORKING_NAME: &str =
++        "serve::stop::tests::a_loop_stuck_in_a_turn_with_a_worker_inside_its_job_is_no_stall";
++
++    /// The daemon of the working test, in a child process: the loop's turns stopped, as a loop
++    /// inside a write's maintain is, while a worker is inside a job's code that never returns,
++    /// as a long compile or a wasm macro expansion is. The worker's work is the progress, so
++    /// the guard reaches no bound while it runs; it says it is ready and waits to be signalled.
++    fn working(bound_ms: u64) -> ! {
++        blaze_profile::install();
++        signals::catch();
++        let pulse = Arc::new(Pulse::default()); // alloc: once, the test's
++        let _guard = arm(Duration::from_millis(bound_ms), Arc::clone(&pulse)).unwrap(); // clone: a handle
++        let pool = blaze_graph::exec::shared();
++        let (entered, in_job) = crossbeam_channel::bounded(0);
++        let (_holds, hold) = crossbeam_channel::bounded::<()>(0);
++        pool.submit(
++            None,
++            move || {
++                entered.send(()).unwrap();
++                // The job's code, never ended: the worker stays inside it.
++                let _ = hold.recv();
++            },
++            |_| {},
++        );
++        in_job.recv().unwrap();
++        println!("ready");
++        // The turn that never ends: no turn is finished, and the counts of jobs and queries
++        // stand still while the worker is inside the job.
++        loop {
++            std::thread::park();
++        }
++    }
++
++    /// The v4 run was ended as stalled 180 s into real work: every worker inside a job's code
++    /// (codegen of `rust_embed_impl` and a wasm macro expansion) with no job and no query
++    /// ending, so the guard's counts stood still. A look that found a worker inside a job's code
++    /// is progress ([`Progress::working`]), as the daemon's own watchdog counts it, so the bound
++    /// is not reached while the work runs. Remove the guard's count of `Pool::working` and the
++    /// child ends at its bound, before the test signals it.
++    #[test]
++    fn a_loop_stuck_in_a_turn_with_a_worker_inside_its_job_is_no_stall() {
++        use std::io::BufRead as _;
++        if let Some(bound) = std::env::var_os(WORKING_CHILD) {
++            working(bound.to_str().unwrap().parse().unwrap());
++        }
++        let mut child = Command::new(std::env::current_exe().unwrap())
++            .args([WORKING_NAME, "--exact", "--nocapture", "--test-threads", "1"])
++            .env(WORKING_CHILD, "1000")
++            .stdout(Stdio::piped())
++            .stderr(Stdio::piped())
++            .spawn()
++            .unwrap();
++        let mut stdout = std::io::BufReader::new(child.stdout.take().unwrap());
++        let mut line = String::new();
++        while !line.contains("ready") {
++            line.clear();
++            assert!(
++                stdout.read_line(&mut line).unwrap() > 0,
++                "the child ended before it was ready"
++            );
++        }
++        // Four times the bound with the worker inside its job: no stall, so no exit.
++        let ready = Instant::now();
++        while ready.elapsed() < Duration::from_millis(4000) {
++            assert!(
++                child.try_wait().unwrap().is_none(),
++                "the guard ended a daemon whose worker was inside its job's code"
++            );
++            std::thread::sleep(Duration::from_millis(50));
++        }
++        // Two signals end it: it says it was asked to stop, and how many looks found work.
++        let pid = child.id().to_string();
++        for _ in 0..2 {
++            let killed = Command::new("kill").args(["-TERM", &pid]).status().unwrap();
++            assert!(killed.success(), "kill -TERM {pid}: {killed}");
++            std::thread::sleep(Duration::from_millis(50));
++        }
++        let within = Duration::from_secs(30);
++        let signalled = Instant::now();
++        let status = loop {
++            if let Some(status) = child.try_wait().unwrap() {
++                break status;
++            }
++            if signalled.elapsed() > within {
++                _ = child.kill();
++                panic!("the daemon whose worker was inside its job did not end within {within:?}");
++            }
++            std::thread::sleep(Duration::from_millis(20));
++        };
++        let mut said = String::new();
++        std::io::Read::read_to_string(&mut child.stderr.take().unwrap(), &mut said).unwrap();
++        assert_eq!(status.code(), Some(Exit::StopStalled.code()), "{said}");
++        assert!(said.contains("asked to stop again"), "{said}");
++        assert!(said.contains("looks found work running"), "{said}");
++        assert!(!said.contains(" 0 looks found work running"), "{said}");
++        assert!(!said.contains("nothing moved for"), "{said}");
++    }
+ }

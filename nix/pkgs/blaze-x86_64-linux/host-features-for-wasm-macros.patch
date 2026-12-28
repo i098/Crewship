@@ -1,0 +1,170 @@
+blaze 0.20261105.4: a dependency that only the wasm macros' platform turns on gets host features.
+
+Blaze builds proc macros and their dependencies for wasm32-wasip1, but its feature resolve
+asked only the host whether a dependency under `[target.'<condition>'.dependencies]` is on
+for them. A dependency that is on only for wasm32-wasip1, such as getrandom 0.2's `wasi`
+under `const-random-macro`, got no host features, and the load stopped with "the unit graph
+asks for the features of `wasi v0.11.1+wasi-snapshot-preview1` built for the host (as a
+build dependency or under a proc macro), which the feature resolve did not activate". Now the
+resolve's host kind turns on a dependency when the host or the macros' platform turns it on.
+A package that a build script uses too can so get features that only the macros' platform
+asks for, as cargo's resolver 1 gives every platform's.
+
+The test plans 14 platform conditions that crates.io packages use, each in three places (a
+proc macro's own dependency, a proc macro's dependency's, a build script's dependency's).
+
+diff --git a/crates/blaze-units/src/graph/tests.rs b/crates/blaze-units/src/graph/tests.rs
+index ce131444..f6bd4e21 100644
+--- a/crates/blaze-units/src/graph/tests.rs
++++ b/crates/blaze-units/src/graph/tests.rs
+@@ -483,6 +483,106 @@ mod load {
+         );
+     }
+ 
++    /// Platform conditions crates.io packages put on a dependency, as
++    /// `[target.'<condition>'.dependencies]`, each with whether it holds on the host
++    /// (x86_64 Linux) and on the wasm macros' wasm32-wasip1. The first is getrandom 0.2's on
++    /// `wasi`, which `const-random-macro` reaches; the fifth is getrandom's on `js-sys`.
++    const CONDITIONS: [(&str, bool, bool); 14] = [
++        ("cfg(target_os = \"wasi\")", false, true),
++        ("cfg(target_family = \"wasm\")", false, true),
++        ("cfg(target_arch = \"wasm32\")", false, true),
++        ("cfg(all(target_arch = \"wasm32\", target_os = \"wasi\"))", false, true),
++        (
++            "cfg(all(any(target_arch = \"wasm32\", target_arch = \"wasm64\"), target_os = \"unknown\"))",
++            false,
++            false,
++        ),
++        ("cfg(target_pointer_width = \"32\")", false, true),
++        ("cfg(unix)", true, false),
++        ("cfg(windows)", false, false),
++        ("cfg(target_os = \"linux\")", true, false),
++        ("cfg(target_env = \"gnu\")", true, false),
++        ("cfg(not(target_family = \"wasm\"))", true, false),
++        ("cfg(any(unix, target_os = \"wasi\"))", true, true),
++        ("wasm32-wasip1", false, true),
++        ("x86_64-unknown-linux-gnu", true, false),
++    ];
++
++    /// Every condition of [`CONDITIONS`] on a dependency `w` in each place one sits: a proc
++    /// macro's own, a proc macro's dependency's, and a build script's dependency's. The build
++    /// plans, and `w` has a unit for the wasm macros exactly when it sits under the macro and
++    /// the condition holds on wasm32-wasip1, one for the host exactly when it sits under the
++    /// build script and the condition holds on the host, and each unit has the feature its
++    /// user asks for.
++    #[test]
++    fn a_dependency_on_a_platform_is_planned_wherever_its_condition_holds() {
++        let w = "[package]\nname = \"w\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n\
++                 [features]\nf = []\n";
++        let mut wrong = Vec::new();
++        for (condition, on_host, on_wasm) in CONDITIONS {
++            let on = format!(
++                "[target.'{condition}'.dependencies]\nw = {{ path = \"../w\", features = [\"f\"] }}\n"
++            );
++            let uses_r = "[dependencies]\nr = { path = \"../r\" }\n";
++            let uses_m = "[dependencies]\nm = { path = \"m\" }\n";
++            // Each place, `a`'s dependencies, `m`'s, and whether `w` is under the proc macro.
++            let places = [
++                ("the proc macro's own", uses_m, on.as_str(), true),
++                ("the proc macro's dependency's", uses_m, uses_r, true),
++                (
++                    "a build script's dependency's",
++                    "[build-dependencies]\nr = { path = \"r\" }\n",
++                    "",
++                    false,
++                ),
++            ];
++            for (place, a_on, m_on, under_macro) in places {
++                let a = format!(
++                    "[package]\nname = \"a\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n{a_on}"
++                );
++                let m = format!(
++                    "[package]\nname = \"m\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n\
++                     [lib]\nproc-macro = true\n\n{m_on}"
++                );
++                let r = format!(
++                    "[package]\nname = \"r\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n{on}"
++                );
++                let files = [
++                    ("ws/Cargo.toml", a.as_str()),
++                    ("ws/build.rs", "fn main() {}\n"),
++                    ("ws/src/lib.rs", ""),
++                    ("ws/m/Cargo.toml", m.as_str()),
++                    ("ws/m/src/lib.rs", ""),
++                    ("ws/r/Cargo.toml", r.as_str()),
++                    ("ws/r/src/lib.rs", ""),
++                    ("ws/w/Cargo.toml", w),
++                    ("ws/w/src/lib.rs", ""),
++                ];
++                let want =
++                    Ok(((on_host && !under_macro) as usize, (on_wasm && under_macro) as usize));
++                let fixture = Fixture::new();
++                let got = match fixture.plan(fixture.open(&ask(&files))) {
++                    Planned::Ready(units) => {
++                        let units = libs(&units.graph, "w");
++                        let unasked: Vec<_> =
++                            units.iter().filter(|(_, it)| it.features != ["f"]).collect();
++                        assert!(unasked.is_empty(), "{condition} in {place}: {unasked:?}");
++                        let wasm = units.iter().filter(|(_, it)| it.macro_wasm).count();
++                        Ok((units.len() - wasm, wasm))
++                    }
++                    Planned::Needs(fetches) => Err(format!("the load needs {fetches:?}")),
++                    Planned::Failed(error) => Err(error.what),
++                };
++                if got != want {
++                    wrong.push(format!(
++                        "{condition} in {place}: (host, wasm) {got:?}, not {want:?}"
++                    ));
++                }
++            }
++        }
++        assert!(wrong.is_empty(), "{wrong:#?}");
++    }
++
+     #[test]
+     fn the_wasm_macros_flag_is_accepted_and_changes_nothing() {
+         let (_, flagged) = graph(&with_a_proc_macro(), &["-Z", "wasm-macros"]);
+diff --git a/crates/blaze-units/src/load/units.rs b/crates/blaze-units/src/load/units.rs
+index e1dd8b84..9ee5b1d6 100644
+--- a/crates/blaze-units/src/load/units.rs
++++ b/crates/blaze-units/src/load/units.rs
+@@ -132,7 +132,12 @@ pub(crate) fn units(
+         Ok(it) => it,
+         Err(error) => return Ok(fail(error)),
+     };
+-    let targets = Targets { reads: &resolved.reads, host, target: target.as_ref() };
++    let targets = Targets {
++        reads: &resolved.reads,
++        host,
++        target: target.as_ref(),
++        macro_wasm: macro_wasm.as_ref(),
++    };
+     let kinds = match target {
+         Some(target) => vec![CompileKind::Target(InternedString::new(&target.triple))],
+         None => vec![CompileKind::Host],
+@@ -719,6 +724,7 @@ struct Targets<'a> {
+     reads: &'a HashMap<PackageId, Read, Global>,
+     host: &'a Platformed,
+     target: Option<&'a Platformed>,
++    macro_wasm: Option<&'a Platformed>,
+ }
+ 
+ impl PackageTargets for Targets<'_> {
+@@ -732,7 +738,16 @@ impl PackageTargets for Targets<'_> {
+ 
+     fn platform_activated(&self, platform: &Platform, kind: CompileKind) -> bool {
+         match kind {
+-            CompileKind::Host => self.host.activates(platform),
++            // The resolver has one host kind, for build scripts and for proc macros alike, but
++            // the unit graph builds proc macros and their dependencies for the macros' wasm
++            // platform. A dependency only that platform activates (getrandom's `wasi` under
++            // `const-random-macro`) needs host features too, or `graph::features_of` refuses
++            // its unit. A package a build script uses too may so get features only the
++            // macros' platform asks for, as cargo's resolver 1 gives every platform's.
++            CompileKind::Host => {
++                self.host.activates(platform)
++                    || self.macro_wasm.is_some_and(|it| it.activates(platform))
++            }
+             CompileKind::Target(_) => self.target.unwrap_or(self.host).activates(platform),
+         }
+     }

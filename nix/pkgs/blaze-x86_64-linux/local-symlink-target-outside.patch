@@ -1,0 +1,190 @@
+diff --git a/crates/blaze-cargo/src/serve/fetch/git.rs b/crates/blaze-cargo/src/serve/fetch/git.rs
+index d39f0927..26dce9e9 100644
+--- a/crates/blaze-cargo/src/serve/fetch/git.rs
++++ b/crates/blaze-cargo/src/serve/fetch/git.rs
+@@ -174,13 +174,13 @@ pub(super) fn read_tree(root: &Path, skip: impl Fn(&str) -> bool) -> anyhow::Res
+ }
+ 
+ #[cfg(unix)]
+-fn link_bytes(target: std::path::PathBuf, _at: &Path) -> anyhow::Result<Vec<u8>> {
++pub(super) fn link_bytes(target: std::path::PathBuf, _at: &Path) -> anyhow::Result<Vec<u8>> {
+     use std::os::unix::ffi::OsStringExt;
+     Ok(target.into_os_string().into_vec())
+ }
+ 
+ #[cfg(not(unix))]
+-fn link_bytes(target: std::path::PathBuf, at: &Path) -> anyhow::Result<Vec<u8>> {
++pub(super) fn link_bytes(target: std::path::PathBuf, at: &Path) -> anyhow::Result<Vec<u8>> {
+     let target = target.into_os_string().into_string().map_err(|_| {
+         anyhow::anyhow!("the target of the symlink `{}` is not UTF-8", at.display())
+     })?;
+diff --git a/crates/blaze-cargo/src/serve/fetch/local.rs b/crates/blaze-cargo/src/serve/fetch/local.rs
+index 398738ca..9a44f19f 100644
+--- a/crates/blaze-cargo/src/serve/fetch/local.rs
++++ b/crates/blaze-cargo/src/serve/fetch/local.rs
+@@ -15,10 +15,12 @@
+ 
+ use std::path::Path;
+ 
++use anyhow::{Context as _, bail};
+ use blaze_api::ApiError;
+-use blaze_vfs::Mode;
++use blaze_ids::names::sort_by_name;
++use blaze_vfs::{Bytes, Mode};
+ 
+-use super::git::{is_executable, read_tree};
++use super::git::{is_executable, link_bytes};
+ use crate::serve::heads::excluded;
+ use crate::serve::work::{LocalRead, Source, SourceFile};
+ 
+@@ -71,7 +73,7 @@ pub fn read_at(at: &str) -> Result<LocalRead, ApiError> {
+             // vouches only for what the watch heard from before the read on.
+             blaze_vfs::outside::want(&canonical);
+             let generation = blaze_vfs::outside::generation();
+-            let files = read_tree(path, excluded)
++            let (files, outside) = read_local_tree(path, &canonical, excluded)
+                 .map_err(|error| failed(format!("reading the directory `{at}`, outside the view, that the load reads: {error:#}")))?;
+             if files.len() > MOST_FILES {
+                 return Err(failed(format!(
+@@ -79,7 +81,8 @@ pub fn read_at(at: &str) -> Result<LocalRead, ApiError> {
+                     files.len()
+                 )));
+             }
+-            Ok(LocalRead { at: at.to_owned(), source: Source { files, under: String::new() }, watched: Some(watched), generation })
++            let watched = if outside { None } else { Some(watched) };
++            Ok(LocalRead { at: at.to_owned(), source: Source { files, under: String::new() }, watched, generation })
+         }
+         Some(meta) => {
+             let generation = blaze_vfs::outside::generation();
+@@ -98,3 +101,82 @@ pub fn read_at(at: &str) -> Result<LocalRead, ApiError> {
+         }
+     }
+ }
++
++fn read_local_tree(
++    root: &Path,
++    canonical_root: &Path,
++    skip: impl Fn(&str) -> bool,
++) -> anyhow::Result<(Vec<SourceFile>, bool)> {
++    let mut files = Vec::new();
++    let mut outside = false;
++    let mut dirs = vec![(root.to_owned(), String::new(), false, 0u32)];
++    while let Some((dir, under, expanded, links)) = dirs.pop() {
++        let listed = std::fs::read_dir(&dir)
++            .with_context(|| format!("failed to read `{}`", dir.display()))?;
++        for entry in listed {
++            let entry = entry.with_context(|| format!("failed to read `{}`", dir.display()))?;
++            let at = entry.path();
++            let name = entry.file_name();
++            let name = name.to_str().with_context(|| format!("`{}` is not UTF-8", at.display()))?;
++            if name == ".git" {
++                continue;
++            }
++            let path = if under.is_empty() { name.to_owned() } else { format!("{under}/{name}") };
++            if skip(&path) {
++                continue;
++            }
++            let kind =
++                entry.file_type().with_context(|| format!("failed to read `{}`", at.display()))?;
++            if kind.is_dir() {
++                dirs.push((at, path, expanded, links));
++            } else if kind.is_symlink() {
++                let target = std::fs::read_link(&at)
++                    .with_context(|| format!("failed to read `{}`", at.display()))?;
++                let stays = !expanded
++                    && std::fs::canonicalize(&at)
++                        .map(|real| real.starts_with(canonical_root))
++                        .unwrap_or(false);
++                if stays {
++                    let bytes = Bytes::copy_kept(blaze_mem::Tag::Vfs, &link_bytes(target, &at)?);
++                    files.push(SourceFile { path, bytes, mode: Mode::Symlink });
++                } else {
++                    outside = true;
++                    if links >= 40 {
++                        bail!("`{}`: more than 40 symlinks in a row", at.display());
++                    }
++                    let metadata = match std::fs::metadata(&at) {
++                        Ok(metadata) => metadata,
++                        Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
++                        Err(error) => {
++                            return Err(error).with_context(|| {
++                                format!("failed to follow the symlink `{}`", at.display())
++                            });
++                        }
++                    };
++                    if metadata.is_dir() {
++                        dirs.push((at, path, true, links + 1));
++                    } else if metadata.is_file() {
++                        let bytes = SourceFile::read(&at, metadata.len())
++                            .with_context(|| format!("failed to read `{}`", at.display()))?;
++                        let mode =
++                            if is_executable(&metadata) { Mode::Executable } else { Mode::Regular };
++                        files.push(SourceFile { path, bytes, mode });
++                    }
++                }
++            } else if kind.is_file() {
++                let metadata = entry
++                    .metadata()
++                    .with_context(|| format!("failed to read `{}`", at.display()))?;
++                let bytes = SourceFile::read(&at, metadata.len())
++                    .with_context(|| format!("failed to read `{}`", at.display()))?;
++                let mode =
++                    if is_executable(&metadata) { Mode::Executable } else { Mode::Regular };
++                files.push(SourceFile { path, bytes, mode });
++            } else {
++                bail!("`{}` is neither a file, a directory nor a symlink", at.display());
++            }
++        }
++    }
++    sort_by_name(&mut files, |it| it.path.as_bytes());
++    Ok((files, outside))
++}
+diff --git a/crates/blaze-cargo/src/serve/fetch/tests.rs b/crates/blaze-cargo/src/serve/fetch/tests.rs
+index 655e7a3e..bdbb5ad9 100644
+--- a/crates/blaze-cargo/src/serve/fetch/tests.rs
++++ b/crates/blaze-cargo/src/serve/fetch/tests.rs
+@@ -557,3 +557,30 @@ fn a_git_tree_is_its_commit_with_modes() {
+     short.kind = FetchKind::Git { commit: commit[..12].to_owned() };
+     assert!(fetcher(&fake).fetch(&short).is_err());
+ }
++
++#[cfg(unix)]
++#[test]
++fn a_local_directory_reads_a_symlink_whose_target_is_outside_it() {
++    let dir = tempfile::tempdir().unwrap();
++    let root = dir.path().join("zed");
++    std::fs::create_dir_all(root.join("crates/gpui/src")).unwrap();
++    std::fs::write(root.join("LICENSE-APACHE"), "Apache\n").unwrap();
++    std::fs::write(root.join("crates/gpui/Cargo.toml"), "[package]\nname = \"g\"\n").unwrap();
++    std::fs::write(root.join("crates/gpui/src/lib.rs"), "").unwrap();
++    let crate_dir = root.join("crates/gpui");
++    std::os::unix::fs::symlink("../../LICENSE-APACHE", crate_dir.join("LICENSE-APACHE")).unwrap();
++    std::os::unix::fs::symlink("Cargo.toml", crate_dir.join("manifest")).unwrap();
++
++    let read = super::local::read_at(crate_dir.to_str().unwrap()).unwrap();
++    assert_eq!(read.source.under, "");
++    assert_eq!(read.watched, None, "a target outside the directory is read again next job");
++    assert_eq!(
++        read.source.files,
++        vec![
++            file("Cargo.toml", b"[package]\nname = \"g\"\n", Mode::Regular),
++            file("LICENSE-APACHE", b"Apache\n", Mode::Regular),
++            file("manifest", b"Cargo.toml", Mode::Symlink),
++            file("src/lib.rs", b"", Mode::Regular),
++        ]
++    );
++}
+diff --git a/crates/blaze-cargo/src/serve/work.rs b/crates/blaze-cargo/src/serve/work.rs
+index 9d56ce1d..968e6bcb 100644
+--- a/crates/blaze-cargo/src/serve/work.rs
++++ b/crates/blaze-cargo/src/serve/work.rs
+@@ -220,9 +220,6 @@ pub struct LocalRead {
+     /// Its files: a directory's whole tree (`under` ""), or one file, or none for a path that
+     /// is not there (`under` the file's name, so it reads as absent).
+     pub source: Source,
+-    /// For a directory, the canonical path it was read from (every symlink resolved), whose
+-    /// watch outside views says when to read it again; `None` for one file or an absent
+-    /// path, read again by every job.
+     pub watched: Option<String>,
+     /// [`blaze_vfs::outside::generation`] as read before its files were.
+     pub generation: u64,

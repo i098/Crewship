@@ -1,0 +1,35 @@
+diff --git a/crates/hir-ty/src/next_solver/interner.rs b/crates/hir-ty/src/next_solver/interner.rs
+index 73fbefd6..783169a3 100644
+--- a/crates/hir-ty/src/next_solver/interner.rs
++++ b/crates/hir-ty/src/next_solver/interner.rs
+@@ -2106,16 +2106,29 @@ impl<'db> Interner for DbInterner<'db> {
+         // Add for T`) is skipped where the goal has no argument it could make an arbitrary
+         // width, so no other type's goals list it (`crate::arbitrary_ints`).
+         let goal_args = crate::arbitrary_ints::GoalArgs::of(trait_ref);
++        let krate = self.krate.expect("trait solving requires setting `DbInterner::krate`");
++        // core's From<f16> for f32 is unstable precisely because it would make
++        // f32::from(1.0) ambiguous (rust-lang/rust#123831). Do not let it force
++        // an unsuffixed float to fall back to f64. A known input is not inference.
++        let infer_f32 = matches!(trait_ref.self_ty().kind(), TyKind::Float(FloatTy::F32))
++            && hir_def::diagnostic_item::diagnostic_items(self.db, krate)
++                .get(&sym::From) == Some(hir_def::AttrDefId::TraitId(trait_ref.def_id.0))
++            && matches!(trait_ref.args.type_at(1).kind(), TyKind::Infer(InferTy::FloatVar(_)))
++            && !hir_def::unstable_features::UnstableFeatures::query(self.db, krate)
++                .is_enabled(&intern::Symbol::intern("f32_from_f16"));
+         let mut f = {
+             let mut f = f;
+             move |impl_: Self::ImplId| match impl_ {
++                _ if infer_f32 && matches!(
++                    self.impl_trait_ref(impl_).skip_binder().args.type_at(1).kind(),
++                    TyKind::Float(FloatTy::F16)
++                ) => R::output(),
+                 AnyImplId::ImplId(id) if !goal_args.admits(self.db, id) => R::output(),
+                 _ => f(impl_),
+             }
+         };
+         let trait_def_id = trait_ref.def_id;
+         let self_ty = trait_ref.self_ty();
+-        let krate = self.krate.expect("trait solving requires setting `DbInterner::krate`");
+         let trait_block = trait_def_id.0.loc(self.db).container.block(self.db);
+         let mut consider_impls_for_simplified_type = |simp: SimplifiedType<'_>| {
+             let type_block = simp.def().and_then(|def_id| {

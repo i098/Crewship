@@ -1,0 +1,44 @@
+blaze 0.20261105.4: a unit whose record the store holds already is not filed again.
+
+A unit's record key covers the files a build script wrote that the unit read. The lookup reads
+them before the build script runs again, so after an edit it reads what the edit before made,
+misses, and the unit compiles. The compile reads the new files and files its record under
+their key. In a home that built the same sources before, the store holds a record under that
+key already. The new record names a new test image, whose bytes depend on the image the daemon
+patched to make it, so the store refused it and the build stopped with "the store holds other
+bytes under Key(...)". Now the record the store holds stays; it is of the same inputs.
+
+diff --git a/crates/blaze-cargo/src/serve/unit/compile.rs b/crates/blaze-cargo/src/serve/unit/compile.rs
+index 3608158a..857eeade 100644
+--- a/crates/blaze-cargo/src/serve/unit/compile.rs
++++ b/crates/blaze-cargo/src/serve/unit/compile.rs
+@@ -1957,7 +1957,11 @@ fn store(
+         misses,
+     };
+     // Every slot of the base key holding other names leaves the record unkept, and the unit
+-    // compiles again next time.
++    // compiles again next time. A record the store holds under the key already stays, as the
++    // store keeps a key's first value and refuses other bytes. The lookup misses such a record
++    // when it reads a build script's output files before the script runs again after an edit:
++    // it reads what the edit before made. The record made now is of the same inputs, but it
++    // names a new image, whose bytes depend on the image the daemon patched to make it.
+     let filing = match (key.filter(|_| !script::pure::built_nothing(job, unit)), &read) {
+         (Some(base), Ok(read)) => {
+             let guard = blaze_cas::enter();
+@@ -1974,6 +1978,16 @@ fn store(
+                     None,
+                 )
+             })?
++            .filter(|it| {
++                let kept = job.input.store.has(&guard, &it.key);
++                if kept {
++                    eprintln!(
++                        "blaze serve: unit {unit} (`{}`): its record is not kept: the store holds one under {:x}",
++                        u.target.name, it.key.0
++                    );
++                }
++                !kept
++            })
+         }
+         _ => None,
+     };
