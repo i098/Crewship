@@ -1,0 +1,1 @@
+`ponytail-review` now requests a strict JSON verdict schema from `omp` and Claude Code, validates verdicts and errors through one shared backend adapter instead of scraping prose, and keeps exit codes `0`, `1`, and `2`.
