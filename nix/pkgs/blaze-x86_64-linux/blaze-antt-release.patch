@@ -1,0 +1,117 @@
+blaze 0.20261105.4: code dedupe accepts repeated data IDs, and the linker takes --build-id.
+
+1. Equal read-only data have one content ID, so a function's data list can hold one ID at two
+   places. `Template::of` checks a data reference against the first place of the ID it names.
+   Dedupe's `rename_data` checked it against every place, so a datum that named the earlier copy
+   was refused as naming "itself or a datum after it" when another copy came after it
+   (`DedupeError::DataOrder`). A release build of a large workspace stopped there. Now a datum is
+   refused only when the ID it names has no place before it.
+2. blaze's ELF linker always writes `.note.gnu.build-id`, but refused `-Wl,--build-id[=style]`
+   as an argument it does not implement, and the build-script sandbox refused it too. It is now
+   taken as done, like `--eh-frame-hdr`, and the sandbox allows `-Wl,--build-id` and
+   `-Wl,--build-id=sha1`. The note holds blaze's 16-byte image id whatever style was asked.
+
+diff --git a/crates/blaze-cargo/src/directives.rs b/crates/blaze-cargo/src/directives.rs
+index 41126301..30a1892a 100644
+--- a/crates/blaze-cargo/src/directives.rs
++++ b/crates/blaze-cargo/src/directives.rs
+@@ -46,8 +46,11 @@ pub const SYSTEM: [&str; 11] = [
+ 
+ /// The link arguments a script may give, whole: what changes how the output is linked, never
+ /// which program links it or what it loads.
+-pub const LINK_ARGS: [&str; 20] = [
++pub const LINK_ARGS: [&str; 22] = [
+     "-pthread",
++    // A note in the output that names the link: no path, and nothing loaded.
++    "-Wl,--build-id",
++    "-Wl,--build-id=sha1",
+     "-rdynamic",
+     "-nostartfiles",
+     "-Wl,--as-needed",
+@@ -448,6 +451,7 @@ mod tests {
+                       cargo:rustc-link-arg=-lstdc++\n\
+                       cargo:rustc-link-arg=-ObjC\n\
+                       cargo:rustc-link-arg-bins=-Wl,-ObjC\n\
++                      cargo:rustc-link-arg-bins=-Wl,--build-id=sha1\n\
+                       cargo:rustc-link-arg=-fuse-ld=/tmp/evil\n\
+                       cargo:rustc-link-arg=-Wl,-rpath,/home/u/lib\n\
+                       cargo:rustc-link-arg=-Wl,--version-script=../../etc/x\n\
+diff --git a/crates/blaze-codegen/src/dedupe.rs b/crates/blaze-codegen/src/dedupe.rs
+index 9e58c69f..223b1a40 100644
+--- a/crates/blaze-codegen/src/dedupe.rs
++++ b/crates/blaze-codegen/src/dedupe.rs
+@@ -183,7 +183,14 @@ fn rename_data(
+     let mut ids: HashMap<ContentId, ContentId, Global> = HashMap::new_in(Global);
+     for at in 0..data.len() {
+         let it = &data[at];
+-        let later = |target: &Target| matches!(target, Target::Data(id) if data[at..].iter().any(|it| it.id == *id));
++        // Equal read-only data share one ID, so one ID can stand at two places: a datum names
++        // the first, as `Template::of` reads it, though a copy comes later. One before it that
++        // was renamed already holds its new ID, and its old one is a key of `ids`.
++        let named = |id: &ContentId, among: &[Data]| among.iter().any(|it| it.id == *id);
++        let before = |id: &ContentId| ids.contains_key(id) || named(id, &data[..at]);
++        let later = |target: &Target| {
++            matches!(target, Target::Data(id) if named(id, &data[at..]) && !before(id))
++        };
+         if let Some(Target::Data(id)) = it.relocs.targets().iter().find(|it| later(it)) {
+             return Err(DedupeError::DataOrder { owner, datum: it.id, points_at: *id });
+         }
+@@ -689,6 +696,22 @@ mod tests {
+         );
+     }
+ 
++    /// A function's data may hold equal read-only data twice, with one ID; a datum between them
++    /// that names the first is renamed, not refused as naming the copy after it.
++    #[test]
++    fn a_datum_naming_one_with_a_copy_after_it_is_renamed() {
++        let inner = Data::new(8, vec![1; 8], vec![abs64(0, Target::Direct(key(3)))].into());
++        let outer = Data::new(8, vec![2; 8], vec![abs64(0, Target::Data(inner.id))].into());
++        let mut it = function(9, 0x55, &[]);
++        it.data = vec![inner.clone(), outer, inner];
++        let mut functions = vec![function(2, 0x90, &[]), function(3, 0x90, &[]), it];
++        run(&mut functions, |_| true);
++        let inner2 = Data::new(8, vec![1; 8], vec![abs64(0, Target::Direct(key(2)))].into());
++        let outer2 = Data::new(8, vec![2; 8], vec![abs64(0, Target::Data(inner2.id))].into());
++        let renamed = functions.iter().find(|it| it.key == key(9)).unwrap();
++        assert_eq!(renamed.data, [inner2.clone(), outer2, inner2]);
++    }
++
+     /// Two chains of 31 that differ in no byte fold one link per round, transitively: the
+     /// fixpoint takes one round per link and one more, within its bound.
+     #[test]
+diff --git a/crates/blaze-link/src/args.rs b/crates/blaze-link/src/args.rs
+index 6035f811..2a16b02c 100644
+--- a/crates/blaze-link/src/args.rs
++++ b/crates/blaze-link/src/args.rs
+@@ -206,6 +206,7 @@ mod reason {
+                                         it is used";
+     pub(super) const NO_AS_NEEDED: &str = "no library follows it among the link arguments";
+     pub(super) const EH_FRAME_HDR: &str = "blaze's linker writes `.eh_frame_hdr`";
++    pub(super) const BUILD_ID: &str = "blaze's linker writes `.note.gnu.build-id`";
+     pub(super) const SYMBOLIC: &str = "blaze's linker binds an image's references to its own \
+                                        definitions";
+     pub(super) const GNU_HASH: &str = "blaze's linker writes `DT_GNU_HASH`";
+@@ -544,6 +545,10 @@ fn gnu(word: Word<'_>, value: Option<&str>, kind: Kind) -> Read {
+         "--as-needed" => (LinkOption::Already(reason::AS_NEEDED), 0),
+         "--no-as-needed" => (LinkOption::NoEffect(reason::NO_AS_NEEDED), 0),
+         "--eh-frame-hdr" => (LinkOption::Already(reason::EH_FRAME_HDR), 0),
++        // Any style but `none`: the note's contents are blaze's own image id, unique to the
++        // link as each style's hash is, and 16 bytes long whichever style was asked.
++        "--build-id" | "--build-id=sha1" | "--build-id=md5" | "--build-id=uuid"
++        | "--build-id=fast" => (LinkOption::Already(reason::BUILD_ID), 0),
+         "-Bsymbolic" | "-Bsymbolic-functions" => (LinkOption::Already(reason::SYMBOLIC), 0),
+         "--hash-style=gnu" => (LinkOption::Already(reason::GNU_HASH), 0),
+         "-pie" | "--pie" if shared => return Err(why::EXECUTABLE_ONLY),
+diff --git a/crates/blaze-link/src/args/tests.rs b/crates/blaze-link/src/args/tests.rs
+index 1416abf6..1761e4e0 100644
+--- a/crates/blaze-link/src/args/tests.rs
++++ b/crates/blaze-link/src/args/tests.rs
+@@ -96,6 +96,8 @@ fn spellings_to_options() {
+         (Gnu, Exe, &["-Wl,--as-needed", "-lz"], vec![Already(super::reason::AS_NEEDED), lib("z", Dylib, false)]),
+         (Gnu, Exe, &["-Wl,--no-as-needed"], vec![NoEffect(super::reason::NO_AS_NEEDED)]),
+         (Gnu, Exe, &["-Wl,--eh-frame-hdr"], vec![Already(super::reason::EH_FRAME_HDR)]),
++        (Gnu, Exe, &["-Wl,--build-id=sha1"], vec![Already(super::reason::BUILD_ID)]),
++        (Gnu, Exe, &["-Wl,--build-id"], vec![Already(super::reason::BUILD_ID)]),
+         (Gnu, Exe, &["-Wl,-O1"], vec![NoEffect(super::reason::LD_O)]),
+         (Gnu, Exe, &["-fuse-ld=mold"], vec![NoEffect(super::reason::LINKER)]),
+         (Ld64, Exe, &["-fuse-ld=lld"], vec![NoEffect(super::reason::LINKER)]),

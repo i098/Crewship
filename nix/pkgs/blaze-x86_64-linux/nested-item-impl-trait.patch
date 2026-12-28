@@ -1,0 +1,293 @@
+blaze 0.20261105.4: a nested `fn` in an `impl` method does not resolve methods of the trait
+that the `impl` implements unless the trait is imported.
+
+In faer 0.22.6, `impl Debug for MatRef`'s `fmt` declares a nested `fn imp` that calls
+`this.row(i).fmt(f)`. `Debug` is named only in the `impl` header (`core::fmt::Debug`), not
+imported into the module, so method resolution finds no `fmt` and stops with E0599. rustc gives
+a nested item the trait its enclosing `impl` implements (`current_trait_ref`). blaze found the
+trait only in the `impl`'s generic-parameter scope, which a nested item's resolver does not
+have: the nested item's module is a block module, whose `BlockId` names the body whose lowering
+made the block.
+
+The patch makes traits-in-scope ask the resolver for the nearest enclosing `impl`, walking
+block modules through the bodies that own them. A body a macro wrote has blocks with no owner;
+the walk then continues to the `impl` generic-parameter scope that holds the method. It gives
+that trait the place of an `impl` trait in `TraitsInScope` and in `record_trait_uses`. Like
+rustc, the walk stops at the nearest `impl`, so a nested inherent `impl` or trait `impl` inside
+an outer `impl` method does not see the outer `impl`'s trait.
+
+It adds a test in blaze's `hir-ty` suite for methods called from nested `fn`s in an `impl`
+method, and a check in `blaze-x86_64-linux/crates/macro-crates` for a matrix's `Debug`
+formatting.
+
+diff --git a/crates/hir-def/src/resolver.rs b/crates/hir-def/src/resolver.rs
+--- a/crates/hir-def/src/resolver.rs
++++ b/crates/hir-def/src/resolver.rs
+@@ -788,17 +788,10 @@
+     /// scope that has the trait, then the module's. A trait the std prelude gives records
+     /// nothing: the prelude's glob is the injected import, which rustc never lints.
+     pub fn record_trait_uses(&self, db: &Db, trait_: TraitId, out: &mut Vec<Use>) {
+-        let is_impl_trait = |scope: Scope<'_>| match scope {
+-            Scope::GenericParams { def: GenericDefId::ImplId(impl_), .. } => {
+-                let impl_data = ImplSignature::of(db, impl_);
+-                impl_data.target_trait.is_some_and(|target| {
+-                    self.resolve_path_in_type_ns_fully(db, impl_data.store.path(target.path))
+-                        == Some(TypeNs::TraitId(trait_))
+-                })
+-            }
+-            _ => false,
+-        };
+-        if self.scopes().any(is_impl_trait) {
++        let is_impl_trait = self.enclosing_impl(db).is_some_and(|impl_| {
++            impl_trait_of(db, impl_) == Some(trait_)
++        });
++        if is_impl_trait {
+             return;
+         }
+         let in_blocks = self.scopes().find_map(|scope| match scope {
+@@ -982,6 +975,30 @@
+         .is_break()
+     }
+ 
++    /// The `impl` whose trait rustc's `current_trait_ref` gives this position, if any: the
++    /// nearest `impl` that holds a body around it. A nested item in an impl method is in a block
++    /// whose module remembers the body that holds the block, so the impl's generic-parameter
++    /// scope is not in the nested item's own resolver. An inner impl's item has its own impl
++    /// scope and does not see the outer one. A body a macro wrote has blocks with no owner
++    /// (`block_owner` is set only when lowering with the body's own maps); for such a body the
++    /// walk continues to its `impl`'s generic-parameter scope.
++    pub fn enclosing_impl(&self, db: &Db) -> Option<ImplId> {
++        for scope in self.scopes() {
++            match scope {
++                Scope::GenericParams { def: GenericDefId::ImplId(impl_), .. } => {
++                    return Some(impl_);
++                }
++                Scope::BlockScope { module_id, .. } => {
++                    if let Some(impl_) = impl_around_module(db, module_id) {
++                        return Some(impl_);
++                    }
++                }
++                _ => (),
++            }
++        }
++        None
++    }
++
+     fn try_for_each_trait_in_scope<B>(
+         &self,
+         db: &Db,
+@@ -989,22 +1006,29 @@
+     ) -> ControlFlow<B> {
+         // FIXME(trait_alias): Trait alias brings aliased traits in scope! Note that supertraits of
+         // aliased traits are NOT brought in scope (unless also aliased).
++        let enclosing_impl = self.enclosing_impl(db);
++        let mut impl_considered = false;
+         for scope in self.scopes() {
+             match scope {
+                 Scope::BlockScope { def_map, module_id } => {
+                     for it in def_map.module(db, module_id).traits_in_scope(db) {
+                         f(it)?;
+                     }
++                    if !impl_considered {
++                        impl_considered = true;
++                        if let Some(trait_) =
++                            enclosing_impl.and_then(|impl_| impl_trait_of(db, impl_))
++                        {
++                            f(trait_)?;
++                        }
++                    }
+                 }
+                 Scope::GenericParams { def: GenericDefId::ImplId(impl_), .. } => {
+-                    let impl_data = ImplSignature::of(db, impl_);
+-                    if let Some(target_trait) = impl_data.target_trait
+-                        && let Some(TypeNs::TraitId(trait_)) = self.resolve_path_in_type_ns_fully(
+-                            db,
+-                            impl_data.store.path(target_trait.path),
+-                        )
+-                    {
+-                        f(trait_)?;
++                    if !impl_considered {
++                        impl_considered = true;
++                        if let Some(trait_) = impl_trait_of(db, impl_) {
++                            f(trait_)?;
++                        }
+                     }
+                 }
+                 _ => (),
+@@ -1768,6 +1792,44 @@
+     fn resolver(self, db: &Db) -> Resolver<'_>;
+ }
+ 
++/// The nearest `impl` that holds a body around the block `module` belongs to, if any. A nested
++/// item's `mod` is the module of the block it is written in, whose `BlockId` names the body
++/// whose lowering made the block; a body's item location names its container, which can be an
++/// `impl` or another block. The walk stops at the first `impl`, as rustc's `current_trait_ref`
++/// does: an inner inherent impl or an inner trait impl's item does not see an outer impl's trait.
++/// (`faer` 0.22.6's `Debug::fmt` calls a row's `fmt` from a nested `fn`.)
++fn impl_around_module(db: &Db, mut module: ModuleId) -> Option<ImplId> {
++    loop {
++        let block = module.block(db)?;
++        let owner = block.owner(db)?;
++        let container = match owner {
++            DefWithBodyId::FunctionId(it) => it.lookup(db).container,
++            DefWithBodyId::ConstId(it) => it.lookup(db).container,
++            DefWithBodyId::StaticId(it) => it.lookup(db).container,
++            DefWithBodyId::VariantId(_) => return None,
++        };
++        match container {
++            ItemContainerId::ImplId(impl_) => return Some(impl_),
++            ItemContainerId::ModuleId(it) => module = it,
++            ItemContainerId::TraitId(_) | ItemContainerId::ExternBlockId(_) => return None,
++        }
++    }
++}
++
++/// The trait of `impl_`, resolved where the `impl` is written: a block around a nested item of
++/// its body can shadow the trait's name.
++fn impl_trait_of(db: &Db, impl_: ImplId) -> Option<TraitId> {
++    let impl_data = ImplSignature::of(db, impl_);
++    let target_trait = impl_data.target_trait?;
++    match impl_
++        .resolver(db)
++        .resolve_path_in_type_ns_fully(db, impl_data.store.path(target_trait.path))
++    {
++        Some(TypeNs::TraitId(trait_)) => Some(trait_),
++        _ => None,
++    }
++}
++
+ impl HasResolver for ModuleId {
+     fn resolver(self, db: &Db) -> Resolver<'_> {
+         let (mut def_map, local_def_map) = self.local_def_map(db);
+diff --git a/crates/hir-ty/src/method_resolution/scope_sets.rs b/crates/hir-ty/src/method_resolution/scope_sets.rs
+--- a/crates/hir-ty/src/method_resolution/scope_sets.rs
++++ b/crates/hir-ty/src/method_resolution/scope_sets.rs
+@@ -13,7 +13,7 @@
+ use base_db::Db;
+ use blaze_mem::Frame;
+ use hir_def::{
+-    GenericDefId, ModuleId, TraitId,
++    ModuleId, TraitId,
+     expr_store::HygieneId,
+     nameres::{for_each_hygienic_trait_in_scope, trait_item_name, written_key},
+     resolver::{HasResolver, Resolver},
+@@ -161,11 +161,7 @@
+     /// The traits in scope where `resolver` is.
+     pub fn of_resolver(db: &Db, resolver: &Resolver<'_>) -> TraitsInScope {
+         let impl_trait = resolver
+-            .all_generic_params()
+-            .find_map(|(_, def)| match def {
+-                GenericDefId::ImplId(it) => Some(it),
+-                _ => None,
+-            })
++            .enclosing_impl(db)
+             .and_then(|impl_| db.impl_trait(impl_))
+             .map(|trait_ref| trait_ref.skip_binder().def_id.0);
+         TraitsInScope::Scope { module: resolver.module(), impl_trait }
+diff --git a/crates/hir-ty/src/tests/method_resolutions.rs b/crates/hir-ty/src/tests/method_resolutions.rs
+--- a/crates/hir-ty/src/tests/method_resolutions.rs
++++ b/crates/hir-ty/src/tests/method_resolutions.rs
+@@ -3,14 +3,18 @@
+ //! `f(1)` of `f: &dyn Fn(u32) -> u32` is `<dyn Fn(u32) -> u32 as Fn>::call` (queue 01277:
+ //! blaze-lints' `hot_dyn` found only `Shape::area(s)`).
+ 
++use base_db::Db;
+ use hir_def::{
+-    DefWithBodyId, ModuleDefId, expr_store::Body, hir::Expr, nameres::crate_def_map,
++    AssocItemId, DefWithBodyId, ModuleDefId,
++    expr_store::Body,
++    hir::Expr,
++    nameres::{DefMap, crate_def_map},
+     signatures::FunctionSignature,
+ };
+ use hir_expand::fixture;
+ use rustc_type_ir::inherent::IntoKind as _;
+ 
+-use crate::{InferBodyId, InferenceResult, next_solver::TyKind};
++use crate::{InferBodyId, InferenceDiagnostic, InferenceResult, next_solver::TyKind};
+ 
+ const FIXTURE: &str = r#"
+ //- minicore: sized, fn, dispatch_from_dyn
+@@ -69,3 +73,82 @@
+         assert_eq!(resolved, 3, "`s.area()`, `f(1)` and `g()`");
+     });
+ }
++
++/// The trait an enclosing `impl` puts in scope is in scope in a nested item's body too, as
++/// rustc's `current_trait_ref` gives it to a `fn` inside an `impl` method: faer 0.22.6's
++/// `Debug::fmt` calls `row.fmt(f)` from a nested `fn`, with `fmt` not imported. The trait is
++/// in another crate, as `core::fmt::Debug` is.
++const NESTED_IMPL_TRAIT: &str = r#"
++//- minicore: sized, fmt
++struct S;
++impl core::fmt::Debug for S {
++    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
++        fn nested(s: &S, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result { s.fmt(f) }
++        fn deeper(s: &S, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
++            fn deepest(s: &S, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result { s.fmt(f) }
++            deepest(s, f)
++        }
++        nested(self, f)?;
++        deeper(self, f)?;
++        Ok(())
++    }
++}
++
++struct A;
++impl core::fmt::Debug for A {
++    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
++        fn nested(a: &A, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result { a.fmt(f) }
++        nested(self, f)
++    }
++}
++"#;
++
++fn collect_bodies(db: &Db, def_map: &DefMap, out: &mut Vec<DefWithBodyId>) {
++    for (_, module) in def_map.modules(db) {
++        let scope = module.scope(db);
++        for def in scope.declarations() {
++            match def {
++                ModuleDefId::FunctionId(it) => push_body(db, it.into(), out),
++                ModuleDefId::ConstId(it) => push_body(db, it.into(), out),
++                ModuleDefId::StaticId(it) => push_body(db, it.into(), out),
++                _ => {}
++            }
++        }
++        for impl_ in scope.impls() {
++            for &(_, item) in impl_.impl_items(db).items.iter() {
++                match item {
++                    AssocItemId::FunctionId(it) => push_body(db, it.into(), out),
++                    AssocItemId::ConstId(it) => push_body(db, it.into(), out),
++                    AssocItemId::TypeAliasId(_) => {}
++                }
++            }
++        }
++    }
++}
++
++fn push_body(db: &Db, body: DefWithBodyId, out: &mut Vec<DefWithBodyId>) {
++    out.push(body);
++    let blocks: Vec<_> = Body::of(db, body).blocks(db).map(|(_, map)| map).collect();
++    for map in blocks {
++        collect_bodies(db, map, out);
++    }
++}
++
++#[test]
++fn a_nested_item_uses_the_trait_of_its_enclosing_impl() {
++    let db = fixture::db(NESTED_IMPL_TRAIT).into_db();
++    blaze_query::db::attach(&db, || {
++        let mut bodies = Vec::new();
++        collect_bodies(&db, &crate_def_map(&db, fixture::test_crate(&db)), &mut bodies);
++        assert!(bodies.len() >= 4, "the fixture's bodies: {bodies:?}");
++        for body in bodies {
++            let infer = InferenceResult::of(&db, InferBodyId::DefWithBodyId(body));
++            let unresolved: Vec<_> = infer
++                .diagnostics()
++                .iter()
++                .filter(|it| matches!(it, InferenceDiagnostic::UnresolvedMethodCall { .. }))
++                .collect();
++            assert!(unresolved.is_empty(), "{body:?}: {unresolved:?}");
++        }
++    });
++}

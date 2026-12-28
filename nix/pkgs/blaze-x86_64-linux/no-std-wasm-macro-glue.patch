@@ -1,0 +1,66 @@
+blaze 0.20261105.4: the wasm glue of a proc macro builds in a `#![no_std]` crate.
+
+Blaze adds glue to each proc-macro crate it builds for wasm32-wasip1. The glue named `std::`,
+`Vec` and `::std::option::Option`. A `#![no_std]` crate has no `std` in its paths and only
+core's prelude, though every proc-macro crate links std. multiversion_no_op 1.0 is such a
+crate: it did not compile ("reaches 3 functions blaze could not compile"), and encoding_rs and
+the crates that use it stayed unchecked. Now the glue declares `extern crate std` in each of its
+modules and imports what it uses of std through `self::`, which works in every edition.
+
+check.sh builds a binary that uses a `#![no_std]` proc-macro crate.
+
+diff --git a/crates/blaze-macro-eval/guest/entry.rs b/crates/blaze-macro-eval/guest/entry.rs
+index 7f781bdc9..074503d32 100644
+--- a/crates/blaze-macro-eval/guest/entry.rs
++++ b/crates/blaze-macro-eval/guest/entry.rs
+@@ -7,7 +7,10 @@
+ // Every edition means 2015 and 2018 too, whose prelude has no `TryFrom`: a trait the 2015
+ // prelude lacks is named by its path (`<usize as std::convert::TryFrom<isize>>::try_from`),
+ // never called as `usize::try_from`, which resolves to nothing there (serde_derive 1.0.214,
+-// seq-macro, zerocopy-derive 0.7).
++// seq-macro, zerocopy-derive 0.7). A `#![no_std]` crate (multiversion_no_op 1.0) has no `std`
++// for a path to start from and only core's prelude, while its module links std as every
++// proc-macro crate's does: so the glue declares `std` in each of its modules and imports what
++// it uses of std's prelude, through `self::`, as a 2015 `use` path starts at the crate root.
+ //
+ // The bridge's `Buffer`, `Closure` and `BridgeConfig` are private to `proc_macro`; their
+ // `#[repr(C)]` layouts are mirrored here, as blaze's server checks them against the pinned
+@@ -17,7 +20,8 @@
+ #[doc(hidden)]
+ #[allow(warnings, clippy::all)]
+ pub mod __blaze_wasm_entry {
+-    use std::{mem::ManuallyDrop, panic};
++    extern crate std;
++    use self::std::{boxed::Box, mem::ManuallyDrop, panic, string::String, vec::Vec};
+ 
+     use super::listed;
+ 
+diff --git a/crates/blaze-macro-eval/src/wasm/glue.rs b/crates/blaze-macro-eval/src/wasm/glue.rs
+index d9f428770..364cb76bd 100644
+--- a/crates/blaze-macro-eval/src/wasm/glue.rs
++++ b/crates/blaze-macro-eval/src/wasm/glue.rs
+@@ -47,11 +47,12 @@ pub fn wasm_glue(db: &Db, krate: Crate) -> Result<String, String> {
+     text.push_str(MARK);
+     text.push_str(
+         "#[doc(hidden)]\n#[allow(warnings, clippy::all)]\npub mod __blaze_proc_macros {\n    \
+-         extern crate proc_macro as __blaze_proc_macro;\n\n    \
++         extern crate proc_macro as __blaze_proc_macro;\n    \
++         extern crate std;\n\n    \
+          /// The bridge's client of the macro at `index`, the macros numbered by the name each is\n    \
+          /// invoked by: made when asked, not in a static, as `Client::expand1` is no stable const fn.\n    \
+-         pub fn listed(index: u32) -> ::std::option::Option<__blaze_proc_macro::bridge::client::Client> {\n        \
+-         ::std::option::Option::Some(match index {\n",
++         pub fn listed(index: u32) -> self::std::option::Option<__blaze_proc_macro::bridge::client::Client> {\n        \
++         self::std::option::Option::Some(match index {\n",
+     );
+     for (at, (invoked, kind, function)) in functions.iter().enumerate() {
+         let expand = match kind {
+@@ -65,7 +66,7 @@ pub fn wasm_glue(db: &Db, krate: Crate) -> Result<String, String> {
+             invoked = invoked.as_str(),
+         );
+     }
+-    text.push_str("            _ => return ::std::option::Option::None,\n        })\n    }\n\n");
++    text.push_str("            _ => return self::std::option::Option::None,\n        })\n    }\n\n");
+     text.push_str(ENTRY);
+     text.push_str("}\n");
+     Ok(text)

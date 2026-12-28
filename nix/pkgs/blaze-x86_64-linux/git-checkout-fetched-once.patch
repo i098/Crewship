@@ -1,0 +1,62 @@
+diff --git a/crates/blaze-units/src/load/resolve.rs b/crates/blaze-units/src/load/resolve.rs
+index 944c3f6b..d253eef8 100644
+--- a/crates/blaze-units/src/load/resolve.rs
++++ b/crates/blaze-units/src/load/resolve.rs
+@@ -436,7 +436,11 @@ fn locate_all(
+         let checksum = checksums.get(&id).and_then(Option::as_deref);
+         match files.with_cx(|cx| sources.locate(cx, id, checksum))? {
+             Located::Here { manifest } => here.push((id, manifest)),
+-            Located::Needs(fetch) => needs.push(fetch),
++            Located::Needs(fetch) => {
++                if !needs.iter().any(|it: &Fetch| it.at == fetch.at) {
++                    needs.push(fetch);
++                }
++            }
+             Located::Failed(error) => failed.push((error, false)),
+             Located::Unfetched(error) => failed.push((error, true)),
+         }
+diff --git a/crates/blaze-units/src/load/tests.rs b/crates/blaze-units/src/load/tests.rs
+index ac6eac54..67eb9b51 100644
+--- a/crates/blaze-units/src/load/tests.rs
++++ b/crates/blaze-units/src/load/tests.rs
+@@ -1023,6 +1023,40 @@ fn a_locked_workspace_resolves_in_one_step_over_lent_bytes() {
+     ready(fixture.plan(view));
+ }
+ 
++#[test]
++fn a_git_source_of_many_locked_packages_is_fetched_once() {
++    let fixture = Fixture::new();
++    let url = "https://example.invalid/g.git";
++    let manifest = format!(
++        "[package]\nname = \"a\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n\
++         [dependencies]\ng1 = {{ git = \"{url}\", rev = \"{COMMIT}\" }}\n\
++         g2 = {{ git = \"{url}\", rev = \"{COMMIT}\" }}\n"
++    );
++    let source = format!("git+{url}?rev={COMMIT}#{COMMIT}");
++    let lock = format!(
++        "{HEADER}\n[[package]]\nname = \"a\"\nversion = \"0.1.0\"\ndependencies = [\n \"g1\",\n \"g2\",\n]\n\n\
++         [[package]]\nname = \"g1\"\nversion = \"0.1.0\"\nsource = \"{source}\"\n\n\
++         [[package]]\nname = \"g2\"\nversion = \"0.1.0\"\nsource = \"{source}\"\n"
++    );
++    let files = [
++        ("ws/Cargo.toml", manifest.as_str()),
++        ("ws/Cargo.lock", lock.as_str()),
++        ("ws/src/lib.rs", ""),
++    ];
++    let Planned::Needs(fetches) = fixture.plan(fixture.open(&ask(&files))) else {
++        panic!("a locked git package not mounted is a fetch");
++    };
++    assert_eq!(fetches.len(), 1, "{fetches:?}");
++    assert_eq!(fetches[0].url, url);
++    assert_eq!(fetches[0].kind, FetchKind::Git { commit: COMMIT.to_owned() });
++    assert!(
++        fetches[0].at.starts_with(&format!("{SOURCES}/git/checkouts/"))
++            && fetches[0].at.ends_with(&format!("/{COMMIT}")),
++        "{}",
++        fetches[0].at
++    );
++}
++
+ #[test]
+ fn without_a_lock_file_the_index_is_fetched_first_and_the_lock_written() {
+     let fixture = Fixture::new();

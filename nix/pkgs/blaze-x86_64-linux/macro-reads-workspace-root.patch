@@ -1,0 +1,325 @@
+blaze 0.20261105.4: a workspace member's proc macro reads below the directory it runs in, the
+workspace's root.
+
+A wasm proc macro could read below the calling crate's CARGO_MANIFEST_DIR and OUT_DIR only.
+Cargo runs rustc for a workspace member in the workspace's root, and a macro may read the
+workspace's files there. rust-embed's `#[derive(RustEmbed)]` with `#[folder = "../../assets"]`
+in a member lists, reads and hashes each file of a folder outside its package. Under blaze the
+expansion stopped at the folder: "reads `…/assets`, outside the directories a proc macro may
+read". Now the directory the macro runs in is a third root: a workspace member's is its
+workspace's root, and any other crate's is its package, which is a root already. A build script
+sees the workspace too (docs/cargo.md, "Build scripts and proc macros run in a sandbox").
+
+What the macro reads there is noted as each read is, so the expansion is keyed by it and runs
+again when a file it read or a directory it listed changes. Its result is kept for this checkout
+alone, as for each expansion that reads outside its crate's roots. A path above the working
+directory is still refused.
+
+The changed test reads and lists the working directory outside the package and is refused a
+file above it. The added test opens every relative path of up to four names in a workspace with
+links out and back in and a folder beside it whose name starts with the workspace's: a path
+opens when fs::canonicalize puts it in a root, and is refused otherwise. check.sh builds a crate whose `#[derive(RustEmbed)]` embeds its workspace's assets
+(crates/embed-workspace-assets).
+
+diff --git a/crates/blaze-macro-eval/src/os.rs b/crates/blaze-macro-eval/src/os.rs
+index 3151f1fa6..78123668e 100644
+--- a/crates/blaze-macro-eval/src/os.rs
++++ b/crates/blaze-macro-eval/src/os.rs
+@@ -4,8 +4,8 @@
+ //! read ([`Os::seen`]), as a native sandbox's trace keys a build script's run.
+ //!
+ //! The rules are the proc-macro sandbox's, on the real paths: the macro reads below the calling
+-//! crate's `CARGO_MANIFEST_DIR` and `OUT_DIR` and nothing else, writes nothing, and sets no
+-//! variable.
++//! crate's `CARGO_MANIFEST_DIR` and `OUT_DIR` and the directory it runs in (a workspace
++//! member's is its workspace's root) and nothing else, writes nothing, and sets no variable.
+ //! A path outside them fails with `EACCES` and is noted as refused, which is not an input: the
+ //! refusal is the same every run. One where nothing is fails as missing and is an input, as a
+ //! missing path in them is; a look at a directory above them says it is a directory. A write,
+@@ -258,8 +258,8 @@ pub(crate) struct Os<'a> {
+ 
+ impl<'a> Os<'a> {
+     /// `env` is the calling crate's (`ProcMacroCall::env`): what the macro's `getenv` answers.
+-    /// It may read under `CARGO_MANIFEST_DIR` and `OUT_DIR` of `env`, and nothing else. A
+-    /// relative path starts at `cwd`, the call's directory ([`Os::cwd`]).
++    /// It may read under `CARGO_MANIFEST_DIR` and `OUT_DIR` of `env` and under `cwd`, and
++    /// nothing else. A relative path starts at `cwd`, the call's directory ([`Os::cwd`]).
+     pub(crate) fn in_dir(env: &'a Env, cwd: &'a str) -> Os<'a> {
+         Os {
+             env,
+diff --git a/crates/blaze-macro-eval/src/os/files.rs b/crates/blaze-macro-eval/src/os/files.rs
+index 34d68a366..ee6e4ae9e 100644
+--- a/crates/blaze-macro-eval/src/os/files.rs
++++ b/crates/blaze-macro-eval/src/os/files.rs
+@@ -45,9 +45,11 @@ const ZEROS: [u8; DIRENT_MAX] = [0; DIRENT_MAX];
+ pub(super) const MANIFEST_DIR: &str = "CARGO_MANIFEST_DIR";
+ pub(super) const OUT_DIR: &str = "OUT_DIR";
+ 
+-/// The directories a macro may read, each its real path.
++/// The directories a macro may read, each its real path: its crate's `CARGO_MANIFEST_DIR` and
++/// `OUT_DIR`, then the working directory ([`Os::cwd`]). A path is walked from the first that
++/// holds it, so one in the package from the package.
+ pub(super) struct Roots {
+-    dirs: [Option<String>; 2],
++    dirs: [Option<String>; 3],
+ }
+ 
+ impl Roots {
+@@ -295,14 +297,15 @@ pub(super) fn ino_of(path: &[u8]) -> u64 {
+ 
+ impl<'a> Os<'a> {
+     /// The roots, found and noted on the first path: which directories may be read depends on
+-    /// the two variables, so an expansion that reads a path is keyed by them.
++    /// the two variables, so an expansion that reads a path is keyed by them, and on the
++    /// working directory, which its key holds already.
+     fn ready(&mut self) {
+         if self.roots.is_some() {
+             return;
+         }
+         self.trace.note(Noted::Seen(Seen::Env), MANIFEST_DIR);
+         self.trace.note(Noted::Seen(Seen::Env), OUT_DIR);
+-        let mut dirs = [None, None];
++        let mut dirs = [None, None, None];
+         for (dir, name) in dirs.iter_mut().zip([MANIFEST_DIR, OUT_DIR]) {
+             let Some((_, value)) = self.env.iter().find(|it| it.0 == name) else { continue };
+             if !value.starts_with('/') {
+@@ -315,6 +318,13 @@ impl<'a> Os<'a> {
+                 *dir = Some(self.real.clone());
+             }
+         }
++        // A workspace member's working directory is its workspace's root, which cargo runs
++        // rustc in and a build script may read (docs/cargo.md): a macro reads the workspace's
++        // files outside its package there, as rust-embed's `#[folder = "../../assets"]` in
++        // a gpui app's theme crate. Any other crate's is its package, a root already.
++        self.find_cwd();
++        // clone: setup, once per expansion that reads a path
++        dirs[2] = self.cwd_real.clone().flatten();
+         self.roots = Some(Roots { dirs });
+     }
+ 
+@@ -406,8 +416,8 @@ impl<'a> Os<'a> {
+         // A look at the working directory itself (wasi-libc's `chdir` makes one before it
+         // enters it, `stat(".")` another) says it is a directory, as it is for rustc's process:
+         // nothing the key does not hold, so it is noted as nothing, read nowhere and refused
+-        // nowhere, even when the directory is outside the roots (a workspace's root). What is
+-        // in it is not answered: a listing or an open of it is walked and checked as any path.
++        // nowhere. What is in it is not answered: a listing or an open of it is walked and
++        // checked as any path.
+         if seen == Seen::Looked {
+             self.find_cwd();
+             if let Some(Some(cwd)) = &self.cwd_real
+@@ -494,9 +504,10 @@ impl<'a> Os<'a> {
+         // alloc: error path
+         Stop(format!(
+             "reads `{path}`{real}, outside the directories a proc macro may read: its crate's \
+-             {MANIFEST_DIR} (`{}`) and {OUT_DIR} (`{}`)",
++             {MANIFEST_DIR} (`{}`) and {OUT_DIR} (`{}`), and the directory it runs in (`{}`)",
+             root(0),
+-            root(1)
++            root(1),
++            root(2)
+         ))
+     }
+ 
+diff --git a/crates/blaze-macro-eval/src/os/tests.rs b/crates/blaze-macro-eval/src/os/tests.rs
+index 969a0045c..1fe47db3b 100644
+--- a/crates/blaze-macro-eval/src/os/tests.rs
++++ b/crates/blaze-macro-eval/src/os/tests.rs
+@@ -170,12 +170,17 @@ fn a_file_in_the_package_is_read_whole_and_noted() {
+ 
+ /// A workspace member's macro runs where cargo runs rustc for it, the workspace's root,
+ /// outside its package: a relative path starts there, a look at `.` says it is a directory and
+-/// is noted as nothing, and what is in it outside the package is still refused.
++/// is noted as nothing, and what is in it is read and noted, as rust-embed's
++/// `#[folder = "../../assets"]` in a gpui app's theme crate reads the workspace's assets. What
++/// is above it is still refused.
+ #[test]
+-fn a_relative_path_starts_at_the_calls_directory_and_only_the_roots_are_read() {
++fn a_relative_path_starts_at_the_calls_directory_and_what_is_below_it_is_read() {
+     let scratch = Scratch::new("cwd");
+     let env = scratch.env();
+     let top = scratch.top.to_str().unwrap().to_owned();
++    let above = scratch.top.with_extension("above");
++    fs::write(&above, "not the workspace's").unwrap();
++    let above_path = above.to_str().unwrap().to_owned();
+     let Some(mut run) = Run::in_dir(&env, &top) else { return };
+     let fd = run.open("pkg/data/a.txt", 0).unwrap();
+     assert_eq!(fd, 3, "a path relative to the workspace's root, into the package, is read");
+@@ -209,15 +214,127 @@ fn a_relative_path_starts_at_the_calls_directory_and_only_the_roots_are_read() {
+         run.call(Call::Getcwd, &[&0u64.to_le_bytes(), &0u64.to_le_bytes()], 8).unwrap() as u64;
+     assert_eq!(run.g.read_c_str(cwd, 4096).unwrap(), top.as_bytes());
+ 
+-    assert_eq!(
+-        run.open("secret.txt", 0).unwrap(),
+-        -1,
+-        "a file of the workspace's root outside the package"
++    let fd = run.open("secret.txt", 0).unwrap();
++    assert_eq!(fd, 4, "a file of the workspace's root outside the package is read");
++    assert_eq!(run.read(fd, buf, 64), 9);
++    assert_eq!(run.g.read(buf, 9).unwrap(), b"not yours");
++    assert!(run.seen().contains(&(Seen::Read, scratch.secret.clone())), "{:?}", run.seen());
++    let dir = run.call(Call::Opendir, &[&dot.to_le_bytes()], 8).unwrap() as u64;
++    assert_ne!(dir, 0, "the working directory outside the package is listed");
++    let layout = run.t.dirent_layout();
++    let mut names = Vec::new();
++    loop {
++        let entry = run.call(Call::Readdir, &[&dir.to_le_bytes()], 8).unwrap() as u64;
++        if entry == 0 {
++            break;
++        }
++        let name = run.g.read_c_str(entry + layout.name as u64, 256).unwrap();
++        names.push(String::from_utf8(name.to_vec()).unwrap());
++    }
++    assert_eq!(names, [".", "..", "out", "pkg", "secret.txt"]);
++    assert!(run.seen().contains(&(Seen::Listed, top.clone())), "{:?}", run.seen());
++
++    let opened_above = run.open(&above_path, 0).unwrap();
++    let errno = run.g.errno;
++    fs::remove_file(&above).unwrap();
++    assert_eq!(opened_above, -1, "a file above the working directory");
++    assert_eq!(errno, run.errno(Errno::Acces));
++    assert_eq!(run.os.refused().collect::<Vec<_>>(), [above_path.as_str()]);
++}
++
++/// The rule of the roots (docs/cargo.md, "Build scripts and proc macros run in a sandbox"),
++/// for every relative path of up to four names in a workspace with links out of it and back
++/// in and a folder beside it whose name starts with its own: a macro that runs in the
++/// workspace's root opens a path only when its real path is in its package, its OUT_DIR or
++/// that root, and each other path where something is is refused. The kernel's answer
++/// (`fs::canonicalize`) says where each path leads.
++#[cfg(unix)]
++#[test]
++fn every_path_of_up_to_four_names_opens_only_what_is_below_a_root() {
++    let scratch = Scratch::new("every-path");
++    let top = &scratch.top;
++    let ws = top.join("ws");
++    fs::create_dir_all(ws.join("pkg")).unwrap();
++    fs::create_dir_all(top.join("wsx")).unwrap();
++    fs::write(ws.join("root.txt"), "the workspace's").unwrap();
++    fs::write(ws.join("pkg/a.txt"), "the package's").unwrap();
++    fs::write(top.join("wsx/x.txt"), "beside the workspace").unwrap();
++    std::os::unix::fs::symlink("..", ws.join("up")).unwrap();
++    std::os::unix::fs::symlink("../root.txt", ws.join("pkg/back")).unwrap();
++    std::os::unix::fs::symlink("../../secret.txt", ws.join("pkg/escape")).unwrap();
++    let pkg = ws.join("pkg");
++    let mut env = Env::default();
++    env.set(MANIFEST_DIR, pkg.to_str().unwrap().to_owned());
++    env.set(OUT_DIR, scratch.out.clone());
++    let roots = [pkg, PathBuf::from(&scratch.out), ws.clone()];
++    let cwd = ws.to_str().unwrap();
++    let names = [
++        "..",
++        ".",
++        "ws",
++        "wsx",
++        "pkg",
++        "out",
++        "up",
++        "back",
++        "escape",
++        "root.txt",
++        "a.txt",
++        "x.txt",
++        "secret.txt",
++        "gen.rs",
++    ];
++    let mut paths = Vec::new();
++    let mut longest = vec![String::new()];
++    for _ in 0..4 {
++        longest = longest
++            .iter()
++            .flat_map(|path| {
++                names.iter().map(move |name| match path.is_empty() {
++                    true => (*name).to_owned(),
++                    false => format!("{path}/{name}"),
++                })
++            })
++            .collect();
++        paths.extend(longest.iter().cloned());
++    }
++    let (mut read, mut refused, mut missing) = (0, 0, 0);
++    for path in &paths {
++        let real = fs::canonicalize(ws.join(path)).ok();
++        for wasm in [false, true] {
++            let run = if wasm { Run::wasm_in(&env, cwd) } else { Run::in_dir(&env, cwd) };
++            let Some(mut run) = run else { return };
++            let opened = run.open(path, 0);
++            match &real {
++                None => {
++                    assert_eq!(opened.unwrap(), -1, "{path}: nothing is there");
++                    missing += 1;
++                }
++                Some(real) if roots.iter().any(|root| real.starts_with(root)) => {
++                    assert!(opened.unwrap() >= 0, "{path}: {real:?} is below a root");
++                    assert_eq!(run.os.refused().count(), 0, "{path}");
++                    read += 1;
++                }
++                Some(real) => {
++                    let real = real.to_str().unwrap();
++                    if wasm {
++                        let stop = opened.unwrap_err();
++                        assert!(stop.0.contains(&format!("`{real}`")), "{path}: {}", stop.0);
++                    } else {
++                        assert_eq!(opened.unwrap(), -1, "{path}: {real} is outside the roots");
++                        assert_eq!(run.g.errno, run.errno(Errno::Acces), "{path}");
++                        assert_eq!(run.os.refused().collect::<Vec<_>>(), [real], "{path}");
++                    }
++                    refused += 1;
++                }
++            }
++        }
++    }
++    assert_eq!(paths.len(), 14 + 14 * 14 + 14 * 14 * 14 + 14 * 14 * 14 * 14);
++    assert!(
++        read > 0 && refused > 0 && missing > 0,
++        "{read} read, {refused} refused, {missing} missing"
+     );
+-    assert_eq!(run.g.errno, run.errno(Errno::Acces));
+-    let listed = run.call(Call::Opendir, &[&dot.to_le_bytes()], 8).unwrap();
+-    assert_eq!(listed, 0, "the working directory outside the package is not listed");
+-    assert_eq!(run.os.refused().collect::<Vec<_>>(), [scratch.secret.as_str(), top.as_str()]);
+ }
+ 
+ #[test]
+diff --git a/crates/blaze-macro-eval/src/wasm/wasi.rs b/crates/blaze-macro-eval/src/wasm/wasi.rs
+index 1264d7345..c6d001bb2 100644
+--- a/crates/blaze-macro-eval/src/wasm/wasi.rs
++++ b/crates/blaze-macro-eval/src/wasm/wasi.rs
+@@ -19,16 +19,16 @@
+ //! - `/` is the one preopened directory, so every path the macro names reaches the host (wasi-libc
+ //!   hands it over relative to `/`) instead of failing inside libc untraced. Each is served by
+ //!   the evaluator's own files ([`Os`]'s `os/files.rs`): walked on the real file system, read
+-//!   below the calling crate's `CARGO_MANIFEST_DIR` and `OUT_DIR` only, noted so the expansion
+-//!   is keyed by what it read, and a span each. A path outside them stops the expansion, naming
+-//!   it, unless nothing is there, which answers as missing, or it is a look at a directory
+-//!   above them, which answers as a directory; a write stops it too. A file the macro opens is
+-//!   descriptor [`ROOT_FD`] + 1 and up.
++//!   below the calling crate's `CARGO_MANIFEST_DIR` and `OUT_DIR` and the directory cargo runs
++//!   rustc in only, noted so the expansion is keyed by what it read, and a span each. A path
++//!   outside them stops the expansion, naming it, unless nothing is there, which answers as
++//!   missing, or it is a look at a directory above them, which answers as a directory; a write
++//!   stops it too. A file the macro opens is descriptor [`ROOT_FD`] + 1 and up.
+ //!   wasi-libc makes a relative path absolute against its own working directory before the
+ //!   host sees it, so the glue enters the directory cargo runs rustc in (`Os::current_dir`,
+ //!   through the bridge's `current_dir`) before its macro runs: a relative path then starts
+-//!   where it starts under rustc. `chdir`'s look at that directory is answered as a directory
+-//!   even when it is outside the roots (a workspace's root); what is in it is not.
++//!   where it starts under rustc. `chdir`'s look at that directory is answered as a directory,
++//!   noted as nothing.
+ //! - A wait (`poll_oneoff`, which `thread::sleep` makes) or an exit stops the expansion.
+ //!
+ //! [`Os`]: crate::os::Os
+diff --git a/docs/cargo.md b/docs/cargo.md
+index 78d103bfa..4eca5c177 100644
+--- a/docs/cargo.md
++++ b/docs/cargo.md
+@@ -878,7 +878,8 @@ error naming the crate and the import. The bridge's requests reach blaze's own s
+ `usize` in eight bytes from every client, as the pinned bridge encodes it (`MAX_USIZE_SIZE`,
+ `src/wire.rs`). The WASI calls see blaze-macro-eval's machine and are traced
+ (`src/wasm/wasi.rs`, `src/os.rs`): the macro opens and reads files and directories, but only
+-below the calling crate's `CARGO_MANIFEST_DIR` and `OUT_DIR`; it writes nothing (a path opened
++below the calling crate's `CARGO_MANIFEST_DIR` and `OUT_DIR` and the directory cargo runs rustc
++in, which is a workspace member's workspace root; it writes nothing (a path opened
+ to create, truncate, append or write stops the expansion naming it), sets no variable and makes
+ no system call blaze has no shim for. The glue's `getenv` replaces wasi-libc's, which reads the
+ whole environment on its first call, and asks the host one variable at a time (the bridge's
