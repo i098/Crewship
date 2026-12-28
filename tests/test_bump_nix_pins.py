@@ -1558,3 +1558,43 @@ def test_property_blaze_offline_picks_newest_mature_x86_64_release() -> None:
         assert entry is not None
         assert bmp.parse_iso8601(entry["published_at"]) == newest
         assert f"v{entry['version']}" in {t for p, t in expected if p == newest}
+
+
+def test_bump_nix_pins_workflow_gates_lanes_without_job_level_matrix_if(tmp_path: Path) -> None:
+    import os
+
+    import yaml
+
+    wf = yaml.safe_load((ROOT / ".github/workflows/bump-nix-pins.yml").read_text(encoding="utf-8"))
+    job = wf["jobs"]["bump"]
+    assert "matrix." not in str(job.get("if", ""))
+    steps = job["steps"]
+    gate = next(s for s in steps if s.get("id") == "gate")
+    for step in steps[1:]:
+        assert "steps.gate.outputs.run == 'true'" in str(step.get("if", "")), step["name"]
+    bump_step = next(s for s in steps if s.get("id") == "bump")
+    assert bump_step["env"]["ONLY"] == "${{ steps.gate.outputs.only }}"
+
+    cases = [
+        ("", "", "true", ""),
+        ("blaze-offline", "", "true", "blaze-offline"),
+        ("", "omp", "true", "omp"),
+        ("blaze-offline", "omp", "false", ""),
+        ("", "blaze-offline", "false", ""),
+        ("blaze-offline", "blaze-offline", "true", "blaze-offline"),
+        ("", "omp, blaze-offline", "true", "omp"),
+        ("blaze-offline", "omp, blaze-offline", "true", "blaze-offline"),
+    ]
+    out_file = tmp_path / "out"
+    for lane, raw, want_run, want_only in cases:
+        out_file.write_text("", encoding="utf-8")
+        res = subprocess.run(
+            ["bash", "-e", "-c", gate["run"]],
+            env={**os.environ, "LANE_ONLY": lane, "INPUT_ONLY": raw, "GITHUB_OUTPUT": str(out_file)},
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert res.returncode == 0, res.stderr
+        kv = dict(line.split("=", 1) for line in out_file.read_text(encoding="utf-8").splitlines())
+        assert kv == {"run": want_run, "only": want_only}, (lane, raw, kv)
