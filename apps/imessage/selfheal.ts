@@ -10,8 +10,6 @@ import { basename, dirname, join, relative } from "node:path";
 import { pathToFileURL } from "node:url";
 import { ensureStateDir, readActive, stateDir } from "./ownership.ts";
 
-export { stateDir };
-
 type Env = Record<string, string | undefined>;
 type State = { pending: boolean; fails: number; alerted: boolean; deployAlerted: boolean; checkAlerted: boolean };
 
