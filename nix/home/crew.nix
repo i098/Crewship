@@ -10,6 +10,13 @@
 let
   inherit (cs.doc) user home workspace;
   firstmateDir = "${workspace}/firstmate";
+  imessageCredentialFileExpr =
+    if lib.hasPrefix "${home}/" cs.imessage.credentialFile
+    then ''"$HOME/"${lib.escapeShellArg (lib.removePrefix "${home}/" cs.imessage.credentialFile)}''
+    else lib.escapeShellArg cs.imessage.credentialFile;
+  imessageRelayAssign =
+    lib.optionalString (cs.imessage.alertRelayCmd != null)
+      "FM_IMESSAGE_ALERT_RELAY_CMD=${lib.escapeShellArg cs.imessage.alertRelayCmd} ";
   manageUserUnitsScript = pkgs.writeScript "crewship-manage-user-units" ''
     #!${pkgs.python3}/bin/python3
     import hashlib
@@ -195,16 +202,15 @@ let
               exit 1
             }
           }
-          credential_file="$HOME/.config/credstore.encrypted/photon-project-secret.cred"
+          credential_file=${imessageCredentialFileExpr}
           has_credentials=0
-          skip_reason="PHOTON_PROJECT_ID is not set or the photon-project-secret credential file is missing or empty"
+          skip_reason="PHOTON_PROJECT_ID is not set or the ${cs.imessage.credentialName} credential file is missing or empty"
+          export FM_IMESSAGE_PORT=${lib.escapeShellArg (toString cs.imessage.port)}
           bun_bin="${cs.callPkg ../pkgs/bun.nix { }}/bin/bun"
           alert_deploy() {
             [ -x "$HOME/.local/bin/imessage-selfheal.ts" ] || return 0
-            # Keep unrelated switches passing, but surface alert-script failures on stderr instead of discarding them.
-            # FM_IMESSAGE_SEND=false writes the status file directly so activation never waits on a live bridge.
             arc=0
-            FM_HOME="${firstmateDir}" FM_IMESSAGE_SEND=false "$bun_bin" "$HOME/.local/bin/imessage-selfheal.ts" "$@" || arc=$?
+            FM_HOME="${firstmateDir}" ${imessageRelayAssign}"$bun_bin" "$HOME/.local/bin/imessage-selfheal.ts" "$@" || arc=$?
             if [ "$arc" -ne 0 ]; then
               echo "crewship: warning: imessage-selfheal.ts $* exited $arc" >&2
             fi
@@ -226,7 +232,7 @@ let
             fi
           fi
           if [ "$has_credentials" -eq 0 ]; then
-            if [ "$skip_reason" = "PHOTON_PROJECT_ID is not set or the photon-project-secret credential file is missing or empty" ]; then
+            if [ "$skip_reason" = "PHOTON_PROJECT_ID is not set or the ${cs.imessage.credentialName} credential file is missing or empty" ]; then
               echo "crewship: iMessage deploy skipped: $skip_reason" >&2
             fi
             alert_deploy deploy-failed "$skip_reason"
