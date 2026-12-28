@@ -72,6 +72,17 @@ in
     };
   };
 
+  options.crewship.keySweep = {
+    enable = mkOption {
+      type = types.bool;
+      default = false;
+      description = ''
+        Install the daily plain-text key sweep service, its timer, `/usr/local/lib/crew-key-sweep`,
+        and `/usr/local/share/crew-key-sweep/UNDO`. Defaults to `profiles.agents`.
+      '';
+    };
+  };
+
   options.crewship.tmpInodeGuard = {
     enable = mkOption {
       type = types.bool;
