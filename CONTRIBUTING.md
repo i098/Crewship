@@ -264,8 +264,11 @@ Match the template headings and checklist text exactly, and run the body checker
 Every ship worker also runs the pre-push PR check before opening a PR:
 
 ```bash
-python3 scripts/check_pr.py /tmp/pr-body.md [--base origin/main] [--no-ui] [--title "<PR title>"]
+python3 scripts/check_pr.py /tmp/pr-body.md [--base origin/main] [--head HEAD] [--no-ui] [--title "<PR title>"]
+python3 scripts/check_pr.py --pre-queue [BODY_FILE] [--base origin/main] [--head HEAD] [--title "<PR title>"]
 ```
+
+`--pre-queue` runs the batch checks locally before a branch is queued: commit format, closing keywords, `pr.d/` answers for every commit (`check_pr_body.py --each-commit`), `towncrier check --compare-with <base>`, `ruff check .`, `bun blueprint/config/omp-quality-gate.ts` (`sentrux gate`), `fallow audit --base <base>`, `ratchet check --ci --base <base>`, and touched Nix checks when `nix/**`, `flake.*`, or `.github/workflows/nix.yml` change. Every check fails closed: a missing tool or non-zero exit fails the run. CodeQL still runs through GitHub default setup.
 
 It fails when a commit subject in `base..HEAD` is not Conventional Commits (`<type>[(<scope>)][!]: <text>`, 100 characters at most, no final period). It also accepts `no-mistakes(<step>): <text>` subjects from the no-mistakes pipeline.
 The allowed types are `build`, `chore`, `ci`, `docs`, `feat`, `fix`, `perf`, `refactor`, `revert`, `style`, and `test`.
@@ -289,6 +292,7 @@ The description does not hold each change's filled template, so every change com
    ```
 
 3. Commit the file with the change. The batch merges each change as its own commit, so the file must be in that commit.
+4. Run `python3 scripts/check_pr.py --pre-queue --base origin/main` before queueing the branch.
 
 After a batch merges to `main`, the `close merged issues` workflow reads the `pr.d/` files that merge added, closes each issue named by an opening `Closes`, `Fixes` or `Resolves` line when it is still open, and comments the fixing commit. `Refs #N` lines stay open, and an issue that a single pull request already closed is skipped.
 
