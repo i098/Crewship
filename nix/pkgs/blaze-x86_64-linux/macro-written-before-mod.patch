@@ -1,0 +1,247 @@
+blaze 0.20261105.4: a `macro_rules!` that a macro called by path writes is in scope in the
+modules declared after it.
+
+blaze gives a child module its parent's textual scope when it collects the `mod`. A macro called
+by path, such as `$crate::define!{ .. }`, resolves only after every `mod` of the crate was
+collected, so a `macro_rules!` that it writes reached no child module: "cannot find macro
+`this_macro_is_private` in this scope" in macro_rules_attribute 0.2.3, whose
+`attribute_alias!` writes that macro before its `mod nested_derive`. Now a macro call that finds
+nothing else looks in the modules around its own, for a macro that stands before the `mod` that
+leads to the call.
+
+One expectation of blaze's own tests grows by two lines: a call of a macro that nothing defines,
+`derive` in a test crate with no `core`, now also reads the textual scopes of the modules around.
+
+diff --git a/crates/hir-def/src/nameres.rs b/crates/hir-def/src/nameres.rs
+index 2270766f..1681d1f5 100644
+--- a/crates/hir-def/src/nameres.rs
++++ b/crates/hir-def/src/nameres.rs
+@@ -1397,6 +1397,39 @@ impl DefMap {
+ }
+ 
+ impl DefMap {
++    /// The `macro_rules!` called `name` that a module around `module` defines before the `mod`
++    /// that leads to it, the nearest one's latest. A child starts with the textual scope its
++    /// parent has when the child is declared, so only one that a macro resolved later wrote is
++    /// found here and not in the child: macro_rules_attribute's `attribute_alias!` defines its
++    /// `this_macro_is_private!` through `$crate::..!`, for the `mod nested_derive` after it.
++    ///
++    /// A macro in another file than the `mod` has no known place before it, so it is not found.
++    pub(crate) fn legacy_macro_around<'db>(
++        &self,
++        db: &'db Db,
++        module: ModuleIdLt<'db>,
++        name: &Name,
++    ) -> Option<MacroId> {
++        let mut child = self.module(db, module);
++        while let Some(parent) = child.parent {
++            let parent = self.module(db, parent);
++            if let Some(defined) = parent.legacy_macro_in_scope(db, name) {
++                let declaration = child.origin.declaration()?;
++                let declaration =
++                    SourcePosition::new(db, declaration.file_id, declaration.to_range(db));
++                let before = |it: &MacroId| {
++                    SourcePosition::of_macro(db, *it)
++                        .is_some_and(|it| it.before(&declaration) == Some(true))
++                };
++                if let Some(found) = defined.iter().rev().copied().find(before) {
++                    return Some(found);
++                }
++            }
++            child = parent;
++        }
++        None
++    }
++
+     /// The `macro_rules!` that `name` is in the textual scope of `module`: the latest one of
+     /// this map, or the latest one an enclosing block defines before the block inside it.
+     pub(crate) fn legacy_macro_in_textual_scope<'db>(
+@@ -1478,10 +1511,14 @@ impl SourcePosition {
+ 
+     /// Whether this is before `other` in the innermost file both are in.
+     fn precedes(&self, other: &Self) -> bool {
+-        let shared = self.0.iter().find_map(|(file, offset)| {
++        self.before(other).unwrap_or(true)
++    }
++
++    /// [`Self::precedes`], `None` where no file holds both.
++    fn before(&self, other: &Self) -> Option<bool> {
++        self.0.iter().find_map(|(file, offset)| {
+             other.0.iter().find(|it| it.0 == *file).map(|it| *offset < it.1)
+-        });
+-        shared.unwrap_or(true)
++        })
+     }
+ }
+ 
+diff --git a/crates/hir-def/src/nameres/path_resolution.rs b/crates/hir-def/src/nameres/path_resolution.rs
+index 2f0003fb..c76c810d 100644
+--- a/crates/hir-def/src/nameres/path_resolution.rs
++++ b/crates/hir-def/src/nameres/path_resolution.rs
+@@ -927,6 +927,17 @@ impl DefMap {
+         if !in_block_root {
+             res = res.or(self.resolve_in_prelude_reading(db, name, reads));
+         }
++        // For a macro call only, which expects a kind of macro. An import does not: it is
++        // resolved along the import graph, which has no edge to the modules around its own.
++        // Only an import is retried by its `PathRead`s, so this reports none.
++        if !types_only && expected_macro_subns.is_some() && res.macros.is_none() {
++            let around = self
++                .legacy_macro_around(db, module, keyed)
++                .filter(|&id| sub_namespace_match(db, id, expected_macro_subns));
++            if let Some(around) = around {
++                res = res.or(PerNs::macros(around, Visibility::Public, None));
++            }
++        }
+         res
+     }
+ 
+diff --git a/crates/hir-def/src/nameres/tests/incremental.rs b/crates/hir-def/src/nameres/tests/incremental.rs
+index b28c6389..90e0346f 100644
+--- a/crates/hir-def/src/nameres/tests/incremental.rs
++++ b/crates/hir-def/src/nameres/tests/incremental.rs
+@@ -418,6 +418,8 @@ pub struct S {}
+                 "deferred_item_shape",
+                 "MacroCallId::macro_arg",
+                 "EditionedFileId::parse_errors",
++                "ScopeInput::legacy_macro",
++                "ScopeInput::legacy_macro",
+             ]
+         "#]],
+     );
+diff --git a/crates/hir-def/src/nameres/tests/macros.rs b/crates/hir-def/src/nameres/tests/macros.rs
+index f2f81148..949048c1 100644
+--- a/crates/hir-def/src/nameres/tests/macros.rs
++++ b/crates/hir-def/src/nameres/tests/macros.rs
+@@ -458,6 +458,73 @@ macro_rules! m {
+     // FIXME: should not expand. legacy macro scoping is not implemented.
+ }
+ 
++/// The Rust Reference's textual scope: a `macro_rules!` of a module around a call's is in scope
++/// there exactly when it stands before the `mod` that leads to the call, also when a macro
++/// called by path wrote it, which resolves only after every `mod` was collected, as
++/// macro_rules_attribute 0.2.3's `this_macro_is_private!` is. Here `a` is a module of the root
++/// and `b` one of `a`.
++#[test]
++fn a_macro_of_a_module_around_is_in_scope_exactly_after_its_definition() {
++    const DEFINITIONS: [&str; 4] = [
++        "macro_rules! late { ($i:ident) => { pub struct $i; } }",
++        "crate::write1! { late }",
++        "crate::write2! { late }",
++        "crate::write3! { late }",
++    ];
++    // Where the definition stands, and whether the calls in `a` and in `b` see it. A call sees
++    // a later macro of its own module too, so the call in `a` is left out for those.
++    const PLACES: [(&str, Option<bool>, bool); 4] = [
++        ("root before a", Some(true), true),
++        ("root after a", Some(false), false),
++        ("a before b", None, true),
++        ("a after b", None, false),
++    ];
++    for definition in DEFINITIONS {
++        for (place, in_a, in_b) in PLACES {
++            for files in [false, true] {
++                let at = |it: &str| if it == place { definition } else { "" };
++                let call_in_a = if in_a.is_some() { "late!(InA);" } else { "" };
++                let b = "late!(InB);";
++                let a = |b: &str| {
++                    format!("{call_in_a}\n{}\n{b}\n{}", at("a before b"), at("a after b"))
++                };
++                let (mod_a, file_a, file_b) = match files {
++                    false => (format!("mod a {{ {} }}", a(&format!("mod b {{ {b} }}"))), None, None),
++                    true => ("mod a;".to_owned(), Some(a("mod b;")), Some(b)),
++                };
++                let mut text = format!(
++                    r#"
++//- /main.rs crate:main
++#[macro_export]
++macro_rules! write1 {{
++    ($mac:ident) => {{ macro_rules! $mac {{ ($i:ident) => {{ pub struct $i; }} }} }}
++}}
++#[macro_export]
++macro_rules! write2 {{ ($mac:ident) => {{ $crate::write1! {{ $mac }} }} }}
++#[macro_export]
++macro_rules! write3 {{ ($mac:ident) => {{ $crate::write2! {{ $mac }} }} }}
++{}
++{mod_a}
++{}
++"#,
++                    at("root before a"),
++                    at("root after a"),
++                );
++                if let (Some(a), Some(b)) = (file_a, file_b) {
++                    text.push_str(&format!("//- /a.rs\n{a}\n//- /a/b.rs\n{b}\n"));
++                }
++                let map = render_crate_def_map(&text);
++                let case = format!("{definition} in {place}, files: {files}:\n{map}");
++                assert!(map.contains("\ncrate::a::b\n"), "{case}");
++                assert_eq!(map.contains("- InB : type value"), in_b, "the call in b, {case}");
++                if let Some(in_a) = in_a {
++                    assert_eq!(map.contains("- InA : type value"), in_a, "the call in a, {case}");
++                }
++            }
++        }
++    }
++}
++
+ #[test]
+ fn plain_macros_are_legacy_textual_scoped() {
+     check(
+diff --git a/crates/hir-def/src/nameres/uses.rs b/crates/hir-def/src/nameres/uses.rs
+index b3169c54..8eec101f 100644
+--- a/crates/hir-def/src/nameres/uses.rs
++++ b/crates/hir-def/src/nameres/uses.rs
+@@ -290,7 +290,7 @@ impl DefMap {
+             }
+             inner = map.block;
+         }
+-        None
++        self.legacy_macro_around(db, module, name).filter(|it| is_def(&it))
+     }
+ 
+     /// Where the macro call of `module` that names `path` and calls `def` found it, with the
+diff --git a/crates/hir-def/src/nameres/delta/tests.rs b/crates/hir-def/src/nameres/delta/tests.rs
+index 47b4bcb7..ba635fad 100644
+--- a/crates/hir-def/src/nameres/delta/tests.rs
++++ b/crates/hir-def/src/nameres/delta/tests.rs
+@@ -530,6 +530,40 @@ fn editing_the_body_of_a_macro_a_dependencys_macro_made_expands_its_calls_again(
+     assert!(failures.is_empty(), "{failures}");
+ }
+ 
++/// The rule of `a_macro_of_a_module_around_is_in_scope_exactly_after_its_definition` after each
++/// edit, whose run may hold the root alone: the definition moves between before the `mod`, after
++/// it, and nowhere, each way once.
++#[test]
++fn moving_a_macro_that_a_macro_wrote_reaches_the_calls_in_the_modules_around() {
++    const WRITE: &str = "#[macro_export]\nmacro_rules! write {\n    ($mac:ident) => { macro_rules! $mac { ($i:ident) => { pub struct $i; } } }\n}\n";
++    const CALL: &str = "late!(X);";
++    for (inline, calls) in
++        [(false, CALL), (true, CALL), (false, "mod b { late!(X); }"), (true, "mod b { late!(X); }")]
++    {
++        let (declared, file) = match inline {
++            true => (format!("mod a {{ {calls} }}\n"), String::new()),
++            false => ("mod a;\n".to_owned(), format!("//- /a.rs\n{calls}\n")),
++        };
++        let texts = [
++            (format!("{WRITE}crate::write!{{late}}\n{declared}"), true),
++            (format!("{WRITE}{declared}crate::write!{{late}}\n"), false),
++            (format!("{WRITE}{declared}"), false),
++        ];
++        let mut loaded = Loaded::new(&format!("//- /main.rs\n{}{file}", texts[0].0));
++        let (main, krate) = (loaded.file("/main.rs"), loaded.krate());
++        for (text, want) in [0, 1, 0, 2, 1, 2, 0].map(|at| &texts[at]) {
++            loaded.db.set_file_text(main, text);
++            let has_x = summary(&loaded.db, krate)
++                .iter()
++                .any(|(_, names)| names.iter().any(|it| it.starts_with("X types true")));
++            assert_eq!(has_x, *want, "{text}{file}");
++            let mut failures = String::new();
++            check_db(&loaded.db, text, &Exempt::NONE, true, &mut failures);
++            assert!(failures.is_empty(), "{failures}");
++        }
++    }
++}
++
+ /// A `mod` whose file is configured out by its `#![cfg]` has no module, so no group holds the
+ /// file: a write of the file alone that drops the `#![cfg]` still brings the module in.
+ #[test]

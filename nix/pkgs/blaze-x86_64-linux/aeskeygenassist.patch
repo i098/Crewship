@@ -1,0 +1,17 @@
+--- a/crates/hir-ty-codegen/x86.rs
++++ b/crates/hir-ty-codegen/x86.rs
+@@ -161,6 +161,14 @@
+             // alloc: the stub's text, the output
+             lowered(format!("{mnemonic} xmm0, xmm1"), &[x0, x1], &[x0], &[])
+         }
++        // The vector and a round constant, an immediate-only second operand.
++        "aesni.aeskeygenassist" => Some(Lowered {
++            // alloc: the stub's text, the output
++            text: "aeskeygenassist xmm0, xmm0, {imm}".to_owned(),
++            args: vec![Some(x0), None], // alloc: the lowering's registers, the output
++            results: vec![x0],          // alloc: the lowering's registers, the output
++            clobbers: Vec::new(),       // alloc: empty, allocates nothing
++        }),
+         // Of one operand, the scalar ones keeping the lanes above the first.
+         "sse.rcp.ps" | "sse.rcp.ss" | "sse.rsqrt.ps" | "sse.rsqrt.ss" | "aesni.aesimc"
+         | "sse2.cvtpd2dq" | "sse2.cvtps2dq" | "sse2.cvttpd2dq" | "sse2.cvttps2dq" => {

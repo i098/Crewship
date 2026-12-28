@@ -1,11 +1,13 @@
-# Prebuilt Blaze (x86-64 Linux) packaged with its pinned nightly-2026-10-27 Rust toolchain (laid
-# out to match blaze-cargo/src/toolchain/own.rs) and standard-library source archive
-# ($out/share/blaze/library) for offline execution on worker hosts. The release archive and
-# library pins live in pins.json under blaze-offline, moved by the blaze lane of
+# Patched Blaze 0.20261105.4 (x86-64 Linux) built from the source in blaze-x86_64-linux/, with
+# libblaze-ficlone-copy.so as the first NEEDED library, packaged with its pinned
+# nightly-2026-10-27 Rust toolchain (laid out to match blaze-cargo/src/toolchain/own.rs) and
+# standard-library source archive ($out/share/blaze/library) for offline execution on worker
+# hosts. The library pins live in pins.json under blaze-offline, moved by the blaze lane of
 # .github/workflows/bump-nix-pins.yml.
 {
   lib,
   stdenv,
+  pkgs,
   fetchurl,
   autoPatchelfHook,
   coreutils,
@@ -14,10 +16,12 @@
 let
   pin = (builtins.fromJSON (builtins.readFile ./pins.json)).tools.blaze-offline;
   inherit (pin) version;
+  sourceVersion = "0.20261105.4";
+  patched = assert lib.assertMsg (version == sourceVersion)
+    "blaze-offline ${version} has no patched source; the vendored patch set is ${sourceVersion}";
+    import ./blaze-x86_64-linux/blaze.nix { inherit pkgs; };
   toolchainDate = "2026-10-27";
   toolchainName = "nightly-${toolchainDate}-x86_64-unknown-linux-gnu";
-
-  blazeTarball = fetchurl { inherit (pin) url sha256; };
 
   # Standard-library source archive compiled by Blaze (blaze-cargo/src/toolchain/library.rs).
   # Releases from 0.20261222.0 on fetch their library at run time and publish none, so a pin
@@ -69,11 +73,10 @@ stdenv.mkDerivation {
 
   installPhase = ''
     runHook preInstall
-    mkdir -p "$TMPDIR/blaze" "$TMPDIR/stage" "$out/bin" "$out/libexec" "$out/share/blaze/toolchains/${toolchainName}"
+    mkdir -p "$TMPDIR/stage" "$out/bin" "$out/libexec" "$out/share/blaze/toolchains/${toolchainName}"
 
-    tar -xzf "${blazeTarball}" -C "$TMPDIR/blaze" --strip-components=1
-    install -m 0755 "$TMPDIR/blaze/blaze" "$out/libexec/blaze"
-    install -m 0755 "$TMPDIR/blaze/blaze-engine" "$out/libexec/blaze-engine"
+    ln -s ${patched}/bin/.blaze-wrapped "$out/libexec/blaze"
+    ln -s ${patched}/bin/blaze-engine "$out/libexec/blaze-engine"
     install -m 0755 ${../../blueprint/maintenance/blaze-output-lock} "$out/libexec/blaze-output-lock"
 
     # Keep Blaze's per-checkout target directory under <root>/build/<name>-<sha256[:32]> so
@@ -82,6 +85,9 @@ stdenv.mkDerivation {
     # counts, locks, and prunes them.
     cat > "$out/bin/blaze" <<EOF
     #!${stdenv.shell}
+    if [ -z "\''${BLAZE_HOME-}" ] && [ "\$EUID" != 0 ] && [ -O / ] && [ -w / ]; then
+      export BLAZE_HOME=/blaze
+    fi
     target_arg=
     want_target=
     for arg in "\$@"; do

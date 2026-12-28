@@ -1,0 +1,129 @@
+diff --git a/crates/blaze-lower/src/crates.rs b/crates/blaze-lower/src/crates.rs
+index dfb8bff4..7def417b 100644
+--- a/crates/blaze-lower/src/crates.rs
++++ b/crates/blaze-lower/src/crates.rs
+@@ -682,10 +682,9 @@ pub(crate) fn manifest_kind(unit: &Unit, what: &str) -> Result<TargetKind, Lower
+     })
+ }
+ 
+-/// Where a proc macro runs for the crate: the workspace's root for a member, its package's
+-/// directory otherwise, as cargo runs rustc.
+-pub(crate) fn proc_macro_cwd(root: &Root, package: &PackagePlan) -> String {
+-    match (&root.dir, package.is_member) {
++pub(crate) fn proc_macro_cwd(root: &Root, package: &PackagePlan, library: &str) -> String {
++    let own = files::rest(&package.manifest_path, library).is_some();
++    match (&root.dir, package.is_member && !own) {
+         (Some(dir), true) => dir.clone(),
+         _ => files::parent(&package.manifest_path).to_owned(),
+     }
+@@ -706,8 +705,14 @@ pub(crate) struct Root {
+ pub(crate) fn root<T: blaze_query::Tree>(
+     units: &Units,
+     tree: &files::Mounts<'_, T>,
++    library: &str,
+ ) -> Result<Root, LowerError> {
+-    let Some(member) = units.packages.iter().find(|it| it.is_member) else {
++    let member = units
++        .packages
++        .iter()
++        .find(|it| it.is_member && files::rest(&it.manifest_path, library).is_none())
++        .or_else(|| units.packages.iter().find(|it| it.is_member));
++    let Some(member) = member else {
+         return Ok(Root { dir: None, const_eval: ConstEvalBudget::default() });
+     };
+     let own = files::parent(&member.manifest_path);
+diff --git a/crates/blaze-lower/src/lib.rs b/crates/blaze-lower/src/lib.rs
+index 4273672c..be5a2912 100644
+--- a/crates/blaze-lower/src/lib.rs
++++ b/crates/blaze-lower/src/lib.rs
+@@ -605,7 +605,7 @@ fn lower_writes<T: blaze_query::Tree>(
+         None => None,
+     };
+ 
+-    let workspace_root = crates::root(units, &tree)?;
++    let workspace_root = crates::root(units, &tree, &config.library)?;
+     let toolchain = crates::toolchain()?;
+     // By triple and whether the crates are the standard library's.
+     let mut workspaces: HashMap<(&str, bool), Arc<CrateWorkspaceData>> = HashMap::new();
+@@ -723,7 +723,11 @@ fn lower_writes<T: blaze_query::Tree>(
+                             root: macros_root,
+                             const_ast_root,
+                             const_ast_dir: &const_ast_dir,
+-                            proc_macro_cwd: abs(&crates::proc_macro_cwd(&workspace_root, package))?,
++                            proc_macro_cwd: abs(&crates::proc_macro_cwd(
++                                &workspace_root,
++                                package,
++                                &config.library,
++                            ))?,
+                             durability,
+                         };
+                         let (made, listed) =
+@@ -806,7 +810,11 @@ fn lower_writes<T: blaze_query::Tree>(
+             target_kind: crates::target_kind(unit, plan, what)?,
+             manifest_kind: crates::manifest_kind(unit, what)?,
+             crate_types: crates::crate_types(unit, plan, what)?,
+-            proc_macro_cwd: Arc::new(abs(&crates::proc_macro_cwd(&workspace_root, package))?),
++            proc_macro_cwd: Arc::new(abs(&crates::proc_macro_cwd(
++                &workspace_root,
++                package,
++                &config.library,
++            ))?),
+         };
+         let extra = base_db::ExtraCrateData {
+             version: Some(package.version.clone()),
+@@ -1180,7 +1188,7 @@ impl Lowered {
+             tree: files,
+             read_view: Cell::new(false),
+         };
+-        if crates::root(units, &tree)? != self.workspace_root {
++        if crates::root(units, &tree, &config.library)? != self.workspace_root {
+             return Ok(false);
+         }
+         self.identities.clear();
+diff --git a/crates/blaze-lower/src/tests.rs b/crates/blaze-lower/src/tests.rs
+index fedb73b6..24babe8c 100644
+--- a/crates/blaze-lower/src/tests.rs
++++ b/crates/blaze-lower/src/tests.rs
+@@ -68,6 +68,7 @@ fn changed(tree: &MemTree, changes: &[(&'static str, Option<&'static [u8]>)]) ->
+ 
+ fn library(tree: &MemTree) -> ContentId {
+     tree.root(&[
++        ("Cargo.toml", b"[workspace]\nmembers = [\"core\"]\n"),
+         ("core/Cargo.toml", b"[package]\nname = \"core\"\n"),
+         (
+             "core/src/lib.rs",
+@@ -237,6 +238,13 @@ fn units() -> Units {
+             Some("(/rustc/abc/library/core)"),
+             false,
+         ),
++        package(
++            "path+file:///rustc/abc/library/sysroot#0.0.0",
++            "sysroot",
++            "/rustc/abc/library/sysroot/Cargo.toml",
++            Some("(/rustc/abc/library/sysroot)"),
++            false,
++        ),
+         package(a, "a", "/w/a/Cargo.toml", Some("(/w/a)"), true),
+         package(b, "b", "/w/b/Cargo.toml", Some("(/w/b)"), true),
+         package(m, "m", "/w/m/Cargo.toml", Some("(/w/m)"), true),
+@@ -582,6 +590,20 @@ fn editions_kinds_and_origins_are_cargos() {
+     );
+ }
+ 
++#[test]
++fn the_builds_workspace_root_is_never_a_standard_library_package() {
++    let mut units = units();
++    for package in units.packages.iter_mut().filter(|it| it.name == "core" || it.name == "sysroot") {
++        package.is_member = true;
++    }
++    let built = lowered(&units).unwrap();
++    let db = built.lowered.db();
++    let data = |unit| krate(&built, unit).data(db).clone();
++    assert_eq!(data(MACRO).proc_macro_cwd.as_str(), "/w");
++    assert_eq!(data(LIB).proc_macro_cwd.as_str(), "/w");
++    assert_eq!(data(CORE).proc_macro_cwd.as_str(), "/rustc/abc/library/core");
++}
++
+ #[test]
+ fn a_crate_type_rustc_does_not_name_is_an_error_naming_the_unit() {
+     let mut units = units();

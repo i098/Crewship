@@ -1,0 +1,120 @@
+blaze 0.20261105.4: an import that only a pattern names is used.
+
+Blaze's unused_imports lint walked the crate's paths. An identifier pattern has no path in the
+syntax: `Success =>` under `use Token::*`, or `Data(Continue) =>` under
+`use self::Data::Continue`. So the lint called such an import unused. tungstenite 0.28 denies
+unused_imports, and its check stopped at `From<OpCode> for u8`. This backports blaze's later fix
+(commits 66d72698a and 6498ba66a), which marks the import an identifier pattern resolves
+through, and adds identifier patterns to the nodes the walk visits, without which that code is
+not reached.
+
+The test adds tungstenite's shape to the fix's own test.
+
+diff --git a/crates/blaze-diagnostics/src/lints/names/imports/used.rs b/crates/blaze-diagnostics/src/lints/names/imports/used.rs
+index 9a2269701..8cb12ee6a 100644
+--- a/crates/blaze-diagnostics/src/lints/names/imports/used.rs
++++ b/crates/blaze-diagnostics/src/lints/names/imports/used.rs
+@@ -327,6 +327,7 @@ impl<'f, 'db> Uses<'f, 'db> {
+             matches!(
+                 kind,
+                 SyntaxKind::PATH
++                    | SyntaxKind::IDENT_PAT
+                     | SyntaxKind::METHOD_CALL_EXPR
+                     | SyntaxKind::FIELD_EXPR
+                     | SyntaxKind::MACRO_CALL
+@@ -832,6 +833,8 @@ impl<'f, 'db> Uses<'f, 'db> {
+             {
+                 self.type_relative(cx, path);
+             }
++        } else if kind == SyntaxKind::IDENT_PAT {
++            self.ident_pat(cx, ast::IdentPat::cast(node).unwrap());
+         } else if kind == SyntaxKind::METHOD_CALL_EXPR {
+             let call = ast::MethodCallExpr::cast(node).unwrap();
+             let Some(name) = call.name_ref() else { return };
+@@ -1099,6 +1102,31 @@ impl<'f, 'db> Uses<'f, 'db> {
+         }
+     }
+ 
++    /// Marks what an identifier pattern is found through when it names an item and binds
++    /// nothing: `Success => ..` under `use Token::*;` is the variant, which rustc resolves as a
++    /// path of one segment in the value namespace (`late.rs`, `try_resolve_as_non_binding`) and
++    /// records the use of. Syntax has no path there, so the walk of paths never met it, and the
++    /// glob a `match` alone used was called unused (blaze-report's `palette.rs`, 2026-11-12).
++    fn ident_pat(&mut self, cx: &Cx<'_, 'db>, pat: ast::IdentPat<'db>) {
++        let Some(name) = ast::HasName::name(&pat) else { return };
++        // A fresh binding resolves to no item: nothing is used.
++        let Some(def) = cx.vsema.resolve_bind_pat_to_const(pat) else { return };
++        let Some(scope) = cx.vsema.scope(pat.syntax()) else { return };
++        let module = ModuleId::from(scope.module());
++        let name = name.as_name();
++        let per = self.lookup(cx, module, PathKind::Plain, std::slice::from_ref(&name));
++        match (ModuleDefId::try_from(def), entry(&per, Ns::Values)) {
++            (Ok(def), Some(found)) if found.def == def => {
++                if let Some(binding) = found.import {
++                    self.mark(cx, binding, Used::Scope, &name, Ns::Values);
++                }
++            }
++            // Found another way than this walk finds it: every import it could be through
++            // counts as used, as for a path.
++            _ => self.taint(cx, module, &name, true, None),
++        }
++    }
++
+     /// Records the traits in scope for a value path whose type rustc resolves only in type
+     /// checking (`<T>::f`, `T::f`, `Self::f`, `Alias::f`).
+     fn type_relative(&mut self, cx: &Cx<'_, 'db>, path: ast::Path<'db>) {
+diff --git a/crates/blaze-diagnostics/src/tests/lints/names/imports.rs b/crates/blaze-diagnostics/src/tests/lints/names/imports.rs
+index 0332c625a..e639cce92 100644
+--- a/crates/blaze-diagnostics/src/tests/lints/names/imports.rs
++++ b/crates/blaze-diagnostics/src/tests/lints/names/imports.rs
+@@ -208,6 +208,50 @@ fn main() {{
+     );
+ }
+ 
++/// A glob import a `match` uses only through its patterns is used: `Success => ..` under
++/// `use Token::*;` names the variant, as rustc resolves an identifier pattern. So is a single
++/// import of a variant named only inside another pattern: tungstenite 0.28's `From<OpCode>
++/// for u8` matches `Data(Continue)` under `use self::Data::{Binary, Continue, Text}`, and its
++/// `#![deny(unused_imports)]` stopped the crate's check. The control is the second glob, of an
++/// enum no pattern names, which is still unused.
++#[test]
++fn a_glob_import_used_by_identifier_patterns_is_used() {
++    let fixture = "//- /main.rs crate:other:main edition:2021
++pub enum Token { Success, Failure }
++pub enum Other { Idle }
++pub enum Data { Continue, Text }
++pub enum OpCode { Data(Data), Close }
++pub const LIMIT: u8 = 3;
++mod limits { pub const MOST: u8 = 9; }
++pub fn name(token: Token, n: u8) -> u8 {
++    use Token::*;
++    use Other::*;
++    use limits::MOST;
++    let first = match token {
++        Success => 1,
++        Failure => 2,
++    };
++    match n {
++        MOST => first,
++        fresh => fresh,
++    }
++}
++pub fn code(code: OpCode) -> u8 {
++    use self::{Data::{Continue, Text}, OpCode::*};
++    match code {
++        Data(Continue) => 0,
++        Data(Text) => 1,
++        Close => 8,
++    }
++}
++fn main() {}
++";
++    assert_eq!(
++        messages(fixture, &[], "unused_imports"),
++        ["unused_imports: unused import: `Other::*`"]
++    );
++}
++
+ #[test]
+ fn used_import_of_a_dependency_s_item() {
+     let fixture = format!(
