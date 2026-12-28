@@ -83,6 +83,29 @@ in
     };
   };
 
+  options.crewship.sentruxPlugins = {
+    enable = mkOption {
+      type = types.bool;
+      default = false;
+      description = ''
+        Link the configured worker account's `~/.sentrux/plugins` to the active sentrux
+        grammar bundle in `profilePath` on switch, boot, and whenever `profilePath` changes.
+        Defaults to true when `profiles.agents` is enabled and `infinitary.account` names
+        an account other than `user`.
+      '';
+    };
+    account = mkOption {
+      type = types.str;
+      default = "";
+      description = "Account whose `~/.sentrux/plugins` symlink is kept pointed at the active sentrux bundle.";
+    };
+    profilePath = mkOption {
+      type = types.str;
+      default = "/nix/var/nix/profiles/agents-tools";
+      description = "Nix profile path containing `bin/sentrux` (or `share/sentrux/grammars`).";
+    };
+  };
+
   options.crewship.tmpInodeGuard = {
     enable = mkOption {
       type = types.bool;

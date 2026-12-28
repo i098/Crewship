@@ -1,0 +1,156 @@
+#!/bin/bash
+set -euo pipefail
+
+account=""
+home_dir=""
+profile="/nix/var/nix/profiles/agents-tools"
+store_prefix="${SENTRUX_PLUGINS_STORE_PREFIX:-/nix/store/}"
+
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --account)
+      [ "$#" -ge 2 ] || { echo "sentrux-plugins-sync: missing value for --account" >&2; exit 2; }
+      account=$2
+      shift 2
+      ;;
+    --home)
+      [ "$#" -ge 2 ] || { echo "sentrux-plugins-sync: missing value for --home" >&2; exit 2; }
+      home_dir=$2
+      shift 2
+      ;;
+    --profile)
+      [ "$#" -ge 2 ] || { echo "sentrux-plugins-sync: missing value for --profile" >&2; exit 2; }
+      profile=$2
+      shift 2
+      ;;
+    *)
+      echo "sentrux-plugins-sync: unknown argument: $1" >&2
+      exit 2
+      ;;
+  esac
+done
+
+case "$store_prefix" in
+  */) ;;
+  *) store_prefix="${store_prefix}/" ;;
+esac
+
+if [ -z "$home_dir" ]; then
+  if [ -z "$account" ]; then
+    echo "sentrux-plugins-sync: --account or --home is required" >&2
+    exit 2
+  fi
+  home_dir=$(getent passwd "$account" | cut -d: -f6 || true)
+  if [ -z "$home_dir" ]; then
+    echo "sentrux-plugins-sync: account not found: $account" >&2
+    exit 1
+  fi
+fi
+
+home_dir=${home_dir%/}
+case "$home_dir" in
+  ""|"/"|"/root"|"/home"|*[!A-Za-z0-9_./-]*)
+    echo "sentrux-plugins-sync: refusing unsafe home path: ${home_dir:-/}" >&2
+    exit 1
+    ;;
+esac
+case "$home_dir" in
+  /*) ;;
+  *)
+    echo "sentrux-plugins-sync: home path must be absolute: $home_dir" >&2
+    exit 1
+    ;;
+esac
+if [ ! -d "$home_dir" ]; then
+  echo "sentrux-plugins-sync: home directory missing: $home_dir" >&2
+  exit 1
+fi
+
+sentrux_dir="$home_dir/.sentrux"
+if [ -L "$sentrux_dir" ] || { [ -e "$sentrux_dir" ] && [ ! -d "$sentrux_dir" ]; }; then
+  echo "sentrux-plugins-sync: refusing non-directory $sentrux_dir" >&2
+  exit 1
+fi
+
+if [ ! -e "$profile" ] && [ ! -L "$profile" ]; then
+  echo "sentrux-plugins-sync: profile $profile absent, skipping"
+  exit 0
+fi
+if [ -L "$profile" ] && [ ! -e "$profile" ]; then
+  echo "sentrux-plugins-sync: dangling profile symlink $profile" >&2
+  exit 1
+fi
+
+if [ -d "$profile/share/sentrux/grammars" ]; then
+  candidate="$profile/share/sentrux/grammars"
+elif [ -e "$profile/bin/sentrux" ] || [ -L "$profile/bin/sentrux" ]; then
+  sentrux_bin=$(readlink -f -- "$profile/bin/sentrux" || true)
+  if [ -z "$sentrux_bin" ] || [ ! -e "$sentrux_bin" ]; then
+    echo "sentrux-plugins-sync: broken sentrux binary link in $profile" >&2
+    exit 1
+  fi
+  candidate="$(dirname -- "$(dirname -- "$sentrux_bin")")/share/sentrux/grammars"
+else
+  echo "sentrux-plugins-sync: sentrux absent in $profile, skipping"
+  exit 0
+fi
+
+bundle=$(readlink -f -- "$candidate" || true)
+if [ -z "$bundle" ] || [ ! -d "$bundle" ]; then
+  echo "sentrux-plugins-sync: grammar bundle missing at $candidate" >&2
+  exit 1
+fi
+
+case "$bundle" in
+  "$store_prefix"*) ;;
+  *)
+    echo "sentrux-plugins-sync: refusing bundle outside $store_prefix: $bundle" >&2
+    exit 1
+    ;;
+esac
+
+has_plugin=0
+for manifest in "$bundle"/*/plugin.toml; do
+  [ -f "$manifest" ] || continue
+  lang_dir=$(dirname -- "$manifest")
+  [ -f "$lang_dir/queries/tags.scm" ] || continue
+  for grammar in "$lang_dir"/grammars/*.so; do
+    if [ -f "$grammar" ]; then
+      has_plugin=1
+      break 2
+    fi
+  done
+done
+if [ "$has_plugin" -ne 1 ]; then
+  echo "sentrux-plugins-sync: no valid plugin found in $bundle" >&2
+  exit 1
+fi
+
+plugins_path="$sentrux_dir/plugins"
+if [ -L "$plugins_path" ] && [ "$(readlink -- "$plugins_path")" = "$bundle" ]; then
+  exit 0
+fi
+
+mkdir -p -- "$sentrux_dir"
+tmp_dir=$(mktemp -d -- "$sentrux_dir/.plugins.XXXXXX")
+cleanup() {
+  rm -rf -- "$tmp_dir"
+}
+trap cleanup EXIT
+ln -s -- "$bundle" "$tmp_dir/plugins"
+
+if [ -e "$plugins_path" ] && [ ! -L "$plugins_path" ]; then
+  backup_root="$home_dir/.local/state/crewship"
+  mkdir -p -- "$backup_root"
+  backup_dir=$(mktemp -d -- "$backup_root/sentrux-plugins-backup-$(date -u +%Y%m%d-%H%M%S)-XXXXXX")
+  mv -T -- "$plugins_path" "$backup_dir/plugins"
+  if ! mv -Tf -- "$tmp_dir/plugins" "$plugins_path"; then
+    mv -T -- "$backup_dir/plugins" "$plugins_path"
+    exit 1
+  fi
+  echo "sentrux-plugins-sync: backed up previous plugins to $backup_dir/plugins"
+else
+  mv -Tf -- "$tmp_dir/plugins" "$plugins_path"
+fi
+
+echo "sentrux-plugins-sync: linked $plugins_path -> $bundle"

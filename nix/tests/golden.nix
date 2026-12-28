@@ -316,37 +316,109 @@ EOF
       };
       noAgentsUnits = noAgentsCfg.config.environment.etc."systemd/system".source;
       noAgentsVerify = noAgentsCfg.config.environment.etc."crewship/verify.json".source;
-      disabledCfg = system-manager.lib.makeSystemConfig {
+      noMemoryCapsCfg = system-manager.lib.makeSystemConfig {
+        modules = [
+          ../system/base.nix
+          (host { profiles.agents = false; fleet.memory_caps.enabled = false; })
+        ];
+      };
+      noMemoryCapsUnits = noMemoryCapsCfg.config.environment.etc."systemd/system".source;
+      makeToggleCfg = attrs: system-manager.lib.makeSystemConfig {
         modules = [
           ../system/base.nix
           (host { profiles.agents = false; })
-          { crewship.lockdown.tmpMounts.enable = false; }
+          { crewship.lockdown.tmpMounts = attrs; }
         ];
       };
+      toggleCases = [
+        { name = "default-on"; attrs = { enable = true; }; expectTmp = true; expectVarTmp = true; expectSysctl = true; }
+        { name = "default-off"; attrs = { enable = false; }; expectTmp = false; expectVarTmp = false; expectSysctl = false; }
+        { name = "enable-false-tmp-true"; attrs = { enable = false; tmpEnable = true; }; expectTmp = true; expectVarTmp = false; expectSysctl = true; }
+        { name = "enable-false-var-tmp-true"; attrs = { enable = false; varTmpEnable = true; }; expectTmp = false; expectVarTmp = true; expectSysctl = true; }
+        { name = "enable-false-both-true"; attrs = { enable = false; tmpEnable = true; varTmpEnable = true; }; expectTmp = true; expectVarTmp = true; expectSysctl = true; }
+        { name = "enable-true-tmp-false"; attrs = { enable = true; tmpEnable = false; }; expectTmp = false; expectVarTmp = true; expectSysctl = true; }
+        { name = "enable-true-var-tmp-false"; attrs = { enable = true; varTmpEnable = false; }; expectTmp = true; expectVarTmp = false; expectSysctl = true; }
+        { name = "enable-true-both-false"; attrs = { enable = true; tmpEnable = false; varTmpEnable = false; }; expectTmp = false; expectVarTmp = false; expectSysctl = true; }
+      ];
+      tmpOnlyCfg = makeToggleCfg { enable = false; tmpEnable = true; };
+      tmpOnlyUnits = tmpOnlyCfg.config.environment.etc."systemd/system".source;
+      tmpOnlyVerify = tmpOnlyCfg.config.environment.etc."crewship/verify.json".source;
+      varTmpOnlyCfg = makeToggleCfg { enable = true; tmpEnable = false; };
+      varTmpOnlyUnits = varTmpOnlyCfg.config.environment.etc."systemd/system".source;
+      varTmpOnlyVerify = varTmpOnlyCfg.config.environment.etc."crewship/verify.json".source;
+      invalidLimits = [ "32gb" "0g" "50%" "" "32" ];
+      invalidLimitsRejected = lib.all (bad:
+        !(builtins.tryEval (builtins.seq (makeToggleCfg { blockHardlimit = bad; }).outPath true)).success
+      ) invalidLimits;
+      validLimitCases = [
+        { raw = "1024k"; upper = "1024K"; }
+        { raw = "512m"; upper = "512M"; }
+        { raw = "32g"; upper = "32G"; }
+        { raw = "1t"; upper = "1T"; }
+        { raw = "1024K"; upper = "1024K"; }
+        { raw = "512M"; upper = "512M"; }
+        { raw = "32G"; upper = "32G"; }
+        { raw = "1T"; upper = "1T"; }
+      ];
+      validLimitUnits = map (vc: {
+        inherit (vc) raw upper;
+        units = (makeToggleCfg { blockHardlimit = vc.raw; }).config.environment.etc."systemd/system".source;
+      }) validLimitCases;
       assertCheck = cond: msg: if cond then true else throw "tmp-hardening check failed: ${msg}";
+      toggleOk = lib.all (tc:
+        let
+          c = (makeToggleCfg tc.attrs).config;
+          hasTmp = c.systemd.units ? "tmp.mount";
+          hasQuota = c.systemd.units ? "crewship-tmp-quota.service";
+          hasVarTmp = c.systemd.units ? "var-tmp.mount";
+          hasSysctl =
+            let r = builtins.tryEval c.boot.kernel.sysctl."fs.suid_dumpable"; in
+            r.success && r.value == 0;
+        in
+        assertCheck (hasTmp == tc.expectTmp) "${tc.name}: tmp.mount mismatch"
+        && assertCheck (hasQuota == tc.expectTmp) "${tc.name}: crewship-tmp-quota.service mismatch"
+        && assertCheck (hasVarTmp == tc.expectVarTmp) "${tc.name}: var-tmp.mount mismatch"
+        && assertCheck (hasSysctl == tc.expectSysctl) "${tc.name}: fs.suid_dumpable mismatch"
+      ) toggleCases;
       evalOk =
         assertCheck (systemConfigs.agent.config.crewship.lockdown.tmpMounts.tmpNoexec == false) "agents profile must keep /tmp executable"
         && assertCheck (systemConfigs.agent.config.systemd.units ? "tmp.mount") "agents profile missing tmp.mount"
         && assertCheck (lib.hasInfix "usrquota_block_hardlimit=32g" systemConfigs.agent.config.systemd.units."tmp.mount".text) "agents tmp.mount missing block hardlimit"
+        && assertCheck (lib.hasInfix "X-StopOnRemoval=false" systemConfigs.agent.config.systemd.units."tmp.mount".text) "agents tmp.mount missing X-StopOnRemoval=false"
         && assertCheck (systemConfigs.agent.config.systemd.units ? "var-tmp.mount") "agents profile missing var-tmp.mount"
         && assertCheck (noAgentsCfg.config.crewship.lockdown.tmpMounts.tmpNoexec == true) "non-agents profile must set tmpNoexec"
         && assertCheck (noAgentsCfg.config.systemd.units ? "tmp.mount") "non-agents profile missing tmp.mount"
         && assertCheck (noAgentsCfg.config.systemd.units ? "var-tmp.mount") "non-agents profile missing var-tmp.mount"
         && assertCheck (noAgentsCfg.config.boot.kernel.sysctl."fs.suid_dumpable" == 0) "fs.suid_dumpable must be 0"
-        && assertCheck (!(disabledCfg.config.systemd.units ? "tmp.mount")) "disabled config still emits tmp.mount"
-        && assertCheck (!(disabledCfg.config.systemd.units ? "var-tmp.mount")) "disabled config still emits var-tmp.mount";
+        && assertCheck (lib.hasInfix "size=50%%" noMemoryCapsCfg.config.systemd.units."tmp.mount".text) "memory_caps off must escape size=50%%"
+        && assertCheck invalidLimitsRejected "invalid blockHardlimit values must be rejected"
+        && toggleOk;
     in
     assert evalOk;
     pkgs.runCommand "crewship-tmp-hardening-check" { } ''
-      # Agents: /tmp mounted executable with a per-user block hardlimit and /var/tmp hardened.
       tmp_agent='${agentUnits}/tmp.mount'
       test -e "$tmp_agent"
       grep -q 'What=tmpfs' "$tmp_agent"
       grep -q 'Where=/tmp' "$tmp_agent"
       grep -q 'Type=tmpfs' "$tmp_agent"
       grep -q 'Options=mode=1777,strictatime,nosuid,nodev,size=2129M,nr_inodes=1m,x-systemd.graceful-option=usrquota,x-systemd.graceful-option=usrquota_block_hardlimit=32g' "$tmp_agent"
+      grep -q '^X-StopOnRemoval=false$' "$tmp_agent"
       test -L '${agentUnits}/local-fs.target.wants/tmp.mount'
       test -L '${agentUnits}/system-manager.target.wants/tmp.mount'
+      dropin_agent='${agentUnits}/user-runtime-dir@.service.d/60-crewship-tmp-quota.conf'
+      test -e "$dropin_agent"
+      grep -q '^ExecStartPost=-/nix/store/.*-crewship-tmp-quota %i$' "$dropin_agent"
+      quota_script=$(sed -n 's/^ExecStartPost=-\([^ ]*\) %i$/\1/p' "$dropin_agent")
+      test -x "$quota_script"
+      grep -q 'setquota -u "\$uid" 32G 32G 0 0 /tmp' "$quota_script"
+      grep -q 'usrquota' "$quota_script"
+      quota_svc='${agentUnits}/crewship-tmp-quota.service'
+      test -e "$quota_svc"
+      grep -q '^After=tmp.mount$' "$quota_svc"
+      grep -q "^ExecStart=$quota_script --active$" "$quota_svc"
+      grep -q '^WantedBy=multi-user.target system-manager.target$' "$quota_svc"
+      ! grep -q '^RemainAfterExit=true$' "$quota_svc"
+      test -L '${agentUnits}/system-manager.target.wants/crewship-tmp-quota.service'
       var_tmp='${agentUnits}/var-tmp.mount'
       test -e "$var_tmp"
       grep -q 'What=/var/tmp' "$var_tmp"
@@ -355,9 +427,8 @@ EOF
       grep -q 'Options=bind,nosuid,nodev,noexec' "$var_tmp"
       test -L '${agentUnits}/local-fs.target.wants/var-tmp.mount'
       test -L '${agentUnits}/system-manager.target.wants/var-tmp.mount'
-      ${pkgs.jq}/bin/jq -e '.lockdown_tmp_mounts == true and .lockdown_tmp_noexec == false and .lockdown_var_tmp_noexec == true' '${agentVerify}'
+      ${pkgs.jq}/bin/jq -e '.lockdown_tmp_mounts == true and .lockdown_tmp_mount == true and .lockdown_var_tmp_mount == true and .lockdown_tmp_noexec == false and .lockdown_var_tmp_noexec == true' '${agentVerify}'
 
-      # Non-agents: both /tmp and /var/tmp hardened.
       tmp='${noAgentsUnits}/tmp.mount'
       test -e "$tmp"
       grep -q 'What=tmpfs' "$tmp"
@@ -366,10 +437,33 @@ EOF
       grep -q 'Options=mode=1777,strictatime,nosuid,nodev,noexec,size=2129M,nr_inodes=1m,x-systemd.graceful-option=usrquota,x-systemd.graceful-option=usrquota_block_hardlimit=32g' "$tmp"
       grep -q 'ConditionPathIsSymbolicLink=!/tmp' "$tmp"
       grep -q 'DefaultDependencies=false' "$tmp"
+      grep -q '^X-StopOnRemoval=false$' "$tmp"
       test -L '${noAgentsUnits}/local-fs.target.wants/tmp.mount'
       test -L '${noAgentsUnits}/system-manager.target.wants/tmp.mount'
+      test -e '${noAgentsUnits}/user-runtime-dir@.service.d/60-crewship-tmp-quota.conf'
       grep -q 'Options=bind,nosuid,nodev,noexec' '${noAgentsUnits}/var-tmp.mount'
-      ${pkgs.jq}/bin/jq -e '.lockdown_tmp_mounts == true and .lockdown_tmp_noexec == true and .lockdown_var_tmp_noexec == true' '${noAgentsVerify}'
+      ${pkgs.jq}/bin/jq -e '.lockdown_tmp_mounts == true and .lockdown_tmp_mount == true and .lockdown_var_tmp_mount == true and .lockdown_tmp_noexec == true and .lockdown_var_tmp_noexec == true' '${noAgentsVerify}'
+
+      grep -q 'size=50%%,' '${noMemoryCapsUnits}/tmp.mount'
+      ! grep -q 'size=50%,' '${noMemoryCapsUnits}/tmp.mount'
+
+      test -e '${tmpOnlyUnits}/tmp.mount'
+      test -e '${tmpOnlyUnits}/user-runtime-dir@.service.d/60-crewship-tmp-quota.conf'
+      test -e '${tmpOnlyUnits}/crewship-tmp-quota.service'
+      test ! -e '${tmpOnlyUnits}/var-tmp.mount'
+      ${pkgs.jq}/bin/jq -e '.lockdown_tmp_mounts == false and .lockdown_tmp_mount == true and .lockdown_var_tmp_mount == false' '${tmpOnlyVerify}'
+
+      test ! -e '${varTmpOnlyUnits}/tmp.mount'
+      test ! -e '${varTmpOnlyUnits}/user-runtime-dir@.service.d/60-crewship-tmp-quota.conf'
+      test ! -e '${varTmpOnlyUnits}/crewship-tmp-quota.service'
+      test -e '${varTmpOnlyUnits}/var-tmp.mount'
+      ${pkgs.jq}/bin/jq -e '.lockdown_tmp_mounts == true and .lockdown_tmp_mount == false and .lockdown_var_tmp_mount == true' '${varTmpOnlyVerify}'
+
+      ${lib.concatMapStringsSep "\n" (vc: ''
+        vc_quota=$(sed -n 's/^ExecStartPost=-\([^ ]*\) %i$/\1/p' '${vc.units}/user-runtime-dir@.service.d/60-crewship-tmp-quota.conf')
+        grep -q 'setquota -u "\$uid" ${vc.upper} ${vc.upper} 0 0 /tmp' "$vc_quota"
+        grep -q 'usrquota_block_hardlimit=${vc.raw}' '${vc.units}/tmp.mount'
+      '') validLimitUnits}
       touch $out
     '';
   badEdgeConfigs = {
@@ -1937,6 +2031,104 @@ EOF
       fi
       touch $out
     '';
+  sentruxPluginsCheck =
+    let
+      workerDoc = { infinitary.account = "infworker"; };
+      workerCfg = mkSystem workerDoc { };
+      workerUnits = workerCfg.config.environment.etc."systemd/system".source;
+      workerRules = workerCfg.config.systemd.tmpfiles.rules;
+      defaultCfg = mkSystem { } { };
+      defaultUnits = defaultCfg.config.environment.etc."systemd/system".source;
+      sameUserCfg = mkSystem { infinitary.account = "crew"; } { };
+      sameUserUnits = sameUserCfg.config.environment.etc."systemd/system".source;
+      noAgentsCfg = mkSystem { profiles.agents = false; infinitary.account = "infworker"; } { };
+      noAgentsUnits = noAgentsCfg.config.environment.etc."systemd/system".source;
+      disabledCfg = mkSystem workerDoc { crewship.sentruxPlugins.enable = false; };
+      disabledUnits = disabledCfg.config.environment.etc."systemd/system".source;
+      offlineCfg = mkSystem (workerDoc // { start_services = false; }) { };
+      offlineStaged = offlineCfg.config.build.etc.staticEnv;
+      assertSync = cond: msg: if cond then true else throw "sentrux-plugins-sync check failed: ${msg}";
+      sbinRule = lib.findFirst (r: lib.hasPrefix "L+ /usr/local/sbin/sentrux-plugins-sync - root root - " r) "" workerRules;
+      undoRule = lib.findFirst (r: lib.hasPrefix "L+ /usr/local/share/sentrux-plugins-sync/UNDO - root root - " r) "" workerRules;
+      sbinPath = lib.removePrefix "L+ /usr/local/sbin/sentrux-plugins-sync - root root - " sbinRule;
+      undoPath = lib.removePrefix "L+ /usr/local/share/sentrux-plugins-sync/UNDO - root root - " undoRule;
+      fakeBundleV2 = pkgs.runCommand "fake-sentrux-v2" { } ''
+        mkdir -p $out/bin $out/share/sentrux/grammars/demo/queries $out/share/sentrux/grammars/demo/grammars
+        cp -a ${localPkgs.sentrux}/bin/sentrux $out/bin/sentrux
+        printf 'name = "demo"\n' > $out/share/sentrux/grammars/demo/plugin.toml
+        printf '\n' > $out/share/sentrux/grammars/demo/queries/tags.scm
+        : > $out/share/sentrux/grammars/demo/grammars/linux-x86_64.so
+      '';
+      evalOk =
+        assertSync (workerCfg.config.crewship.sentruxPlugins.enable == true) "separate infinitary.account must enable sync"
+        && assertSync (workerCfg.config.crewship.sentruxPlugins.account == "infworker") "account must match infinitary.account"
+        && assertSync (workerCfg.config.crewship.sentruxPlugins.profilePath == "/nix/var/nix/profiles/agents-tools") "default profilePath must be agents-tools"
+        && assertSync (workerCfg.config.systemd.units ? "sentrux-plugins-sync.service") "worker service missing"
+        && assertSync (workerCfg.config.systemd.units ? "sentrux-plugins-sync.path") "worker path unit missing"
+        && assertSync (sbinRule != "") "sbin tmpfiles rule missing"
+        && assertSync (undoRule != "") "UNDO tmpfiles rule missing"
+        && assertSync (defaultCfg.config.crewship.sentruxPlugins.enable == false) "empty infinitary.account must disable sync"
+        && assertSync (sameUserCfg.config.crewship.sentruxPlugins.enable == false) "same-user infinitary.account must disable sync"
+        && assertSync (noAgentsCfg.config.crewship.sentruxPlugins.enable == false) "non-agents profile must disable sync"
+        && assertSync (!(disabledCfg.config.systemd.units ? "sentrux-plugins-sync.service")) "disabled config must not emit service"
+        && assertSync (!(disabledCfg.config.systemd.units ? "sentrux-plugins-sync.path")) "disabled config must not emit path"
+        && assertSync (!(lib.any (r: lib.hasInfix "sentrux-plugins-sync" r) disabledCfg.config.systemd.tmpfiles.rules)) "disabled config must drop tmpfiles rules";
+    in
+    assert evalOk;
+    pkgs.runCommand "crewship-sentrux-plugins-sync-check" { } ''
+      svc='${workerUnits}/sentrux-plugins-sync.service'
+      pathu='${workerUnits}/sentrux-plugins-sync.path'
+      test -e "$svc"
+      test -e "$pathu"
+      grep -q '^Type=oneshot$' "$svc"
+      grep -q '^User=infworker$' "$svc"
+      grep -q '^NoNewPrivileges=true$' "$svc"
+      grep -q -- '--account infworker --profile /nix/var/nix/profiles/agents-tools' "$svc"
+      grep -q '^PathChanged=/nix/var/nix/profiles/agents-tools$' "$pathu"
+      grep -q '^Unit=sentrux-plugins-sync.service$' "$pathu"
+      test -L '${workerUnits}/system-manager.target.wants/sentrux-plugins-sync.service'
+      test -L '${workerUnits}/system-manager.target.wants/sentrux-plugins-sync.path'
+      test -x '${sbinPath}'
+      grep -q '^systemctl disable --now sentrux-plugins-sync.path$' '${undoPath}'
+      grep -q 'crewship.sentruxPlugins.enable = false' '${undoPath}'
+      grep -q '^systemctl daemon-reload$' '${undoPath}'
+
+      test ! -e '${defaultUnits}/sentrux-plugins-sync.service'
+      test ! -e '${defaultUnits}/sentrux-plugins-sync.path'
+      test ! -e '${sameUserUnits}/sentrux-plugins-sync.service'
+      test ! -e '${noAgentsUnits}/sentrux-plugins-sync.service'
+      test ! -e '${disabledUnits}/sentrux-plugins-sync.service'
+      test ! -e '${disabledUnits}/sentrux-plugins-sync.path'
+
+      test -e '${offlineStaged}/systemd/system/sentrux-plugins-sync.service'
+      test -e '${offlineStaged}/systemd/system/sentrux-plugins-sync.path'
+      test -e '${offlineStaged}/systemd/system/multi-user.target.wants/sentrux-plugins-sync.service'
+      test -e '${offlineStaged}/systemd/system/paths.target.wants/sentrux-plugins-sync.path'
+      if ls '${offlineStaged}'/systemd/system/system-manager.target.wants/ 2>/dev/null | grep -q sentrux-plugins-sync; then
+        echo "with start_services false sentrux-plugins-sync is wanted by system-manager.target" >&2
+        exit 1
+      fi
+
+      fake_home="$TMPDIR/home"
+      fake_profile="$TMPDIR/agents-tools"
+      mkdir -p "$fake_home/.sentrux/plugins/old" "$fake_profile/bin"
+      printf 'kept\n' > "$fake_home/.sentrux/plugins/old/marker.txt"
+      ln -s '${localPkgs.sentrux}/bin/sentrux' "$fake_profile/bin/sentrux"
+      '${sbinPath}' --home "$fake_home" --profile "$fake_profile"
+      test "$(readlink "$fake_home/.sentrux/plugins")" = '${localPkgs.sentrux}/share/sentrux/grammars'
+      grep -qx 'kept' "$fake_home/.local/state/crewship"/sentrux-plugins-backup-*/plugins/old/marker.txt
+      HOME="$fake_home" SENTRUX_SKIP_GRAMMAR_DOWNLOAD=1 DO_NOT_TRACK=1 '${localPkgs.sentrux}/bin/sentrux' plugin list > "$TMPDIR/plugins.txt" 2>&1
+      grep -q '^  vlang ' "$TMPDIR/plugins.txt"
+      grep -q '^  python ' "$TMPDIR/plugins.txt"
+
+      '${sbinPath}' --home "$fake_home" --profile "$fake_profile"
+      test "$(find "$fake_home/.local/state/crewship" -maxdepth 1 -name 'sentrux-plugins-backup-*' | wc -l)" -eq 1
+
+      ln -sfn '${fakeBundleV2}/bin/sentrux' "$fake_profile/bin/sentrux"
+      '${sbinPath}' --home "$fake_home" --profile "$fake_profile"
+      test "$(readlink "$fake_home/.sentrux/plugins")" = '${fakeBundleV2}/share/sentrux/grammars'
+      touch $out
+    '';
   blazeCheck =
     let
       defaultUnits = systemConfigs.agent.config.environment.etc."systemd/system".source;
@@ -1972,7 +2164,7 @@ EOF
         && assertUnit (systemConfigs.agent.config.systemd.units ? "infinitary-blaze-ram-xfs.service") "default blaze RAM XFS service missing"
         && assertUnit (lib.hasInfix "ConditionMemory=>=240G" systemConfigs.agent.config.systemd.units."infinitary-blaze-ram-xfs.service".text) "default blaze RAM XFS service missing ConditionMemory"
         && assertUnit (lib.hasInfix "RequiresMountsFor=/run/infinitary-blaze-ram" systemConfigs.agent.config.systemd.units."infinitary-blaze-ram-xfs.service".text) "default blaze RAM XFS service missing RequiresMountsFor"
-        && assertUnit (lib.hasInfix "-infinitary-blaze-ram-xfs mount /home/crew 1000 crew /run/infinitary-blaze-ram/cache.xfs " systemConfigs.agent.config.systemd.units."infinitary-blaze-ram-xfs.service".text) "default blaze RAM XFS service missing mount helper"
+        && assertUnit (lib.hasInfix "-infinitary-blaze-ram-xfs mount /var/cache/infinitary-blaze 1000 crew /run/infinitary-blaze-ram/cache.xfs " systemConfigs.agent.config.systemd.units."infinitary-blaze-ram-xfs.service".text) "default blaze RAM XFS service missing mount helper"
         && assertUnit (lib.hasInfix "User=1000" systemConfigs.agent.config.systemd.units."infinitary-blaze-seed.service".text) "default blaze seed missing User=1000"
         && assertUnit (lib.hasInfix "Environment=HOME=/home/crew" systemConfigs.agent.config.systemd.units."infinitary-blaze-seed.service".text) "default blaze seed missing HOME"
         && assertUnit (lib.hasInfix "infinitary-blaze-seed-toolchain" systemConfigs.agent.config.systemd.units."infinitary-blaze-seed.service".text) "default blaze seed missing toolchain helper"
@@ -1980,6 +2172,7 @@ EOF
         && assertUnit (lib.hasInfix "User=1000" systemConfigs.agent.config.systemd.units."infinitary-blaze-prune.service".text) "default blaze prune missing User=1000"
         && assertUnit (lib.hasInfix "infinitary-blaze-output-guard" systemConfigs.agent.config.systemd.units."infinitary-blaze-prune.service".text) "default blaze prune missing output guard"
         && assertUnit (lib.hasInfix "--max-bytes 34359738368" systemConfigs.agent.config.systemd.units."infinitary-blaze-prune.service".text) "default blaze prune missing output cap"
+        && assertUnit (lib.hasInfix "--cache-root /var/cache/infinitary-blaze" systemConfigs.agent.config.systemd.units."infinitary-blaze-prune.service".text) "default blaze prune missing root cache mount"
         && assertUnit (lib.hasInfix "--cache-root /home/crew/.cache/blaze" systemConfigs.agent.config.systemd.units."infinitary-blaze-prune.service".text) "default blaze prune missing cache root"
         && assertUnit (lib.hasInfix "--scan-root /tmp" systemConfigs.agent.config.systemd.units."infinitary-blaze-prune.service".text) "default blaze prune missing /tmp scan root"
         && assertUnit (lib.hasInfix "OnCalendar=minutely" systemConfigs.agent.config.systemd.units."infinitary-blaze-prune.timer".text) "default blaze prune timer missing OnCalendar=minutely"
@@ -2012,8 +2205,8 @@ EOF
       test -e "$xfs_svc"
       grep -q 'ConditionMemory=>=240G' "$xfs_svc"
       grep -q 'RequiresMountsFor=/run/infinitary-blaze-ram' "$xfs_svc"
-      grep -q '^ExecStart=.*-infinitary-blaze-ram-xfs mount /home/crew 1000 crew ' "$xfs_svc"
-      grep -q '^ExecStop=.*-infinitary-blaze-ram-xfs unmount /home/crew /run/infinitary-blaze-ram/cache.xfs$' "$xfs_svc"
+      grep -q '^ExecStart=.*-infinitary-blaze-ram-xfs mount /var/cache/infinitary-blaze 1000 crew ' "$xfs_svc"
+      grep -q '^ExecStop=.*-infinitary-blaze-ram-xfs unmount /var/cache/infinitary-blaze /run/infinitary-blaze-ram/cache.xfs$' "$xfs_svc"
       test -L '${defaultUnits}/system-manager.target.wants/infinitary-blaze-ram-xfs.service'
 
       seed_svc='${defaultUnits}/infinitary-blaze-seed.service'
@@ -2025,6 +2218,8 @@ EOF
       seed_helper=$(sed -n 's/^ExecStartPre=//p' "$seed_svc")
       test -x "$seed_helper"
       grep -q -- 'ln -sfn' "$seed_helper"
+      grep -q -- '/var/cache/infinitary-blaze' "$seed_helper"
+      grep -q -- 'mountpoint -q' "$seed_helper"
       grep -q -- 'nightly-2026-10-27-x86_64-unknown-linux-gnu' "$seed_helper"
       grep -q -- 'blaze toolchain --json' "$seed_svc"
       test -L '${defaultUnits}/system-manager.target.wants/infinitary-blaze-seed.service'
@@ -2039,6 +2234,7 @@ EOF
       grep -q -- 'infinitary-blaze-output-guard' "$prune_svc"
       grep -q -- '--max-bytes 34359738368' "$prune_svc"
       grep -q -- '--max-age-minutes 720' "$prune_svc"
+      grep -q -- '--cache-root /var/cache/infinitary-blaze' "$prune_svc"
       grep -q -- '--cache-root /home/crew/.cache/blaze' "$prune_svc"
       grep -q -- '--scan-root /tmp' "$prune_svc"
       grep -q 'OnCalendar=minutely' "$prune_timer"
@@ -2063,9 +2259,12 @@ EOF
       touch $out
     '';
   blazePatchedCheck =
+    assert lib.assertMsg (localPkgs.blaze.offline == localPkgs.blaze-offline)
+      "blaze.offline and blaze-offline must share one derivation";
     pkgs.runCommand "crewship-blaze-patched" {
       nativeBuildInputs = [ pkgs.coreutils pkgs.patchelf ];
     } ''
+      test -x ${localPkgs.blaze-offline}/libexec/blaze-private-scope
       for binary in ${localPkgs.blaze}/bin/blaze-bin ${localPkgs.blaze}/bin/blaze-engine ${localPkgs.blaze-offline}/libexec/blaze ${localPkgs.blaze-offline}/libexec/blaze-engine; do
         first=$(patchelf --print-needed "$(readlink -f "$binary")" | head -n 1)
         case "$first" in
@@ -2235,6 +2434,7 @@ in
     omp-as-pi-finds-omp = ompAsPiCheck;
     tmp-inode-guard = tmpInodeGuardCheck;
     key-sweep = keySweepCheck;
+    sentrux-plugins-sync = sentruxPluginsCheck;
     blaze-ram-cache = blazeCheck;
     blaze-patched = blazePatchedCheck;
     firstmate-idmap-guards = firstmateIdmapGuardsCheck;

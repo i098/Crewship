@@ -121,6 +121,10 @@ let
   ];
   keySweepSkipPaths = lib.filter (s: s != "") (lib.splitString "\n" (builtins.readFile ../../blueprint/maintenance/key-sweep/skip.list));
 
+  sentruxPluginsCfg = config.crewship.sentruxPlugins;
+  sentruxPluginsStaged = sentruxPluginsCfg.enable && !cs.doc.start_services;
+  sentruxPluginsUnits = [ "sentrux-plugins-sync.service" "sentrux-plugins-sync.path" ];
+
   blazeRamStaged = cs.blaze.enable && !cs.doc.start_services;
   blazeRamUnits = [
     "run-infinitary\\x2dblaze\\x2dram.mount"
@@ -136,6 +140,7 @@ let
     lib.optionals blazeStaged blazeUnits
     ++ lib.optionals tmpInodeGuardStaged tmpInodeGuardUnits
     ++ lib.optionals keySweepStaged keySweepUnits
+    ++ lib.optionals sentruxPluginsStaged sentruxPluginsUnits
     ++ lib.optionals blazeRamStaged blazeRamUnits
     ++ lib.optionals firstmateIdmapStaged firstmateIdmapUnits;
   stagedUnits = pkgs.runCommand "crewship-agents-staged-units" { } (
@@ -197,6 +202,23 @@ let
     rm -f /usr/local/lib/crew-key-sweep
     rm -rf /var/lib/crew-key-sweep /usr/local/share/crew-key-sweep /run/systemd/system/crew-key-sweep.service.d
     systemctl daemon-reload
+  '';
+  sentruxPluginsSyncBin = pkgs.writeShellScript "sentrux-plugins-sync" ''
+    export PATH=${lib.makeBinPath [ pkgs.coreutils pkgs.getent pkgs.bash ]}:$PATH
+    exec ${pkgs.bash}/bin/bash ${../../blueprint/maintenance/sentrux-plugins-sync} "$@"
+  '';
+  sentruxPluginsUndo = pkgs.writeText "sentrux-plugins-sync-undo" ''
+    # Managed by Crewship (Nix): undo steps for sentrux-plugins-sync.
+    # Persistent undo (survives system-manager switches):
+    #   Set `crewship.sentruxPlugins.enable = false;` in the host Nix config and switch.
+    systemctl disable --now sentrux-plugins-sync.path
+    rm -f /etc/systemd/system/sentrux-plugins-sync.path /etc/systemd/system/sentrux-plugins-sync.service /usr/local/sbin/sentrux-plugins-sync
+    rm -rf /usr/local/share/sentrux-plugins-sync
+    systemctl daemon-reload
+    # To restore a backed-up plugins directory for ${sentruxPluginsCfg.account}:
+    #   home=$(getent passwd ${lib.escapeShellArg sentruxPluginsCfg.account} | cut -d: -f6)
+    #   rm -f "$home/.sentrux/plugins"
+    #   mv "$(ls -td "$home/.local/state/crewship"/sentrux-plugins-backup-*/plugins | head -n1)" "$home/.sentrux/plugins"
   '';
 
   # Pinned harnesses and core tools live in /nix/store, which remains readable under ProtectSystem=strict
@@ -344,8 +366,26 @@ in
 {
   crewship.tmpInodeGuard.enable = lib.mkDefault (cs.on "agents");
   crewship.keySweep.enable = lib.mkDefault (cs.on "agents");
+  crewship.sentruxPlugins.enable = lib.mkDefault (
+    (cs.on "agents")
+    && ((cs.doc.infinitary.account or "") != "")
+    && ((cs.doc.infinitary.account or "") != user)
+  );
+  crewship.sentruxPlugins.account = lib.mkDefault (cs.doc.infinitary.account or "");
 
   assertions = [
+    {
+      assertion = !sentruxPluginsCfg.enable || sentruxPluginsCfg.account != "";
+      message = "crewship.sentruxPlugins.account must be non-empty when crewship.sentruxPlugins.enable = true.";
+    }
+    {
+      assertion = !sentruxPluginsCfg.enable || sentruxPluginsCfg.account != user;
+      message = "crewship.sentruxPlugins.account must differ from crewship.config.user so it does not conflict with Home Manager.";
+    }
+    {
+      assertion = !sentruxPluginsCfg.enable || lib.hasPrefix "/" sentruxPluginsCfg.profilePath;
+      message = "crewship.sentruxPlugins.profilePath must be an absolute path.";
+    }
     {
       assertion = !agentCfg.firstmateIdmap || agentCfg.enable;
       message = "crewship.lockdown.agentUser.firstmateIdmap requires crewship.lockdown.agentUser.enable = true.";
@@ -425,6 +465,11 @@ in
       "L+ /usr/local/lib/crew-key-sweep - root root - ${keySweepLib}"
       "d /usr/local/share/crew-key-sweep 0755 root root -"
       "L+ /usr/local/share/crew-key-sweep/UNDO - root root - ${keySweepUndo}"
+    ]
+    ++ lib.optionals sentruxPluginsCfg.enable [
+      "L+ /usr/local/sbin/sentrux-plugins-sync - root root - ${sentruxPluginsSyncBin}"
+      "d /usr/local/share/sentrux-plugins-sync 0755 root root -"
+      "L+ /usr/local/share/sentrux-plugins-sync/UNDO - root root - ${sentruxPluginsUndo}"
     ]
     ++ lib.optionals blazeXfsEnabled [
       # Parent directories under home listed explicitly so tmpfiles never creates them as root.
@@ -647,6 +692,25 @@ in
         };
       };
     })
+    (lib.mkIf sentruxPluginsCfg.enable {
+      sentrux-plugins-sync = {
+        enable = !sentruxPluginsStaged;
+        description = "Link sentrux plugins to the active profile sentrux bundle (Crewship managed)";
+        wantedBy = [ "multi-user.target" ];
+        serviceConfig = {
+          Type = "oneshot";
+          User = sentruxPluginsCfg.account;
+          NoNewPrivileges = true;
+          ExecStart = lib.escapeShellArgs [
+            sentruxPluginsSyncBin
+            "--account"
+            sentruxPluginsCfg.account
+            "--profile"
+            sentruxPluginsCfg.profilePath
+          ];
+        };
+      };
+    })
     (lib.mkIf keySweepCfg.enable {
       crew-key-sweep = {
         enable = !keySweepStaged;
@@ -688,6 +752,18 @@ in
       };
     })
   ];
+
+  systemd.paths = lib.mkIf sentruxPluginsCfg.enable {
+    sentrux-plugins-sync = {
+      enable = !sentruxPluginsStaged;
+      description = "Watch profile for sentrux plugin updates (Crewship managed)";
+      wantedBy = if sentruxPluginsStaged then [ "paths.target" ] else [ "paths.target" "system-manager.target" ];
+      pathConfig = {
+        PathChanged = sentruxPluginsCfg.profilePath;
+        Unit = "sentrux-plugins-sync.service";
+      };
+    };
+  };
 
   systemd.timers = lib.mkMerge [
     (lib.mkIf blazeXfsEnabled {

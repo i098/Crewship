@@ -1,0 +1,1 @@
+The `agents` profile now links a separate `infinitary.account` worker's `~/.sentrux/plugins` to the active sentrux grammar bundle in `/nix/var/nix/profiles/agents-tools` on switch, boot, and profile change.

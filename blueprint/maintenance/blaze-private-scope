@@ -1,0 +1,101 @@
+#!/bin/sh
+set -eu
+
+if [ "$#" -lt 2 ]; then
+  echo "usage: blaze-private-scope <subcommand> <command...>" >&2
+  exit 2
+fi
+
+subcmd=$1
+shift
+
+home=${BLAZE_HOME-}
+if [ -z "$home" ]; then
+  exec "$@"
+fi
+
+canonical() {
+  if command -v realpath >/dev/null 2>&1; then
+    realpath -m -- "$1"
+  else
+    printf '%s\n' "$1"
+  fi
+}
+
+home=$(canonical "$home")
+roots=${BLAZE_PRIVATE_ROOTS:-/tmp:/dev/shm}
+is_private=0
+old_ifs=$IFS
+IFS=:
+for root in $roots; do
+  [ -n "$root" ] || continue
+  root=$(canonical "$root")
+  root=${root%/}
+  case "$home" in
+    "$root"/*)
+      is_private=1
+      break
+      ;;
+  esac
+done
+IFS=$old_ifs
+
+if [ "$is_private" != 1 ]; then
+  exec "$@"
+fi
+
+scope_hash=$(printf '%s' "$home" | sha256sum | cut -c1-16)
+unit_prefix="blaze-private-${scope_hash}-"
+
+has_user_bus() {
+  if [ -n "${DBUS_SESSION_BUS_ADDRESS:-}" ]; then
+    return 0
+  fi
+  runtime_dir=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}
+  [ -S "$runtime_dir/bus" ]
+}
+
+if [ "$subcmd" = "stop" ]; then
+  rc=0
+  "$@" || rc=$?
+  if command -v systemctl >/dev/null 2>&1 && has_user_bus; then
+    units=$(systemctl --user list-units --plain --no-legend --state=active "${unit_prefix}*.scope" 2>/dev/null | awk '{ print $1 }')
+    for unit in $units; do
+      systemctl --user stop "$unit" >/dev/null 2>&1 || true
+    done
+  fi
+  exit "$rc"
+fi
+
+case "$subcmd" in
+  build | test | check | run | bench | serve) ;;
+  *) exec "$@" ;;
+esac
+
+if [ -r /proc/self/cgroup ] && grep -q "/${unit_prefix}" /proc/self/cgroup 2>/dev/null; then
+  exec "$@"
+fi
+
+if ! command -v systemd-run >/dev/null 2>&1 || ! has_user_bus; then
+  exec "$@"
+fi
+
+suffix=$$
+if [ -r /proc/sys/kernel/random/uuid ]; then
+  IFS=- read -r uuid_head _ < /proc/sys/kernel/random/uuid
+  suffix="${suffix}-${uuid_head}"
+fi
+
+exec systemd-run \
+  --user \
+  --scope \
+  --quiet \
+  --collect \
+  --expand-environment=no \
+  --unit="${unit_prefix}${suffix}" \
+  --property="MemoryHigh=${BLAZE_PRIVATE_MEMORY_HIGH:-12G}" \
+  --property="MemoryMax=${BLAZE_PRIVATE_MEMORY_MAX:-16G}" \
+  --property="MemorySwapMax=${BLAZE_PRIVATE_MEMORY_SWAP_MAX:-0}" \
+  --property="TasksMax=${BLAZE_PRIVATE_TASKS_MAX:-1024}" \
+  --property="RuntimeMaxSec=${BLAZE_PRIVATE_RUNTIME_MAX:-7200s}" \
+  -- "$@"
