@@ -203,6 +203,31 @@ def test_crewship_verify_checks_tmp_mount_flags(tmp_path: Path) -> None:
     skipped = _run_verify(root, cfg_path, stub_bin)
     assert skipped.returncode == 0, skipped.stderr
 
+    cfg["lockdown_tmp_mount"] = True
+    cfg["lockdown_var_tmp_mount"] = False
+    cfg["lockdown_tmp_noexec"] = True
+    cfg_path.write_text(json.dumps(cfg), encoding="utf-8")
+    mountinfo.write_text(base + good_tmp, encoding="utf-8")
+    tmp_only_ok = _run_verify(root, cfg_path, stub_bin)
+    assert tmp_only_ok.returncode == 0, tmp_only_ok.stderr
+
+    mountinfo.write_text(base + "37 1 0:36 / /tmp rw,nosuid,nodev,relatime - tmpfs tmpfs rw\n", encoding="utf-8")
+    tmp_only_bad = _run_verify(root, cfg_path, stub_bin)
+    assert tmp_only_bad.returncode == 1
+    assert "mount /tmp lacks noexec" in tmp_only_bad.stderr
+
+    cfg["lockdown_tmp_mount"] = False
+    cfg["lockdown_var_tmp_mount"] = True
+    cfg_path.write_text(json.dumps(cfg), encoding="utf-8")
+    mountinfo.write_text(base + good_var, encoding="utf-8")
+    var_tmp_only_ok = _run_verify(root, cfg_path, stub_bin)
+    assert var_tmp_only_ok.returncode == 0, var_tmp_only_ok.stderr
+
+    mountinfo.write_text(base, encoding="utf-8")
+    var_tmp_only_bad = _run_verify(root, cfg_path, stub_bin)
+    assert var_tmp_only_bad.returncode == 1
+    assert "/var/tmp is not a separate mount" in var_tmp_only_bad.stderr
+
 
 def test_crewship_verify_passes_on_valid_host_and_catches_faults(tmp_path: Path) -> None:
     root, cfg_path, stub_bin = _setup_valid_root(tmp_path)

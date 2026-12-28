@@ -237,6 +237,8 @@ let
     lockdown_private_home = cs.lockdown.privateHomeAndTokens;
     lockdown_sysctl = cs.lockdown.sysctl;
     lockdown_tmp_mounts = config.crewship.lockdown.tmpMounts.enable;
+    lockdown_tmp_mount = config.crewship.lockdown.tmpMounts.tmpEnable;
+    lockdown_var_tmp_mount = config.crewship.lockdown.tmpMounts.varTmpEnable;
     lockdown_tmp_noexec = config.crewship.lockdown.tmpMounts.tmpNoexec;
     lockdown_var_tmp_noexec = config.crewship.lockdown.tmpMounts.varTmpNoexec;
     profiles = {
