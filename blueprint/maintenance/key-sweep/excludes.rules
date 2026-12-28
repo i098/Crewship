@@ -2,6 +2,7 @@
 /srv/crew-cache
 /home/administrator/.blaze
 /home/administrator/.cache/blaze
+/var/cache/infinitary-blaze
 /home/administrator/.cache/nix
 /home/administrator/.cache/uv
 /home/administrator/.cargo
