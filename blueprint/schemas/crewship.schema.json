@@ -335,6 +335,24 @@
               "type": "string",
               "pattern": "^([A-Za-z0-9][A-Za-z0-9_./:-]*)?$"
             },
+            "port": {
+              "type": "integer",
+              "minimum": 1024,
+              "maximum": 65535
+            },
+            "credential_name": {
+              "type": "string",
+              "pattern": "^(?!.*\\.\\.)[A-Za-z0-9][A-Za-z0-9_.-]*$"
+            },
+            "credential_file": {
+              "type": "string",
+              "pattern": "^(?!.*/\\.\\.(/|$))/([A-Za-z0-9_.-]+/)*[A-Za-z0-9_.-]+$"
+            },
+            "alert_relay_cmd": {
+              "type": "string",
+              "minLength": 1,
+              "pattern": "^[^\\r\\n]*[^ \\t\\r\\n][^\\r\\n]*$"
+            },
             "transports": {
               "type": "array",
               "minItems": 1,

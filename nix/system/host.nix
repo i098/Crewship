@@ -42,7 +42,9 @@ let
   supportedUbuntu = [ "24.04" "26.04" ];
   archMap = { x86_64 = "x86_64"; amd64 = "x86_64"; aarch64 = "aarch64"; arm64 = "aarch64"; };
   normalizedArch = archMap.${cfg.host.architecture} or cfg.host.architecture;
+  imessageDoc = if builtins.isAttrs (doc.imessage or null) then doc.imessage else { };
   canonicalPathRe = "^/([A-Za-z0-9_.-]+/)*[A-Za-z0-9_.-]+$";
+  credNameRe = "^[A-Za-z0-9][A-Za-z0-9_.-]*$";
   # nix/system/nixos.nix sets the distribution: a NixOS host has no /usr/bin or /usr/sbin, and its admin group is wheel.
   nixos = cfg.host.distribution == "NixOS";
   sw = "/run/current-system/sw/bin";
@@ -175,6 +177,33 @@ let
             && cfg.blaze.cacheMount != cfg.blaze.home
             && !(lib.hasPrefix "${cfg.blaze.home}/" cfg.blaze.cacheMount));
       message = "crewship.blaze.cacheMount must be a canonical root-owned path outside crewship.blaze.home (got ${toString cfg.blaze.cacheMount})";
+    }
+    {
+      assertion =
+        builtins.isString cfg.imessage.credentialName
+        && builtins.match credNameRe cfg.imessage.credentialName != null
+        && !(lib.hasInfix ".." cfg.imessage.credentialName);
+      message = "crewship.imessage.credentialName must be a valid systemd credential name (got ${toString cfg.imessage.credentialName})";
+    }
+    {
+      assertion =
+        builtins.isString cfg.imessage.credentialFile
+        && builtins.match canonicalPathRe cfg.imessage.credentialFile != null
+        && !(lib.elem ".." (lib.splitString "/" cfg.imessage.credentialFile));
+      message = "crewship.imessage.credentialFile must be a canonical absolute path without '..' (got ${toString cfg.imessage.credentialFile})";
+    }
+    {
+      assertion = cfg.imessage.port >= 1024 && cfg.imessage.port <= 65535;
+      message = "crewship.imessage.port must be between 1024 and 65535 (got ${toString cfg.imessage.port})";
+    }
+    {
+      assertion =
+        cfg.imessage.alertRelayCmd == null
+        || (builtins.isString cfg.imessage.alertRelayCmd
+            && !(lib.hasInfix "\n" cfg.imessage.alertRelayCmd)
+            && !(lib.hasInfix "\r" cfg.imessage.alertRelayCmd)
+            && builtins.match "[ \t]*" cfg.imessage.alertRelayCmd == null);
+      message = "crewship.imessage.alertRelayCmd must be null or a non-empty single-line command";
     }
   ];
   repo = lib.fileset.toSource {
@@ -434,6 +463,28 @@ in
         description = "Root-owned mount point outside crewship.blaze.home for the loopback XFS Blaze cache.";
       };
     };
+    imessage = {
+      credentialName = mkOption {
+        type = types.str;
+        default = imessageDoc.credential_name or "photon-project-secret";
+        description = "Systemd encrypted credential name loaded by the iMessage bridge slot unit.";
+      };
+      credentialFile = mkOption {
+        type = types.str;
+        default = imessageDoc.credential_file or "${doc.home}/.config/credstore.encrypted/${cfg.imessage.credentialName}.cred";
+        description = "Path to the encrypted systemd user credential file holding the Photon project secret.";
+      };
+      port = mkOption {
+        type = types.ints.between 1024 65535;
+        default = imessageDoc.port or 8765;
+        description = "Loopback TCP port served by the active iMessage bridge slot and probed by health checks.";
+      };
+      alertRelayCmd = mkOption {
+        type = types.nullOr types.str;
+        default = imessageDoc.alert_relay_cmd or null;
+        description = "Optional out-of-band alert relay command passed as FM_IMESSAGE_ALERT_RELAY_CMD.";
+      };
+    };
     facts = mkOption {
       type = types.attrsOf types.anything;
       default = { };
@@ -460,5 +511,6 @@ in
     mkLink = name: target:
       lib.mkForce (pkgs.runCommand "link-${name}" { } "ln -s ${lib.escapeShellArg target} $out");
     blaze = cfg.blaze;
+    imessage = cfg.imessage;
   };
 }

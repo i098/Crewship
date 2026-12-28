@@ -1,0 +1,1 @@
+The iMessage bridge credential name, credential file path, loopback port, and optional alert relay command now come from one typed `crewship.imessage` Nix contract, the dead `FM_IMESSAGE_SEND` flag is gone, and `stateDir` in `apps/imessage/ownership.ts` rejects invalid paths, symlinks, non-directories, and wrong-uid directories across bridge, deploy, and self-heal.
