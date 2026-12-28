@@ -1,16 +1,16 @@
-{ lib, stdenvNoCC, makeWrapper, git, coreutils, gnused, gnugrep }:
+{ lib, stdenvNoCC, makeWrapper, git, python3 }:
 stdenvNoCC.mkDerivation {
   pname = "ponytail-review";
-  version = "1";
+  version = "2";
   src = ../../blueprint/maintenance/ponytail-review;
   dontUnpack = true;
+  buildInputs = [ python3 ];
   nativeBuildInputs = [ makeWrapper ];
-  # omp stays a host tool: the script needs it on PATH.
   installPhase = ''
     install -D $src $out/libexec/ponytail-review
     patchShebangs $out/libexec/ponytail-review
     makeWrapper $out/libexec/ponytail-review $out/bin/ponytail-review \
-      --prefix PATH : ${lib.makeBinPath [ git coreutils gnused gnugrep ]}
+      --prefix PATH : ${lib.makeBinPath [ git ]}
   '';
   meta.mainProgram = "ponytail-review";
 }
