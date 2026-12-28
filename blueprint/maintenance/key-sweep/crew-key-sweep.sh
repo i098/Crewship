@@ -165,6 +165,89 @@ mask_paths() {
   return 1
 }
 
+scan_target() {
+  local target=$1 out row prefix file line rule secret match
+  go_quote "$target"
+  prefix=$REPLY
+  if [ -d "$target" ]; then
+    prefix="$REPLY/"
+    out=$(cd -P -- "$target" 2>/dev/null && exec "$LIB/gitleaks" dir "${opts[@]}" . < /dev/null 2>&1) || failed=$((failed + 1))
+  elif [ -f "$target" ]; then
+    out=$({ exec < "$target"; } 2>/dev/null && exec "$LIB/gitleaks" stdin "${opts[@]}" 2>&1) || failed=$((failed + 1))
+  else
+    return 0
+  fi
+  while IFS= read -r row; do
+    case "$row" in
+      \"*)
+        IFS=$'\t' read -r file line rule secret match < <(printf '%s\n' "$row")
+        files+=("\"$prefix${file:1:-1}\"") lines+=("$line") rules+=("$rule")
+        values+=("${secret:1:-1}" "${match:1:-1}")
+        ;;
+      *" WRN leaks found: "*) ;;
+      *" WRN "* | *" ERR "* | *" FTL "*) failed=$((failed + 1)) ;;
+    esac
+  done < <(printf '%s\n' "$out")
+}
+
+check_paths() {
+  local i out row file line rule secret match n
+  [ "${#files[@]}" -gt 0 ] || return 0
+  for i in "${!files[@]}"; do
+    [ "${#files[i]}" -le 6000 ] || files[i]='[path withheld]'
+  done
+  if ! out=$(printf '%s\n\n' "${files[@]}" | "$LIB/gitleaks" stdin "${opts[@]}" 2>&1); then
+    hits=(fail)
+  fi
+  while IFS= read -r row; do
+    case "$row" in
+      \"*)
+        IFS=$'\t' read -r file line rule secret match < <(printf '%s\n' "$row")
+        hits+=("$line" "${secret:1:-1}" "${match:1:-1}")
+        [ "$line" -ge 1 ] && [ "$line" -lt $((2 * ${#files[@]})) ] && [ $((line % 2)) -eq 1 ] || hits=(fail)
+        ;;
+      *" WRN leaks found: "*) ;;
+      *" WRN "* | *" ERR "* | *" FTL "*) hits=(fail) ;;
+    esac
+    [ "${hits[0]:-}" = fail ] && break
+  done < <(printf '%s\n' "$out")
+  if [ "${hits[0]:-}" = fail ]; then
+    for i in "${!files[@]}"; do files[i]='[path withheld]'; done
+    printf '<3>path check failed: every path below is withheld\n'
+    failed=$((failed + 1))
+  else
+    for ((i = 0; i < ${#hits[@]}; i += 3)); do
+      n=$(((hits[i] - 1) / 2))
+      case "${files[n]}" in
+        *"${hits[i + 1]}"*) ;;
+        *) files[n]='[path withheld]' ;;
+      esac
+      values+=("${hits[@]:i+1:2}")
+    done
+    mask_paths || failed=$((failed + 1))
+    values=()
+  fi
+  hits=()
+}
+
+write_findings() {
+  local i
+  : > "$findings" || failed=$((failed + 1))
+  for i in "${!files[@]}"; do
+    printf '<4>plain-text key: %s line %s rule %s\n' "${files[i]}" "${lines[i]}" "${rules[i]}"
+    printf '%s\t%s\t%s\n' "${files[i]}" "${lines[i]}" "${rules[i]}" >> "$findings" || failed=$((failed + 1))
+  done
+  if [ "${#files[@]}" -gt 0 ]; then
+    printf '<1>plain-text keys found: %s; the lines before this one name each file\n' "${#files[@]}"
+  fi
+  if [ "$failed" -gt 0 ]; then
+    printf '<3>sweep incomplete: %s of %s scans failed\n' "$failed" "${#targets[@]}"
+    return 1
+  fi
+  [ "${#files[@]}" -eq 0 ] && printf '<6>no plain-text keys found in %s scan roots\n' "${#targets[@]}"
+  return 0
+}
+
 run() {
   local findings=$STATE/last-findings.tsv target out row v file line rule secret match i failed=0 prefix n
   local -a asked=() targets=() files=() lines=() rules=() values=() hits=()
@@ -187,86 +270,11 @@ run() {
     printf '<3>sweep did not run: it could not list the folders to scan\n'
     return 1
   fi
-  for target in "${targets[@]}"; do
-    go_quote "$target"
-    if [ -d "$target" ]; then
-      prefix="$REPLY/"
-      out=$(cd -P -- "$target" 2>/dev/null && exec "$LIB/gitleaks" dir "${opts[@]}" . < /dev/null 2>&1) || failed=$((failed + 1))
-    elif [ -f "$target" ]; then
-      prefix=$REPLY
-      out=$({ exec < "$target"; } 2>/dev/null && exec "$LIB/gitleaks" stdin "${opts[@]}" 2>&1) || failed=$((failed + 1))
-    else
-      continue
-    fi
-    while IFS= read -r row; do
-      case "$row" in
-        \"*)
-          IFS=$'\t' read -r file line rule secret match < <(printf '%s\n' "$row")
-          files+=("\"$prefix${file:1:-1}\"") lines+=("$line") rules+=("$rule")
-          values+=("${secret:1:-1}" "${match:1:-1}")
-          ;;
-        *" WRN leaks found: "*) ;;
-        *" WRN "* | *" ERR "* | *" FTL "*) failed=$((failed + 1)) ;;
-      esac
-    done < <(printf '%s\n' "$out")
-  done
-
+  for target in "${targets[@]}"; do scan_target "$target"; done
   mask_paths || failed=$((failed + 1))
   values=() out=''
-
-  if [ "${#files[@]}" -gt 0 ]; then
-    for i in "${!files[@]}"; do
-      [ "${#files[i]}" -le 6000 ] || files[i]='[path withheld]'
-    done
-    if ! out=$(printf '%s\n\n' "${files[@]}" | "$LIB/gitleaks" stdin "${opts[@]}" 2>&1); then
-      hits=(fail)
-    fi
-    while IFS= read -r row; do
-      case "$row" in
-        \"*)
-          IFS=$'\t' read -r file line rule secret match < <(printf '%s\n' "$row")
-          hits+=("$line" "${secret:1:-1}" "${match:1:-1}")
-          [ "$line" -ge 1 ] && [ "$line" -lt $((2 * ${#files[@]})) ] && [ $((line % 2)) -eq 1 ] || hits=(fail)
-          ;;
-        *" WRN leaks found: "*) ;;
-        *" WRN "* | *" ERR "* | *" FTL "*) hits=(fail) ;;
-      esac
-      [ "${hits[0]:-}" = fail ] && break
-    done < <(printf '%s\n' "$out")
-    out=''
-    if [ "${hits[0]:-}" = fail ]; then
-      for i in "${!files[@]}"; do files[i]='[path withheld]'; done
-      printf '<3>path check failed: every path below is withheld\n'
-      failed=$((failed + 1))
-    else
-      for ((i = 0; i < ${#hits[@]}; i += 3)); do
-        n=$(((hits[i] - 1) / 2))
-        case "${files[n]}" in
-          *"${hits[i + 1]}"*) ;;
-          *) files[n]='[path withheld]' ;;
-        esac
-        values+=("${hits[@]:i+1:2}")
-      done
-      mask_paths || failed=$((failed + 1))
-      values=()
-    fi
-    hits=()
-  fi
-
-  : > "$findings" || failed=$((failed + 1))
-  for i in "${!files[@]}"; do
-    printf '<4>plain-text key: %s line %s rule %s\n' "${files[i]}" "${lines[i]}" "${rules[i]}"
-    printf '%s\t%s\t%s\n' "${files[i]}" "${lines[i]}" "${rules[i]}" >> "$findings" || failed=$((failed + 1))
-  done
-  if [ "${#files[@]}" -gt 0 ]; then
-    printf '<1>plain-text keys found: %s; the lines before this one name each file\n' "${#files[@]}"
-  fi
-  if [ "$failed" -gt 0 ]; then
-    printf '<3>sweep incomplete: %s of %s scans failed\n' "$failed" "${#targets[@]}"
-    return 1
-  fi
-  [ "${#files[@]}" -eq 0 ] && printf '<6>no plain-text keys found in %s scan roots\n' "${#targets[@]}"
-  return 0
+  check_paths
+  write_findings
 }
 
 case "${1:-}" in

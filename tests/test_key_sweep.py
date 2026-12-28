@@ -13,7 +13,6 @@ import subprocess
 from pathlib import Path
 
 import pytest
-
 from host_path import host_path
 
 ROOT = Path(__file__).resolve().parent.parent
