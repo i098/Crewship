@@ -9,12 +9,19 @@ USAGE
 
 EXIT CODES
   0  valid JSON verdict with verdict "ship", no findings, and net_lines null or >= 0
-  1  usage, missing plugin or agent, empty diff, refusal, invalid JSON/schema, or agent failure
+  1  no verdict: usage, setup, empty diff, resource limit, refusal, schema or agent failure
   2  valid JSON verdict with findings, verdict "findings", or negative net_lines
 
 FAIL-CLOSED
   A missing plugin, missing agent, malformed JSON, schema violation, or backend error
   exits 1 with a named reason. It never turns an unrun or unreadable review into a pass.
+
+LIMITS
+  Allow 960 MiB and 600 seconds, plus 32 MiB and 60 seconds per full 16 KiB of diff.
+  Run directly: when available, infinitary-load-axi reserves memory. A current reservation
+  must cover the whole request. On Linux, check available memory (including cgroup v2)
+  and enclosing GNU timeout deadlines before launch. Leave extra time for setup.
+  A stop after launch is not a verdict. Do not run a second round.
 
 AGENT
   omp runs the review with --mode json and --output-schema. When omp is missing or reports
@@ -30,12 +37,14 @@ import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
 import time
 import tomllib
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
@@ -324,17 +333,21 @@ def invoke_backend(agent: str, prompt: str, model: str, repo: str) -> BackendRes
     schema_json = json.dumps(VERDICT_SCHEMA, separators=(",", ":"))
     command = build_backend_command(agent, model, repo, schema_json)
     cwd = os.environ.get("TMPDIR") or tempfile.gettempdir()
-    completed = subprocess.run(
-        command,
-        input=prompt,
-        capture_output=True,
-        text=True,
-        cwd=cwd,
-        check=False,
-    )
-    if agent == "claude":
-        return parse_claude_output(completed.returncode, completed.stdout, completed.stderr)
-    return parse_omp_output(completed.returncode, completed.stdout, completed.stderr)
+    with subprocess.Popen(
+        command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        text=True, cwd=cwd, start_new_session=True,
+    ) as proc:
+        try:
+            stdout, stderr = proc.communicate(prompt)
+        except BaseException:
+            with suppress(ProcessLookupError):
+                os.killpg(proc.pid, signal.SIGKILL)
+            raise
+    rc = proc.returncode
+    if rc in (-signal.SIGKILL, -signal.SIGTERM, 124, 137, 143):
+        return BackendResult("error", detail=limit_message(rc))
+    parse = parse_claude_output if agent == "claude" else parse_omp_output
+    return parse(rc, stdout, stderr)
 
 
 def run_review(
@@ -435,6 +448,76 @@ def repo_root() -> str:
     return proc.stdout.strip() if proc.returncode == 0 and proc.stdout.strip() else os.getcwd()
 
 
+def reserved_mib(load: str, hold: str) -> int | None:
+    try:
+        listing = subprocess.run(
+            [load], capture_output=True, text=True, timeout=15,
+            env={**os.environ, "INFINITARY_LOAD_LISTING": "1", "INFINITARY_SHELL_CAP_MS": "0"},
+        )
+    except subprocess.TimeoutExpired:
+        return None
+    key = re.escape(hold)
+    row = re.search(
+        rf"(?m)^ +(?:{key},[^,\n]+,\d+,|- id: {key}\n +taskId: .+\n +demand:\n +cpu: \d+\n +memoryBytes: )(\d+)",
+        listing.stdout,
+    )
+    return int(row[1]) // 2**20 if row and not listing.returncode else None
+
+
+def memory_limits() -> Iterator[int]:
+    for line in Path("/proc/meminfo").read_text().splitlines():
+        if line.startswith("MemAvailable:"):
+            yield int(line.split()[1]) // 1024
+    root = Path("/sys/fs/cgroup")
+    for line in Path("/proc/self/cgroup").read_text().splitlines():
+        if not line.startswith("0::/"):
+            continue
+        group = root / line.removeprefix("0::/")
+        while group.is_relative_to(root):
+            cap = group / "memory.max"
+            if cap.exists() and (limit := cap.read_text().strip()) != "max":
+                yield (int(limit) - int((group / "memory.current").read_text())) // 2**20
+            group = group.parent
+
+
+def timeout_limits() -> Iterator[float]:
+    pid = os.getppid()
+    while pid > 0:
+        proc = Path(f"/proc/{pid}")
+        try:
+            stat = (proc / "stat").read_text().rsplit(") ", 1)[1].split()
+            pid = int(stat[1])
+            if (proc / "comm").read_text().strip() != "timeout":
+                continue
+            args = iter((proc / "cmdline").read_bytes().split(b"\0")[1:])
+        except (FileNotFoundError, PermissionError):
+            break
+        for arg in args:
+            if arg in (b"-k", b"--kill-after", b"-s", b"--signal"):
+                next(args, None)
+            elif not arg.startswith(b"-"):
+                duration = re.fullmatch(rb"([0-9.]+)([smhd]?)", arg)
+                if duration and (value := float(duration[1])):
+                    units = {b"": 1, b"s": 1, b"m": 60, b"h": 3600, b"d": 86400}
+                    started = int(stat[19]) / os.sysconf("SC_CLK_TCK")
+                    yield started + value * units[duration[2]] - time.clock_gettime(time.CLOCK_BOOTTIME)
+                break
+
+
+def limit_message(status: int) -> str:
+    if status in (-signal.SIGKILL, 137):
+        cause = "SIGKILL (possible memory limit)"
+    elif status in (-signal.SIGTERM, 143):
+        cause = "SIGTERM (possible time limit)"
+    else:
+        cause = "time limit"
+    return f"{cause}: no verdict; do not run another round"
+
+
+def stop_review(signum, frame):
+    raise TimeoutError(limit_message(-signum))
+
+
 def main(argv: list[str] | None = None) -> int:
     args = sys.argv[1:] if argv is None else argv
     if args and args[0] in ("-h", "--help"):
@@ -463,10 +546,46 @@ def main(argv: list[str] | None = None) -> int:
     if not diff_text or not diff_text.strip():
         return die("empty diff - nothing to review, and an empty review is not a pass")
 
+    blocks = len(diff_text.encode()) // (16 * 1024)
+    memory, seconds = 896 + 32 * blocks, 600 + 60 * blocks
+    reservation = memory + 64
+    load = shutil.which("infinitary-load-axi")
+    hold = os.environ.get("INFINITARY_LOAD_HOLD")
+    if load and hold:
+        held = reserved_mib(load, hold)
+        if held is None or held < reservation:
+            reason = "cannot read reservation" if held is None else f"only {held} MiB reserved"
+            return die(f"review not started: {reason}; reserve {reservation} MiB for this diff")
+    if sys.platform.startswith("linux"):
+        free = min(memory_limits(), default=float("inf"))
+        remaining = min(timeout_limits(), default=float("inf"))
+        if free < memory or remaining < seconds:
+            shortage = f"{free} MiB free" if free < memory else f"{int(remaining)} seconds left"
+            return die(
+                f"review not started: {shortage}; need {memory} MiB free and {seconds} seconds. "
+                f"Allow {reservation} MiB and run without an outer timeout."
+            )
+    if load and not hold:
+        command = [load, "run", "--processors", "2", "--memory-mib", str(reservation)]
+        run = subprocess.run(
+            [*command, "--", sys.executable, __file__, "--stdin"],
+            input=diff_text, text=True, stdout=subprocess.PIPE,
+        )
+        if run.returncode == 1:
+            return 1
+        if run.returncode not in (0, 2) or not run.stdout.strip():
+            return die(f"reservation stopped (status {run.returncode}, possible resource limit): no verdict")
+        sys.stdout.write(run.stdout)
+        return run.returncode
+
     agent_override = os.environ.get("PONYTAIL_REVIEW_AGENT", "")
     model = os.environ.get("PONYTAIL_REVIEW_MODEL") or DEFAULT_MODEL
     prompt = build_prompt(instruction, skill_text, diff_text)
-    agent, result = run_review(agent_override, prompt, model, repo_root(), retries)
+    signal.alarm(seconds)
+    try:
+        agent, result = run_review(agent_override, prompt, model, repo_root(), retries)
+    finally:
+        signal.alarm(0)
 
     if result.status == "refusal":
         return die(
@@ -497,4 +616,9 @@ def main(argv: list[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    signal.signal(signal.SIGALRM, stop_review)
+    signal.signal(signal.SIGTERM, stop_review)
+    try:
+        sys.exit(main())
+    except (OSError, ValueError) as exc:
+        sys.exit(die(str(exc)))
