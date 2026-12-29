@@ -1,0 +1,89 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Crewship <crewship@example.invalid>
+Date: Tue, 29 Dec 2026 00:00:00 +0000
+Subject: [PATCH] fix(watch): stop checkpoint watchers with TERM
+
+Under contention on Bash 5.2, bin/fm-watch.sh can drop SIGINT during
+command substitution handling and keep running until GNU timeout
+escalates to SIGKILL (exit 137). Stopping checkpoints with TERM uses
+the watcher's existing native TERM handling and EXIT cleanup.
+---
+ bin/fm-watch-checkpoint.sh        |  3 +--
+ tests/fm-watch-checkpoint.test.sh | 18 +++++++++---------
+ 2 files changed, 10 insertions(+), 11 deletions(-)
+
+diff --git a/bin/fm-watch-checkpoint.sh b/bin/fm-watch-checkpoint.sh
+index ab1ac1a..c27ac88 100755
+--- a/bin/fm-watch-checkpoint.sh
++++ b/bin/fm-watch-checkpoint.sh
+@@ -194,8 +194,7 @@ if fm_supervision_host_enabled "$CONFIG" codex; then
+ fi
+ 
+ set +e
+-# Interrupt the checkpoint's active check group so the watcher's native EXIT cleanup can release its lock; ordinary watcher shutdown still uses TERM.
+-run_bounded "$SECONDS_ARG" INT 5 "$SCRIPT_DIR/fm-watch.sh" >"$OUT" 2>"$ERR"
++run_bounded "$SECONDS_ARG" TERM 5 "$SCRIPT_DIR/fm-watch.sh" >"$OUT" 2>"$ERR"
+ RC=$?
+ set -e
+ 
+diff --git a/tests/fm-watch-checkpoint.test.sh b/tests/fm-watch-checkpoint.test.sh
+index 0364311..8f3ff09 100755
+--- a/tests/fm-watch-checkpoint.test.sh
++++ b/tests/fm-watch-checkpoint.test.sh
+@@ -91,7 +91,7 @@ expect_gnu_timeout_call() {  # <home> <command-name> <label>
+   expect_code 124 "$status" "$label checkpoint exit"
+   assert_contains "$(cat "$home/out.txt")" "checkpoint: no actionable wake within 1s" \
+     "$label did not return a quiet checkpoint"
+-  [ "$(cat "$home/timeout-calls" 2>/dev/null)" = "$name --signal=INT --kill-after=5s 1 $home/root/bin/fm-watch.sh" ] \
++  [ "$(cat "$home/timeout-calls" 2>/dev/null)" = "$name --signal=TERM --kill-after=5s 1 $home/root/bin/fm-watch.sh" ] \
+     || fail "$label did not run $name with the watcher bound: $(cat "$home/timeout-calls" 2>/dev/null)"
+ }
+ 
+@@ -102,7 +102,7 @@ test_gnu_timeout_runs_the_watcher_bound() {
+   write_gnu_timeout_stub "$home/fixture-bin/timeout"
+   write_gnu_timeout_stub "$home/fixture-bin/gtimeout"
+   expect_gnu_timeout_call "$home" timeout "GNU timeout"
+-  pass "GNU timeout runs the watcher with the INT signal and kill-after bound"
++  pass "GNU timeout runs the watcher with the TERM signal and kill-after bound"
+ }
+ 
+ test_non_gnu_timeout_uses_gnu_gtimeout() {
+@@ -112,7 +112,7 @@ test_non_gnu_timeout_uses_gnu_gtimeout() {
+   write_non_gnu_timeout_stub "$home/fixture-bin/timeout"
+   write_gnu_timeout_stub "$home/fixture-bin/gtimeout"
+   expect_gnu_timeout_call "$home" gtimeout "GNU gtimeout"
+-  pass "non-GNU timeout yields to GNU gtimeout with the INT signal and kill-after bound"
++  pass "non-GNU timeout yields to GNU gtimeout with the TERM signal and kill-after bound"
+ }
+ 
+ test_non_gnu_timeout_falls_back_to_perl_before_escalating() {
+@@ -125,9 +125,9 @@ test_non_gnu_timeout_falls_back_to_perl_before_escalating() {
+ #!/usr/bin/env perl
+ use strict;
+ use warnings;
+-$SIG{INT} = sub {
+-  open my $int_file, '>', "$ENV{FM_HOME}/int-received" or die "open INT marker: $!";
+-  close $int_file;
++$SIG{TERM} = sub {
++  open my $term_file, '>', "$ENV{FM_HOME}/term-received" or die "open TERM marker: $!";
++  close $term_file;
+ };
+ open my $pid_file, '>', "$ENV{FM_HOME}/watcher.pid" or die "open pid file: $!";
+ printf {$pid_file} "%s\n", $$;
+@@ -155,10 +155,10 @@ PL
+   expect_code 124 "$status" "Perl fallback checkpoint exit"
+   assert_contains "$(cat "$home/out.txt")" "checkpoint: no actionable wake within 1s" \
+     "Perl fallback did not return a quiet checkpoint"
+-  [ -e "$home/int-received" ] || fail "the Perl fallback did not deliver INT to the watcher"
++  [ -e "$home/term-received" ] || fail "the Perl fallback did not deliver TERM to the watcher"
+   [ -e "$home/cleanup-reached" ] || fail "the Perl fallback killed the watcher before its 8-second cleanup bound"
+-  [ ! -e "$home/natural-exit" ] || fail "the INT-surviving watcher exited naturally instead of being killed"
+-  [ -s "$home/watcher.pid" ] || fail "the INT-surviving watcher did not start"
++  [ ! -e "$home/natural-exit" ] || fail "the TERM-surviving watcher exited naturally instead of being killed"
++  [ -s "$home/watcher.pid" ] || fail "the TERM-surviving watcher did not start"
+   watcher_pid=$(cat "$home/watcher.pid")
+   if kill -0 "$watcher_pid" 2>/dev/null; then
+     fail "the watcher survived the Perl fallback KILL escalation"
+-- 
+2.53.0
+
