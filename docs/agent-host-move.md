@@ -190,7 +190,7 @@ When the check fails, it rolls the profile back and switches to the earlier gene
 To go back by hand, run `nix-env -p /nix/var/nix/profiles/system --rollback` and `/nix/var/nix/profiles/system/bin/switch-to-configuration switch` as root.
 
 `nix flake check` runs the `nixos-host` VM test (`nix/tests/nixos-vm.nix`) as the release gate.
-The VM boots the module, checks health and the CA store, switches to a healthy generation, rolls back from a generation with a failed unit, and rolls back once more by hand.
+The VM boots the module with the `agents` and `firstmate` profiles enabled (skipping only the network-only `runtimeTools` step), checks health, user units, and the CA store, switches through `crewship-pull` to a healthy generation, rolls back from two failing generations (leaving a stale bad generation above the good one) without retrying, and rolls back once more by hand.
 Run it alone with `nix build .#checks.x86_64-linux.nixos-host`; it needs KVM.
 
 ### Nix store checks inside an appimage-run worker

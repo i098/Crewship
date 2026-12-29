@@ -988,7 +988,7 @@ in
           Type = "oneshot";
           Nice = 5;
           Environment = [
-            "PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin"
+            "PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin${lib.optionalString cs.nixos ":/run/current-system/sw/bin"}"
             "FM_HOME=${firstmateDir}"
             "STATE_DIR=${home}/.local/state/fm-main-dead-man-switch"
             "MODE=dry"
