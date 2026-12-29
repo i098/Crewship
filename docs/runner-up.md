@@ -35,13 +35,14 @@ crewship:
   #   machines: []              # other machines; see "Other machines"
 ```
 
-`./ship.sh switch` installs the runner-up release pinned in `nix/pkgs/pins.json` (checksum verified, see [Dependencies](dependencies.md)), writes the configs and the units, and starts one coordinator for each repository (`runner-up@<repo>`).
+`./ship.sh switch` installs the runner-up release pinned in `nix/pkgs/pins.json` (checksum verified, see [Dependencies](dependencies.md)) and writes the configs and units.
+At boot, `default.target` starts the image check and one coordinator per repository (`runner-up-<repo>.service`).
 A second apply changes nothing.
 It needs the `docker` profile.
 
 ## How the config is made
 
-`~/.config/runner-up/<repo>.json` is a template of one repository's entries: one file and one coordinator (`runner-up@<repo>`) for each repository, where `<repo>` is the name in lower case with a dash for each run of other characters (`owner/My_Repo` is `owner-my-repo`).
+`/etc/crewship/runner-up/<repo>.json` holds one repository's entries: one file and one coordinator (`runner-up-<repo>.service`) for each repository, where `<repo>` is the name in lower case with a dash for each run of other characters (`owner/My_Repo` is `owner-my-repo`).
 A coordinator applies an edited file by itself, so a change needs no restart and no job stops.
 Every coordinator runs in `runnerup.slice` and keeps its own state in `<state dir>/<repo>`.
 
@@ -176,11 +177,9 @@ The build gives each job image the informational label `runner-up.keep=1`; nothi
 `runner-up-image-boot.service` runs at boot, before the coordinators, and builds a job image only when `docker image inspect` fails for it. The coordinator's start does the same check.
 `runner-up-image.timer` refreshes the base image every hour.
 A coordinator that serves Docker-in-Docker places also ensures the derived image and checks that the inner daemon answers.
-Managed apply loads the systemd slice limits before it prepares the Docker-in-Docker image.
-Managed apply checks the same runtime before it publishes the config.
-Image preparation during apply, coordinator startup, and timer refresh has a one-hour deadline.
-With `start_services: false`, apply does not publish new or updated configs that contain Docker-in-Docker places.
-Run a managed apply to publish those configs and enable new coordinators.
+Docker-in-Docker coordinators require a successful boot image check. Plain coordinators wait for it at boot without requesting it on each start.
+A switch does not start image work or restart the image, boot, cleanup, guard or coordinator services when their units change.
+Image preparation at boot, coordinator startup and timer refresh has a one-hour deadline.
 The runner-up image timer tests the new derived image before it replaces the image that jobs use.
 
 ## Cut over one repository
@@ -190,7 +189,7 @@ Move a repository only after a real job passed on runner-up. No step stops a bus
 1. Add the repository's entry to `runner_up.repos` and apply.
    For a `docker: dind` entry, complete the [Docker setup](#docker-in-a-job) first.
    `runner_up.repos` is the full list; every repository that already moved stays in it.
-   Apply starts `runner-up@<repo>` for the new repository and leaves the other coordinators alone.
+   To start the new coordinator before the next boot, run `sudo systemctl start runner-up-<repo>.service` after the switch.
 2. Run the repository's workflow from a branch with `runs-on: <label>` (the label alone) on one job.
    It must pass on a runner named `runner-up-<place>`.
 3. Merge that `runs-on` change.
@@ -279,7 +278,7 @@ It also confirms that the shim removes both outer networks when the places exit.
 - **Data-disk scratch.** Outer container writes go to the host Docker data root.
   Set that root with `crewship.data_dir` ([Data disk](configuration.md#data-disk)).
   Inner Docker writes go to the separate Sysbox store described above.
-- **Updates of runner-up.** An apply installs the newest release; the running coordinator keeps its version until you run `systemctl --user restart 'runner-up@*'`.
+- **Updates of runner-up.** A switch installs the pinned release. A running coordinator keeps its version until boot or `sudo systemctl restart runner-up-<repo>.service`.
   Restarting a coordinator stops no job; on Nix hosts, restarting `crewship-ci-docker-helper.service` ends running jobs (see [Nix module](#nix-module) for what restarts it).
 
 ## Shared build cache
@@ -303,11 +302,11 @@ Limits: sccache caches only builds that run `rustc` through the wrapper, with th
 | Path | Contents |
 | --- | --- |
 | `~/.local/bin/runner-up` | The program (installer, latest release). |
-| `~/.config/runner-up/<repo>.json` | The setup of one repository. Apply writes it. |
-| `~/.config/systemd/user/runner-up@.service` | The coordinator unit; one instance for each repository. |
-| `~/.config/systemd/user/runner-up-clean.{service,timer}` | The hourly cleanup. |
-| `~/.config/systemd/user/runner-up-image.{service,timer}` | The hourly image build. |
-| `~/.config/systemd/user/runner-up-image-boot.service` | The image check at boot. |
+| `/etc/crewship/runner-up/<repo>.json` | The setup of one repository. Apply writes it. |
+| `/etc/systemd/system/runner-up-<repo>.service` | The coordinator unit; one instance for each repository. |
+| `/etc/systemd/system/runner-up-clean.{service,timer}` | The hourly cleanup. |
+| `/etc/systemd/system/runner-up-image.{service,timer}` | The hourly image build. |
+| `/etc/systemd/system/runner-up-image-boot.service` | The image check at boot. |
 | `/etc/systemd/system/runnerup.slice` | The caps. |
 | `~/.local/bin/build-gate` | The shared build gate. |
 | `~/.local/bin/cargo` | The cargo shim, with `build_gate`. |
@@ -321,10 +320,10 @@ Limits: sccache caches only builds that run `rustc` through the wrapper, with th
 ## See what runs
 
 ```bash
-runner-up status --config ~/.config/runner-up/<repo>.json   # places, running jobs and waiting jobs
-runner-up usage --config ~/.config/runner-up/<repo>.json    # sampled use of finished jobs
-journalctl --user -u 'runner-up@*' -f  # the coordinators
-systemctl --user list-timers 'runner-up-*'
+runner-up status --config /etc/crewship/runner-up/<repo>.json   # places, running jobs and waiting jobs
+runner-up usage --config /etc/crewship/runner-up/<repo>.json    # sampled use of finished jobs
+journalctl -u 'runner-up-<repo>.service' -f  # the coordinators
+systemctl list-timers 'runner-up-*'
 ```
 
 ## macOS runner
