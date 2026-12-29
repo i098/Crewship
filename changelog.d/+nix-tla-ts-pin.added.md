@@ -1,0 +1,1 @@
+The Nix package set now pins `tla-ts` 0.0.30 beside `fallow` and `sentrux`, exposing both `tla` and `tla-ts`, locked in `nix/pkgs/locks/npm/tla-ts.json`, and tracked by the 3-day-delayed pin bump job.

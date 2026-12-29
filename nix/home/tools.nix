@@ -40,6 +40,8 @@ let
       tuios = "${localPkgs.tuios}/bin/tuios";
       sentrux = "${localPkgs.sentrux}/bin/sentrux";
       fallow = "${localPkgs.fallow}/bin/fallow";
+      tla = "${localPkgs.tla-ts}/bin/tla";
+      tla-ts = "${localPkgs.tla-ts}/bin/tla-ts";
       pyrefly = "${localPkgs.pyrefly}/bin/pyrefly";
       nvim = "${localPkgs.nvim}/bin/nvim";
       # base.nix links blaze to blaze-bin unless the runner-up build gate owns blaze.

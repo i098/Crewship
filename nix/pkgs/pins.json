@@ -514,6 +514,15 @@
       "integrity": "sha512-LDXSSYB+yVwloxq1XGtZKeWamOf/oD9XFqnohJYlFrqalg5XEne1SpGcNZMQqNzQthsY+iyMvCUeGxOzrL5/9Q==",
       "sha256": "93342fe6c81af51669bd8a273f9e889a363428848773cc907bae1f71a93909d9"
     },
+    "tla-ts": {
+      "kind": "npm",
+      "package": "tla-ts",
+      "version": "0.0.30",
+      "published_at": "2026-12-27T02:13:35.014000Z",
+      "url": "https://registry.npmjs.org/tla-ts/-/tla-ts-0.0.30.tgz",
+      "integrity": "sha512-DRAyrE4Uj79apk+lq6QQpd3vK0N9wn+J0ey3Tw/ymlgKibfkxIN+R4LMbQEZ/V7gXH6Bm5pH/fQ8TZsr0UTAQg==",
+      "sha256": "cb9fcb460ca7a1c3fae2a1c0da3bffb2426978f3cb046498132ea53e06052cec"
+    },
     "treehouse": {
       "kind": "github",
       "repo": "kunchenguid/treehouse",
