@@ -129,7 +129,7 @@ The account has lingering on, so its user units run without a login.
 `crewship-pull` switches a host to the `release` commit of the fleet repository. The fleet config runs it from a timer; each tick does this:
 
 1. Fetch `release` with the host's read-only deploy key. Stop when the host already handled that commit, healthy or not: a bad commit costs one rollback, never a loop.
-2. Wait until the host is idle: no container, no crew agent in a turn, and io pressure (`full avg60`) at most 40. After `CREWSHIP_PULL_MAX_WAIT` seconds (default 21600) it switches anyway.
+2. Wait until the host is idle: no container, no crew agent in a turn, and io pressure (`full avg60`) at most 40. After `CREWSHIP_PULL_MAX_WAIT` seconds (default 21600) from the first pending release, switch to the latest release even if the host is busy. A newer release does not restart the wait.
 3. Switch system with `max-jobs 0` (a cache miss fails the switch) and the home with `NIX_CONFIG='max-jobs = 1'` and `-b crewship-bak` (backing up pre-existing shell profiles).
    The home needs one local job because home-manager builds some files that no cache serves, and its activation's `nix-env` builds the user environment.
    `NIX_CONFIG` reaches that `nix-env`, which reads `max-jobs = 0` from `nix.conf` otherwise.
@@ -140,7 +140,8 @@ The account has lingering on, so its user units run without a login.
 
 Hosts only read the fleet repository; its workflows are the only writers.
 Set the fleet with `CREWSHIP_PULL_FLEET` and `CREWSHIP_PULL_HOST`, and the deploy key with `GIT_SSH_COMMAND`.
-The unit keeps its state in `/var/lib/crewship-pull` (the handled commit in `rev`).
+The unit keeps the last handled commit in `/var/lib/crewship-pull/rev` and the start of the current wait in `pending-since`.
+Each switch attempt ends the wait, so the next release gets a fresh wait even after a failure or rollback.
 Read the result with `journalctl -u crewship-pull`: `healthy`, `wait: <reason>`, or `rolled back`.
 
 ### Roll back

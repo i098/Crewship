@@ -33,10 +33,13 @@ repo=$state/fleet
 [ -d "$repo/.git" ] || git clone -q --no-checkout "git@github.com:$fleet.git" "$repo"
 git -C "$repo" fetch -q origin
 rev=$(git -C "$repo" rev-parse origin/release)
-[ "$rev" != "$(cat "$state/rev" 2>/dev/null)" ] || exit 0
+pending=$state/pending-since
+if [ "$rev" = "$(cat "$state/rev" 2>/dev/null)" ]; then rm -f "$pending"; exit 0; fi
 
-[ -f "$state/seen-$rev" ] || date +%s >"$state/seen-$rev"
-waited=$(($(date +%s) - $(cat "$state/seen-$rev")))
+now=$(date +%s)
+[ -s "$pending" ] || echo "$now" >"$pending"
+read -r since <"$pending"
+waited=$((now - since))
 why=$(busy)
 if [ -n "$why" ] && [ "$waited" -lt "$max_wait" ]; then log "wait: ${why//$'\n'/; }"; exit 0; fi
 
@@ -45,6 +48,7 @@ old_conf=$(readlink -f "$nix_conf" 2>/dev/null || true)
 daemon() { [ "$(readlink -f "$nix_conf" 2>/dev/null || true)" = "$old_conf" ] || systemctl restart nix-daemon; }
 log "switch: max-jobs 0 (home 1), waited ${waited}s${why:+ (forced)}"
 # Handled from here on, healthy or not: a bad commit costs one rollback, never a loop.
+rm -f "$pending"
 echo "$rev" >"$state/rev"
 ok=1
 # Copy the commit to the store once: crew cannot open root's clone, and both switches read the same copy.
