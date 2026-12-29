@@ -1,0 +1,1 @@
+The `nix` workflow `build` job now builds `blaze`, `blaze-offline`, and the three NixOS VM checks in separate `nix build` steps before `nix flake check` so the 10 GiB flake evaluation heap does not overlap with Rust compilation or QEMU memory on 16 GiB runners.
