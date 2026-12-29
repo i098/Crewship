@@ -2,10 +2,10 @@ name: nix
 
 on:
   pull_request:
-    paths: ["nix/**", "flake.*", ".github/workflows/nix.yml"]
+    paths: ["nix/**", "flake.*", ".github/workflows/nix.yml", "blueprint/maintenance/**", "blueprint/nix/**", "scripts/provisions.py"]
   push:
     branches: [main]
-    paths: ["nix/**", "flake.*", ".github/workflows/nix.yml"]
+    paths: ["nix/**", "flake.*", ".github/workflows/nix.yml", "blueprint/maintenance/**", "blueprint/nix/**", "scripts/provisions.py"]
 
 permissions:
   contents: read
