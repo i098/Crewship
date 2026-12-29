@@ -1,0 +1,110 @@
+blaze 0.20261105.4: keep one idle front end instead of one per checkout.
+
+diff --git a/crates/blaze-cargo/src/serve/job.rs b/crates/blaze-cargo/src/serve/job.rs
+--- a/crates/blaze-cargo/src/serve/job.rs
++++ b/crates/blaze-cargo/src/serve/job.rs
+@@ -1375,9 +1375,5 @@
+     /// The last plan of each.
+     plans: Vec<Option<LastPlan>>,
+-    /// The front end of each one's last build, for its next job to lower into
+-    /// ([`Steps::lower`]).
+-    fronts: Vec<Option<S::KeptFront>>,
+-    /// How many of each one's front ends are being stored ([`Jobs::store_kept`]): its next
+-    /// job's lowering waits in [`Jobs::lowering`] until none is, and one is back in `fronts`.
++    kept_front: Option<(u32, S::KeptFront)>,
+     storing: Vec<u32>,
+     /// The outputs of its last units, as ids.
+@@ -1390,5 +1386,5 @@
+             ids: HashMap::new_in(Global),
+             plans: Vec::new(),   // alloc: none until the first checkout
+-            fronts: Vec::new(),  // alloc: none until the first checkout
++            kept_front: None,
+             storing: Vec::new(), // alloc: none until the first checkout
+             outputs: Vec::new(), // alloc: none until the first checkout
+@@ -1403,5 +1399,4 @@
+         self.ids.insert(root_dir.into(), id);
+         self.plans.push(None);
+-        self.fronts.push(None);
+         self.storing.push(0);
+         self.outputs.push(None);
+@@ -2746,8 +2741,6 @@
+     }
+
+-    /// The database of the first root's front end kept now, whose library parses the next
+-    /// image stores ([`Parts::front`]); `None` while no front end is kept.
+     pub fn front_db(&self) -> Option<&base_db::Db> {
+-        self.roots.fronts.iter().flatten().find_map(KeptDb::db)
++        self.roots.kept_front.as_ref().and_then(|(_, front)| front.db())
+     }
+
+@@ -3115,9 +3108,8 @@
+     /// granted memory runs (`blaze_graph::Plane`'s `pick`).
+     fn short(&mut self, short: u64) {
+-        let kept = self.roots.fronts.iter().filter(|it| it.is_some()).count();
+-        if kept > 0 {
+-            let _span = tracing::info_span!(target: "blaze", "kept front ends let go for memory", short, kept).entered();
++        if let Some((kept_id, front)) = self.roots.kept_front.take() {
++            let _span = tracing::info_span!(target: "blaze", "kept front ends let go for memory", short, kept = 1usize).entered();
+             for (root, &id) in self.roots.ids.iter() {
+-                if let Some(front) = self.roots.fronts[id as usize].take() {
++                if id == kept_id {
+                     eprintln!(
+                         "blaze serve: the kept front end of {root} is let go, and its next build lowers anew: \
+@@ -3125,7 +3117,8 @@
+                         short as f64 / f64::from(1u32 << 30)
+                     );
+-                    drop(front);
++                    break;
+                 }
+             }
++            drop(front);
+         }
+         for &id in &self.order {
+@@ -4023,5 +4016,6 @@
+         }
+         let Some(job) = self.jobs.get_mut(key_of(id)) else { return };
+-        let kept = Mutex::new(root.and_then(|root| self.roots.fronts[root as usize].take()));
++        let kept = self.roots.kept_front.take_if(|(id, _)| Some(*id) == root);
++        let kept = Mutex::new(kept.map(|(_, front)| front));
+         let (steps, lowering) = (w.steps.clone(), input.clone()); // clone: refcounts, once per view
+         let (leases, builds) = (Arc::clone(&job.leases), self.setup.builds.clone()); // clone: a refcount and a path, once per view
+@@ -4128,5 +4122,5 @@
+                 }
+                 if failed.is_none() {
+-                    self.roots.fronts[root as usize] = front;
++                    self.roots.kept_front = front.map(|front| (root, front));
+                 }
+                 failed
+diff --git a/crates/blaze-cargo/src/serve/tests.rs b/crates/blaze-cargo/src/serve/tests.rs
+--- a/crates/blaze-cargo/src/serve/tests.rs
++++ b/crates/blaze-cargo/src/serve/tests.rs
+@@ -3219,4 +3219,29 @@
+
+ #[test]
++fn only_the_last_checkout_keeps_a_front_end() {
++    for order in 0..8 {
++        let heads = [0, 1, 2].map(|bit| if order & (1 << bit) == 0 { "/w" } else { "/v" });
++        let mut sim = Sim::new(75, Faults::default());
++        checkout(&mut sim, "[package]\nname = \"app\"\nversion = \"1.0.0\"\n");
++        second_checkout(&mut sim);
++        let mut daemon = start(sim, &Arc::new(Fake::default()), 75);
++        let mut client = dial(&mut daemon);
++        for (i, &head) in heads.iter().enumerate() {
++            let previous = &heads[..i];
++            let reuse = previous.last() == Some(&head);
++            let reload = !reuse && previous.contains(&head);
++            let (hits, reads) = (INTO_KEPT.get(), KEPT_READS.get());
++            let id = client.send(
++                &mut daemon,
++                Request::Build { view: ViewRef::Head(head.into()), targets: agent() },
++            );
++            assert_eq!(client.wait(&mut daemon, id).last(), Some(&Response::Done { ok: true }));
++            assert_eq!(INTO_KEPT.get() - hits, usize::from(reuse), "{heads:?} at {i}");
++            assert_eq!(KEPT_READS.get() - reads, usize::from(reload), "{heads:?} at {i}");
++        }
++    }
++}
++
++#[test]
+ fn a_run_reports_what_ran_after_built() {
+     let mut sim = Sim::new(8, Faults::default());
