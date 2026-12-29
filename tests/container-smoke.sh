@@ -554,7 +554,7 @@ check_agent_gate() {
         want=${row%%|*}; row=${row#*|}; omp_rc=${row%%|*}; omp_out=${row#*|}
         rc=0
         printf '+x\n' | STUB_OUT=${omp_out} STUB_RC=${omp_rc} PATH="${stub}/bin:${PATH}" PONYTAIL_PLUGIN_DIR="${stub}/plugin" \
-            timeout 20 "${HOME}/.local/bin/ponytail-review" --stdin >/dev/null 2>&1 || rc=$?
+            timeout 660 "${HOME}/.local/bin/ponytail-review" --stdin >/dev/null 2>&1 || rc=$?
         [ "${rc}" = "${want}" ] || fail "ponytail-review exited ${rc}, expected ${want}, when omp printed '${omp_out}' and exited ${omp_rc}"
     done
     rm -rf "${stub}"

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import io
 import itertools
 import json
 import subprocess
@@ -86,7 +87,7 @@ def claude_result_stdout(structured_output: object, **extra: object) -> str:
 def stub(bin_dir: Path, name: str, out: str, rc: int, err: str = "") -> None:
     path = bin_dir / name
     path.write_text(
-        f'#!/bin/sh\ncat >/dev/null\necho "{name} $*" >> "$STUB_LOG"\n'
+        f'#!/bin/sh\ncat >"$STUB_LOG.prompt"\necho "{name} $*" >> "$STUB_LOG"\n'
         f"cat <<'PONYTAIL_STUB_OUT'\n{out}\nPONYTAIL_STUB_OUT\n"
         f"cat <<'PONYTAIL_STUB_ERR' >&2\n{err}\nPONYTAIL_STUB_ERR\n"
         f"exit {rc}\n"
@@ -339,6 +340,96 @@ def test_base_ref_diff_mode_runs_against_git_repo(env, tmp_path):
     )
     assert result.returncode == 0
     assert "Verdict: Ship." in result.stdout
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="Linux procfs")
+def test_review_budget_rejects_a_short_timeout_before_launch(env, tmp_path):
+    stub(tmp_path / "bin", "omp", omp_yield_stdout(verdict_payload()), 0)
+    result = subprocess.run(
+        ["timeout", "-k", "5", "240s", SCRIPT, "--stdin"],
+        env=env, input="-limit = 4\n+limit = 2\n", capture_output=True, text=True, timeout=20,
+    )
+    assert result.returncode == 1 and not result.stdout
+    assert "not started" in result.stderr and "seconds left" in result.stderr
+    assert not Path(env["STUB_LOG"]).exists()
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="Linux control groups and procfs")
+def test_review_budget_checks_both_limits_before_spending_a_round(env, tmp_path, monkeypatch, capsys):
+    stub(tmp_path / "bin", "omp", omp_yield_stdout(verdict_payload()), 0)
+    for key, value in env.items():
+        monkeypatch.setenv(key, value)
+    patches = SCRIPT.parents[1] / "patches/firstmate"
+    log = Path(env["STUB_LOG"])
+    for prefix, mib, seconds in [("0001", 896, 600), ("0006", 960, 720)]:
+        patch = next(patches.glob(f"{prefix}-*.patch")).read_text()
+        for mem, wall in itertools.product((-1, 0, 1), repeat=2):
+            monkeypatch.setattr(MOD, "memory_limits", lambda: [mib + mem, 4096])
+            monkeypatch.setattr(MOD, "timeout_limits", lambda: [3600, seconds + wall])
+            monkeypatch.setattr(sys, "stdin", io.StringIO(patch))
+            rc = MOD.main(["--stdin"])
+            output = capsys.readouterr()
+            if mem < 0 or wall < 0:
+                assert rc == 1 and not log.exists() and not output.out
+                assert "not started" in output.err and f"{mib} MiB" in output.err
+                assert f"{seconds} seconds" in output.err
+            else:
+                assert rc == 0 and len(log.read_text().splitlines()) == 1
+                log.unlink()
+
+
+@pytest.fixture
+def scheduler(env, tmp_path):
+    load = tmp_path / "bin/infinitary-load-axi"
+    load.write_text(
+        '#!/bin/sh\nif [ "$#" = 0 ]; then echo "$LISTING"; exit; fi\n'
+        'echo "$1 $4 $5" >> "$STUB_LOG"\nshift 6\n'
+        'INFINITARY_LOAD_HOLD=held exec "$@"\n'
+    )
+    load.chmod(0o755)
+    stub(tmp_path / "bin", "omp", omp_yield_stdout(verdict_payload()), 0)
+    return {**env, "LISTING": "  held,00000001,2,1006632960,running,0,1444,1438"}
+
+
+@pytest.mark.parametrize("listing", ["  held,00000001,1,67108864,running,0,1231,1226", ""])
+def test_review_budget_refuses_small_or_unreadable_hold(scheduler, listing):
+    result, calls = run_cli(scheduler, INFINITARY_LOAD_HOLD="held", LISTING=listing)
+    assert result.returncode == 1 and not result.stdout and not calls
+    assert "not started" in result.stderr and "960 MiB" in result.stderr
+    assert ("64 MiB reserved" if listing else "cannot read reservation") in result.stderr
+
+
+def test_review_budget_reserves_once_and_keeps_stdin(scheduler, tmp_path):
+    patch = "-limit = 4\n+limit = 2\n"
+    result, calls = run_cli(scheduler, stdin=patch)
+    assert result.returncode == 0 and "Verdict: Ship." in result.stdout
+    assert calls[0] == "run --memory-mib 960" and len(calls) == 2
+    assert (tmp_path / "log.prompt").read_text().count(patch) == 1
+
+
+@pytest.mark.parametrize(
+    ("stop", "cause"),
+    [
+        ("exit 124", "time limit"),
+        ("exit 137", "SIGKILL (possible memory limit)"),
+        ("exit 143", "external stop (SIGTERM)"),
+        ("kill -KILL $$", "SIGKILL (possible memory limit)"),
+        ("kill -TERM $$", "external stop (SIGTERM)"),
+        ("kill -TERM $PPID", "external stop (SIGTERM)"),
+        ("kill -ALRM $PPID", "time limit"),
+    ],
+)
+def test_review_limit_stops_never_retry_or_print_a_verdict(env, tmp_path, stop, cause):
+    agent = tmp_path / "bin/omp"
+    agent.write_text(
+        '#!/bin/sh\ncat >/dev/null\necho omp >> "$STUB_LOG"\n'
+        f"echo '{omp_yield_stdout(verdict_payload())}'\necho '{NO_KEY}' >&2\n{stop}\n"
+    )
+    agent.chmod(0o755)
+    stub(tmp_path / "bin", "claude", claude_result_stdout(verdict_payload()), 0)
+    result, calls = run_cli(env)
+    assert result.returncode == 1 and calls == ["omp"]
+    assert f"{cause}: no verdict" in result.stderr and not result.stdout
 
 
 def test_parse_helpers_edge_cases():
