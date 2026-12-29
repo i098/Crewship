@@ -41,8 +41,8 @@ export function markHealthy(env: Env = process.env) {
 
 const run = async (cmd: string[], env: Env, timeout = 30_000) => {
   const proc = Bun.spawn(cmd, { env: env as Record<string, string>, stdout: "pipe", stderr: "pipe", timeout });
-  const [out, code] = await Promise.all([new Response(proc.stdout).text(), proc.exited]);
-  return { out, code };
+  const [out, err, code] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited]);
+  return { out, err, code };
 };
 
 // omp 19.1 unpacks natives into <version>/embedded-<hash>/; older omp put the .node files in <version>/ itself.
@@ -147,8 +147,13 @@ export class Turns {
 export async function alert(env: Env, message: string) {
   const relay = env.FM_IMESSAGE_ALERT_RELAY_CMD?.trim();
   if (relay) {
-    const sent = await run([...relay.split(/\s+/), "--", message], env, 30_000).catch(() => undefined);
-    if (sent?.code === 0) return "relay";
+    try {
+      const { code, err } = await run([...relay.split(/\s+/), "--", message], env);
+      if (code === 0) return "relay";
+      console.error(`fm-imessage: alert relay exited ${code}: ${err.trim() || "no stderr"}`);
+    } catch (e) {
+      console.error(`fm-imessage: alert relay failed: ${e instanceof Error ? e.message : e}`);
+    }
   }
   const file = env.FM_IMESSAGE_ALERT_STATUS || `${env.FM_HOME || home(env)}/state/imessage-selfheal.status`;
   mkdirSync(join(file, ".."), { recursive: true });

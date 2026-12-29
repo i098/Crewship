@@ -134,7 +134,9 @@ The account has lingering on, so its user units run without a login.
    The home needs one local job because home-manager builds some files that no cache serves, and its activation's `nix-env` builds the user environment.
    `NIX_CONFIG` reaches that `nix-env`, which reads `max-jobs = 0` from `nix.conf` otherwise.
    A changed `/etc/nix/nix.conf` restarts `nix-daemon`.
-4. After `CREWSHIP_PULL_SETTLE` seconds (default 20), check `system-manager.target`, its units, and `systemctl start crewship-verify.service` (which fails if any expected unit, disk, or firewall check fails, including a refused firewall ruleset). Any failed unit or verification check rolls back both generations.
+4. After `CREWSHIP_PULL_SETTLE` seconds (default 20), `crewship-health` checks `system-manager.target`, its dependencies and the unmasked units in the system profile's `services/services.json`. On NixOS it also checks unit files in the system generation with a Crewship management description, plus runner-up and the temporary directory inode guard.
+   A failed unit or an inactive unit that should stay up rolls back both generations. The check allows completed one-shot jobs, skipped conditions and coordinators that the guard paused or the switch just added for the next boot.
+   It runs `systemctl start crewship-verify.service` afresh. A failed check of an expected user unit, disk or firewall also rolls back both generations.
    Before the verification, it restarts `crewship-sysctl` to load the declared sysctl files again.
    A hand-run `ufw enable` loads `/etc/ufw/sysctl.conf`, which sets `log_martians` to 0, and without this every later pull rolls back until a reboot.
 

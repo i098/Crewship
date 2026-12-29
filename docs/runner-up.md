@@ -36,7 +36,7 @@ crewship:
 ```
 
 `./ship.sh switch` installs the runner-up release pinned in `nix/pkgs/pins.json` (checksum verified, see [Dependencies](dependencies.md)) and writes the configs and units.
-At boot, `default.target` starts the image check and one coordinator per repository (`runner-up-<repo>.service`).
+At boot, `multi-user.target` starts the image check and one coordinator per repository (`runner-up-<repo>.service`).
 A second apply changes nothing.
 It needs the `docker` profile.
 
