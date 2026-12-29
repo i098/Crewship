@@ -196,19 +196,20 @@ def _check_data_dir(root: Path, cfg: dict, failures: list[str]) -> None:
         if dp.stat().st_dev == Path("/").stat().st_dev:
             failures.append(f"data_dir {data_dir} is on the root filesystem, expected a mounted data disk")
     if (cfg.get("profiles") or {}).get("docker"):
-        daemon_json = _rooted(root, "/etc/docker/daemon.json")
-        expected_root = f"{data_dir}/docker"
+        config_path = cfg.get("docker_config") or "/etc/docker/daemon.json"
+        daemon_json = _rooted(root, config_path)
+        expected_root = cfg.get("docker_data_root") or f"{data_dir}/docker"
         if not daemon_json.is_file():
-            failures.append(f"missing /etc/docker/daemon.json for docker data-root {expected_root}")
+            failures.append(f"missing {config_path} for docker data-root {expected_root}")
         else:
             try:
                 data = json.loads(daemon_json.read_text(encoding="utf-8"))
             except json.JSONDecodeError as err:
-                failures.append(f"/etc/docker/daemon.json is invalid JSON: {err}")
+                failures.append(f"{config_path} is invalid JSON: {err}")
             else:
                 if data.get("data-root") != expected_root:
                     failures.append(
-                        f"/etc/docker/daemon.json data-root is {data.get('data-root')!r}, expected {expected_root!r}"
+                        f"{config_path} data-root is {data.get('data-root')!r}, expected {expected_root!r}"
                     )
 
 

@@ -165,6 +165,25 @@ def test_crewship_verify_help_exits_zero() -> None:
     assert "crewship-verify" in res.stdout
 
 
+def test_verify_checks_the_managed_docker_root_not_the_host_file(tmp_path: Path) -> None:
+    root, cfg_path, stub_bin = _setup_valid_root(tmp_path)
+    cfg = json.loads(cfg_path.read_text())
+    cfg["profiles"]["docker"] = True
+    cfg.update(data_dir="/mnt/data", docker_config="/nix/store/ci-daemon.json", docker_data_root="/sdb-disk/docker")
+    cfg_path.write_text(json.dumps(cfg))
+    (root / "mnt/data").mkdir(parents=True)
+    managed = root / cfg["docker_config"].lstrip("/")
+    managed.parent.mkdir(parents=True)
+    managed.write_text('{"data-root":"/sdb-disk/docker"}')
+    result = _run_verify(root, cfg_path, stub_bin)
+    assert result.returncode == 0, result.stderr
+
+    managed.write_text('{"data-root":"/mnt/data/docker"}')
+    result = _run_verify(root, cfg_path, stub_bin)
+    assert result.returncode == 1
+    assert "data-root is '/mnt/data/docker', expected '/sdb-disk/docker'" in result.stderr
+
+
 def test_crewship_verify_checks_tmp_mount_flags(tmp_path: Path) -> None:
     root, cfg_path, stub_bin = _setup_valid_root(tmp_path)
     ok = _run_verify(root, cfg_path, stub_bin)

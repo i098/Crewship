@@ -83,6 +83,9 @@ let
     };
   };
   reducedSys = (evalSystem reducedDoc { ci = fullCi; }).config;
+  dindSys = (evalSystem (fullDoc // {
+    runner_up.repos = [ ((lib.head fullDoc.runner_up.repos) // { docker = "dind"; }) ];
+  }) { ci = fullCi; }).config;
 
   # Opt-out lockdown checks:
   # (a) ciJitRunners = false with serviceSandbox = true AND dockerGroupUsers = [ "crew" ]
@@ -334,6 +337,23 @@ let
     (sc.ProtectSystem or null) != "strict"
     || (xdg != null && builtins.any (w: dir == w || lib.hasPrefix "${w}/" dir) writable);
 
+  runnerSwitchSafe = sys: dind:
+    let
+      services = sys.systemd.services;
+      boot = services.runner-up-image-boot;
+      bootUnit = "runner-up-image-boot.service";
+      scheduledBy = targets: svc: !svc.restartIfChanged && svc.wantedBy == targets && svc.requiredBy == [ ];
+      atBoot = scheduledBy [ "default.target" ];
+    in
+    atBoot boot && builtins.elem "docker.service" boot.after
+    && builtins.all (scheduledBy [ ])
+      [ services.runner-up-image services.runner-up-clean services.runner-up-guard ]
+    && coordinators sys != [ ] && builtins.all (svc:
+      atBoot svc && builtins.elem bootUnit svc.after && !(builtins.elem bootUnit svc.wants)
+      && builtins.elem bootUnit svc.requires == dind
+      && builtins.elem "crewship-ci-docker-helper.service" svc.requires
+    ) (coordinators sys);
+
   # Bounded check for runner-up-guard.service Environment quoting (0, 1, and multiple entries).
   # systemd splits unquoted spaces in Environment= into separate assignments and drops entries without '='.
   guardEnvValid = { sys, instances, ioHeavy }:
@@ -417,7 +437,15 @@ let
       name = "native-docker-config-preactivation-guard-and-extra-settings";
       ok = (fullSys.systemd.services ? docker)
         && (fullSys.system-manager.preActivationAssertions ? crewship-docker-root-guard)
-        && (fullSys.environment.etc."docker/daemon.json".replaceExisting == true)
+        && builtins.all (sys:
+          let
+            file = sys.environment.etc."docker/daemon.json";
+            verify = builtins.fromJSON (builtins.unsafeDiscardStringContext sys.environment.etc."crewship/verify.json".source.text);
+          in !file.enable && !file.replaceExisting
+            && verify.docker_config == toString file.source
+            && verify.docker_data_root == (sys.crewship.vars.crewship_docker_data_root or "")
+            && sys.systemd.services.docker.serviceConfig.ExecStart == "${pkgs.docker}/bin/dockerd --config-file ${file.source}"
+        ) [ fullSys hostPathSys ]
         && dockerJson.init == true
         && dockerJson."live-restore" == true
         && dockerJson.default-cgroupns-mode == "private"
@@ -515,6 +543,10 @@ let
       name = "sandboxed-runner-up-agents-keep-state-in-writable-folders";
       ok = builtins.all (sys: coordinators sys != [ ] && builtins.all agentStateWritable (coordinators sys))
         [ fullSys optOutSandboxedSys optOutUnsandboxedSys ];
+    }
+    {
+      name = "runner-up-switch-skips-image-work-and-preserves-boot-order";
+      ok = runnerSwitchSafe fullSys false && runnerSwitchSafe dindSys true;
     }
     {
       name = "runner-up-guard-environment-assignments-quoted";

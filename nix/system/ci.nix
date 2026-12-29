@@ -22,7 +22,7 @@ in
     dockerDaemonSettings = mkOption {
       type = types.attrsOf types.anything;
       default = { };
-      description = "Extra /etc/docker/daemon.json keys merged alongside init, live-restore, and data-root (e.g. sysbox-runc runtime).";
+      description = "Extra keys in the managed dockerd store config alongside init, live-restore, and data-root (e.g. sysbox-runc runtime).";
     };
     runnerUpOverrides = mkOption {
       type = types.attrsOf (types.functionTo (types.attrsOf types.anything));
