@@ -1,0 +1,1 @@
+The flake expands `lib.hostContract`, adds the `fleet-compat` flake check, and adds a main-only workflow that creates and fast-forwards `refs/heads/fleet-tested` only after both `ci` and `nix` push runs succeed on `main`.

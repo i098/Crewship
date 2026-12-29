@@ -37,6 +37,10 @@
         home-manager = home-manager.packages.${pkgs.stdenv.hostPlatform.system}.default;
       });
       checks = forAll (pkgs: pkgsFor pkgs // golden.checks // ciChecks // {
+        fleet-compat = import ./nix/tests/fleet-compat.nix {
+          inherit pkgs system-manager;
+          hostContract = self.lib.hostContract;
+        };
         # The release gate for NixOS hosts: boot, health, switch, rollback (nix/tests/nixos-vm.nix).
         nixos-host = import ./nix/tests/nixos-vm.nix { inherit pkgs nixosModule; };
         # A switch or rollback to a generation that no longer replaces a host /etc file restores it.
