@@ -69,6 +69,7 @@ jobs:
           printf '%s\n' "$NIX_CACHE_KEY" > "$RUNNER_TEMP/cache.sec"
           # The bootstrap runs system-manager and home-manager with `nix run`, so push them too.
           outs=$(nix build .#systemConfigs.test-v1 .#systemConfigs.test-v2 .#system-manager .#home-manager \
+            .#blaze .#blaze-offline .#blaze.patched \
             --no-link --print-out-paths --print-build-logs)
           nix copy --to "s3://crewship-nix-cache?endpoint=$NIX_CACHE_ENDPOINT&region=auto&compression=zstd&secret-key=$RUNNER_TEMP/cache.sec" $outs
           rm -f "$RUNNER_TEMP/cache.sec"
