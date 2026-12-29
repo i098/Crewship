@@ -7,7 +7,7 @@ It stops on each one, exits 1 and says that the check is incomplete:
 unsupported host platform x86_64-linux ... (only arm64 macOS and arm64 Linux are supported)
 ```
 
-This folder gives a blaze that runs them there: blaze 0.20261105.4 for x86-64 Linux, built from its source with thirty patch files and two upstream commits, and with a small library (`ficlone-copy.c`) that lets it write its files on ext4 and tmpfs.
+This folder gives a blaze that runs them there: blaze 0.20261105.4 for x86-64 Linux, built from its source with thirty-one patch files and two upstream commits, and with a small library (`ficlone-copy.c`) that lets it write its files on ext4 and tmpfs.
 The patches fix a fault of blaze's store in a home that is used again, a fault of its store key for derived `Clone` code over a projected field, faults of blaze's proc macro host, its wasm code generator, its name resolution, its syntax ids and a lint, which stopped the check of real workspaces, a fault of its x86-64 argument ABI, a fault of its rustc stand-in's answers and a fault of its daemon when a job's front-end write runs on the loop's turn ("The patches").
 Its `blaze` also picks a home that blaze accepts inside a sandbox that maps only the user ("In a sandbox that maps only the user").
 `blaze.nix` builds it with Nix.
@@ -68,7 +68,7 @@ There is no macOS seatbelt on Linux.
 
 ## The patches
 
-`blaze.nix` applies thirty patch files and upstream's commits `a33cfd177` and `6e0fb7779` to its source.
+`blaze.nix` applies thirty-one patch files and upstream's commits `a33cfd177` and `6e0fb7779` to its source.
 Each patch file starts with what it fixes.
 This section covers the twenty-five that fix wasm proc macros, codex-gpui's check, the daemon's stall detectors, a git checkout fetched once, a symlink out of a local directory, a numeric slice in a constant, a vtable shim's declaration, a derived `Clone` over a projected field and the x86-64 AES keygenassist instruction, a program blaze builds and the antt release build, and answer cpufeatures' build script; "What the patches change" covers the other four and the two commits.
 `wasm-values-share-locals.patch` changes `Cargo.lock`, so `blaze.nix` applies it as a cargo patch (`cargoPatches`), before the others.
@@ -93,6 +93,7 @@ The others apply in any order: only commit `a33cfd177` and `wasm-macro-fuel.patc
 | `stop-guard-counts-working.patch` | The stop guard ends a daemon as stalled at its bound while its workers are inside a long job, such as codegen or a wasm macro expansion. | a test in blaze's `blaze-cargo` |
 | `watchdog-query-work.patch` | A daemon verifying restored memos or ending the items of a `run_all` loop completes no counted query, so its watchdog ends it as stalled while its workers run. | tests in blaze's `blaze-profile` and `blaze-query` |
 | `watch-walk-off-loop.patch` | An inotify watch walks its whole tree on the ring's loop thread, so a large watch tree such as 80,801 directories stalls the daemon past its 600 second bound. | the scratch-daemon watch tree test |
+| `write-image-in-chunks.patch` | A whole-file write above Linux `MAX_RW_COUNT` (2,147,479,552 bytes) is capped by the kernel without breaking `IOSQE_IO_LINK`, so the linked rename replaces the target with a truncated file and round 2 fails `OP_RENAMEAT` with `ENOENT`. | `a_linked_write_above_two_gib_writes_whole` in `crates/blaze-core/src/uring.rs` and `write_chunks_cap_sqes_and_reject_oversized_completions` in `crates/blaze-core/src/uring/files.rs` |
 | `answer-target-features.patch` | A build script that asks `rustc --print target-features`, as cpufeatures 0.3.2's does, stops: blaze has no answer. | `crates/cpufeatures`, and a test in blaze's `blaze-units` |
 | `front-end-writes-off-the-loop.patch` | A job's front-end write runs on the loop inside a maintainer's nested `run_all`, so the loop stops polling its driver and turning: other jobs park and never end, and build-script children stay unreaped. | a test in blaze's `blaze-cargo` and the codex-gpui check |
 | `git-checkout-fetched-once.patch` | A workspace that locks two packages from one git checkout, as codex-gpui does for zed, proptest and xim-rs, asks for that checkout twice in one load batch; the daemon stops the job as a loop. | `a_git_source_of_many_locked_packages_is_fetched_once` in blaze's `blaze-units` |
@@ -249,6 +250,13 @@ itself (3 of 3 applies ran on the loop), and the still-write test on a `WRITE_ST
 with exit status 76 before these patches, ends with exit status 0 in 30 minutes 2 seconds with
 the final patched binary: every crate of that workspace, `gpui`, `ui` and `app` among them,
 is checked, with no stall or loop-stuck notice.
+
+#### Writes above 2 GiB
+
+On Linux, `IORING_OP_WRITE` caps one write request at `MAX_RW_COUNT` (2,147,479,552 bytes, `0x7ffff000`) and does not break `IOSQE_IO_LINK`.
+When a daemon image exceeds that size, the linked `OP_FSYNC` and `OP_RENAMEAT` run before the remaining bytes are written, replacing `db/image` with a truncated file.
+`write-image-in-chunks.patch` backports the `Kind::Write` change from upstream `indexable-inc/blaze` commit `45f6c9a1` (PR #4489): it sets `MAX_WRITE_CHUNK` to `1 << 30` (1 GiB), omits `SQE_IO_LINK` and the trailing `OP_FSYNC`, `OP_RENAMEAT`, and directory `OP_FSYNC` on non-final chunks, rejects completions above `MAX_WRITE_CHUNK` or the remaining buffer length as `-libc::EIO`, and loops `phase = OPENED` until all bytes are written.
+Its checks are `a_linked_write_above_two_gib_writes_whole` (a real 2,147,545,088-byte `io_uring` write over an existing file) and `write_chunks_cap_sqes_and_reject_oversized_completions` (chunk SQE limits, oversized and zero completion guards, short writes, and a 64-case seeded loop over `path_sqes` and `wrote`).
 
 ### A dependency only on the macros' platform
 
@@ -853,7 +861,7 @@ Put the work folder in memory (`/dev/shm`) where there is room for the home and 
 
 ## Install it
 
-On NixOS, copy `blaze.nix`, `package.nix`, the thirty `.patch` files, `ort-binaries.nix`, `ficlone-copy.c` and `ficlone-copy-test.c` into one folder of the system configuration, for example `blaze-x86_64-linux/`, and add the package:
+On NixOS, copy `blaze.nix`, `package.nix`, the thirty-one `.patch` files, `ort-binaries.nix`, `ficlone-copy.c` and `ficlone-copy-test.c` into one folder of the system configuration, for example `blaze-x86_64-linux/`, and add the package:
 
 ```nix
 blaze = import ./blaze-x86_64-linux/blaze.nix { inherit pkgs; };
@@ -915,7 +923,7 @@ A home at `/blaze` in a sandbox goes when the sandbox ends.
 - The source's `hash` and the `cargoHash` of its crates.
 - The Rust nightly, as the tag's `harness/toolchain` names it, and the `rust-overlay` commit that has it (the one in the tag's `flake.lock`).
 - The LLVM build and its `sha256`, as the tag's `crates/hir-ty-codegen/llvm.json` names them for `x86_64-unknown-linux-gnu`.
-- The thirty `.patch` files, and upstream's commits `a33cfd177` and `6e0fb7779` with the `hash` of their changes to `crates/`.
+- The thirty-one `.patch` files, and upstream's commits `a33cfd177` and `6e0fb7779` with the `hash` of their changes to `crates/`.
 
 Blaze 0.20261105.4 does not install updates by itself: its `[update] mode` is `warn` unless a user sets it.
 After an edit to this folder, build again and install the result as before.
