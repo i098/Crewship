@@ -1,11 +1,8 @@
 Refs #390: restore safe daily key sweep diagnostics
 
-- [x] One concern in this change.
-- [x] The title uses the commit format.
-- [x] Tests pass.
-- [x] The change keeps scan coverage and decoy protections.
-- [x] The change keeps the failure exit for real failures.
-- [x] The change does not log paths, findings or secrets.
-- [x] The next scheduled run remains to be verified.
-
-Review plan: Review the shell parser and affected tests for safe diagnostics and preserved failure behavior.
+- [x] One concern in this PR.
+- [x] The title uses the commit format, for example `fix(provisions): check the digest before install`.
+- [x] Tests pass (`uv run pytest`).
+- [x] Lint clean (`uv run ruff check`).
+- [x] A changelog fragment, `changelog.d/<issue>.<type>.md` (not a `CHANGELOG.md` edit), or the `no changelog` label.
+- [ ] `/no-mistakes` run on the branch, or left for a maintainer to run.
