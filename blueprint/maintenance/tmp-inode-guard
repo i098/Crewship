@@ -50,7 +50,7 @@ removed=0
 inodes=0
 consider() {
   local d=$1
-  [ -e "$d" ] || [ -L "$d" ] || return
+  [ -e "$d" ] || [ -L "$d" ] || return 0
   # Exact string and prefix match avoids regex metacharacters in entry names.
   if awk -v d="$d" -v open_file="$open" '
     BEGIN {

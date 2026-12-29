@@ -45,6 +45,7 @@ def _make_df_stub(bin_dir: Path, percent: str) -> None:
     stub = bin_dir / "df"
     stub.write_text(f"#!/bin/sh\necho 'IUse%'\necho '{percent}'\n", encoding="utf-8")
     stub.chmod(0o755)
+    stub.chmod(0o755)
 
 
 def _run_guard(
@@ -167,6 +168,33 @@ def test_unreadable_df_output_fails_closed(tmp_path: Path) -> None:
     assert res.returncode == 1
     assert "cannot read inode use" in res.stderr
     assert entry.exists()
+
+
+def test_vanished_entry_does_not_stop_cleanup(tmp_path: Path) -> None:
+    tmp_root = tmp_path / "faketmp"
+    proc_root = tmp_path / "fakeproc"
+    open_dir = tmp_path / "shm"
+    bin_dir = tmp_path / "bin"
+    for d in (tmp_root, proc_root, open_dir, bin_dir):
+        d.mkdir()
+    gone = tmp_root / "cf-sandbox.gone"
+    gone.mkdir()
+    later = _populate_entry(tmp_root, "fd-test-later")
+    sort = bin_dir / "sort"
+    sort.write_text(
+        '#!/bin/sh\nset -eu\nPATH=${PATH#*:}\n'
+        'if [ "$1" != -zu ]; then exec sort "$@"; fi\n'
+        'sort "$@" -o "$OPEN_TMP_DIR/list"\n'
+        'rmdir "$TMP_ROOT/cf-sandbox.gone"\n'
+        'cat "$OPEN_TMP_DIR/list"\n'
+    )
+    sort.chmod(0o755)
+
+    res = _run_guard(tmp_root, proc_root, open_dir, bin_dir, env_extra={"AGE_MIN": "0"})
+    assert not gone.exists()
+    assert res.returncode == 0, res.stderr
+    assert "removed 1 entries, 3 inodes" in res.stdout
+    assert not later.exists()
 
 
 def test_fresh_entries_kept_under_default_age(tmp_path: Path) -> None:
