@@ -1,0 +1,1 @@
+The `nix` workflow `build` job now enables `crewship-nix-cache` at lower priority (`?priority=50`) with `http-connections = 2` and `fallback = true` so `nix flake check` checks `cache.nixos.org` first and avoids HTTP 429 bursts on `r2.dev`.
