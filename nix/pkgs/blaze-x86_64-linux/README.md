@@ -7,7 +7,7 @@ It stops on each one, exits 1 and says that the check is incomplete:
 unsupported host platform x86_64-linux ... (only arm64 macOS and arm64 Linux are supported)
 ```
 
-This folder gives a blaze that runs them there: blaze 0.20261105.4 for x86-64 Linux, built from its source with thirty-one patch files and two upstream commits, and with a small library (`ficlone-copy.c`) that lets it write its files on ext4 and tmpfs.
+This folder gives a blaze that runs them there: blaze 0.20261105.4 for x86-64 Linux, built from its source with thirty-two patch files and two upstream commits, and with a small library (`ficlone-copy.c`) that lets it write its files on ext4 and tmpfs.
 The patches fix a fault of blaze's store in a home that is used again, a fault of its store key for derived `Clone` code over a projected field, faults of blaze's proc macro host, its wasm code generator, its name resolution, its syntax ids and a lint, which stopped the check of real workspaces, a fault of its x86-64 argument ABI, a fault of its rustc stand-in's answers and a fault of its daemon when a job's front-end write runs on the loop's turn ("The patches").
 Its `blaze` also picks a home that blaze accepts inside a sandbox that maps only the user ("In a sandbox that maps only the user").
 `blaze.nix` builds it with Nix.
@@ -68,12 +68,13 @@ There is no macOS seatbelt on Linux.
 
 ## The patches
 
-`blaze.nix` applies thirty-one patch files and upstream's commits `a33cfd177` and `6e0fb7779` to its source.
+`blaze.nix` applies thirty-two patch files and upstream's commits `a33cfd177` and `6e0fb7779` to its source.
 Each patch file starts with what it fixes.
-This section covers the twenty-five that fix wasm proc macros, codex-gpui's check, the daemon's stall detectors, a git checkout fetched once, a symlink out of a local directory, a numeric slice in a constant, a vtable shim's declaration, a derived `Clone` over a projected field and the x86-64 AES keygenassist instruction, a program blaze builds and the antt release build, and answer cpufeatures' build script; "What the patches change" covers the other four and the two commits.
+The table lists 27 patches, including the daemon's front-end cache limit, the watch walk off the loop, chunked writes above 2 GiB, and the x86-64 AES keygenassist instruction. See also "What the patches change" and "Repeated read-only data, and a build id".
 `wasm-values-share-locals.patch` changes `Cargo.lock`, so `blaze.nix` applies it as a cargo patch (`cargoPatches`), before the others.
 `macro-reads-workspace-root.patch` changes lines that `looks-outside-macro-package.patch` changes, so it comes after it.
-The others apply in any order: only commit `a33cfd177` and `wasm-macro-fuel.patch` change the same file, `wasm/host.rs`, in parts far apart.
+The others apply in any order. Commit `a33cfd177` and `wasm-macro-fuel.patch` change separate parts of `wasm/host.rs`.
+`keep-one-front-end.patch` and `front-end-writes-off-the-loop.patch` change separate parts of `serve/job.rs` and `serve/tests.rs`.
 
 | Patch | Without it | Its failing check |
 | --- | --- | --- |
@@ -96,6 +97,7 @@ The others apply in any order: only commit `a33cfd177` and `wasm-macro-fuel.patc
 | `write-image-in-chunks.patch` | A whole-file write above Linux `MAX_RW_COUNT` (2,147,479,552 bytes) is capped by the kernel without breaking `IOSQE_IO_LINK`, so the linked rename replaces the target with a truncated file and round 2 fails `OP_RENAMEAT` with `ENOENT`. | `a_linked_write_above_two_gib_writes_whole` in `crates/blaze-core/src/uring.rs` and `write_chunks_cap_sqes_and_reject_oversized_completions` in `crates/blaze-core/src/uring/files.rs` |
 | `answer-target-features.patch` | A build script that asks `rustc --print target-features`, as cpufeatures 0.3.2's does, stops: blaze has no answer. | `crates/cpufeatures`, and a test in blaze's `blaze-units` |
 | `front-end-writes-off-the-loop.patch` | A job's front-end write runs on the loop inside a maintainer's nested `run_all`, so the loop stops polling its driver and turning: other jobs park and never end, and build-script children stay unreaped. | a test in blaze's `blaze-cargo` and the codex-gpui check |
+| `keep-one-front-end.patch` | The daemon keeps one idle compiler front end per checkout until a task waits for memory. | `serve::tests::only_the_last_checkout_keeps_a_front_end` in `blaze-cargo` |
 | `git-checkout-fetched-once.patch` | A workspace that locks two packages from one git checkout, as codex-gpui does for zed, proptest and xim-rs, asks for that checkout twice in one load batch; the daemon stops the job as a loop. | `a_git_source_of_many_locked_packages_is_fetched_once` in blaze's `blaze-units` |
 | `local-symlink-target-outside.patch` | A path dependency read where it is on the disk holds a symlink whose target is outside its directory, as `zed/crates/gpui_shared_string/LICENSE-APACHE` points to `../../LICENSE-APACHE`; lower stops with "under no mount of the build". | `a_local_directory_reads_a_symlink_whose_target_is_outside_it` in blaze's `blaze-cargo` |
 | `proc-macro-cwd-workspace-root.patch` | The standard library's packages are members of its own workspace and sort before the build's, so a workspace member's proc macro runs in `/rustc/.../library` instead of the build's workspace root and `rust-embed`'s derive still stops at `../../assets`. | `the_builds_workspace_root_is_never_a_standard_library_package` in blaze's `blaze-lower` |
@@ -107,6 +109,13 @@ The others apply in any order: only commit `a33cfd177` and `wasm-macro-fuel.patc
 Blaze 0.20261105.4 builds each proc macro and its dependencies for `wasm32-wasip1`, and runs them in its own wasm host.
 These patches fix faults that stopped the check of real workspaces.
 The last three of the wasm and test-target patches fix faults in the test targets of codex-gpui's crate `app`, which blaze compiles itself, with no wasm.
+
+### One idle front end per daemon
+
+After a successful store, Blaze keeps the front end and its checkout ID in one slot.
+The next build of that checkout can take it. Storing a different checkout replaces it.
+Returning to the first checkout then costs a fresh lowering, but the build can still read its saved results.
+Memory pressure can clear the slot. The limit does not apply to active jobs or cap total daemon memory.
 
 ### A git checkout fetched once
 
@@ -861,7 +870,7 @@ Put the work folder in memory (`/dev/shm`) where there is room for the home and 
 
 ## Install it
 
-On NixOS, copy `blaze.nix`, `package.nix`, the thirty-one `.patch` files, `ort-binaries.nix`, `ficlone-copy.c` and `ficlone-copy-test.c` into one folder of the system configuration, for example `blaze-x86_64-linux/`, and add the package:
+On NixOS, copy `blaze.nix`, `package.nix`, the thirty-two `.patch` files, `ort-binaries.nix`, `ficlone-copy.c` and `ficlone-copy-test.c` into one folder of the system configuration, for example `blaze-x86_64-linux/`, and add the package:
 
 ```nix
 blaze = import ./blaze-x86_64-linux/blaze.nix { inherit pkgs; };
@@ -923,7 +932,7 @@ A home at `/blaze` in a sandbox goes when the sandbox ends.
 - The source's `hash` and the `cargoHash` of its crates.
 - The Rust nightly, as the tag's `harness/toolchain` names it, and the `rust-overlay` commit that has it (the one in the tag's `flake.lock`).
 - The LLVM build and its `sha256`, as the tag's `crates/hir-ty-codegen/llvm.json` names them for `x86_64-unknown-linux-gnu`.
-- The thirty-one `.patch` files, and upstream's commits `a33cfd177` and `6e0fb7779` with the `hash` of their changes to `crates/`.
+- The thirty-two `.patch` files, and upstream's commits `a33cfd177` and `6e0fb7779` with the `hash` of their changes to `crates/`.
 
 Blaze 0.20261105.4 does not install updates by itself: its `[update] mode` is `warn` unless a user sets it.
 After an edit to this folder, build again and install the result as before.
@@ -953,6 +962,7 @@ To check a release, build it without the library and run `check.sh` with its wor
 Retire a patch when the release passes its failing check without it ("The patches"):
 
 - `keep-first-unit-record.patch`: build the release without it and run `check.sh` three times with the same work folder.
+- `keep-one-front-end.patch`: run its `blaze-cargo` test without the `job.rs` change. All eight orders of three builds across two checkouts must reuse only consecutive builds and read saved results on return.
 - `host-features-for-wasm-macros.patch`: build the release without it and run `blaze test --locked` in a copy of `crates/wasi-under-macro`.
 - `macro-written-before-mod.patch` and `infer-f32-from-float.patch`: build the release without them and run `check.sh`; `crates/macro-crates` must pass.
 - `nested-item-impl-trait.patch`: build the release without it and run `check.sh`; `crates/macro-crates` must pass, and blaze's `hir-ty` test `a_nested_item_uses_the_trait_of_its_enclosing_impl` must pass.
