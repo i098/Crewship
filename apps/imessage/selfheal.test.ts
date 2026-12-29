@@ -205,9 +205,14 @@ test("out-of-band relay command receives outage alerts without calling fm-imessa
   markHealthy(env);
   onDeployOk(env);
   const badRelay = `${dir}/relay-fail`;
-  writeFileSync(badRelay, "#!/bin/sh\nexit 1\n");
+  writeFileSync(badRelay, "#!/bin/sh\necho 'relay stdout'\necho 'ssh target rejected' >&2\nexit 1\n");
   chmodSync(badRelay, 0o755);
-  expect(await onDeployFailed({ ...env, FM_IMESSAGE_ALERT_RELAY_CMD: badRelay }, "deploy exit 1")).toBe("status");
+  const result = Bun.spawnSync([process.execPath, `${import.meta.dir}/selfheal.ts`, "deploy-failed", "deploy exit 1"], {
+    env: { ...env, FM_IMESSAGE_ALERT_RELAY_CMD: badRelay },
+  });
+  expect(result.exitCode).toBe(0);
+  expect(result.stderr.toString()).toContain("ssh target rejected");
+  expect(result.stderr.toString()).not.toContain("relay stdout");
   expect(readFileSync(`${dir}/alerts.status`, "utf8")).toContain("iMessage deploy stopped: deploy exit 1");
 }));
 
