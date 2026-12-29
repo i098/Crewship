@@ -64,6 +64,10 @@ EXTRA_NPM_PACKAGES = {
     "tz-lookup": "tz-lookup",
 }
 
+EXTRA_NPM_TOOLS = {
+    "tla-ts": "tla-ts",
+}
+
 # Git repositories pinned by commit or tag SHA rather than release assets.
 GIT_SOURCES = {
     "firstmate": ("kunchenguid/firstmate", "branch", "main"),
@@ -1113,6 +1117,7 @@ def all_tool_names() -> list[str]:
     names += sorted(OWN_LANE)
     names += list(provisions.NPM_LATEST.keys())
     names += list(EXTRA_NPM_PACKAGES.keys())
+    names += list(EXTRA_NPM_TOOLS.keys())
     names += list(GIT_SOURCES.keys())
     return sorted(set(names))
 
@@ -1148,6 +1153,8 @@ def resolve_one(
         return _resolve_npm_tool(tool, provisions.NPM_LATEST[tool], now, min_age_hours, existing)
     if tool in EXTRA_NPM_PACKAGES:
         return _resolve_npm_tool(tool, EXTRA_NPM_PACKAGES[tool], now, min_age_hours, existing)
+    if tool in EXTRA_NPM_TOOLS:
+        return _resolve_npm_tool(tool, EXTRA_NPM_TOOLS[tool], now, min_age_hours, existing)
     if tool in GIT_SOURCES:
         return _resolve_git_source(
             tool,
@@ -1258,7 +1265,7 @@ def _refresh_changed_locks(
         entry = tools_map[t]
         if t in ("voxl", "sgrep"):
             _write_archive_cargo_lock(entry, locks_dir / f"{t}.Cargo.lock")
-        elif t in provisions.NPM_LATEST:
+        elif t in provisions.NPM_LATEST or t in EXTRA_NPM_TOOLS:
             _refresh_npm_lock(
                 locks_dir / "npm", t, {entry["package"]: entry["version"]}, cutoff=cutoff
             )

@@ -543,7 +543,7 @@ EOF
   # with no other omp on PATH, and runs the gh guard through its link.
   toolsOnPathCheck = pkgs.runCommand "crewship-tools-on-path" { } ''
     bin=${agentHomeFiles}/.local/bin
-    for cmd in omp node npm npx bun bunx uv uvx gh gh-axi no-mistakes treehouse gws rtk nvim sentrux fallow pyrefly tuios btop-bin blaze-bin acpx backpass; do
+    for cmd in omp node npm npx bun bunx uv uvx gh gh-axi no-mistakes treehouse gws rtk nvim sentrux fallow tla tla-ts pyrefly tuios btop-bin blaze-bin acpx backpass; do
       test -x "$bin/$cmd" || { echo "agent home has no ~/.local/bin/$cmd" >&2; exit 1; }
     done
     test ! -e ${noServicesHome.config.home-files}/.local/bin/sgrep
