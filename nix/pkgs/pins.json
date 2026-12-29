@@ -124,10 +124,10 @@
     "concord": {
       "kind": "github",
       "repo": "chojs23/concord",
-      "version": "2.8.1",
-      "published_at": "2026-12-24T05:46:01Z",
-      "url": "https://github.com/chojs23/concord/releases/download/v2.8.1/concord-x86_64-unknown-linux-gnu.tar.xz",
-      "sha256": "ac34c8fdd30095241972215e1a8f6dc1a15598031126b6dc77a3d0a78c19cd30",
+      "version": "2.8.2",
+      "published_at": "2026-12-26T14:43:12Z",
+      "url": "https://github.com/chojs23/concord/releases/download/v2.8.2/concord-x86_64-unknown-linux-gnu.tar.xz",
+      "sha256": "4f289e62227cf6f4e332bff7cbfa7739d17de5c1f4e70af58ef266322f50567f",
       "asset": "concord-x86_64-unknown-linux-gnu.tar.xz",
       "binaries": {
         "concord": "concord-*/concord"
@@ -192,11 +192,11 @@
     "gh-axi": {
       "kind": "npm",
       "package": "gh-axi",
-      "version": "0.1.56",
-      "published_at": "2026-12-25T15:00:01.561000Z",
-      "url": "https://registry.npmjs.org/gh-axi/-/gh-axi-0.1.56.tgz",
-      "integrity": "sha512-A+jNjDxjd3M9Tk3lKkC0hoEhsHeznzRDTu9v6ny3Dv7pqcvDWmwYur4JTkkX94PJqd8Omt8cOs90dgBAg+gpJg==",
-      "sha256": "85fe48dc7a99241a09cfbe5aba1802cef969f454f29db502115989d089fb8056"
+      "version": "0.1.57",
+      "published_at": "2026-12-26T14:57:41.849000Z",
+      "url": "https://registry.npmjs.org/gh-axi/-/gh-axi-0.1.57.tgz",
+      "integrity": "sha512-XSl6rkJyD7lNjQUjbLJbIz6vSXOz1z6t5h0e6ne0Jiaxk9LnOTlPxNiwBzHm388AcnLOnOQrRZ6Qb9VUqhBr9Q==",
+      "sha256": "b5cf80e95605ba068c32b028a604ce71c1ba44db55338366dec307d69b149f93"
     },
     "gws": {
       "kind": "github",
@@ -237,11 +237,11 @@
     "kun": {
       "kind": "git",
       "repo": "kunchenguid/kun",
-      "version": "90c624e1a012",
-      "rev": "90c624e1a012bb389f6143bffa62eb1b605f92bb",
-      "published_at": "2026-12-25T10:50:01Z",
-      "url": "https://github.com/kunchenguid/kun/archive/90c624e1a012bb389f6143bffa62eb1b605f92bb.tar.gz",
-      "sha256": "9c55df39b31f61b930ee1397a858d1e0b5467611d4686afd5a0fb53569b46a7a"
+      "version": "7bc24b4e7924",
+      "rev": "7bc24b4e7924ca2e672188cf797d2261b5dad44e",
+      "published_at": "2026-12-26T10:57:46Z",
+      "url": "https://github.com/kunchenguid/kun/archive/7bc24b4e7924ca2e672188cf797d2261b5dad44e.tar.gz",
+      "sha256": "db4c804c9e44cc7bae4a176ffdb8c8e05c26da316092671fb9fcbb290be8a880"
     },
     "lavish-axi": {
       "kind": "npm",
@@ -348,11 +348,11 @@
     "quota-axi": {
       "kind": "npm",
       "package": "quota-axi",
-      "version": "0.1.76",
-      "published_at": "2026-12-25T15:11:26.950000Z",
-      "url": "https://registry.npmjs.org/quota-axi/-/quota-axi-0.1.76.tgz",
-      "integrity": "sha512-nnF31ZtdUq5QbS8RfAixCWsHYFFs8gh3t1rQsDikxCAPDXrNo4zjmvIED6glISo6MM+MYtXh2P7FuUdhAIuX4A==",
-      "sha256": "51ce801f3b9e001854b7a4928877585bf32a3b00b0f80206aad2cdb5615502cb"
+      "version": "0.1.77",
+      "published_at": "2026-12-26T15:15:33.856000Z",
+      "url": "https://registry.npmjs.org/quota-axi/-/quota-axi-0.1.77.tgz",
+      "integrity": "sha512-BOhvwLC2N3Xk8GIUZilrKXeOX9YqReUsnDaqw8Ka3Tan2LpDt3ixKLwQvyOi2v5rNDJgEp8CHk3szqVs09HCXg==",
+      "sha256": "42f49ebbc06744a62942d224deba6d0ed91dc0a8a324efef835f379e1ded8424"
     },
     "ratchet": {
       "kind": "github",
@@ -517,11 +517,11 @@
     "tla-ts": {
       "kind": "npm",
       "package": "tla-ts",
-      "version": "0.0.30",
-      "published_at": "2026-12-27T02:13:35.014000Z",
-      "url": "https://registry.npmjs.org/tla-ts/-/tla-ts-0.0.30.tgz",
-      "integrity": "sha512-DRAyrE4Uj79apk+lq6QQpd3vK0N9wn+J0ey3Tw/ymlgKibfkxIN+R4LMbQEZ/V7gXH6Bm5pH/fQ8TZsr0UTAQg==",
-      "sha256": "cb9fcb460ca7a1c3fae2a1c0da3bffb2426978f3cb046498132ea53e06052cec"
+      "version": "0.0.27",
+      "published_at": "2026-12-26T15:27:56.635000Z",
+      "url": "https://registry.npmjs.org/tla-ts/-/tla-ts-0.0.27.tgz",
+      "integrity": "sha512-6l5wK7tff+ydc8Iu6sYHXzjw4Rr2QD7fKfhLcPrib8fBTlWIhMcej5DX5mh1vG4gC8yQnro1FoNEL9skbDOB4g==",
+      "sha256": "c0198a9ae6cf08e6595ee8020f962f1a9c712dd0a32d26214c78e9027556a6dc"
     },
     "treehouse": {
       "kind": "github",
