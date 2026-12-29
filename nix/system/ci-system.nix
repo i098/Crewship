@@ -182,10 +182,10 @@ EOF
       in
       lib.nameValuePair "runner-up-${inst}" {
         description = "runner-up JIT coordinator for ${inst} (Crewship managed, Nix)";
-        wantedBy = [ "system-manager.target" ];
+        wantedBy = lib.mkDefault [ "default.target" ];
+        restartIfChanged = lib.mkDefault false;
         after = [ "network-online.target" "docker.service" "runner-up-image-boot.service" "crewship-ci-docker-helper.service" ];
-        wants = [ "network-online.target" ]
-          ++ lib.optionals (!ru.hasDind) [ "runner-up-image-boot.service" ];
+        wants = [ "network-online.target" ];
         requires = lib.optionals ru.hasDind [ "runner-up-image-boot.service" ] ++ [ "crewship-ci-docker-helper.service" ];
         serviceConfig =
           if lockdown.serviceSandbox then
@@ -581,9 +581,9 @@ in
   environment.etc =
     lib.optionalAttrs dockerEnabled {
       "docker/daemon.json" = {
+        enable = lib.mkDefault false;
         text = dockerDaemonJson;
         mode = "0644";
-        replaceExisting = true;
       };
     }
     // runnerUpConfigs
@@ -663,7 +663,7 @@ in
         path = [ pkgs.apparmor-parser pkgs.docker ];
         restartTriggers = [ config.environment.etc."docker/daemon.json".source ];
         serviceConfig = {
-          ExecStart = "${pkgs.docker}/bin/dockerd";
+          ExecStart = "${pkgs.docker}/bin/dockerd --config-file ${config.environment.etc."docker/daemon.json".source}";
           Delegate = true;
           KillMode = "process";
           LimitNOFILE = "infinity";
@@ -716,7 +716,8 @@ in
     // lib.optionalAttrs ru.enabled {
       runner-up-image-boot = {
         description = "runner-up job image: build at boot when missing (Crewship managed, Nix)";
-        wantedBy = [ "system-manager.target" ];
+        wantedBy = lib.mkDefault [ "default.target" ];
+        restartIfChanged = lib.mkDefault false;
         after = [ "network-online.target" "docker.service" ];
         wants = [ "network-online.target" ];
         serviceConfig = {
@@ -741,6 +742,7 @@ in
       };
       runner-up-image = {
         description = "runner-up job image: rebuild from official runner image (Crewship managed, Nix)";
+        restartIfChanged = lib.mkDefault false;
         serviceConfig = {
           Type = "oneshot";
           Slice = ru.slice;
@@ -763,6 +765,7 @@ in
       };
       runner-up-clean = {
         description = "runner-up disk cleanup (Crewship managed, Nix)";
+        restartIfChanged = lib.mkDefault false;
         serviceConfig = {
           Type = "oneshot";
           Slice = ru.slice;
@@ -780,6 +783,7 @@ in
       };
       runner-up-guard = {
         description = "runner-up disk guard (Crewship managed, Nix)";
+        restartIfChanged = lib.mkDefault false;
         # systemd splits unquoted spaces in serviceConfig.Environment; systemd.services.*.environment quotes each value.
         environment = {
           RUNNER_UP_INSTANCES = lib.concatStringsSep " " ru.instances;

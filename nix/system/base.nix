@@ -232,6 +232,8 @@ let
     inherit user group home;
     uid = cs.host.uid;
     data_dir = dataDir;
+    docker_config = if cs.on "docker" then config.environment.etc."docker/daemon.json".source else null;
+    docker_data_root = config.crewship.vars.crewship_docker_data_root or "";
     start_services = startServices;
     manage_profile_path = cs.host.manageProfilePath;
     lockdown_private_home = cs.lockdown.privateHomeAndTokens;
