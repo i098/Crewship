@@ -126,6 +126,10 @@ let
     };
     bad-blaze-home = { mod = { crewship.blaze.home = "/root"; }; expect = "crewship.blaze.home"; };
     bad-blaze-uid = { mod = { crewship.blaze.uid = 0; }; expect = "crewship.blaze.uid"; };
+    bad-imessage-cred-name = { mod = { crewship.imessage.credentialName = "../bad"; }; expect = "crewship.imessage.credentialName"; };
+    bad-imessage-cred-file = { mod = { crewship.imessage.credentialFile = "/home/crew/../bad.cred"; }; expect = "crewship.imessage.credentialFile"; };
+    bad-imessage-relay-multiline = { mod = { crewship.imessage.alertRelayCmd = "/bin/relay\nevil"; }; expect = "crewship.imessage.alertRelayCmd"; };
+    bad-imessage-relay-blank = { mod = { crewship.imessage.alertRelayCmd = "   "; }; expect = "crewship.imessage.alertRelayCmd"; };
   };
   badHostCheck = pkgs.runCommand "crewship-bad-host-assertions" { } (
     lib.concatStringsSep "\n" (lib.mapAttrsToList (name: spec:
@@ -1091,6 +1095,8 @@ EOF
         "fm-imessage@.service must load the encrypted Photon project secret credential"
       && assertTrue (!(lib.hasInfix "PHOTON_PROJECT_SECRET" slotUnit) && !(lib.hasInfix "PHOTON_PROJECT_SECRET" frontUnit))
         "Photon project secret must not appear in the iMessage unit environment"
+      && assertTrue (!(lib.hasInfix "FM_IMESSAGE_ALERT_RELAY_CMD" slotUnit) && !(lib.hasInfix "FM_IMESSAGE_SEND" homeConfigurations.fleet.config.home.activation.manageUserUnits.data))
+        "default iMessage units must leave FM_IMESSAGE_ALERT_RELAY_CMD unset for drop-ins and omit FM_IMESSAGE_SEND"
       && assertTrue (!(lib.hasInfix "super.env" cardsUnit) && !(lib.hasInfix "set -a" cardsUnit) && lib.hasInfix "TUNNEL_TOKEN=" cardsUnit)
         "fm-cards-tunnel.service must read its token from the service environment without sourcing ~/super.env"
       && assertTrue (!(lib.hasInfix "super.env" signalUnit) && lib.hasInfix "--secrets-file /home/crew/.config/crewship-signal.env" signalUnit)
@@ -1867,6 +1873,98 @@ EOF
     PATH=${pkgs.coreutils}/bin:${pkgs.gnugrep}/bin ${agentHome.home-files}/.no-mistakes/omp-as-pi/omp-as-pi --omp-as-pi-check
     touch $out
   '';
+  imessageContractCases = [
+    {
+      name = "default";
+      mod = { };
+      credName = "photon-project-secret";
+      credFile = "/home/crew/.config/credstore.encrypted/photon-project-secret.cred";
+      activationCred = "\"$HOME/\".config/credstore.encrypted/photon-project-secret.cred";
+      port = 8765;
+      relay = null;
+      relayUnit = null;
+    }
+    {
+      name = "yaml-config";
+      mod = {
+        crewship.config.imessage = roles.fleet.imessage // {
+          port = 9101;
+          credential_name = "photon-alt";
+          credential_file = "/etc/credstore.encrypted/photon-alt.cred";
+          alert_relay_cmd = "/home/crew/.local/bin/relay --tag \"a\\b\"";
+        };
+      };
+      credName = "photon-alt";
+      credFile = "/etc/credstore.encrypted/photon-alt.cred";
+      activationCred = "/etc/credstore.encrypted/photon-alt.cred";
+      port = 9101;
+      relay = "/home/crew/.local/bin/relay --tag \"a\\b\"";
+      relayUnit = "Environment=\"FM_IMESSAGE_ALERT_RELAY_CMD=/home/crew/.local/bin/relay --tag \\\"a\\\\b\\\"\"";
+    }
+    {
+      name = "nix-options";
+      mod = {
+        crewship.imessage = {
+          port = 9202;
+          credentialName = "photon-opt";
+          credentialFile = "/home/crew/custom/photon-opt.cred";
+          alertRelayCmd = "/usr/local/bin/amelia-relay";
+        };
+      };
+      credName = "photon-opt";
+      credFile = "/home/crew/custom/photon-opt.cred";
+      activationCred = "\"$HOME/\"custom/photon-opt.cred";
+      port = 9202;
+      relay = "/usr/local/bin/amelia-relay";
+      relayUnit = ''Environment="FM_IMESSAGE_ALERT_RELAY_CMD=/usr/local/bin/amelia-relay"'';
+    }
+  ];
+  imessageBadPorts = [ 0 80 1023 65536 70000 ];
+  imessageContractCheck =
+    let
+      badPortsRejected = lib.all
+        (p: !(builtins.tryEval (builtins.deepSeq (evalHost { crewship.imessage.port = p; }).config.crewship.imessage.port true)).success)
+        imessageBadPorts;
+      assertCase = case:
+        let
+          h = (home-manager.lib.homeManagerConfiguration {
+            inherit pkgs;
+            modules = [ ../home/crew.nix (host roles.fleet) case.mod ];
+          }).config;
+          files = h.home.file;
+          front = files.".config/systemd/user/fm-imessage.service".text;
+          slot = files.".config/systemd/user/fm-imessage@.service".text;
+          heal = files.".config/systemd/user/fm-imessage-heal@.service".text;
+          check = files.".config/systemd/user/fm-imessage-check.service".text;
+          act = h.home.activation.manageUserUnits.data;
+          portLine = ''Environment="FM_IMESSAGE_PORT=${toString case.port}"'';
+          credLine = "LoadCredentialEncrypted=${case.credName}:${case.credFile}";
+          credNameLine = ''Environment="FM_IMESSAGE_PHOTON_CRED_NAME=${case.credName}"'';
+          checkUnit = label: text:
+            assertTrue (lib.hasInfix portLine text) "${case.name} ${label}: missing ${portLine}"
+            && assertTrue (!(lib.hasInfix "FM_IMESSAGE_SEND" text)) "${case.name} ${label}: unexpected FM_IMESSAGE_SEND"
+            && (if case.relayUnit == null
+                then assertTrue (!(lib.hasInfix "FM_IMESSAGE_ALERT_RELAY_CMD" text)) "${case.name} ${label}: unexpected relay env"
+                else assertTrue (lib.hasInfix case.relayUnit text) "${case.name} ${label}: missing ${case.relayUnit}");
+        in
+        assertTrue (lib.hasInfix portLine front) "${case.name} front: missing ${portLine}"
+        && assertTrue (!(lib.hasInfix "FM_IMESSAGE_SEND" front)) "${case.name} front: unexpected FM_IMESSAGE_SEND"
+        && checkUnit "slot" slot
+        && checkUnit "heal" heal
+        && checkUnit "check" check
+        && assertTrue (lib.hasInfix credLine slot) "${case.name} slot: missing ${credLine}"
+        && assertTrue (lib.hasInfix credNameLine slot) "${case.name} slot: missing ${credNameLine}"
+        && assertTrue (lib.hasInfix "credential_file=${case.activationCred}" act) "${case.name} activation: missing credential_file=${case.activationCred}"
+        && assertTrue (lib.hasInfix "the ${case.credName} credential file" act) "${case.name} activation: missing credential name"
+        && assertTrue (lib.hasInfix "export FM_IMESSAGE_PORT=${lib.escapeShellArg (toString case.port)}" act) "${case.name} activation: missing port export"
+        && assertTrue (!(lib.hasInfix "FM_IMESSAGE_SEND" act)) "${case.name} activation: unexpected FM_IMESSAGE_SEND"
+        && (if case.relay == null
+            then assertTrue (!(lib.hasInfix "FM_IMESSAGE_ALERT_RELAY_CMD" act)) "${case.name} activation: unexpected relay env"
+            else assertTrue (lib.hasInfix "FM_IMESSAGE_ALERT_RELAY_CMD=${lib.escapeShellArg case.relay}" act) "${case.name} activation: missing relay env");
+    in
+    assert (assertTrue badPortsRejected "crewship.imessage.port must reject ports outside 1024..65535");
+    assert (lib.all assertCase imessageContractCases);
+    pkgs.runCommand "crewship-imessage-contract-check" { } "touch $out";
   tmpInodeGuardCheck =
     let
       agentUnits = systemConfigs.agent.config.environment.etc."systemd/system".source;
@@ -2427,6 +2525,7 @@ in
     rex-configured-check = rexConfiguredCheck;
     host-contract = hostContractCheck;
     agent-area = agentAreaCheck;
+    imessage-contract = imessageContractCheck;
     token-suggestions-removal = tsRemovalCheck;
     worker-caps = workerCapsCheck;
     home-rollback = rollbackCheck;

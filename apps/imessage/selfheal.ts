@@ -8,27 +8,27 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpath
 import { homedir } from "node:os";
 import { basename, dirname, join, relative } from "node:path";
 import { pathToFileURL } from "node:url";
-import { readActive } from "./ownership.ts";
+import { ensureStateDir, readActive, stateDir } from "./ownership.ts";
 
 type Env = Record<string, string | undefined>;
 type State = { pending: boolean; fails: number; alerted: boolean; deployAlerted: boolean; checkAlerted: boolean };
 
 const home = (env: Env) => env.HOME || homedir();
-export const stateDir = (env: Env = process.env) => env.STATE_DIRECTORY || `${home(env)}/.local/state/fm-imessage`;
 const stateFile = (env: Env) => `${stateDir(env)}/selfheal.json`;
 const emptyState = (): State => ({ pending: false, fails: 0, alerted: false, deployAlerted: false, checkAlerted: false });
 
 export function loadState(env: Env = process.env): State {
+  const file = stateFile(env);
   try {
-    return { ...emptyState(), ...JSON.parse(readFileSync(stateFile(env), "utf8")) };
+    return { ...emptyState(), ...JSON.parse(readFileSync(file, "utf8")) };
   } catch {
     return emptyState();
   }
 }
 function saveState(env: Env, state: State) {
-  mkdirSync(stateDir(env), { recursive: true, mode: 0o700 });
-  writeFileSync(`${stateFile(env)}.tmp`, JSON.stringify(state), { mode: 0o600 });
-  renameSync(`${stateFile(env)}.tmp`, stateFile(env));
+  const dir = ensureStateDir(env);
+  writeFileSync(`${dir}/selfheal.json.tmp`, JSON.stringify(state), { mode: 0o600 });
+  renameSync(`${dir}/selfheal.json.tmp`, `${dir}/selfheal.json`);
 }
 
 // The bridge reached a healthy beat: the last start worked. deployAlerted stays owned by deploy-failed/deploy-ok.

@@ -9,7 +9,7 @@ const withHome = async (run: (env: Record<string, string>, dir: string) => Promi
   const dir = mkdtempSync(join(process.env.TMPDIR || "/tmp", "selfheal-"));
   symlinkSync(process.execPath, `${dir}/omp`);
   const env = { PATH: process.env.PATH ?? "", HOME: dir, TMPDIR: dir, STATE_DIRECTORY: `${dir}/state`, FM_IMESSAGE_OMP: `${dir}/omp`,
-    FM_IMESSAGE_SEND: "false", FM_IMESSAGE_PORT: "1", FM_IMESSAGE_ALERT_STATUS: `${dir}/alerts.status` };
+    FM_IMESSAGE_PORT: "1", FM_IMESSAGE_ALERT_STATUS: `${dir}/alerts.status` };
   try { await run(env, dir); } finally { rmSync(dir, { recursive: true, force: true }); }
 };
 
@@ -23,7 +23,7 @@ test("the owner is alerted once, on the second failed heal in a row", () => with
   expect(lines[0]).toMatch(/^failed \[at=\d+\]: iMessage self-heal failed 2 times/);
 }));
 
-test("the alert through the real fm-imessage falls back to the status line at once while the bridge refuses connections", () => withHome(async (env, dir) => {
+test("the alert ignores removed FM_IMESSAGE_SEND and writes the status line at once while the bridge refuses connections", () => withHome(async (env, dir) => {
   const down = { ...env, FM_IMESSAGE_SEND: `${import.meta.dir}/fm-imessage` };
   const started = Date.now();
   await expect(onStart(down)).rejects.toThrow();

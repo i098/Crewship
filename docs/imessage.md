@@ -537,7 +537,7 @@ The code is `apps/imessage/selfheal.ts`.
   A healthy beat clears the count.
   The second consecutive failure or the active slot exhausting its retry limit triggers one alert per outage.
   If the line cannot send a text, the handler appends a `failed` line to `$FM_IMESSAGE_ALERT_STATUS` (default `$FM_HOME/state/imessage-selfheal.status`).
-- **Deploy and periodic check.** When a home switch skips the iMessage deploy (missing Photon credentials or a failed `import-environment`) or when `imessage-deploy.ts` fails, it calls `imessage-selfheal.ts deploy-failed <reason>` to emit one urgent alert per outage and clears `deployAlerted` with `deploy-ok` after `needed` exits 0 or a deploy succeeds. A systemd user timer, `fm-imessage-check.timer`, runs `imessage-selfheal.ts check` every 5 minutes to catch a missing active slot or an unreachable or disconnected transport via `GET /health?transport=1`. Both paths skip `fm-imessage` (whose exit 0 only means queued), try the optional out-of-band relay command `FM_IMESSAGE_ALERT_RELAY_CMD` (invoked directly as `<cmd...> -- <message>`, with no shell), and fall back to `$FM_IMESSAGE_ALERT_STATUS` if unset or failing. Set `FM_IMESSAGE_ALERT_RELAY_CMD` in drop-ins for `fm-imessage-check.service`, `fm-imessage-heal@.service`, and `fm-imessage@.service` (and in the switch environment if needed) to point at a host wrapper script for an out-of-band `imsg` relay over tailnet SSH. Both checks share the `alerted` flag with `onStart`/`onFailed`/`onDeployFailed` so one outage sends one alert, and `onCheck` clears only `alerted` and `checkAlerted` when a transport is connected again (`deployAlerted` stays owned by `deploy-failed`/`deploy-ok`).
+- **Deploy and periodic check.** When a home switch skips the iMessage deploy (missing Photon credentials or a failed `import-environment`) or when `imessage-deploy.ts` fails, it calls `imessage-selfheal.ts deploy-failed <reason>` to emit one urgent alert per outage and clears `deployAlerted` with `deploy-ok` after `needed` exits 0 or a deploy succeeds. A systemd user timer, `fm-imessage-check.timer`, runs `imessage-selfheal.ts check` every 5 minutes to catch a missing active slot or an unreachable or disconnected transport via `GET /health?transport=1`. Both paths skip `fm-imessage` (whose exit 0 only means queued), try the optional out-of-band relay command `FM_IMESSAGE_ALERT_RELAY_CMD` (invoked directly as `<cmd...> -- <message>`, with no shell), and fall back to `$FM_IMESSAGE_ALERT_STATUS` if unset or failing. Set `crewship.imessage.alertRelayCmd` (or `crewship.imessage.alert_relay_cmd` in `.local/host.yml`), or set `FM_IMESSAGE_ALERT_RELAY_CMD` in drop-ins for `fm-imessage-check.service`, `fm-imessage-heal@.service`, and `fm-imessage@.service` (and in the switch environment if needed) to point at a host wrapper script for an out-of-band `imsg` relay over tailnet SSH. Both checks share the `alerted` flag with `onStart`/`onFailed`/`onDeployFailed` so one outage sends one alert, and `onCheck` clears only `alerted` and `checkAlerted` when a transport is connected again (`deployAlerted` stays owned by `deploy-failed`/`deploy-ok`).
 - **Give-up.** After 5 starts in 10 minutes, systemd stops retrying and runs `fm-imessage-heal@<slot>.service` with the installed report handler.
   The front reports `no slot serves the line` once and stays failed.
   After correcting the fault, run `bun ~/.local/bin/imessage-deploy.ts recover` with `FM_IMESSAGE_DIR` set.
@@ -545,7 +545,7 @@ The code is `apps/imessage/selfheal.ts`.
   A stopped active slot is different: the front exits with 1, systemd restarts it after 15 s, and its boot starts the slot.
   Every start of a slot, including systemd's own restart, also starts `fm-imessage.service`, so the front is never left down behind a running slot.
 
-To test a fault on a copy, set `STATE_DIRECTORY`, `HOME`, `FM_IMESSAGE_SEND=false` and `FM_IMESSAGE_ALERT_STATUS`, then run `bun selfheal.ts start`.
+To test a fault on a copy, set `STATE_DIRECTORY`, `HOME` and `FM_IMESSAGE_ALERT_STATUS`, then run `bun selfheal.ts start`.
 
 ## Rolling deploys
 
@@ -967,6 +967,10 @@ crewship:
     desk_session: true              # optional; this is the default; with desk_v2, false keeps the one-shot V2 loop
     rex_alerts: false             # optional; true alerts you from Rex agent status
     supervisor_model: ""            # optional; the model that runs Firstmate
+    port: 8765                      # optional; loopback port for the active slot and health checks
+    credential_name: photon-project-secret  # optional; encrypted systemd credential name
+    # credential_file: /path/to/photon-project-secret.cred  # optional; defaults to ~/.config/credstore.encrypted/<credential_name>.cred
+    # alert_relay_cmd: /path/to/relay-cmd                   # optional; out-of-band relay command passed as FM_IMESSAGE_ALERT_RELAY_CMD
 ```
 
 Location features are off by default. This includes `fm-location`, quiet places, and commute briefs.
@@ -980,7 +984,7 @@ Apply installs these items:
 - the units `fm-imessage@.service`, `fm-imessage.service`, `fm-imessage-heal@.service`, `fm-imessage-check.service` and `fm-imessage-check.timer` in `~/.config/systemd/user`, mode `0600`; the slot and front units hold the owner's number
 - the commands `fm-imessage`, `fm-location` and `fm-call`, the deploy command `imessage-deploy.ts`, and the failure report command `imessage-selfheal.ts` in `~/.local/bin`
 
-The service listens on `127.0.0.1:8765`. To use a different port, set `FM_IMESSAGE_PORT` in drop-ins for `fm-imessage@.service` and `fm-imessage-check.service` (`systemctl --user edit fm-imessage@.service`, `systemctl --user edit fm-imessage-check.service`) and in the environment of the commands, including `imessage-deploy.ts`, which reads the port only from its own environment. `FM_INBOX_CMD` overrides the inbox command, which is `<workspace>/firstmate/bin/fm-inbox.sh` by default.
+The service listens on `127.0.0.1:8765` by default. To use a different port or encrypted credential path, set `crewship.imessage.port`, `crewship.imessage.credentialName`, `crewship.imessage.credentialFile`, or `crewship.imessage.alertRelayCmd` (or the matching `port`, `credential_name`, `credential_file`, and `alert_relay_cmd` keys under `crewship.imessage` in `.local/host.yml`), which drive `fm-imessage.service`, `fm-imessage@.service`, `fm-imessage-heal@.service`, `fm-imessage-check.service`, and the home switch together. `FM_INBOX_CMD` overrides the inbox command, which is `<workspace>/firstmate/bin/fm-inbox.sh` by default.
 
 The service is for the host's own commands (`fm-imessage`, `fm-location`) only.
 Except during shutdown, it checks the header `X-Firstmate: 1` and requires `Host` to be exactly `127.0.0.1:<port>` before looking at the path.

@@ -108,6 +108,12 @@ let
   '';
 
   boolStr = b: if b then "true" else "false";
+  imessageCfg = cs.imessage;
+  systemdEnvValue = s: lib.replaceStrings [ "\\" "\"" ] [ "\\\\" "\\\"" ] s;
+  imessagePortEnv = ''Environment="FM_IMESSAGE_PORT=${toString imessageCfg.port}"'';
+  imessageCredNameEnv = ''Environment="FM_IMESSAGE_PHOTON_CRED_NAME=${imessageCfg.credentialName}"'';
+  imessageRelayEnvLine = lib.optionalString (imessageCfg.alertRelayCmd != null) ''Environment="FM_IMESSAGE_ALERT_RELAY_CMD=${systemdEnvValue imessageCfg.alertRelayCmd}"
+    '';
   imessageTransports = if imessage != null then (imessage.transports or [ "photon" ]) else [ "photon" ];
   imessageDeskProvider = if imessage != null then (imessage.desk_provider or "omp") else "omp";
   imessageDeskModel = if imessage != null then (imessage.desk_model or "claude-haiku-5-5") else "claude-haiku-5-5";
@@ -136,6 +142,7 @@ let
     WorkingDirectory=${imessageDir}
     Environment=PATH=%h/.local/bin:%h/.bun/bin:/usr/local/bin:/usr/bin:/bin
     Environment="FM_IMESSAGE_DIR=${imessageDir}"
+    ${imessagePortEnv}
     StateDirectory=fm-imessage
     StateDirectoryMode=0700
     UMask=0077
@@ -161,7 +168,9 @@ let
     Environment=FM_IMESSAGE_DESK_SANDBOX=1
     Environment="FM_IMESSAGE_DIR=${imessageDir}"
     Environment="FM_IMESSAGE_DEPLOY_TOOL=${localBin}/imessage-deploy.ts"
-    Environment=PATH=%h/.local/bin:%h/.bun/bin:/usr/local/bin:/usr/bin:/bin
+    ${imessagePortEnv}
+    ${imessageCredNameEnv}
+    ${imessageRelayEnvLine}Environment=PATH=%h/.local/bin:%h/.bun/bin:/usr/local/bin:/usr/bin:/bin
     Environment="FM_HOME=${firstmateDir}"
     Environment="FM_IMESSAGE_OWNER=${imessage.owner or ""}"
     Environment="FM_IMESSAGE_LOCATION_FEATURES=${boolStr (imessage.location_features or false)}"
@@ -197,7 +206,7 @@ let
     StateDirectory=fm-imessage
     StateDirectoryMode=0700
     UMask=0077
-    LoadCredentialEncrypted=photon-project-secret:${home}/.config/credstore.encrypted/photon-project-secret.cred
+    LoadCredentialEncrypted=${imessageCfg.credentialName}:${imessageCfg.credentialFile}
     ${fmMountPreLines [ "state" "config" "data" ]}ExecStartPre=/bin/sh -c 'exec "${bunPkg}/bin/bun" selfheal.ts start'
     ExecStart=${bunPkg}/bin/bun bridge.ts
     WatchdogSec=300
@@ -224,7 +233,8 @@ let
     Environment=PATH=%h/.local/bin:%h/.bun/bin:/usr/local/bin:/usr/bin:/bin
     Environment=FM_IMESSAGE_SLOT=%i
     Environment="FM_HOME=${firstmateDir}"
-    StateDirectory=fm-imessage
+    ${imessagePortEnv}
+    ${imessageRelayEnvLine}StateDirectory=fm-imessage
     StateDirectoryMode=0700
     UMask=0077
     ${fmMountPreLines [ "state" "config" "data" ]}ExecStart="${bunPkg}/bin/bun" "${localBin}/imessage-selfheal.ts" failed
@@ -240,8 +250,8 @@ let
     WorkingDirectory=${imessageDir}
     Environment=PATH=%h/.local/bin:%h/.bun/bin:/usr/local/bin:/usr/bin:/bin
     Environment="FM_HOME=${firstmateDir}"
-    Environment="FM_IMESSAGE_PORT=8765"
-    StateDirectory=fm-imessage
+    ${imessagePortEnv}
+    ${imessageRelayEnvLine}StateDirectory=fm-imessage
     StateDirectoryMode=0700
     UMask=0077
     ${fmMountPreLines [ "state" "config" "data" ]}ExecStart="${bunPkg}/bin/bun" "${localBin}/imessage-selfheal.ts" check
