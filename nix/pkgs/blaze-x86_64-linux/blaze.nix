@@ -121,6 +121,7 @@ rustPlatform.buildRustPackage {
     # readers that nothing moves fails its build as WriteWaits: the loop keeps polling its
     # driver and turning while the write runs (README.md, "The v5 nested `run_all` deadlock").
     ./front-end-writes-off-the-loop.patch
+    ./keep-one-front-end.patch
     # Upstream's own fix, made after this tag, for a relink that removes a function whose
     # address was taken through its slot: a harness=false test linked again after another
     # selection of test targets.
