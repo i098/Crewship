@@ -1101,6 +1101,48 @@ exit 0
     return env, sys_profile, home_profile, log_file
 
 
+@pytest.mark.parametrize("outcome", ["healthy", "rolled back", "archive failed"])
+def test_crewship_pull_busy_deadline_survives_new_releases(tmp_path: Path, outcome: str) -> None:
+    """Automatic pull: a busy host waited another six hours each time release advanced."""
+    env, _, _, _ = _setup_pull_env(
+        tmp_path, verify_rc=int(outcome == "rolled back"), new_firewall=True
+    )
+    state = Path(env["STATE_DIRECTORY"])
+    repo = state / "fleet"
+    _write_exe(tmp_path / "bin/docker", "#!/bin/sh\necho 58a77c8fbfe0\n")
+    _write_exe(tmp_path / "bin/date", '#!/bin/sh\necho "$NOW"\n')
+    if outcome == "archive failed":
+        _write_exe(tmp_path / "bin/nix", "#!/bin/sh\nexit 1\n")
+
+    def release() -> str:
+        git = ["git", "-C", repo, "-c", "user.name=Test", "-c", "user.email=test@example.invalid"]
+        subprocess.run([*git, "commit", "-q", "--allow-empty", "-m", "release"], check=True)
+        subprocess.run([*git, "update-ref", "refs/remotes/origin/release", "HEAD"], check=True)
+        return subprocess.check_output([*git, "rev-parse", "HEAD"], text=True).strip()
+
+    def tick(now: int, expected_rc: int = 0) -> str:
+        result = subprocess.run(
+            ["bash", PULL_BIN], env={**env, "NOW": str(now)}, capture_output=True, text=True
+        )
+        assert result.returncode == expected_rc, result.stdout + result.stderr
+        return result.stdout
+
+    first = 1798522290
+    deadline = first + 6 * 3600
+    assert "wait: a container runs" in tick(first)
+    latest = release()
+    assert "wait: a container runs" in tick(1798533534)
+    assert "wait: a container runs" in tick(deadline - 1)
+    attempt = tick(deadline, int(outcome != "healthy"))
+    assert "waited 21600s (forced)" in attempt
+    assert (state / "rev").read_text().strip() == latest
+    if outcome != "archive failed":
+        assert outcome in attempt
+        assert tick(deadline + 300) == ""
+    release()
+    assert "wait: a container runs" in tick(deadline + 600)
+
+
 def test_crewship_pull_keeps_generation_when_verify_passes(tmp_path: Path) -> None:
     """The new generation turns the Nix firewall off, so the pull also turns UFW back on."""
     env, sys_profile, home_profile, log_file = _setup_pull_env(
