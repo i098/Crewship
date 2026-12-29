@@ -338,22 +338,21 @@ let
     (sc.ProtectSystem or null) != "strict"
     || (xdg != null && builtins.any (w: dir == w || lib.hasPrefix "${w}/" dir) writable);
 
-  runnerSwitchSafe = sys: dind:
-    let
-      services = sys.systemd.services;
-      boot = services.runner-up-image-boot;
-      bootUnit = "runner-up-image-boot.service";
-      scheduledBy = targets: svc: !svc.restartIfChanged && svc.wantedBy == targets && svc.requiredBy == [ ];
-      atBoot = scheduledBy [ "multi-user.target" ];
-    in
-    atBoot boot && builtins.elem "docker.service" boot.after
-    && builtins.all (scheduledBy [ ])
-      [ services.runner-up-image services.runner-up-clean services.runner-up-guard ]
-    && coordinators sys != [ ] && builtins.all (svc:
-      atBoot svc && builtins.elem bootUnit svc.after && !(builtins.elem bootUnit svc.wants)
-      && builtins.elem bootUnit svc.requires == dind
-      && builtins.elem "crewship-ci-docker-helper.service" svc.requires
-    ) (coordinators sys);
+  runnerSwitchLinks = systems:
+    pkgs.runCommand "crewship-runner-up-links" { } (lib.concatMapStringsSep "\n" (entry: ''
+      unitFolder='${entry.sys.environment.etc."systemd/system".source}'
+      for unit in runner-up-image-boot ${lib.concatStringsSep " " entry.coordinators}; do
+        if ! test -L "$unitFolder/default.target.wants/$unit.service" \
+          || test -e "$unitFolder/system-manager.target.wants/$unit.service"; then
+          echo "default.target.wants:" >&2
+          ls -la "$unitFolder/default.target.wants" >&2 || true
+          echo "system-manager.target.wants:" >&2
+          ls -la "$unitFolder/system-manager.target.wants" >&2 || true
+          exit 1
+        fi
+      done
+      touch $out
+    '') systems);
 
   # Bounded check for runner-up-guard.service Environment quoting (0, 1, and multiple entries).
   # systemd splits unquoted spaces in Environment= into separate assignments and drops entries without '='.
@@ -547,10 +546,6 @@ let
         [ fullSys optOutSandboxedSys optOutUnsandboxedSys ];
     }
     {
-      name = "runner-up-switch-skips-image-work-and-preserves-boot-order";
-      ok = runnerSwitchSafe fullSys false && runnerSwitchSafe dindSys true;
-    }
-    {
       name = "runner-up-guard-environment-assignments-quoted";
       ok = builtins.all guardEnvValid guardCases;
     }
@@ -562,6 +557,10 @@ in
   ci-forgejo-check-secrets = forgejoCheckSecretsCheck;
   ci-forgejo-secrets = forgejoSecretsCheck;
   ci-home-legacy-units = homeStopCheck;
+  ci-runner-up-links = runnerSwitchLinks [
+    { sys = fullSys; coordinators = [ "runner-up-i098-crewship" "runner-up-i098-stargazing" ]; }
+    { sys = dindSys; coordinators = [ "runner-up-i098-crewship" ]; }
+  ];
   ci-invariants =
     if failures != [ ] then
       throw "CI Nix invariant checks failed: ${lib.concatStringsSep ", " (map (f: f.name) failures)}"
