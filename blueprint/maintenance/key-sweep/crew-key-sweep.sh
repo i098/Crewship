@@ -166,14 +166,20 @@ mask_paths() {
 }
 
 scan_target() {
-  local target=$1 out row prefix file line rule secret match
+  local target=$1 out row prefix file line rule secret match target_failed=0
   go_quote "$target"
   prefix=$REPLY
   if [ -d "$target" ]; then
     prefix="$REPLY/"
-    out=$(cd -P -- "$target" 2>/dev/null && exec "$LIB/gitleaks" dir "${opts[@]}" . < /dev/null 2>&1) || failed=$((failed + 1))
+    out=$(cd -P -- "$target" 2>/dev/null && exec "$LIB/gitleaks" dir "${opts[@]}" . < /dev/null 2>&1) || {
+      printf '<3>scan target %s: scanner-exit\n' "$target_number"
+      target_failed=1
+    }
   elif [ -f "$target" ]; then
-    out=$({ exec < "$target"; } 2>/dev/null && exec "$LIB/gitleaks" stdin "${opts[@]}" 2>&1) || failed=$((failed + 1))
+    out=$({ exec < "$target"; } 2>/dev/null && exec "$LIB/gitleaks" stdin "${opts[@]}" 2>&1) || {
+      printf '<3>scan target %s: scanner-exit\n' "$target_number"
+      target_failed=1
+    }
   else
     return 0
   fi
@@ -185,9 +191,16 @@ scan_target() {
         values+=("${secret:1:-1}" "${match:1:-1}")
         ;;
       *" WRN leaks found: "*) ;;
-      *" WRN "* | *" ERR "* | *" FTL "*) failed=$((failed + 1)) ;;
+      *" no such file or directory"*) printf '<3>scan target %s: missing-entry\n' "$target_number" ;;
+      *" permission denied"*) printf '<3>scan target %s: permission-denied\n' "$target_number"; target_failed=1 ;;
+      *" input/output error"*) printf '<3>scan target %s: input-output-error\n' "$target_number"; target_failed=1 ;;
+      *" stale file handle"*) printf '<3>scan target %s: stale-file-handle\n' "$target_number"; target_failed=1 ;;
+      *" WRN "*) printf '<3>scan target %s: scanner-warning\n' "$target_number"; target_failed=1 ;;
+      *" ERR "*) printf '<3>scan target %s: scanner-error\n' "$target_number"; target_failed=1 ;;
+      *" FTL "*) printf '<3>scan target %s: scanner-fatal\n' "$target_number"; target_failed=1 ;;
     esac
   done < <(printf '%s\n' "$out")
+  [ "$target_failed" -eq 0 ] || failed=$((failed + 1))
 }
 
 check_paths() {
@@ -249,7 +262,7 @@ write_findings() {
 }
 
 run() {
-  local findings=$STATE/last-findings.tsv target out row v file line rule secret match i failed=0 prefix n
+  local findings=$STATE/last-findings.tsv target out row v file line rule secret match i failed=0 prefix n target_number=0
   local -a asked=() targets=() files=() lines=() rules=() values=() hits=()
   local -a opts=(--no-banner --no-color --ignore-gitleaks-allow --config "$LIB/gitleaks.toml"
     --gitleaks-ignore-path "$LIB" --exit-code 0 --log-level warn --report-format template
@@ -270,7 +283,10 @@ run() {
     printf '<3>sweep did not run: it could not list the folders to scan\n'
     return 1
   fi
-  for target in "${targets[@]}"; do scan_target "$target"; done
+  for target in "${targets[@]}"; do
+    target_number=$((target_number + 1))
+    scan_target "$target"
+  done
   mask_paths || failed=$((failed + 1))
   values=() out=''
   check_paths
