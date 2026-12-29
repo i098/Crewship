@@ -261,6 +261,9 @@ The quality gate extension runs when an agent turn ends, in the git repository o
 - `sentrux check .`, when `.sentrux/rules.toml` exists.
 - `fallow audit --changed-since HEAD`, when `package.json` or `tsconfig.json` exists.
 
+The packaged `fallow` uses up to four workers. A smaller processor reservation or `--threads` value lowers that limit.
+When `infinitary-load-axi` is available, a direct audit waits for capacity. An audit inside a reserved run reuses its reservation.
+
 A check that fails is shown to the agent at the start of its next prompt. The advisory checks never block. A second run does not start while one runs, or for a diff that was already checked.
 
 A missing `sentrux` or `fallow`, a repository without a baseline, a timeout, or output the extension cannot parse never blocks. Supervisor homes without `.sentrux/baseline.json` are not gated.
