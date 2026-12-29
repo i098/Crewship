@@ -11,11 +11,11 @@
 // FM_DEPLOY_SYSTEMCTL (systemctl; a program with optional leading arguments, split on whitespace, then --user is added), FM_DEPLOY_CGROUP_FILE (/proc/self/cgroup),
 // FM_DEPLOY_SOURCE_DIR (git worktree of the staged build; default: the dir of this file).
 import { appendFileSync, chmodSync, cpSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
-import { holdLock, readActive, setActive } from "./ownership.ts";
+import { ensureStateDir, holdLock, readActive, setActive, stateDir } from "./ownership.ts";
 
 const env = process.env;
 const DIR = env.FM_IMESSAGE_DIR || (() => { throw new Error("imessage-deploy: FM_IMESSAGE_DIR is not set"); })();
-const STATE = env.STATE_DIRECTORY || `${env.HOME}/.local/state/fm-imessage`;
+const STATE = stateDir(env);
 const PORT = Number(env.FM_IMESSAGE_PORT || 8765);
 const NEXT = Number(env.FM_IMESSAGE_NEXT_PORT || 8766);
 const SYSTEMCTL = (env.FM_DEPLOY_SYSTEMCTL || "systemctl").trim().split(/\s+/);
@@ -145,7 +145,7 @@ async function startUngated(cur: string | undefined, prior: string | undefined, 
 }
 
 async function deploy() {
-  mkdirSync(STATE, { recursive: true, mode: 0o700 });
+  ensureStateDir(env);
   const lock = await holdLock(`${STATE}/deploy.lock`, 900_000);
   if (!lock) throw new Error("another imessage-deploy holds the lock");
   const prior = readActive(STATE);

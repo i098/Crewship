@@ -36,6 +36,7 @@ import { imessage } from "spectrum-ts/providers/imessage";
 import { DEFAULT_HOME_ZONE, ZoneFollower } from "./zone.ts";
 import { BlueBubbles } from "./bluebubbles.ts";
 import { photonProjectSecret } from "./photon-secret.ts";
+import { stateDir } from "./ownership.ts";
 import { cardLayout, cardRoutes, Cards, letter, type Layout, parseCard, type Stored } from "./cards.ts";
 import { MIN_SECRET, WEB_MARK, webchatRoutes } from "./webchat.ts";
 import { authorizedWritePath, createBurst, FRONT_TIMEOUT_REPLY, steChecked, TURN_MAX_MS, timeOutTurn, typingOutlivesTurn, withDeadline, type BasicAnswer, basicAnswer, bubbles, compactChat, describe, type DeskProc, DeskTiming, deskInput, directApi, deskPrompt, failover, handoffPrompt, handoffTarget, inbound, type LineMessage, localCommand, notSent, type Route, readDesk, type Saveable, type Secondmate, mateStatusLines, secondmates, socialOnly, spawnDesk, guardedText, approvalContext, typingPause, voiceAnswer, voicePrompt, type VoiceSource } from "./desk.ts";
@@ -149,7 +150,7 @@ if (LOCATION_ENABLED) setInterval(() => void zoneFollower.refresh(), 300_000).un
 const COMMUTE_POLL_MS = LOCATION_ENABLED ? Number(env.FM_IMESSAGE_COMMUTE_POLL_MS || 60_000) : 0;
 const LOCATION_MAX_AGE_MS = 300_000; // an older Find My fix decides neither a hold nor a release
 // systemd's StateDirectory= sets STATE_DIRECTORY; the directory is private to the account.
-const STATE = env.STATE_DIRECTORY || `${env.HOME}/.local/state/fm-imessage`;
+const STATE = stateDir(env);
 const LATEST_FILE = `${STATE}/latest`;
 const DESK_DIR = `${STATE}/desk`; // empty cwd: no project context files load
 const DESK_LOG = `${STATE}/desk.log`; // what the desk did, for Firstmate to read

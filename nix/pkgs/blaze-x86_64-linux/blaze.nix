@@ -131,6 +131,7 @@ rustPlatform.buildRustPackage {
       hash = "sha256-97v1BHgqUHKakV5OUr5AuVwcW6LvRT9kY7vC8UiyKzE=";
     })
     ./watch-walk-off-loop.patch
+    ./write-image-in-chunks.patch
   ];
   # It adds a line to Cargo.lock, which the vendored crates must have too: buildRustPackage
   # applies cargoPatches to them and, before `patches`, to the source.

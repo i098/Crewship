@@ -1,0 +1,304 @@
+diff --git a/crates/blaze-core/src/uring/files.rs b/crates/blaze-core/src/uring/files.rs
+--- a/crates/blaze-core/src/uring/files.rs
++++ b/crates/blaze-core/src/uring/files.rs
+@@ -78,6 +78,7 @@
+ const KEEP: i32 = libc::O_RDWR | libc::O_APPEND;
+ /// How a directory is opened to be synced.
+ const DIR: i32 = libc::O_RDONLY | libc::O_DIRECTORY;
++const MAX_WRITE_CHUNK: u32 = 1 << 30;
+ 
+ /// The open of `path` with `flags` and `mode`, into `slot` of the table (no `O_CLOEXEC`: the
+ /// kernel refuses it for a slot, which no `exec` inherits) or, with [`NO_SLOT`], to a
+@@ -787,12 +788,17 @@
+                     sqes[1] = open(name(0), flags, 0o644, temporary, SQE_IO_LINK, ud(1));
+                     n = 2;
+                 }
++                let len = left.min(MAX_WRITE_CHUNK);
++                let last = len as usize == buf.len() - done;
+                 sqes[n] = Sqe {
+                     off: hot.done,
+                     addr: rest,
+-                    len: left,
+-                    ..on_slot(OP_WRITE, temporary, SQE_IO_LINK, ud(2))
++                    len,
++                    ..on_slot(OP_WRITE, temporary, if last { SQE_IO_LINK } else { 0 }, ud(2))
+                 };
++                if !last {
++                    return n + 1;
++                }
+                 sqes[n + 1] = on_slot(OP_FSYNC, temporary, SQE_IO_LINK, ud(3));
+                 sqes[n + 2] = two_names(OP_RENAMEAT, name(0), name(1), SQE_IO_LINK, ud(4));
+                 sqes[n + 3] = on_slot(OP_FSYNC, dir, 0, ud(5));
+@@ -1020,13 +1026,22 @@
+         let [_, _, wrote, synced, renamed, dir] = results;
+         let len = self.ops.buf(id).len();
+         let put = hot.done as usize;
+-        // A short write breaks the chain; the rest is asked again, with the links after it.
+-        if wrote > 0 && put + (wrote as usize) < len {
+-            self.progress(id, wrote);
+-            self.ops.get_mut(id).expect("in flight").phase = OPENED;
+-            return Step::Again;
+-        }
+-        let wrote = if wrote == 0 && put < len { -libc::EIO } else { wrote };
++        let remaining = len.saturating_sub(put);
++        let wrote = if wrote < 0 {
++            wrote
++        } else if wrote.unsigned_abs() > MAX_WRITE_CHUNK || wrote as usize > remaining {
++            -libc::EIO
++        } else if (wrote as usize) < remaining {
++            if wrote == 0 {
++                -libc::EIO
++            } else {
++                self.progress(id, wrote);
++                self.ops.get_mut(id).expect("in flight").phase = OPENED;
++                return Step::Again;
++            }
++        } else {
++            wrote
++        };
+         if let Some(res) = [wrote, synced, renamed].into_iter().find(|it| *it < 0) {
+             self.ops.get_mut(id).expect("in flight").phase = UNLINKING;
+             self.ops.cold_mut(id).at = u64::from(res.unsigned_abs());
+@@ -1418,3 +1433,187 @@
+         }
+     }
+ }
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    fn insert_write(driver: &mut Uring, bytes: Vec<u8>) -> Id {
++        let arena = driver.paths.begin();
++        let names = driver.paths.arena(arena);
++        let mut cold = Cold::EMPTY;
++        cold.slots = [0, 1];
++        let path = Path::new("out/file");
++        cold.names[0] = push_temporary(names, path).unwrap();
++        cold.names[1] = push_c(names, path.as_os_str().as_bytes()).unwrap();
++        cold.names[2] = push_dir_of(names, path).unwrap();
++        driver.paths.hold(arena);
++        let mut hot = Hot::new(Tag(1), Kind::Write, 0);
++        hot.flags |= MAKE | if arena == 1 { SECOND } else { 0 };
++        driver.ops.insert(hot, bytes, cold)
++    }
++
++    #[test]
++    fn write_chunks_cap_sqes_and_reject_oversized_completions() {
++        let root = std::env::temp_dir().join(format!("blaze-write-chunks-{}", std::process::id()));
++        let _ = std::fs::remove_dir_all(&root);
++        std::fs::create_dir_all(&root).unwrap();
++        let mut driver = Uring::new(&root).unwrap();
++        let chunk = MAX_WRITE_CHUNK as usize;
++        let mut sqes = [Sqe::default(); LINKS];
++
++        let id = insert_write(&mut driver, vec![0; chunk + 65_536]);
++        let n = driver.path_sqes(id, &mut sqes);
++        assert_eq!(n, 3);
++        assert_eq!(sqes[2].opcode, OP_WRITE);
++        assert_eq!(sqes[2].len, MAX_WRITE_CHUNK);
++        assert_eq!(sqes[2].flags & SQE_IO_LINK, 0);
++
++        let hot = *driver.ops.get(id).unwrap();
++        let step = driver.wrote(id, hot, [0, 0, 2_147_479_552, 0, 0, 0]);
++        assert!(matches!(step, Step::Again));
++        assert_eq!(driver.ops.get(id).unwrap().phase, UNLINKING);
++        assert_eq!(driver.ops.cold(id).at, libc::EIO as u64);
++        assert_eq!(driver.ops.get(id).unwrap().done, 0);
++
++        driver.ops.get_mut(id).unwrap().phase = OPENING;
++        driver.ops.cold_mut(id).at = 0;
++        let hot = *driver.ops.get(id).unwrap();
++        let step = driver.wrote(id, hot, [0, 0, MAX_WRITE_CHUNK as i32 + 1, 0, 0, 0]);
++        assert!(matches!(step, Step::Again));
++        assert_eq!(driver.ops.get(id).unwrap().phase, UNLINKING);
++        assert_eq!(driver.ops.cold(id).at, libc::EIO as u64);
++        assert_eq!(driver.ops.get(id).unwrap().done, 0);
++
++        driver.ops.get_mut(id).unwrap().phase = OPENING;
++        driver.ops.cold_mut(id).at = 0;
++        let hot = *driver.ops.get(id).unwrap();
++        let step = driver.wrote(id, hot, [0, 0, 0, 0, 0, 0]);
++        assert!(matches!(step, Step::Again));
++        assert_eq!(driver.ops.get(id).unwrap().phase, UNLINKING);
++        assert_eq!(driver.ops.cold(id).at, libc::EIO as u64);
++
++        driver.ops.get_mut(id).unwrap().phase = OPENING;
++        driver.ops.cold_mut(id).at = 0;
++        let hot = *driver.ops.get(id).unwrap();
++        let step = driver.wrote(id, hot, [0, 0, -libc::ENOSPC, 0, 0, 0]);
++        assert!(matches!(step, Step::Again));
++        assert_eq!(driver.ops.get(id).unwrap().phase, UNLINKING);
++        assert_eq!(driver.ops.cold(id).at, libc::ENOSPC as u64);
++
++        driver.ops.get_mut(id).unwrap().phase = OPENING;
++        driver.ops.cold_mut(id).at = 0;
++        let hot = *driver.ops.get(id).unwrap();
++        let step = driver.wrote(id, hot, [0, 0, 4096, 0, 0, 0]);
++        assert!(matches!(step, Step::Again));
++        assert_eq!(driver.ops.get(id).unwrap().phase, OPENED);
++        assert_eq!(driver.ops.get(id).unwrap().done, 4096);
++        assert_eq!(driver.path_sqes(id, &mut sqes), 1);
++        assert_eq!(sqes[0].opcode, OP_WRITE);
++        assert_eq!(sqes[0].off, 4096);
++        assert_eq!(sqes[0].len, MAX_WRITE_CHUNK);
++        assert_eq!(sqes[0].flags & SQE_IO_LINK, 0);
++
++        let hot = *driver.ops.get(id).unwrap();
++        let step = driver.wrote(id, hot, [0, 0, MAX_WRITE_CHUNK as i32, 0, 0, 0]);
++        assert!(matches!(step, Step::Again));
++        assert_eq!(driver.ops.get(id).unwrap().phase, OPENED);
++        assert_eq!(driver.ops.get(id).unwrap().done, 4096 + MAX_WRITE_CHUNK as u64);
++        assert_eq!(driver.path_sqes(id, &mut sqes), 4);
++        assert_eq!(sqes[0].opcode, OP_WRITE);
++        assert_eq!(sqes[0].off, 4096 + MAX_WRITE_CHUNK as u64);
++        assert_eq!(sqes[0].len, 61_440);
++        assert_ne!(sqes[0].flags & SQE_IO_LINK, 0);
++        assert_eq!(sqes[1].opcode, OP_FSYNC);
++        assert_eq!(sqes[2].opcode, OP_RENAMEAT);
++        assert_eq!(sqes[3].opcode, OP_FSYNC);
++
++        let hot = *driver.ops.get(id).unwrap();
++        let step = driver.wrote(id, hot, [0, 0, 61_441, 0, 0, 0]);
++        assert!(matches!(step, Step::Again));
++        assert_eq!(driver.ops.get(id).unwrap().phase, UNLINKING);
++        assert_eq!(driver.ops.cold(id).at, libc::EIO as u64);
++
++        driver.ops.get_mut(id).unwrap().phase = OPENED;
++        driver.ops.cold_mut(id).at = 0;
++        let hot = *driver.ops.get(id).unwrap();
++        let step = driver.wrote(id, hot, [0, 0, 61_440, 0, 0, 0]);
++        assert!(matches!(step, Step::Ends(Some(Done::Written))));
++        driver.ops.cold_mut(id).slots = [NO_SLOT, NO_SLOT];
++        driver.end(id);
++
++        let id = insert_write(&mut driver, vec![0; chunk]);
++        assert_eq!(driver.path_sqes(id, &mut sqes), 6);
++        assert_eq!(sqes[2].len, MAX_WRITE_CHUNK);
++        assert_ne!(sqes[2].flags & SQE_IO_LINK, 0);
++        driver.ops.cold_mut(id).slots = [NO_SLOT, NO_SLOT];
++        driver.end(id);
++
++        let id = insert_write(&mut driver, Vec::new());
++        assert_eq!(driver.path_sqes(id, &mut sqes), 6);
++        assert_eq!(sqes[2].len, 0);
++        assert_ne!(sqes[2].flags & SQE_IO_LINK, 0);
++        let hot = *driver.ops.get(id).unwrap();
++        let step = driver.wrote(id, hot, [0, 0, 0, 0, 0, 0]);
++        assert!(matches!(step, Step::Ends(Some(Done::Written))));
++        driver.ops.cold_mut(id).slots = [NO_SLOT, NO_SLOT];
++        driver.end(id);
++
++        let mut seed: u64 = 0x9e37_79b9_7f4a_7c15;
++        let mut next = || {
++            seed ^= seed << 13;
++            seed ^= seed >> 7;
++            seed ^= seed << 17;
++            seed
++        };
++        let mut scratch = vec![0u8; chunk + 65_536];
++        for _ in 0..64 {
++            let len = chunk + 1 + (next() as usize % 65_536);
++            scratch.truncate(len);
++            let id = insert_write(&mut driver, std::mem::take(&mut scratch));
++            let mut done = 0usize;
++            let mut phase = OPENING;
++            loop {
++                driver.ops.get_mut(id).unwrap().phase = phase;
++                driver.ops.get_mut(id).unwrap().done = done as u64;
++                let n = driver.path_sqes(id, &mut sqes);
++                let write_idx = if phase == OPENING { 2 } else { 0 };
++                let wlen = sqes[write_idx].len as usize;
++                assert_eq!(sqes[write_idx].opcode, OP_WRITE);
++                assert_eq!(sqes[write_idx].off, done as u64);
++                assert!(wlen <= MAX_WRITE_CHUNK as usize);
++                assert!(wlen < 2_147_479_552);
++                if done + wlen == len {
++                    assert_eq!(n, write_idx + 4);
++                    assert_ne!(sqes[write_idx].flags & SQE_IO_LINK, 0);
++                    assert_eq!(sqes[write_idx + 1].opcode, OP_FSYNC);
++                    assert_eq!(sqes[write_idx + 2].opcode, OP_RENAMEAT);
++                    assert_eq!(sqes[write_idx + 3].opcode, OP_FSYNC);
++                    let hot = *driver.ops.get(id).unwrap();
++                    assert!(matches!(
++                        driver.wrote(id, hot, [0, 0, wlen as i32, 0, 0, 0]),
++                        Step::Ends(Some(Done::Written))
++                    ));
++                    break;
++                }
++                assert_eq!(n, write_idx + 1);
++                assert_eq!(sqes[write_idx].flags & SQE_IO_LINK, 0);
++                let step_bytes = if wlen <= 1 { wlen } else { 1 + (next() as usize % wlen) };
++                let hot = *driver.ops.get(id).unwrap();
++                assert!(matches!(
++                    driver.wrote(id, hot, [0, 0, step_bytes as i32, 0, 0, 0]),
++                    Step::Again
++                ));
++                done += step_bytes;
++                phase = OPENED;
++            }
++            scratch = std::mem::take(driver.ops.buf_mut(id));
++            scratch.resize(chunk + 65_536, 0);
++            driver.ops.cold_mut(id).slots = [NO_SLOT, NO_SLOT];
++            driver.end(id);
++        }
++
++        drop(driver);
++        std::fs::remove_dir_all(&root).unwrap();
++    }
++}
+diff --git a/crates/blaze-core/src/uring.rs b/crates/blaze-core/src/uring.rs
+--- a/crates/blaze-core/src/uring.rs
++++ b/crates/blaze-core/src/uring.rs
+@@ -3565,6 +3565,51 @@
+         std::fs::remove_dir_all(root).unwrap();
+     }
+ 
++    #[test]
++    fn a_linked_write_above_two_gib_writes_whole() {
++        use std::os::unix::fs::FileExt as _;
++
++        let root = dir("uring-over-2g");
++        std::fs::create_dir_all(root.join("out")).unwrap();
++        std::fs::write(root.join("out/file"), b"old").unwrap();
++        let total: usize = 2_147_479_552 + 65_536;
++        let markers: [(usize, u8); 7] = [
++            (0, 0x11),
++            (1_073_741_823, 0x22),
++            (1_073_741_824, 0x33),
++            (2_147_479_551, 0x44),
++            (2_147_479_552, 0x55),
++            (2_147_483_648, 0x66),
++            (total - 1, 0x77),
++        ];
++        let mut bytes = vec![0x5a; total];
++        for (at, value) in markers {
++            bytes[at] = value;
++        }
++        let mut driver = Uring::new(&root).unwrap();
++        let name = FileName::new("out/file").unwrap();
++        let mut effects = vec![Effect::Write { file: name, bytes, tag: Tag(1) }];
++        let mut seen = Vec::new();
++        run_until_idle(&mut driver, &mut effects, |done, _| {
++            seen.push((done.tag.0, shown(&done.done)));
++        });
++        assert_eq!(seen, vec![(1, "Written".to_owned())]);
++        let file = std::fs::File::open(root.join("out/file")).unwrap();
++        assert_eq!(file.metadata().unwrap().len(), total as u64);
++        let mut got = [0u8; 1];
++        for (at, value) in markers {
++            file.read_exact_at(&mut got, at as u64).unwrap();
++            assert_eq!(got[0], value);
++        }
++        let left: Vec<String> = std::fs::read_dir(root.join("out"))
++            .unwrap()
++            .map(|it| it.unwrap().file_name().to_string_lossy().into_owned())
++            .collect();
++        assert_eq!(left, ["file"]);
++        drop(driver);
++        std::fs::remove_dir_all(root).unwrap();
++    }
++
+     /// `files` files of 8 bytes in directories of 100 under `src`, one of them executable; a
+     /// file at the top; a symlink to a file, one to nothing and one to a directory; a directory
+     /// that can be searched and not read, with a file in it. The names to stamp of it: every

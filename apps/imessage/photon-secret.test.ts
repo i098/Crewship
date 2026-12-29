@@ -62,3 +62,13 @@ test("a missing credential directory stops start", () => {
   expect(message).toContain("CREDENTIALS_DIRECTORY is not set");
   expect(message).not.toContain(DECOY);
 });
+
+test("reads the credential name from FM_IMESSAGE_PHOTON_CRED_NAME and rejects invalid names", () => {
+  withDir((dir) => {
+    writeFileSync(join(dir, "custom-photon.cred"), `${SECRET}\n`);
+    expect(photonProjectSecret({ CREDENTIALS_DIRECTORY: dir, FM_IMESSAGE_PHOTON_CRED_NAME: "custom-photon.cred" })).toBe(SECRET);
+    for (const bad of ["", "../secret", "a/b", ".hidden"]) {
+      expect(() => photonProjectSecret({ CREDENTIALS_DIRECTORY: dir, FM_IMESSAGE_PHOTON_CRED_NAME: bad })).toThrow(/invalid FM_IMESSAGE_PHOTON_CRED_NAME/);
+    }
+  });
+});
