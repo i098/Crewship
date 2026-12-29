@@ -408,13 +408,18 @@ def test_review_budget_reserves_once_and_keeps_stdin(scheduler, tmp_path):
 
 
 @pytest.mark.parametrize(
-    "stop",
+    ("stop", "cause"),
     [
-        "exit 124", "exit 137", "exit 143", "kill -KILL $$", "kill -TERM $$",
-        "kill -TERM $PPID", "kill -ALRM $PPID",
+        ("exit 124", "time limit"),
+        ("exit 137", "SIGKILL (possible memory limit)"),
+        ("exit 143", "external stop (SIGTERM)"),
+        ("kill -KILL $$", "SIGKILL (possible memory limit)"),
+        ("kill -TERM $$", "external stop (SIGTERM)"),
+        ("kill -TERM $PPID", "external stop (SIGTERM)"),
+        ("kill -ALRM $PPID", "time limit"),
     ],
 )
-def test_review_limit_stops_never_retry_or_print_a_verdict(env, tmp_path, stop):
+def test_review_limit_stops_never_retry_or_print_a_verdict(env, tmp_path, stop, cause):
     agent = tmp_path / "bin/omp"
     agent.write_text(
         '#!/bin/sh\ncat >/dev/null\necho omp >> "$STUB_LOG"\n'
@@ -424,8 +429,7 @@ def test_review_limit_stops_never_retry_or_print_a_verdict(env, tmp_path, stop):
     stub(tmp_path / "bin", "claude", claude_result_stdout(verdict_payload()), 0)
     result, calls = run_cli(env)
     assert result.returncode == 1 and calls == ["omp"]
-    assert "no verdict" in result.stderr and not result.stdout
-    assert "limit" in result.stderr
+    assert f"{cause}: no verdict" in result.stderr and not result.stdout
 
 
 def test_parse_helpers_edge_cases():

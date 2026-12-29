@@ -508,7 +508,7 @@ def limit_message(status: int) -> str:
     if status in (-signal.SIGKILL, 137):
         cause = "SIGKILL (possible memory limit)"
     elif status in (-signal.SIGTERM, 143):
-        cause = "SIGTERM (possible time limit)"
+        cause = "external stop (SIGTERM)"
     else:
         cause = "time limit"
     return f"{cause}: no verdict; do not run another round"

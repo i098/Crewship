@@ -1,4 +1,4 @@
-Refs #652: The review limit checks take effect on installed hosts after their next switch.
+Refs #652: The review limit checks and external stop message take effect on installed hosts after their next switch.
 
 - [x] One concern in this PR.
 - [x] The title uses the commit format, for example `fix(provisions): check the digest before install`.
