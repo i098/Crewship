@@ -1091,6 +1091,13 @@ exit 0
 """,
     )
     _write_exe(stub_bin / "nix-env", _nix_env(store, nix_conf, log_file, sys_old, sys_profile))
+    manifest = sys_new / "services/services.json"
+    manifest.parent.mkdir()
+    managed = [
+        "runner-up-demo.service", "runner-up-image-boot.service", "runner-up-guard.timer",
+        "crewship-tmp-quota.service", "crewship-koncreet-seed.service", "crewship-pull.service",
+    ]
+    manifest.write_text(json.dumps({name: {"masked": False} for name in managed}))
     _write_exe(
         stub_bin / "systemctl",
         f"""#!/bin/sh
@@ -1098,7 +1105,31 @@ if [ "$1" = "start" ] && [ "$2" = "crewship-verify.service" ]; then
   echo 'verify:{verify_rc}' >> {_q(log_file)}
   exit {verify_rc}
 fi
-if [ "$1" = "list-dependencies" ]; then exit 0; fi
+if [ "$1" = "list-dependencies" ]; then printf 'system-manager.target\\n  docker.service\\n'; fi
+if [ "$1" = show ]; then
+  for unit do
+    case "$unit" in *.service|*.target|*.timer) ;; *) continue ;; esac
+    state=active
+    echo "Id=$unit"
+    echo LoadState=loaded
+    echo UnitFileState=enabled
+    case "$unit" in
+      runner-up-demo.service) echo ConditionTimestampMonotonic=0 ;;
+      crewship-pull.service) state=activating; echo Type=oneshot; echo RemainAfterExit=no ;;
+      runner-up-image-boot.service|crewship-tmp-quota.service)
+        state=inactive
+        echo Type=oneshot
+        echo RemainAfterExit=no ;;
+      crewship-koncreet-seed.service)
+        state=inactive
+        echo ConditionResult=no
+        echo ConditionTimestampMonotonic=123 ;;
+    esac
+    if [ "$unit" = "$TEST_UNIT" ]; then state=$TEST_STATE; fi
+    echo "ActiveState=$state"
+    echo
+  done
+fi
 if [ "$1" = "is-active" ]; then [ "{fail_at}" != health ]; exit; fi
 exit 0
 """,
@@ -1113,11 +1144,76 @@ exit 0
         "CREWSHIP_PULL_SETTLE": "0",
         "STATE_DIRECTORY": str(state),
         "CREWSHIP_PULL_SYSTEM_PROFILE": str(sys_profile),
+        "CREWSHIP_PULL_NIXOS_MARK": str(tmp_path / "NIXOS"),
+        "RUNNER_UP_GUARD_STATE": str(tmp_path / "guard.paused"),
+        "RUNNER_UP_IO_STATE": str(tmp_path / "io.paused"),
         "CREWSHIP_PULL_NIX_CONF": str(nix_conf),
         "CREWSHIP_PULL_NIX_PROFILE": str(nix_profile),
         **fw_env,
     }
     return env, sys_profile, home_profile, log_file
+
+
+@pytest.mark.parametrize("unit", [
+    "docker.service", "runner-up-demo.service", "runner-up-image-boot.service", "runner-up-guard.timer",
+])
+@pytest.mark.parametrize("state", ["active", "inactive", "failed"])
+def test_pull_checks_target_and_boot_units(tmp_path: Path, unit: str, state: str) -> None:
+    env, system, home, _ = _setup_pull_env(tmp_path, verify_rc=0, new_firewall=True)
+    env.update(TEST_UNIT=unit, TEST_STATE=state)
+    result = subprocess.run(["bash", str(PULL_BIN)], env=env, capture_output=True, text=True)
+    healthy = state == "active" or (state == "inactive" and unit == "runner-up-image-boot.service")
+    assert result.returncode == (0 if healthy else 1), result.stdout + result.stderr
+    generation = 2 if healthy else 1
+    assert system.resolve().name == f"sys-gen-{generation}"
+    assert home.resolve().name == f"home-gen-{generation}"
+    if not healthy:
+        assert unit in result.stdout and state in result.stdout
+
+
+@pytest.mark.parametrize("hold", ["guard", "io", "new"])
+def test_pull_allows_a_paused_or_new_coordinator_but_not_failure(tmp_path: Path, hold: str) -> None:
+    env, system, _, _ = _setup_pull_env(tmp_path, verify_rc=0, new_firewall=True)
+    env.update(TEST_UNIT="runner-up-demo.service", TEST_STATE="inactive")
+    if hold == "new":
+        previous = system / "services/services.json"
+        previous.parent.mkdir()
+        previous.write_text('{"system-manager.target": {"masked": false}}')
+    elif hold == "guard":
+        (tmp_path / "guard.paused").write_text("demo\n")
+    else:
+        (tmp_path / "io.paused").write_text("runner-up-demo.service\n")
+    subprocess.run(["bash", PULL_BIN], env=env, check=True)
+    env.update(TEST_STATE="failed", CREWSHIP_HEALTH_SETTLE="0")
+    result = subprocess.run(
+        ["bash", PULL_BIN.with_name("crewship-health")], env=env, capture_output=True, text=True
+    )
+    assert result.returncode == 1 and env["TEST_UNIT"] in result.stdout
+
+
+@pytest.mark.parametrize("unit", ["runner-up-demo.service", "extra.timer"])
+def test_nixos_health_checks_boot_units_in_the_system_profile(tmp_path: Path, unit: str) -> None:
+    env, _, _, _ = _setup_pull_env(tmp_path, verify_rc=0, new_firewall=True)
+    (tmp_path / "NIXOS").touch()
+    profile = tmp_path / "nixos"
+    units = profile / "etc/systemd/system"
+    units.mkdir(parents=True)
+    previous = tmp_path / "previous-nixos"
+    previous_units = previous / "etc/systemd/system"
+    previous_units.mkdir(parents=True)
+    env.update(
+        CREWSHIP_NIXOS_PROFILE=str(profile), CREWSHIP_HEALTH_PREVIOUS_PROFILE=str(previous),
+        CREWSHIP_HEALTH_SETTLE="0", TEST_UNIT=unit, TEST_STATE="inactive",
+    )
+    health = ["bash", PULL_BIN.with_name("crewship-health")]
+    subprocess.run(health, env=env, check=True)
+    description = "Description=Schedule updates (Crewship managed)\n" if unit == "extra.timer" else ""
+    (units / unit).write_text(description)
+    result = subprocess.run(health, env=env, capture_output=True, text=True)
+    if unit == "runner-up-demo.service":
+        assert result.returncode == 0, result.stdout + result.stderr
+    else:
+        assert result.returncode == 1 and env["TEST_UNIT"] in result.stdout
 
 
 @pytest.mark.parametrize("outcome", ["healthy", "rolled back", "archive failed"])
@@ -1376,9 +1472,10 @@ def test_crewship_pull_reloads_sysctl_before_verify_after_manual_ufw_enable(tmp_
     env, sys_profile, home_profile, log_file = _setup_pull_env(
         tmp_path, verify_rc=0, new_firewall=True
     )
-    # Stands in for systemd: a restart of crewship-sysctl runs `sysctl -p` on the declared files.
+    systemctl = tmp_path / "bin/systemctl"
+    original = systemctl.rename(tmp_path / "bin/systemctl-host")
     _write_exe(
-        tmp_path / "bin/systemctl",
+        systemctl,
         f"""#!/bin/sh
 case "$*" in
   "restart crewship-sysctl.service")
@@ -1390,6 +1487,7 @@ case "$*" in
     echo verify >> {_q(log_file)}
     PATH={_q(verify_stubs)}:"$PATH" exec {_q(sys.executable)} {_q(VERIFY_BIN)} --config {_q(cfg_path)} --root {_q(root)}
     ;;
+  *) exec {_q(original)} "$@" ;;
 esac
 exit 0
 """,

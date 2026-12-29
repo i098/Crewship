@@ -59,6 +59,7 @@ let
   # plus a custom local-place image set through runnerUpOverrides.
   hostPathSys = (evalSystem fullDoc {
     ci = fullCi // {
+      dockerDaemonSettings = fullCi.dockerDaemonSettings // { storage-driver = "overlay2"; };
       runnerUpOverrides = {
         i098-crewship = cfg: cfg // {
           machines = map (m:
@@ -343,7 +344,7 @@ let
       boot = services.runner-up-image-boot;
       bootUnit = "runner-up-image-boot.service";
       scheduledBy = targets: svc: !svc.restartIfChanged && svc.wantedBy == targets && svc.requiredBy == [ ];
-      atBoot = scheduledBy [ "default.target" ];
+      atBoot = scheduledBy [ "multi-user.target" ];
     in
     atBoot boot && builtins.elem "docker.service" boot.after
     && builtins.all (scheduledBy [ ])
@@ -454,6 +455,7 @@ let
     {
       name = "host-path-vars-honored-for-docker-and-runner-up";
       ok = hostDockerJson."data-root" == "/sdb-disk/docker"
+        && hostDockerJson.storage-driver == "overlay2"
         && hostRuJson.stateDir == "/sdb-disk/runner-up/i098-crewship"
         && lib.hasInfix "--allowed-image crewship-custom-ci:v1" hostPathSys.systemd.services.crewship-ci-docker-helper.serviceConfig.ExecStart;
     }
@@ -565,6 +567,18 @@ in
       throw "CI Nix invariant checks failed: ${lib.concatStringsSep ", " (map (f: f.name) failures)}"
     else
       pkgs.runCommand "crewship-ci-invariants" { } ''
+        ${fullSys.systemd.services.docker.serviceConfig.ExecStart} --validate
+        validate() {
+          ${hostPathSys.systemd.services.docker.serviceConfig.ExecStart} --validate "$@"
+        }
+        validate
+        for setting in data-root=/sdb-disk/docker storage-driver=overlay2; do
+          if validate "--$setting" >error 2>&1; then
+            echo "dockerd accepted duplicate --$setting" >&2
+            exit 1
+          fi
+          grep -F "''${setting%%=*}: (from flag:" error
+        done
         printf '%s\n' ${lib.escapeShellArgs (map (c: "PASS ${c.name}") checks)} > $out
       '';
 }

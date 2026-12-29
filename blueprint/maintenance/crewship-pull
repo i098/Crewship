@@ -57,7 +57,7 @@ src=path:$(nix flake archive --json "git+file://$repo?rev=$rev" | jq -r .path)
 if [ -e "${CREWSHIP_PULL_NIXOS_MARK:-/etc/NIXOS}" ]; then
   # One generation holds system and home, so one switch and one rollback cover both.
   new=$(nix build --no-link --print-out-paths --max-jobs 0 "$src#nixosConfigurations.$host.config.system.build.toplevel") || { log "build failed"; exit 1; }
-  ok=1; env -u STATE_DIRECTORY CREWSHIP_HEALTH_SETTLE=$settle "$libexec/crewship-nixos-switch" "$new" || ok=0
+  ok=1; env -u STATE_DIRECTORY CREWSHIP_HEALTH_SETTLE="$settle" "$libexec/crewship-nixos-switch" "$new" || ok=0
   daemon
   if [ "$ok" = 1 ]; then log "healthy"; exit 0; fi
   log "rolled back"; exit 1
@@ -77,7 +77,7 @@ if [ "$ok" = 1 ]; then
   # -b backs up pre-existing ~/.profile and ~/.bashrc so home-manager can take them over cleanly.
   crewship_as_user runuser "$user" env 'NIX_CONFIG=max-jobs = 1' nix run "$src#home-manager" -- switch -b crewship-bak --flake "$src#$user@$host" || ok=0
 fi
-if [ "$ok" = 1 ] && ! why=$(CREWSHIP_HEALTH_SETTLE=$settle "$libexec/crewship-health"); then log "health: $why"; ok=0; fi
+if [ "$ok" = 1 ] && ! why=$(CREWSHIP_HEALTH_SETTLE=$settle CREWSHIP_HEALTH_PREVIOUS_PROFILE=$old "$libexec/crewship-health"); then log "health: $why"; ok=0; fi
 if [ "$ok" = 1 ]; then log "healthy"; exit 0; fi
 
 crewship_restore_generation "$P" "$old" "$old_gen" || { log "rollback did not reach $old"; exit 1; }

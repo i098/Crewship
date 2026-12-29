@@ -1,13 +1,73 @@
 #!/usr/bin/env bash
-# crewship-health: the health check after a system switch, shared by crewship-pull and crewship-nixos-switch.
-# After SETTLE seconds: system-manager.target is active with no failed unit under it, crewship-sysctl loads its
-# files again when it runs, and crewship-verify passes. Prints the first failure and exits 1.
-# Env: CREWSHIP_HEALTH_SETTLE (20 s).
 set -euo pipefail
 libexec=$(dirname "${BASH_SOURCE[0]}")
 . "$libexec/crewship-switch-lib.sh"
 sleep "${CREWSHIP_HEALTH_SETTLE:-20}"
-bad=$(systemctl list-dependencies --plain --no-legend system-manager.target | xargs systemctl is-failed 2>/dev/null | grep -c '^failed' || true)
-if ! systemctl is-active --quiet system-manager.target || [ "$bad" != 0 ]; then echo "$bad failed units"; exit 1; fi
-crewship_reload_sysctl || { echo "crewship-sysctl failed"; exit 1; }
-systemctl start crewship-verify.service || { echo "crewship-verify failed"; exit 1; }
+
+fail() { echo "$*"; exit 1; }
+systemctl is-active --quiet system-manager.target || fail 'system-manager.target is not active'
+deps=$(systemctl list-dependencies --plain --no-legend system-manager.target | sed 's/^ *//') || fail 'cannot list system-manager.target dependencies'
+if [[ -e ${CREWSHIP_PULL_NIXOS_MARK:-/etc/NIXOS} ]]; then
+  dir=${CREWSHIP_NIXOS_PROFILE:-/nix/var/nix/profiles/system}/etc/systemd/system
+  [[ -d $dir ]] || fail 'cannot read NixOS units'
+  managed=$(
+    cd "$dir" || exit 1
+    shopt -s nullglob
+    for file in runner-up-*.{service,timer} tmp-inode-guard.{service,timer}; do
+      [[ ! -f $file ]] || echo "$file"
+    done
+    grep -l '^Description=.*Crewship .*managed' -- *.{service,timer,socket,path,mount,slice} /dev/null || [[ $? == 1 ]]
+  ) || fail 'cannot list NixOS units'
+else
+  profile=${CREWSHIP_PULL_SYSTEM_PROFILE:-/nix/var/nix/profiles/system-manager-profiles/system-manager}
+  managed=$(jq -er 'to_entries[] | select(.value.masked != true) | .key' "$profile/services/services.json") || fail 'cannot read managed units'
+fi
+names=$(printf '%s\n' "$deps" "$managed" | sed '/^$/d; s/@\./@*./' | sort -u)
+[[ -n $names ]] || fail 'no managed units'
+mapfile -t units <<< "$names"
+
+runner_on_hold() {
+  local name=${1%.service} previous=${CREWSHIP_HEALTH_PREVIOUS_PROFILE:-}
+  [[ $1 == runner-up-*.service ]] || return 1
+  grep -Fxq -- "${name#runner-up-}" "${RUNNER_UP_GUARD_STATE:-/run/runner-up-guard/guard.paused}" 2>/dev/null ||
+    grep -Fxq -e "$name" -e "$1" "${RUNNER_UP_IO_STATE:-/run/runner-up-guard/io.paused}" 2>/dev/null ||
+    {
+      [[ ${props[ConditionTimestampMonotonic]-} == 0 ]] || return 1
+      if [[ -e ${CREWSHIP_PULL_NIXOS_MARK:-/etc/NIXOS} ]]; then
+        [[ -n $previous && ! -e $previous/etc/systemd/system/$1 ]]
+      else
+        [[ -r $previous/services/services.json ]] && jq -e --arg unit "$1" 'has($unit) | not' "$previous/services/services.json" >/dev/null
+      fi
+    }
+}
+
+check_unit() {
+  local unit=${props[Id]} state=${props[ActiveState]}
+  [[ $unit == crewship-verify.service ]] && return 0
+  [[ ${props[LoadState]} == loaded ]] || fail "$unit is ${props[LoadState]}"
+  case $state in
+    active|reloading) return 0 ;;
+    failed) fail "$unit failed" ;;
+    activating|inactive)
+      [[ ${props[Type]-} == oneshot && ${props[RemainAfterExit]-} == no ]] && return 0
+      [[ $state == inactive ]] || fail "$unit is $state"
+      [[ ${props[ConditionResult]-} == no && ${props[ConditionTimestampMonotonic]:-0} != 0 ]] && return 0
+      [[ $unit == *.slice || ( $unit == *@*.* && ${props[UnitFileState]-} != enabled ) ]] && return 0
+      runner_on_hold "$unit" && return 0 ;;
+  esac
+  fail "$unit is $state"
+}
+
+states=$(systemctl show -p Id,LoadState,ActiveState,UnitFileState,Type,RemainAfterExit,ConditionResult,ConditionTimestampMonotonic -- "${units[@]}") || fail 'cannot read managed unit states'
+[[ -n $states ]] || fail 'no managed unit states'
+declare -A props=()
+while IFS='=' read -r key value; do
+  if [[ -n $key ]]; then
+    props[$key]=$value
+  else
+    check_unit
+    props=()
+  fi
+done <<< "$states"$'\n'
+crewship_reload_sysctl || fail 'crewship-sysctl failed'
+systemctl start crewship-verify.service || fail 'crewship-verify failed'

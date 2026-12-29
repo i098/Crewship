@@ -15,7 +15,7 @@ old=$CREWSHIP_OLD_PATH old_gen=$CREWSHIP_OLD_GEN
 ok=1
 nix-env -p "$P" --set "$new"
 "$new/bin/switch-to-configuration" switch || ok=0
-if [ "$ok" = 1 ] && why=$("$libexec/crewship-health"); then echo "crewship-nixos-switch: healthy"; exit 0; fi
+if [ "$ok" = 1 ] && why=$(CREWSHIP_HEALTH_SETTLE=${CREWSHIP_HEALTH_SETTLE:-20} CREWSHIP_HEALTH_PREVIOUS_PROFILE="$old" "$libexec/crewship-health"); then echo "crewship-nixos-switch: healthy"; exit 0; fi
 echo "crewship-nixos-switch: unhealthy${why:+: $why}; rolling back to $old" >&2
 crewship_restore_generation "$P" "$old" "$old_gen" || { echo "crewship-nixos-switch: rollback did not reach $old" >&2; exit 1; }
 "$old/bin/switch-to-configuration" switch || echo "crewship-nixos-switch: old generation switched with errors" >&2

@@ -182,7 +182,7 @@ EOF
       in
       lib.nameValuePair "runner-up-${inst}" {
         description = "runner-up JIT coordinator for ${inst} (Crewship managed, Nix)";
-        wantedBy = lib.mkDefault [ "default.target" ];
+        wantedBy = lib.mkDefault [ "multi-user.target" ];
         restartIfChanged = lib.mkDefault false;
         after = [ "network-online.target" "docker.service" "runner-up-image-boot.service" "crewship-ci-docker-helper.service" ];
         wants = [ "network-online.target" ];
@@ -716,7 +716,7 @@ in
     // lib.optionalAttrs ru.enabled {
       runner-up-image-boot = {
         description = "runner-up job image: build at boot when missing (Crewship managed, Nix)";
-        wantedBy = lib.mkDefault [ "default.target" ];
+        wantedBy = lib.mkDefault [ "multi-user.target" ];
         restartIfChanged = lib.mkDefault false;
         after = [ "network-online.target" "docker.service" ];
         wants = [ "network-online.target" ];
