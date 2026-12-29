@@ -1598,3 +1598,75 @@ def test_bump_nix_pins_workflow_gates_lanes_without_job_level_matrix_if(tmp_path
         assert res.returncode == 0, res.stderr
         kv = dict(line.split("=", 1) for line in out_file.read_text(encoding="utf-8").splitlines())
         assert kv == {"run": want_run, "only": want_only}, (lane, raw, kv)
+
+
+def test_tla_ts_bump_promotes_mature_release_and_refreshes_own_lock(tmp_path: Path) -> None:
+    now = dt.datetime(2026, 12, 31, 12, 0, 0, tzinfo=UTC)
+    old_ts = "2026-12-27T02:13:35.014000Z"
+    mature_ts = (now - dt.timedelta(hours=80)).isoformat().replace("+00:00", "Z")
+    young_ts = (now - dt.timedelta(hours=24)).isoformat().replace("+00:00", "Z")
+    mature_bytes = b"tla-ts-0.0.31-tarball"
+    mature_sri = "sha512-" + base64.b64encode(hashlib.sha512(mature_bytes).digest()).decode("ascii")
+    mature_sha256 = hashlib.sha256(mature_bytes).hexdigest()
+    mature_url = "https://registry.npmjs.org/tla-ts/-/tla-ts-0.0.31.tgz"
+    young_url = "https://registry.npmjs.org/tla-ts/-/tla-ts-0.0.32.tgz"
+
+    pins_file = tmp_path / "pins.json"
+    pins_file.write_text(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "min_age_hours": 72,
+                "platform": "linux-x86_64",
+                "tools": {
+                    "tla-ts": {
+                        "kind": "npm",
+                        "package": "tla-ts",
+                        "version": "0.0.30",
+                        "published_at": old_ts,
+                        "url": "https://registry.npmjs.org/tla-ts/-/tla-ts-0.0.30.tgz",
+                        "integrity": "sha512-DRAyrE4Uj79apk+lq6QQpd3vK0N9wn+J0ey3Tw/ymlgKibfkxIN+R4LMbQEZ/V7gXH6Bm5pH/fQ8TZsr0UTAQg==",
+                        "sha256": "cb9fcb460ca7a1c3fae2a1c0da3bffb2426978f3cb046498132ea53e06052cec",
+                    }
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    metadata = {
+        "time": {"0.0.30": old_ts, "0.0.31": mature_ts, "0.0.32": young_ts},
+        "versions": {
+            "0.0.30": {"dist": {"tarball": "https://registry.npmjs.org/tla-ts/-/tla-ts-0.0.30.tgz", "integrity": "sha512-old"}},
+            "0.0.31": {"dist": {"tarball": mature_url, "integrity": mature_sri}},
+            "0.0.32": {"dist": {"tarball": young_url, "integrity": "sha512-young"}},
+        },
+    }
+
+    def fake_fetch(url: str, what: str) -> bytes:
+        if url == "https://registry.npmjs.org/tla-ts":
+            return json.dumps(metadata).encode()
+        if url == mature_url:
+            return mature_bytes
+        raise AssertionError(f"unexpected fetch URL: {url}")
+
+    assert "tla-ts" in bmp.all_tool_names()
+    assert "tla-ts" not in bmp.EXTRA_NPM_PACKAGES
+
+    with (
+        mock.patch.object(provisions, "fetch", side_effect=fake_fetch),
+        mock.patch.object(bmp, "_refresh_npm_lock") as refresh_lock,
+    ):
+        res = bmp.bump_pins(pins_file, now=now, only=["tla-ts"], min_age_hours=72.0)
+
+    assert res["errors"] == []
+    assert res["changed"] == [{"tool": "tla-ts", "from": "0.0.30", "to": "0.0.31"}]
+    saved = json.loads(pins_file.read_text(encoding="utf-8"))
+    assert saved["tools"]["tla-ts"]["version"] == "0.0.31"
+    assert saved["tools"]["tla-ts"]["sha256"] == mature_sha256
+    assert saved["tools"]["tla-ts"]["integrity"] == mature_sri
+    refresh_lock.assert_called_once_with(
+        tmp_path / "locks/npm",
+        "tla-ts",
+        {"tla-ts": "0.0.31"},
+        cutoff=now - dt.timedelta(hours=72),
+    )

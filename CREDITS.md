@@ -32,6 +32,7 @@ Crewship installs or builds on these third-party projects. Each license comes fr
 - [Google Workspace CLI](https://github.com/googleworkspace/cli) (`gws`): Google Workspace access for agents. License: Apache-2.0.
 - [Sentrux](https://github.com/sentrux/sentrux) (`sentrux`, `sentrux-grammars`): the structural quality gate. License: MIT.
 - [Fallow](https://github.com/fallow-rs/fallow) (`fallow`): JavaScript and TypeScript changed-code checks. License: MIT.
+- [tla-ts](https://github.com/aidenybai/tla-ts) (`tla-ts`, exposing `tla` and `tla-ts`): TypeScript TLA+ model checker. License: MIT.
 - [Ratchet](https://github.com/itsthecsguy/ratchet) (`ratchet`): deterministic rule enforcement and skill linting. License: MIT.
 - [rtk](https://github.com/rtk-ai/rtk) (`rtk`): Filters command output to save agent tokens. License: Apache-2.0 and BUSL-1.1.
 - [Pyrefly](https://github.com/pyrefly-org/pyrefly) (`pyrefly`): Python type checks and language server. License: MIT.

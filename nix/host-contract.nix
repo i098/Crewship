@@ -72,6 +72,8 @@ rec {
     "signal-cli"
     "slk"
     "tasks-axi"
+    "tla"
+    "tla-ts"
     "treehouse"
     "tuios"
     "uv"
