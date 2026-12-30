@@ -240,6 +240,55 @@ def test_select_nix_checks_bounded_categories(check_pr):
     assert check_pr.select_nix_checks(["nix/pkgs/removed.nix"], ROOT) == (True, ())
 
 
+def test_select_test_commands_by_touched_paths(check_pr):
+    commands = check_pr.test_commands(
+        [
+            "tests/test_ship.py",
+            "blueprint/config/default.yml",
+            "apps/imessage/relay.py",
+            "tests/project-databases-smoke.sh",
+            "apps/crewboard/src/lib.rs",
+            "Dockerfile",
+        ]
+    )
+    names = [name for name, *_ in commands]
+    assert names == [
+        "pytest",
+        "config-token-suggestions",
+        "config-herdr-patch",
+        "config-smokes",
+        "config-default",
+        "config-container",
+        "desk-tests",
+        "runtime-smoke",
+        "crewboard-build",
+        "crewboard-test",
+        "crewboard-clippy",
+        "container-smoke",
+    ]
+    pytest = commands[0][1]
+    assert pytest[-1] == "tests/test_ship.py"
+    assert commands[6][2] == {"FM_DESK_SMOKE_STRICT": "1"}
+
+
+def test_each_declared_ci_surface_selects_its_local_check(check_pr):
+    cases = (
+        ("tests/test_ship.py", "pytest"),
+        ("blueprint/config/default.yml", "config-smokes"),
+        ("tests/test_imessage_v2.py", "desk-tests"),
+        ("tests/project-databases-smoke.sh", "runtime-smoke"),
+        ("apps/crewboard/src/lib.rs", "crewboard-build"),
+        ("Dockerfile", "container-smoke"),
+    )
+    for path, expected in cases:
+        assert expected in [name for name, *_ in check_pr.test_commands([path])]
+
+
+def test_select_test_commands_skips_untouched_smokes(check_pr):
+    commands = check_pr.test_commands(["docs/notes.md"])
+    assert commands == []
+
+
 def test_collect_gate_failures_bounded_all_subsets(check_pr):
     names = ("pr.d", "changelog", "ruff", "sentrux", "fallow", "ratchet", "nix-build")
     for outcomes in itertools.product((True, False), repeat=len(names)):
