@@ -6,6 +6,7 @@ import { mkdir, rename, unlink, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
+import { writeTerminalSequence } from "@oh-my-pi/pi-tui/driver/session";
 
 const BLANK = "\u2800";
 const taskId = process.env.FM_TASK_ID || "";
@@ -277,14 +278,22 @@ export default function (pi) {
     if (sequence === lastOsc) return;
     lastOsc = sequence;
     if (!process.stdout.isTTY) return;
-    try { process.stdout.write(sequence); } catch {}
+    writeTerminalSequence(sequence);
+  }
+
+  async function resendDroppedStatus() {
+    const sent = lastOsc;
+    if (/state=(working|blocked)/.test(sent)) {
+      const { records } = JSON.parse(await rex("do", "-b", rexBlock, "com.superlogical.terminal.program_status", "--json"));
+      if (!records.some(r => !r.id) && lastOsc === sent) lastOsc = "";
+    }
   }
 
   function clearStatus() {
     if (!lastOsc) return;
     lastOsc = "";
     if (!process.stdout.isTTY) return;
-    try { process.stdout.write(`${OSC}state=clear${ST}`); } catch {}
+    writeTerminalSequence(`${OSC}state=clear${ST}`);
   }
 
   pi.on("tool_execution_start", (event, ctx) => {
@@ -407,7 +416,7 @@ export default function (pi) {
     lastOsc = "";
     refreshRex();
     if (!titleTimer) {
-      titleTimer = setInterval(refreshRex, 5000);
+      titleTimer = setInterval(() => resendDroppedStatus().catch(() => {}).finally(refreshRex), 5000);
       titleTimer.unref?.();
     }
   }
