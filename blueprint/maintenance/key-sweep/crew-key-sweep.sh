@@ -217,6 +217,10 @@ scan_target() {
     case "$row" in
       \"*)
         IFS=$'\t' read -r file line rule secret match < <(printf '%s\n' "$row")
+        if [[ ! $line =~ ^[1-9][0-9]{0,9}$ || $file != \"*\" || $rule != \"*\" || $secret != \"*\" || $match != \"*\" ]]; then
+          record_issue invalid-report
+          continue
+        fi
         files+=("\"$prefix${file:1:-1}\"") lines+=("$line") rules+=("$rule")
         values+=("${secret:1:-1}" "${match:1:-1}")
         ;;
@@ -240,6 +244,11 @@ check_paths() {
     case "$row" in
       \"*)
         IFS=$'\t' read -r file line rule secret match < <(printf '%s\n' "$row")
+        if [[ ! $line =~ ^[1-9][0-9]{0,9}$ || $file != \"*\" || $rule != \"*\" || $secret != \"*\" || $match != \"*\" ]]; then
+          record_issue invalid-report
+          hits=(fail)
+          continue
+        fi
         hits+=("$line" "${secret:1:-1}" "${match:1:-1}")
         [ "$line" -ge 1 ] && [ "$line" -lt $((2 * ${#files[@]})) ] && [ $((line % 2)) -eq 1 ] || hits=(fail)
         ;;
