@@ -14,6 +14,34 @@ const home = process.env.FM_HOME || homedir();
 const ROOT_DIR = process.env.UNII_DIR || `${home}/state/unii`;
 const MODEL = process.env.UNII_MODEL || "anthropic/claude-haiku-5-5";
 const VIEW_TAG = "unii-view";
+const VIEW_CAP = 64_000; // the most injected after a compaction, header included
+const VIEW_HEAD = `Conversation memory (survives compaction), one line per span as "id+n|summary", old spans coarse, recent fine. Open a line with unii_zoom(id, n).\n`;
+
+// memory.ts merges only lines whose summaries are built. When the summarizer falls behind, the view grows without
+// a limit and fills the context again right after a compaction, so the session compacts in a loop.
+// Fold runs of unbuilt lines into one, then drop the middle: the oldest quarter and the newest lines stay.
+function capView(view: string): string {
+  const cap = VIEW_CAP - VIEW_HEAD.length;
+  const lines: string[] = [];
+  let run: { from: number; to: number; line: string; count: number } | undefined;
+  const flush = () => {
+    if (run) lines.push(run.count === 1 ? run.line : `(messages ${run.from} to ${run.to} are not summarized yet: unii_zoom(id, 1) opens one)`);
+    run = undefined;
+  };
+  for (const line of view.split("\n")) {
+    const m = /^(\d+)\+(\d+)\|\(not summarized yet/.exec(line);
+    if (!m) { flush(); lines.push(line); continue; }
+    const to = Number(m[1]) + Number(m[2]) - 1;
+    if (run) { run.to = to; run.count++; } else run = { from: Number(m[1]), to, line, count: 1 };
+  }
+  flush();
+  if (lines.reduce((s, x) => s + x.length + 1, 0) <= cap) return lines.join("\n");
+  const head: string[] = [], tail: string[] = [];
+  let used = 100, i = 0, j = lines.length - 1; // 100 leaves room for the marker line
+  for (; i <= j && used + lines[i].length + 1 <= cap / 4; i++) { head.push(lines[i]); used += lines[i].length + 1; }
+  for (; j >= i && used + lines[j].length + 1 <= cap; j--) { tail.unshift(lines[j]); used += lines[j].length + 1; }
+  return [...head, `(${j - i + 1} lines left out to save room: unii_zoom opens any id)`, ...tail].join("\n");
+}
 
 // One summary conversation: a child omp with no extensions or tools, so it cannot recurse into this file.
 function haikuChat(system: string) {
@@ -54,6 +82,9 @@ export default function (pi: any) {
     if (next !== dir) {
       dir = next;
       mem = new Memory(dir, haikuChat, (e: unknown) => console.error("[unii]", e));
+      // memory.ts merges old lines to fit, so capView only acts on a backlog. The margin holds the header and
+      // summaries that finish after the last append.
+      mem.viewMax = VIEW_CAP - 2_000;
     }
     // A compaction with no view message after it still owes the view (relaunch, resume).
     pending = false;
@@ -81,7 +112,7 @@ export default function (pi: any) {
       message: {
         customType: VIEW_TAG,
         display: false,
-        content: `Conversation memory (survives compaction), one line per span as "id+n|summary", old spans coarse, recent fine. Open a line with unii_zoom(id, n).\n${mem.render()}`,
+        content: VIEW_HEAD + capView(mem.render()),
       },
     };
   });
