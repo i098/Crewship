@@ -18,7 +18,7 @@ Crewship helps you set up AI coding agents on a VPS.
 It turns one Ubuntu server into a self-hosted AI coding agent server.
 Firstmate supervises parallel coding agents and opens their tasks in [Rex](docs/configuration.md#firstmate-backend) by default.
 
-![Native Rex Activity sidebar showing agents grouped as Blocked, Failed, Working and Done, with a permission wait message, an upstream error, a working task at 1/3 with its current step, a running command, and a supervisor and finished task marked done.](docs/images/rex-sidebar.png)
+![The whole Rex window on a Mac. On the left, the Activity sidebar groups agents as Blocked, Failed, Working and Done, with a permission wait message, an upstream error, a task at 1/3 with its current step, a build, and a finished task and supervisor. On the right, the full terminal of the selected Design notes agent shows its request, to-do list, file edit and running preview script.](docs/images/rex-sidebar.png)
 
 ## Quick start
 
