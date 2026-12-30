@@ -342,12 +342,13 @@ jobs:
       - name: Build the packaged omp and Bun
         run: nix build .#omp .#bun --no-link --print-out-paths --print-build-logs | sed 's|$|/bin|' >> "$GITHUB_PATH"
 
-      - name: Desk session, V2 and smoke tests
+      - name: Desk session, V2, smoke and Rex screen tests
         env:
           FM_DESK_SMOKE_STRICT: "1"
         run: >-
           uv run pytest -n auto --dist worksteal
           tests/test_imessage_session.py tests/test_imessage_v2.py tests/test_imessage_smoke.py
+          tests/test_rex_status_screen.py
 
   # The lab tests use fixed container names and ports, so they cannot share one Docker daemon.
   # Each shard runs its own docker-in-docker lab on its own runner; the gate needs every shard.

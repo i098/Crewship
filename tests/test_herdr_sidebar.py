@@ -23,6 +23,7 @@ import yaml
 ROOT = Path(__file__).parents[1]
 REPORTER = ROOT / "blueprint/maintenance/herdr-spaces.py"
 BLANK = "\u2800"
+BUN_EVAL = ["bun", "--preload", str(ROOT / "tests/omp_terminal_stub.ts"), "-e"]
 
 spec = importlib.util.spec_from_file_location("herdr_spaces", REPORTER)
 spaces = importlib.util.module_from_spec(spec)
@@ -43,7 +44,7 @@ def ts(expr: str, file="herdr-sidebar.ts"):
     code = f"import * as m from {json.dumps(str(ROOT / 'blueprint/config' / file))};"
     code += f"console.log(JSON.stringify({expr}));"
     env = {k: v for k, v in os.environ.items() if k != "FM_TASK_ID"}
-    out = subprocess.run(["bun", "-e", code], capture_output=True, text=True, check=True, env=env)
+    out = subprocess.run([*BUN_EVAL, code], capture_output=True, text=True, check=True, env=env)
     return json.loads(out.stdout)
 
 
@@ -227,7 +228,7 @@ for (let i=0;i<200;i++) {{
 }}
 await on.session_shutdown();
 """
-    raw = subprocess.check_output(["bun", "-e", code], env=env, cwd=tmp_path, text=True, timeout=10)
+    raw = subprocess.check_output([*BUN_EVAL, code], env=env, cwd=tmp_path, text=True, timeout=10)
     row = json.loads(raw)
     assert (row["name"], row["detail"], row["progress"], row["icon"]) == ("Auth", "Check refresh", "1/2", "\uf0c3")
     assert (row["state"], row["kind"], row["block"]) == ("idle", "worker", "block:demo")
@@ -301,7 +302,7 @@ if (fs.existsSync("labels")) {{
 }}
 await on.session_shutdown();
 """
-    subprocess.run(["bun", "-e", code], env=env, cwd=tmp_path, check=True, timeout=10)
+    subprocess.run([*BUN_EVAL, code], env=env, cwd=tmp_path, check=True, timeout=10)
     labels = tmp_path / "labels"
     assert (labels.read_text().splitlines() if labels.exists() else []) == expected
     assert "window inspect" in log.read_text()
@@ -543,7 +544,7 @@ on.agent_end({messages: [{role: "assistant", stopReason: "stop"}]}, ctx);
 await waitFor(r => r.state === "done" && r.detail === "Turn finished");
 await on.session_shutdown();
 """.replace("__EXT__", json.dumps(str(ROOT / "blueprint/config/rex-sidebar.ts")))
-    returncode, output, stderr = run_with_pty(["bun", "-e", code], env, tmp_path)
+    returncode, output, stderr = run_with_pty([*BUN_EVAL, code], env, tmp_path)
     assert returncode == 0, stderr
     text = output.decode("utf-8", "replace")
     sequences = re.findall(r"\x1b\]7501;.*?\x1b\\", text)
@@ -572,6 +573,67 @@ await on.session_shutdown();
     assert "progress" not in done[0]
     assert osc_decoded(done[0], "msg") == "Turn finished"
     assert not list((tmp_path / "crewship/rex").iterdir())
+
+
+@needs_bun
+def test_rex_gets_working_and_blocked_again_only_after_it_dropped_them(tmp_path):
+    record = {"state": "working", "app": "omp", "effective_app": "omp", "updated_at": "2026-12-30T00:35:45.562841303Z",
+              "owner": {"pid": 2685019, "name": "omp"}}
+    write(tmp_path / "rex", """#!/bin/sh
+case "$*" in
+  "--autostart=false do -b block:demo com.superlogical.terminal.program_status --json") cat records ;;
+  *) exit 1 ;;
+esac
+""", 0o755)
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("HERDR_", "OMPCODE", "FM_", "REX_"))}
+    env.update(XDG_RUNTIME_DIR=str(tmp_path), TERM_PROGRAM="rex", REX_BLOCK="block:demo",
+               REX_BIN_DIR=str(tmp_path), FM_TASK_ID="test", FM_HOME=str(tmp_path))
+    code = """
+import ext from __EXT__;
+import fs from "node:fs";
+const startInterval = globalThis.setInterval;
+let fiveSecondsPass;
+globalThis.setInterval = (f, ms) => ms === 5000 ? (fiveSecondsPass = f, {unref() {}}) : startInterval(f, ms);
+const on = {};
+ext({on: (key, handler) => on[key] = handler});
+const ctx = {hasUI: true, cwd: process.cwd(), sessionManager: {getSessionName: () => "Auth"}};
+const dir = "crewship/rex";
+async function nextRow(state) {
+  for (let i = 0; i < 600; i++) {
+    const file = fs.existsSync(dir) && fs.readdirSync(dir).find(f => f.endsWith(".json"));
+    if (file) {
+      const row = JSON.parse(fs.readFileSync(dir + "/" + file, "utf8"));
+      fs.rmSync(dir + "/" + file);
+      if (row.state === state) return;
+    }
+    await Bun.sleep(5);
+  }
+  throw new Error("timeout waiting for " + state);
+}
+async function rexHolds(records, state) {
+  fs.writeFileSync("records", JSON.stringify({records}));
+  await fiveSecondsPass();
+  await nextRow(state);
+}
+on.session_start({}, ctx);
+await nextRow("idle");
+await rexHolds([], "idle");
+on.agent_start({}, ctx);
+await nextRow("working");
+await rexHolds([__RECORD__], "working");
+await rexHolds([], "working");
+on.tool_approval_requested({approvalId: "a1", prompt: {compact: "Approve command: make"}}, ctx);
+await nextRow("blocked");
+await rexHolds([], "blocked");
+on.agent_end({messages: [{role: "assistant", stopReason: "stop"}]}, ctx);
+await nextRow("done");
+await rexHolds([], "done");
+await on.session_shutdown();
+""".replace("__EXT__", json.dumps(str(ROOT / "blueprint/config/rex-sidebar.ts"))).replace("__RECORD__", json.dumps(record))
+    returncode, output, stderr = run_with_pty([*BUN_EVAL, code], env, tmp_path)
+    assert returncode == 0, stderr
+    assert re.findall(r"\x1b\]7501;state=(\w+)", output.decode()) == [
+        "idle", "working", "working", "blocked", "blocked", "done", "clear"]
 
 
 @needs_bun

@@ -168,7 +168,7 @@ When classification succeeds and identifies code changes, CI runs these checks:
   The shards load the lab image from the Actions cache, one copy per ISO week, so a registry refusal does not stop a shard before its tests. A shard without the current week's copy pulls it and saves it for later runs. If that pull fails, the shard loads an older cached copy and shows a warning.
 - [Token-suggestion installation and runtime checks](../../tests/test_token_suggestions_install.py) use a fresh non-root CI account, except for `scope=imessage`.
 - `tests/test_herdr_patch.py` again on Python 3.9, the version macOS ships, because [herdr-patch](../../tools/herdr-patch/README.md) also runs on the operator's computer.
-- The iMessage desk tests (`tests/test_imessage_session.py`, `tests/test_imessage_v2.py`, `tests/test_imessage_smoke.py`) again in the separate `desk_tests` job.
+- The iMessage desk tests (`tests/test_imessage_session.py`, `tests/test_imessage_v2.py`, `tests/test_imessage_smoke.py`) again in the separate `desk_tests` job, with the Rex sidebar inside omp's real screen (`tests/test_rex_status_screen.py`).
   They need an `omp` with its own packages and skip without one, so they skip in the shards, which have no `omp`.
   The job builds `omp` and Bun from this repository's Nix packages (`nix build .#omp .#bun`), the same pins and npm lock that hosts install, and sets `FM_DESK_SMOKE_STRICT=1`, so an `omp` without its packages fails the job instead of skipping the tests.
 - `bash blueprint/config/omp-as-pi/test.sh`, the offline tests of the omp-as-pi wrapper ([no-mistakes pipeline agent](../omp.md#no-mistakes-pipeline-agent)).
