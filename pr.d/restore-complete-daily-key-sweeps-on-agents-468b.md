@@ -5,4 +5,4 @@ Refs #390: restore safe daily key sweep diagnostics
 - [x] Tests pass (`uv run pytest`).
 - [x] Lint clean (`uv run ruff check`).
 - [x] A changelog fragment, `changelog.d/<issue>.<type>.md` (not a `CHANGELOG.md` edit), or the `no changelog` label.
-- [ ] `/no-mistakes` run on the branch, or left for a maintainer to run.
+- [ ] `/no-mistakes` run on the branch, or left for a maintainer to run. Not applicable: left for a maintainer to run.
