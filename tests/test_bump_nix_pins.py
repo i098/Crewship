@@ -1760,3 +1760,23 @@ def test_npm_selection_never_returns_a_version_below_current_pin() -> None:
         assert bmp.select_eligible_npm_version(
             metadata, now, min_age_hours=72.0, current_version=current_version
         ) is None
+
+
+def test_npm_selection_refuses_a_malformed_current_pin() -> None:
+    now = dt.datetime(2026, 12, 31, 12, 0, 0, tzinfo=UTC)
+    published_at = (now - dt.timedelta(hours=80)).isoformat().replace("+00:00", "Z")
+    metadata = {
+        "time": {"0.0.27": published_at},
+        "versions": {
+            "0.0.27": {
+                "dist": {
+                    "tarball": "https://registry.npmjs.org/tla-ts/-/tla-ts-0.0.27.tgz",
+                    "integrity": "sha512-placeholder",
+                }
+            }
+        },
+    }
+
+    assert bmp.select_eligible_npm_version(
+        metadata, now, min_age_hours=72.0, current_version="not-a-version"
+    ) is None

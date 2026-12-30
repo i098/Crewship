@@ -216,6 +216,8 @@ def select_eligible_npm_version(
     times = metadata.get("time") or {}
     versions = metadata.get("versions") or {}
     current_key = _semver_key(current_version) if current_version else None
+    if current_version and current_key is None:
+        return None
     eligible: list[tuple[tuple[int, int, int], str, dict[str, Any], dt.datetime]] = []
     for ver, info in versions.items():
         key = _semver_key(ver)
