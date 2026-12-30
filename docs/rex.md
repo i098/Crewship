@@ -95,7 +95,7 @@ Choose **All Tabs** for that order or **Activity** to group tasks by state and s
 Use the arrow keys and Enter to open an agent.
 See [sidebar settings and progress](configuration.md#rex-sidebar) for icon and status settings.
 
-![Native Rex Activity sidebar showing agents grouped as Blocked, Failed, Working and Done, with a permission wait message, an upstream error, a working task at 1/3 with its current step, a running command, and a supervisor and finished task marked done.](images/rex-sidebar.png)
+![The whole Rex window on a Mac. On the left, the Activity sidebar groups agents as Blocked, Failed, Working and Done, with a permission wait message, an upstream error, a task at 1/3 with its current step, a build, and a finished task and supervisor. On the right, the full terminal of the selected Design notes agent shows its request, to-do list, file edit and running preview script.](images/rex-sidebar.png)
 
 ## Troubleshooting
 
