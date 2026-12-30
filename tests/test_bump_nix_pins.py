@@ -1733,6 +1733,25 @@ def test_tla_ts_bump_refuses_a_mature_version_below_current_pin(tmp_path: Path) 
     assert saved["tools"]["tla-ts"]["version"] == current_version
     assert saved["tools"]["tla-ts"]["sha256"] == "a" * 64
     refresh_lock.assert_not_called()
+
+
+def test_npm_selection_allows_a_new_pin() -> None:
+    now = dt.datetime(2026, 12, 31, 12, 0, 0, tzinfo=UTC)
+    published_at = (now - dt.timedelta(hours=80)).isoformat().replace("+00:00", "Z")
+    version = "0.0.27"
+    metadata = {
+        "time": {version: published_at},
+        "versions": {
+            version: {
+                "dist": {
+                    "tarball": f"https://registry.npmjs.org/tla-ts/-/tla-ts-{version}.tgz",
+                    "integrity": "sha512-placeholder",
+                }
+            }
+        },
+    }
+
+    assert bmp.select_eligible_npm_version(metadata, now, min_age_hours=72.0) is not None
     assert bmp.select_eligible_npm_version(
         metadata, now, min_age_hours=72.0, current_version="bad"
     ) is None

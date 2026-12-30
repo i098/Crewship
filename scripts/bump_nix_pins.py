@@ -81,6 +81,8 @@ GIT_SOURCES = {
 
 SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 SEMVER_RE = re.compile(r"^v?(\d+)\.(\d+)\.(\d+)$")
+MAX_SEMVER_KEY = (999_999_999, 999_999_999, 999_999_999)
+MIN_SEMVER_KEY = (-1, -1, -1)
 
 
 def parse_iso8601(raw: str) -> dt.datetime:
@@ -216,7 +218,7 @@ def select_eligible_npm_version(
     times = metadata.get("time") or {}
     versions = metadata.get("versions") or {}
     current_key = next(
-        filter(None, (_semver_key(current_version), (999_999_999, 999_999_999, 999_999_999)))
+        filter(None, (_semver_key(current_version) if current_version else MIN_SEMVER_KEY, MAX_SEMVER_KEY))
     )
     eligible: list[tuple[tuple[int, int, int], str, dict[str, Any], dt.datetime]] = []
     for ver, info in versions.items():
