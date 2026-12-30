@@ -282,6 +282,8 @@ Start a new interactive omp session after applying it.
 Crewship sets `terminal.programStatus: false` in `blueprint/config/omp.yml` for new hosts so omp does not write its own root record.
 On an existing host, run `omp config set terminal.programStatus false` once, then start a new interactive omp session.
 The extension writes the root OSC 7501 record itself because Rex shows the most recently written record and omp's root record can hide a working child record.
+It sends the record through omp's terminal writer, because omp redirects standard output to its log while its screen is up.
+Rex drops a working or blocked record when omp marks a new prompt, so the extension checks every five seconds and sends a dropped record again.
 Rex draws the native activity badge and the second line in Activity from that record.
 Crewship updates the titles of single-pane tabs.
 
