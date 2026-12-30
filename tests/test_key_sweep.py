@@ -179,8 +179,13 @@ def test_sweep_still_scans_home_config_logs_services_and_finds_planted_key(tmp_p
         for line in found
         if line.startswith("<4>plain-text key: ")
     )
-    assert reported == sorted(expected)
-    assert f"<1>plain-text keys found: {len(expected)}; the lines before this one name each file" in lines
+    assert reported == []
+    assert "<1>plain-text keys found: 4" in lines
+    assert any(
+        line.startswith("<6>sweep end targets=") and line.endswith("errors=0")
+        for line in lines
+    )
+    assert not any(path in result.stdout for path in expected)
     combined = result.stdout + result.stderr + "\n".join(
         path.read_text(encoding="utf-8") for path in state.iterdir()
     )
