@@ -56,4 +56,4 @@ Skills that ship with Crewship. Put each skill in `blueprint/skills/public/<name
 - [`third-party-signups`](third-party-signups/SKILL.md): act on an owner's standing authorization for signups, email codes and app approvals, with the bounds that always hold.
 - [`ui-ux`](ui-ux/): two UI skills that share [`shared-basics.md`](ui-ux/shared-basics.md) (alignment, one primary button per view, relative units, accessibility): [`app-dashboard`](ui-ux/app-dashboard/SKILL.md) for app screens, dashboards, forms, dialogs and loading states, and [`landing-marketing`](ui-ux/landing-marketing/SKILL.md) for landing pages, CTA copy, entrance motion and gradients (credits Zander Whitehurst's reels).
 - [`usage-card`](usage-card/SKILL.md): answer usage, quota, resource, load and disk questions with the `fm-usage-brief --png` card; notes the hourly `fm-usage-remind` reminder.
-- [`tooling-conventions`](tooling-conventions/SKILL.md): bun, gh-axi, lavish, no-mistakes, herdr, skillspector, caveman and ponytail.
+- [`tooling-conventions`](tooling-conventions/SKILL.md): bun, gh-axi, lavish, no-mistakes, herdr and skillspector.

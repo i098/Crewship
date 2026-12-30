@@ -9,7 +9,7 @@ description: "Use at the start of every session and before any task. Core workin
 - Don't touch unrelated code, with one carve-out: lint errors, test failures, test flakiness, and clearly-broken UI get fixed wherever seen (see the `engineering-standards` skill).
 - Flag uncertainty explicitly. If you are not confident about an approach, say so before proceeding.
 - Before you restructure or rewrite a large area that the task did not ask for, show the options and wait for a choice.
-- Confirm before destructive actions: deleting or overwriting work that git does not hold, force-pushing, running migrations.
+- Confirm before destructive actions: deleting or overwriting files, overwriting code, force-pushing, running migrations.
 
 # Operating rules
 
