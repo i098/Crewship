@@ -104,6 +104,119 @@ QUALITY_ENV = {
 }
 OUTPUT_TAIL_LINES = 20
 
+PYTHON_TEST_PREFIX = "tests/"
+CONFIG_SMOKE_PATHS = (
+    "blueprint/config/",
+    "blueprint/containers/",
+    "scripts/ship.py",
+    "scripts/provisions.py",
+    "ship.sh",
+    "tests/test_configuration.py",
+    "tests/test_herdr_patch.py",
+    "tests/test_token_suggestions_install.py",
+    "pyproject.toml",
+    "uv.lock",
+)
+DESK_TEST_PATHS = (
+    "apps/imessage/",
+    "tests/test_imessage_session.py",
+    "tests/test_imessage_v2.py",
+    "tests/test_imessage_smoke.py",
+    "tests/test_rex_status_screen.py",
+    "nix/pkgs/omp.nix",
+    "nix/pkgs/bun.nix",
+    "nix/pkgs/locks/npm/",
+)
+RUNTIME_SMOKE_PATHS = (
+    "tests/project-databases-smoke.sh",
+    "tests/test_project_databases.py",
+    "tests/test_removed_backend.py",
+    "tests/test_configuration.py",
+    "tests/test_provisions.py",
+    "compose.yml",
+    "scripts/provisions.py",
+)
+CREWBOARD_PATHS = ("apps/crewboard/",)
+CONTAINER_SMOKE_PATHS = (
+    "Dockerfile",
+    ".dockerignore",
+    ".devcontainer/",
+    "compose.yml",
+    "tests/container-smoke.sh",
+    "blueprint/",
+    "nix/pkgs/",
+    "scripts/",
+    "ship.sh",
+)
+
+
+def touches(changed, paths):
+    return any(path == prefix or path.startswith(prefix) for path in changed for prefix in paths)
+
+
+def touched_python_tests(changed):
+    return tuple(path for path in changed if path.startswith(PYTHON_TEST_PREFIX) and path.endswith(".py"))
+
+
+def test_commands(changed):
+    commands = []
+    python_tests = touched_python_tests(changed)
+    if python_tests:
+        commands.append(
+            (
+                "pytest",
+                ["uv", "run", "--locked", "--only-group", "dev", "pytest", "-q", *python_tests],
+                None,
+                1800,
+            )
+        )
+    if touches(changed, CONFIG_SMOKE_PATHS):
+        commands.extend(
+            (
+                (
+                    "config-token-suggestions",
+                    ["uv", "run", "--locked", "--only-group", "dev", "pytest", "-q", "tests/test_token_suggestions_install.py"],
+                    None,
+                    900,
+                ),
+                (
+                    "config-herdr-patch",
+                    ["uvx", "--python", "3.9", "pytest", "tests/test_herdr_patch.py"],
+                    None,
+                    900,
+                ),
+                ("config-smokes", ["bash", "blueprint/config/omp-as-pi/test.sh"], None, 120),
+                ("config-default", ["./ship.sh", "inspect", "--config", "blueprint/config/default.yml"], None, 180),
+                ("config-container", ["./ship.sh", "inspect", "--config", "blueprint/containers/crewship.container.yml"], None, 180),
+            )
+        )
+    if touches(changed, DESK_TEST_PATHS):
+        commands.append(
+            (
+                "desk-tests",
+                [
+                    "uv", "run", "--locked", "--only-group", "dev", "pytest", "-q",
+                    "tests/test_imessage_session.py", "tests/test_imessage_v2.py",
+                    "tests/test_imessage_smoke.py", "tests/test_rex_status_screen.py",
+                ],
+                {"FM_DESK_SMOKE_STRICT": "1"},
+                1200,
+            )
+        )
+    if touches(changed, RUNTIME_SMOKE_PATHS):
+        commands.append(("runtime-smoke", ["bash", "tests/project-databases-smoke.sh"], None, 1200))
+    if touches(changed, CREWBOARD_PATHS):
+        commands.extend(
+            (
+                ("crewboard-build", ["cargo", "build", "--locked"], None, 900),
+                ("crewboard-test", ["cargo", "test", "--locked"], None, 900),
+                ("crewboard-clippy", ["cargo", "clippy", "--locked", "--all-targets", "--", "-D", "warnings"], None, 900),
+            )
+        )
+    if touches(changed, CONTAINER_SMOKE_PATHS):
+        commands.append(("container-smoke", ["bash", "tests/container-smoke.sh"], None, 2700))
+    return commands
+
 
 def check_commits(subjects):
     errors = []
@@ -206,6 +319,7 @@ def build_pre_queue_commands(base, changed, root):
         ("sentrux", ["bun", "blueprint/config/omp-quality-gate.ts"], QUALITY_ENV, 60),
         ("fallow", ["fallow", "audit", "--base", base], QUALITY_ENV, 120),
         ("ratchet", ["ratchet", "check", "--ci", "--base", base], QUALITY_ENV, 120),
+        *test_commands(changed),
         *nix_commands(changed, root),
     ]
 
