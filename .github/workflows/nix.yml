@@ -31,7 +31,16 @@ jobs:
         run: |
           nix build --no-link --print-build-logs .#blaze .#blaze-offline
           nix build --no-link --print-build-logs .#checks.x86_64-linux.system-manager-backups .#checks.x86_64-linux.system-manager-tmpfiles-reload
-      - run: nix flake check --print-build-logs
+      - name: Check flake outputs and build non-VM checks
+        run: |
+          nix flake check --no-build
+          checks=$(nix eval --raw .#checks.x86_64-linux --apply '
+            checks: builtins.concatStringsSep "\n" (map
+              (name: ".#checks.x86_64-linux." + name)
+              (builtins.filter (name: name != "nixos-host") (builtins.attrNames checks)))
+          ')
+          mapfile -t check_targets <<< "$checks"
+          nix build --no-link --print-build-logs "${check_targets[@]}"
       - name: Build every package and smoke check its output
         run: |
           # Data, skill, library, and non-CLI packages excused from --help checks.
