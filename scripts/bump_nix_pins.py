@@ -210,14 +210,16 @@ def select_eligible_npm_version(
     now: dt.datetime,
     *,
     min_age_hours: float = DEFAULT_MIN_AGE_HOURS,
+    current_version: str | None = None,
 ) -> tuple[str, dict[str, Any], dt.datetime] | None:
-    """Choose the highest stable npm version meeting the age gate with dist metadata."""
+    """Choose the highest stable npm version meeting the age gate and pin floor."""
     times = metadata.get("time") or {}
     versions = metadata.get("versions") or {}
+    current_key = _semver_key(current_version) if current_version else None
     eligible: list[tuple[tuple[int, int, int], str, dict[str, Any], dt.datetime]] = []
     for ver, info in versions.items():
         key = _semver_key(ver)
-        if key is None:
+        if key is None or (current_key is not None and key < current_key):
             continue
         ts_raw = times.get(ver)
         if not ts_raw:
@@ -677,7 +679,12 @@ def _resolve_npm_tool(
     existing: dict[str, Any] | None,
 ) -> dict[str, Any] | None:
     metadata = _fetch_json(f"https://registry.npmjs.org/{package}", f"npm {package}")
-    selected = select_eligible_npm_version(metadata, now, min_age_hours=min_age_hours)
+    selected = select_eligible_npm_version(
+        metadata,
+        now,
+        min_age_hours=min_age_hours,
+        current_version=(existing or {}).get("version"),
+    )
     if selected is None:
         return None
     version, dist, pub = selected
