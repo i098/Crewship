@@ -165,15 +165,51 @@ mask_paths() {
   return 1
 }
 
+record_issue() {
+  local reason=$1
+  counts[$reason]=$(( ${counts[$reason]:-0} + 1 ))
+  if [ "$reason" != vanished-file ] || [ "$ordinal" = paths ]; then
+    failed=$((failed + 1))
+    [ "$ordinal" = paths ] && hits=(fail)
+  fi
+}
+
+classify_issue() {
+  local row=$1
+  case "$row" in
+    *" WRN leaks found: "*) return ;;
+    *" ERR skipping file: could not get info "*"no such file or directory"*)
+      [ "$ordinal" != paths ] && record_issue vanished-file || record_issue missing-path ;;
+    *"permission denied"*) record_issue permission-denied ;;
+    *"input/output error"*) record_issue io-error ;;
+    *"stale file handle"*) record_issue stale-handle ;;
+    *"no such file or directory"*) record_issue missing-path ;;
+    *"issue reading file"*) record_issue read-error ;;
+    *"partial scan"*) record_issue partial-scan ;;
+    *" FTL "*) record_issue fatal ;;
+    *" WRN "*) record_issue warning ;;
+    *" ERR "*) record_issue error ;;
+    *) [ -n "$row" ] && record_issue unexpected-output ;;
+  esac
+}
+
+report_issues() {
+  local reason
+  for reason in "${!counts[@]}"; do
+    printf '<%s>sweep target=%s reason=%s count=%s\n' "$([ "$reason" = vanished-file ] && echo 6 || echo 3)" "$ordinal" "$reason" "${counts[$reason]}"
+  done
+  counts=()
+}
+
 scan_target() {
   local target=$1 out row prefix file line rule secret match
   go_quote "$target"
   prefix=$REPLY
   if [ -d "$target" ]; then
     prefix="$REPLY/"
-    out=$(cd -P -- "$target" 2>/dev/null && exec "$LIB/gitleaks" dir "${opts[@]}" . < /dev/null 2>&1) || failed=$((failed + 1))
+    out=$(cd -P -- "$target" 2>/dev/null && exec "$LIB/gitleaks" dir "${opts[@]}" . < /dev/null 2>&1) || record_issue scanner-exit
   elif [ -f "$target" ]; then
-    out=$({ exec < "$target"; } 2>/dev/null && exec "$LIB/gitleaks" stdin "${opts[@]}" 2>&1) || failed=$((failed + 1))
+    out=$({ exec < "$target"; } 2>/dev/null && exec "$LIB/gitleaks" stdin "${opts[@]}" 2>&1) || record_issue scanner-exit
   else
     return 0
   fi
@@ -181,13 +217,17 @@ scan_target() {
     case "$row" in
       \"*)
         IFS=$'\t' read -r file line rule secret match < <(printf '%s\n' "$row")
+        if [[ ! $line =~ ^[1-9][0-9]{0,9}$ || $file != \"*\" || $rule != \"*\" || $secret != \"*\" || $match != \"*\" ]]; then
+          record_issue invalid-report
+          continue
+        fi
         files+=("\"$prefix${file:1:-1}\"") lines+=("$line") rules+=("$rule")
         values+=("${secret:1:-1}" "${match:1:-1}")
         ;;
-      *" WRN leaks found: "*) ;;
-      *" WRN "* | *" ERR "* | *" FTL "*) failed=$((failed + 1)) ;;
+      *) classify_issue "$row" ;;
     esac
   done < <(printf '%s\n' "$out")
+  report_issues
 }
 
 check_paths() {
@@ -197,17 +237,22 @@ check_paths() {
     [ "${#files[i]}" -le 6000 ] || files[i]='[path withheld]'
   done
   if ! out=$(printf '%s\n\n' "${files[@]}" | "$LIB/gitleaks" stdin "${opts[@]}" 2>&1); then
+    record_issue scanner-exit
     hits=(fail)
   fi
   while IFS= read -r row; do
     case "$row" in
       \"*)
         IFS=$'\t' read -r file line rule secret match < <(printf '%s\n' "$row")
+        if [[ ! $line =~ ^[1-9][0-9]{0,9}$ || $file != \"*\" || $rule != \"*\" || $secret != \"*\" || $match != \"*\" ]]; then
+          record_issue invalid-report
+          hits=(fail)
+          continue
+        fi
         hits+=("$line" "${secret:1:-1}" "${match:1:-1}")
         [ "$line" -ge 1 ] && [ "$line" -lt $((2 * ${#files[@]})) ] && [ $((line % 2)) -eq 1 ] || hits=(fail)
         ;;
-      *" WRN leaks found: "*) ;;
-      *" WRN "* | *" ERR "* | *" FTL "*) hits=(fail) ;;
+      *) classify_issue "$row" ;;
     esac
     [ "${hits[0]:-}" = fail ] && break
   done < <(printf '%s\n' "$out")
@@ -234,12 +279,12 @@ write_findings() {
   local i
   : > "$findings" || failed=$((failed + 1))
   for i in "${!files[@]}"; do
-    printf '<4>plain-text key: %s line %s rule %s\n' "${files[i]}" "${lines[i]}" "${rules[i]}"
     printf '%s\t%s\t%s\n' "${files[i]}" "${lines[i]}" "${rules[i]}" >> "$findings" || failed=$((failed + 1))
   done
   if [ "${#files[@]}" -gt 0 ]; then
-    printf '<1>plain-text keys found: %s; the lines before this one name each file\n' "${#files[@]}"
+    printf '<1>plain-text keys found: %s\n' "${#files[@]}"
   fi
+  printf '<6>sweep end targets=%s errors=%s\n' "${#targets[@]}" "$failed"
   if [ "$failed" -gt 0 ]; then
     printf '<3>sweep incomplete: %s of %s scans failed\n' "$failed" "${#targets[@]}"
     return 1
@@ -249,7 +294,8 @@ write_findings() {
 }
 
 run() {
-  local findings=$STATE/last-findings.tsv target out row v file line rule secret match i failed=0 prefix n
+  local findings=$STATE/last-findings.tsv target out row v file line rule secret match i failed=0 prefix n target_number=0 ordinal=0
+  local -A counts=()
   local -a asked=() targets=() files=() lines=() rules=() values=() hits=()
   local -a opts=(--no-banner --no-color --ignore-gitleaks-allow --config "$LIB/gitleaks.toml"
     --gitleaks-ignore-path "$LIB" --exit-code 0 --log-level warn --report-format template
@@ -270,10 +316,17 @@ run() {
     printf '<3>sweep did not run: it could not list the folders to scan\n'
     return 1
   fi
-  for target in "${targets[@]}"; do scan_target "$target"; done
+  printf '<6>sweep start targets=%s\n' "${#targets[@]}"
+  for target in "${targets[@]}"; do
+    target_number=$((target_number + 1))
+    ordinal=$target_number
+    scan_target "$target"
+  done
+  ordinal=paths
   mask_paths || failed=$((failed + 1))
-  values=() out=''
+  report_issues
   check_paths
+  report_issues
   write_findings
 }
 
