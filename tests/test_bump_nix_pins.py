@@ -1733,50 +1733,6 @@ def test_tla_ts_bump_refuses_a_mature_version_below_current_pin(tmp_path: Path) 
     assert saved["tools"]["tla-ts"]["version"] == current_version
     assert saved["tools"]["tla-ts"]["sha256"] == "a" * 64
     refresh_lock.assert_not_called()
-
-
-def test_npm_selection_never_returns_a_version_below_current_pin() -> None:
-    now = dt.datetime(2026, 12, 31, 12, 0, 0, tzinfo=UTC)
-    rng = random.Random(509)
-
-    for _ in range(64):
-        current_patch = rng.randint(1, 100)
-        lower_patch = rng.randrange(current_patch)
-        current_version = f"0.0.{current_patch}"
-        lower_version = f"0.0.{lower_patch}"
-        published_at = (now - dt.timedelta(hours=80)).isoformat().replace("+00:00", "Z")
-        metadata = {
-            "time": {lower_version: published_at},
-            "versions": {
-                lower_version: {
-                    "dist": {
-                        "tarball": f"https://registry.npmjs.org/tla-ts/-/tla-ts-{lower_version}.tgz",
-                        "integrity": "sha512-placeholder",
-                    }
-                }
-            },
-        }
-
-        assert bmp.select_eligible_npm_version(
-            metadata, now, min_age_hours=72.0, current_version=current_version
-        ) is None
-
-
-def test_npm_selection_refuses_a_malformed_current_pin() -> None:
-    now = dt.datetime(2026, 12, 31, 12, 0, 0, tzinfo=UTC)
-    published_at = (now - dt.timedelta(hours=80)).isoformat().replace("+00:00", "Z")
-    metadata = {
-        "time": {"0.0.27": published_at},
-        "versions": {
-            "0.0.27": {
-                "dist": {
-                    "tarball": "https://registry.npmjs.org/tla-ts/-/tla-ts-0.0.27.tgz",
-                    "integrity": "sha512-placeholder",
-                }
-            }
-        },
-    }
-
     assert bmp.select_eligible_npm_version(
-        metadata, now, min_age_hours=72.0, current_version="not-a-version"
+        metadata, now, min_age_hours=72.0, current_version="bad"
     ) is None

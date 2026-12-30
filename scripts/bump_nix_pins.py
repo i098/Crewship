@@ -215,9 +215,9 @@ def select_eligible_npm_version(
     """Choose the highest stable npm version meeting the age gate and pin floor."""
     times = metadata.get("time") or {}
     versions = metadata.get("versions") or {}
-    current_key = _semver_key(current_version) if current_version else None
-    if current_version and current_key is None:
-        return None
+    current_key = next(
+        filter(None, (_semver_key(current_version), (999_999_999, 999_999_999, 999_999_999)))
+    )
     eligible: list[tuple[tuple[int, int, int], str, dict[str, Any], dt.datetime]] = []
     for ver, info in versions.items():
         key = _semver_key(ver)
