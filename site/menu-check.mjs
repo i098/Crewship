@@ -210,6 +210,11 @@ export async function checkNewMenu(browser, origin, { width, height, fontScale =
   }).map((e) => e.textContent));
   assert.deepEqual(await cut(), [], "nothing is cut off at the side");
 
+  for (const [key, row] of [["ArrowDown", "Find a place"], ["ArrowUp", "Walk the harbor"], ["ArrowUp", "GitHub"], ["ArrowDown", "Walk the harbor"]]) {
+    await page.keyboard.press(key);
+    assert.equal(await focus(), row, `${key} moves along the start menu and wraps, as in the approved preview`);
+  }
+
   for (let step = 0; step < 6; step++) await page.keyboard.press("Tab");
   assert.equal(await focus(), "Settings");
   await page.evaluate(() => {

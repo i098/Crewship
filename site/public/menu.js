@@ -152,6 +152,14 @@ ${controls("touch", [["Left pad", "Walk"], ["Drag", "Look around"], ["Tap a numb
     });
   }
 
+  menu.addEventListener("keydown", (event) => {
+    const step = { ArrowDown: 1, ArrowUp: -1 }[event.key];
+    if (!step) return;
+    event.preventDefault();
+    const items = [...menu.querySelectorAll("nav :is(a, button)")];
+    items[(items.indexOf(event.target) + step + items.length) % items.length].focus();
+  });
+
   addEventListener("keydown", (event) => {
     if (event.key !== "Escape" || !panels.top) return;
     event.preventDefault();
