@@ -177,6 +177,31 @@ Its `on` switch is off.
 While on, the scene draws no sign or mini map and opens no start menu of its own, and the stage gets `harbor:frame` and `harbor:menu` events.
 To try it, set `window.harbor = { on: true }` before `harbor.js` runs.
 
+### Signs, mini map, places and buttons
+
+[places.js](public/places.js) and [places.css](public/places.css) draw them while the switch is on:
+one sign at a time, a mini map with a direction arrow, the list of 20 numbered places in five groups,
+the walking bar and the Menu, Places and Sound buttons.
+A place has the same number on the map, the list, its sign and the scene.
+`M` opens the list, `N` walks to the next place and `U` turns the sound on or off.
+To open the list from another script, send the stage a `harbor:places` event or click `#places-open`.
+
+`public/places-map.js` is generated: the outlines of the harbor, the pin of each place and the spot you stand on to see it.
+The scene picks up the spots as `window.harbor.stands`, so arriving faces the place instead of a wall.
+After you move or add anything in the scene, run these; `tests/test_harbor_places.py` fails until you do.
+
+```sh
+python3 site/build.py
+bun install --cwd site/map --frozen-lockfile
+bun run --cwd site/map generate   # several minutes
+```
+
+A new place also needs its name, group and sentence in `TOUR` in `places.js`.
+`node site/places-check.mjs` checks the parts in Playwright Chromium, with `playwright` and `@axe-core/playwright` installed
+under `site` as for the other browser checks: keyboard use, enter and exit animations, reduced motion,
+accessible names, fit at phone and computer sizes with larger text, and the plain links without scripts.
+CI runs it after the other two.
+
 ## Content from the repository
 
 `build.py` (Python standard library) copies `public/` to `dist/` and fills the points of interest from the README's Features list and More docs row and from `docs/features.md`.

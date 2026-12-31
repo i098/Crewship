@@ -3178,8 +3178,11 @@ function standFor(a) {
 }
 // Walks to a point of interest along the roads (or jumps there with reduced motion), then faces it.
 let walkPath = [], walkTo = null;
+function standAt(id) {
+  return (hook?.on && hook.stands?.[id]) || standFor(anchors[id]);
+}
 function go(id) {
-  const stand = standFor(anchors[id]);
+  const stand = standAt(id);
   setMap(0); moved = true; dirty = true; jumped = null;
   walkPath = []; walkTo = null;
   if (!stand) return;
@@ -4212,6 +4215,7 @@ if (PAGE) {
   };
   // Grid links open on desktop and touch without starting mouse look.
   canvas.addEventListener("click", (e) => {
+    if (hook?.on) { stage.focus({ preventScroll: true }); return; }
     const link = signHit(e.clientX, e.clientY);
     if (link) { link.click(); return; }
     const cell = mapMode ? -1 : cellAt(e.clientX, e.clientY), id = cell >= 0 ? SP[cell] : null;
@@ -4237,7 +4241,7 @@ if (PAGE) {
   document.addEventListener("mousemove", (e) => {
     if (!exploring || menu.open || settings.open) return;
     if (document.pointerLockElement === stage) look(e.movementX, e.movementY, 0.0022);
-    else { hoverAim(e.clientX, e.clientY); hoverMap(e.clientX, e.clientY); }
+    else if (!hook?.on || e.target === canvas) { hoverAim(e.clientX, e.clientY); hoverMap(e.clientX, e.clientY); }
   });
   const steer = (e) => {
     const r = pad.getBoundingClientRect(), half = r.width / 2;
@@ -4253,7 +4257,7 @@ if (PAGE) {
     if (e.target.closest("a, button") || signHit(e.clientX, e.clientY)) return;
     moved = true; dirty = true;
     if (tapMap(e.clientX, e.clientY)) return;
-    if (e.pointerType === "mouse") return;
+    if (e.pointerType === "mouse" && !hook?.on) return;
     if (pad.contains(e.target)) {
       padId = e.pointerId; steer(e);
     } else { lookId = e.pointerId; lastX = e.clientX; lastY = e.clientY; }
@@ -4436,7 +4440,7 @@ if (PAGE) {
 }
 function jumpTo(id) {
   if (interior) crossInto(null, {});
-  const stand = standFor(anchors[id]);
+  const stand = standAt(id);
   if (!stand) return;
   walkPath = []; walkTo = null; moved = dirty = true;
   [me.x, me.z] = stand;

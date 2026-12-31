@@ -1,0 +1,1 @@
+- The crewship.si new look gets its signs, mini map, list of 20 numbered places, walking bar and Menu, Places and Sound buttons, still switched off.
