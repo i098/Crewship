@@ -18,9 +18,9 @@ let
     );
 
   envLine = name: value:
-    let assignment = "${name}=${toString value}";
+    let assignment = "${name}=${lib.replaceStrings [ "%" ] [ "%%" ] (toString value)}";
     in
-    if builtins.match ".*[[:space:]\"\\\\].*" assignment == null
+    if builtins.match ".*[[:space:]\"'\\\\].*" assignment == null
     then "Environment=${assignment}"
     else "Environment=\"${lib.escape [ "\"" "\\" ] assignment}\"";
 

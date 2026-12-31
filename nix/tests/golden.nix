@@ -533,7 +533,7 @@ EOF
   };
   spacedGuardHome = home-manager.lib.homeManagerConfiguration {
     inherit pkgs;
-    modules = [ ../home/crew.nix (host (roles.fleet // { workspace = "/srv/my work"; })) ];
+    modules = [ ../home/crew.nix (host (roles.fleet // { workspace = "/srv/my 50% work"; })) ];
   };
   guardEnvQuotedCheck =
     let
@@ -543,7 +543,7 @@ EOF
       env = builtins.filter (lib.hasPrefix "Environment=") lines;
       unquoted = builtins.filter (l: lib.hasInfix " " l && !(lib.hasPrefix ''Environment="'' l)) env;
     in
-    if unquoted == [ ] && builtins.elem ''Environment="FM_HOME=/srv/my work/firstmate"'' env
+    if unquoted == [ ] && builtins.elem ''Environment="FM_HOME=/srv/my 50%% work/firstmate"'' env
     then pkgs.runCommand "crewship-guard-env-quoted" { } "touch $out"
     else throw "guard units split a value at a space: ${lib.concatStringsSep "; " unquoted}";
   fleetEtc = systemConfigs.fleet.config.environment.etc;
