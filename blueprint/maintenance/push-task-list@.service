@@ -1,0 +1,6 @@
+[Unit]
+Description=Send the open and closed task list to %i
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/bin/push-task-list %i
