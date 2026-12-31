@@ -109,6 +109,9 @@ async function parts(name, options) {
   }
   await inside(page, [".cs-hud .here", ".cs-hud .tools", ".cs-hud .mini", ".cs-hud .cs-hint"]);
   await accessible(page, ".cs-hud");
+  await page.evaluate(() => window.harbor.jump("cabin"));
+  await shown(page, ".cs-sign");
+  await gone(page, ".cs-hint");
 
   await page.locator("#places-open").focus();
   await forget(page);

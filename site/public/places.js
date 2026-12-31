@@ -76,20 +76,16 @@ async function start() {
   const touch = matchMedia("(pointer: coarse)");
   const calm = () => getComputedStyle(document.documentElement).getPropertyValue("--cs-k").trim() === "0";
 
-  let places = [], byId = new Map();
-  function readPlaces() {
-    const listed = new Map(harbor.places.map((p) => [p.id, p]));
-    places = TOUR.flatMap(([id, area, name, text], n) => {
-      const real = listed.get(id);
-      if (!real) return [];
-      const version = id === "office" && real.title.match(/v\d[\w.]*/)?.[0].slice(1);
-      const href = real.href;
-      const action = ACTIONS[id] || (new URL(href, location.href).pathname.startsWith("/docs/") ? "Read the guide" : "Open on GitHub");
-      return [{ ...real, number: n + 1, area, name, text: version ? `Version ${version} is the latest.` : text, action }];
-    });
-    byId = new Map(places.map((p) => [p.id, p]));
-  }
-  readPlaces();
+  const listed = new Map(harbor.places.map((p) => [p.id, p]));
+  const places = TOUR.flatMap(([id, area, name, text], n) => {
+    const real = listed.get(id);
+    if (!real) return [];
+    const version = id === "office" && real.title.match(/v\d[\w.]*/)?.[0].slice(1);
+    const href = real.href;
+    const action = ACTIONS[id] || (new URL(href, location.href).pathname.startsWith("/docs/") ? "Read the guide" : "Open on GitHub");
+    return [{ ...real, number: n + 1, area, name, text: version ? `Version ${version} is the latest.` : text, action }];
+  });
+  const byId = new Map(places.map((p) => [p.id, p]));
   const nextOf = (id) => places[(places.findIndex((p) => p.id === id) + 1) % places.length];
 
   const mapX = (x) => (x - MAP.origin[0]) * MAP.scale;
@@ -170,6 +166,8 @@ async function start() {
       void signBody.offsetWidth;
     }
     delete signBody.dataset.swap;
+    hinted = true;
+    hide(hint);
     show(sign);
     hud.dataset.sign = "";
     if (focused) $(".main", signBody).focus({ preventScroll: true });
