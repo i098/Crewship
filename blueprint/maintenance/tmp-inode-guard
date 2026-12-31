@@ -20,7 +20,7 @@ command -v quota >/dev/null || { echo "$LOG_TAG: quota is not installed" >&2; ex
 
 account_block_use() {
   local uid
-  find "$TMP_ROOT" -mindepth 1 -maxdepth 1 -printf '%U\n' | sort -u | while read -r uid; do
+  find "$TMP_ROOT" -ignore_readdir_race -mindepth 1 -maxdepth 1 -printf '%U\n' | sort -u | while read -r uid; do
     { quota -u -w -p --filesystem="$TMP_ROOT" "$uid" || true; } | awk -v uid="$uid" '
       NR > 2 && $4 > 0 { used = $2 + 0; printf "%d %d %d %d\n", used * 100 / $4, uid, used / 1024, $4 / 1024 }'
   done

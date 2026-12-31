@@ -474,6 +474,23 @@ def test_block_use_alone_removes_throwaway_entries(tmp_path: Path) -> None:
     assert not entry.exists()
 
 
+def test_entries_that_vanish_during_the_listing_do_not_stop_the_warning(tmp_path: Path) -> None:
+    dirs = _dirs(tmp_path)
+    settings, sent = _alert_settings(tmp_path, dirs[3])
+    churn = subprocess.Popen(
+        ["/bin/sh", "-c", 'cd "$1" && while :; do touch $(seq 1500); rm -f $(seq 1500); done', "churn", str(dirs[0])],
+        stderr=subprocess.DEVNULL,
+    )
+    try:
+        for _ in range(4):
+            result = _run_guard(*dirs, percent="1%", used_mib=28_705, env_extra=settings)
+            assert result.returncode == 0, result.stderr
+    finally:
+        churn.kill()
+        churn.wait()
+    assert "28705 of 32768 MiB (87%)" in sent.read_text(encoding="utf-8")
+
+
 def test_unlimited_account_is_ignored(tmp_path: Path) -> None:
     dirs = _dirs(tmp_path)
     entry = _populate_entry(dirs[0], "cf-sandbox.free")
