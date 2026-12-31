@@ -1,0 +1,95 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Crewship <noreply@example.invalid>
+Date: Thu, 31 Dec 2026 02:31:17 +0000
+Subject: [PATCH] fix(session-start): bound the complete digest after
+ compaction
+
+The startup memory setting limits three files, not the recovery or wake
+digest. Keep whole leading lines and save the rest with the original
+output before the transport can discard it.
+---
+ bin/fm-compact-digest.py   | 52 ++++++++++++++++++++++++++++++++++++++
+ bin/fm-sessionstart-run.sh |  9 +++++--
+ 2 files changed, 59 insertions(+), 2 deletions(-)
+ create mode 100644 bin/fm-compact-digest.py
+
+diff --git a/bin/fm-compact-digest.py b/bin/fm-compact-digest.py
+new file mode 100644
+index 0000000..e513856
+--- /dev/null
++++ b/bin/fm-compact-digest.py
+@@ -0,0 +1,52 @@
++import shutil
++import sys
++import tempfile
++import time
++from contextlib import suppress
++from pathlib import Path
++
++OPERATIONAL_HEADER_RESERVE = 64
++LIMIT = 48 * 1024 - OPERATIONAL_HEADER_RESERVE
++
++
++def compact(source, state):
++    probe = source.read(LIMIT + 1)
++    text = probe.decode(errors="replace").encode()
++    if len(text) <= LIMIT:
++        return text
++
++    snapshot = None
++    try:
++        with tempfile.NamedTemporaryFile(
++            dir=state, prefix=".compact-digest-", suffix=".txt", delete=False
++        ) as snapshot:
++            snapshot.write(probe)
++            shutil.copyfileobj(source, snapshot)
++    except OSError:
++        if snapshot:
++            with suppress(OSError):
++                Path(snapshot.name).unlink()
++        while source.read(65536):
++            pass
++        return (
++            b"DIGEST TRUNCATED: could not save the full digest. Stay read-only. "
++            b"Check storage and rerun bin/fm-sessionstart-run.sh --source compact before acting.\n"
++        )
++
++    cutoff = time.time() - 7 * 86400
++    for old in state.glob(".compact-digest-*.txt"):
++        with suppress(OSError):
++            if old.lstat().st_mtime < cutoff:
++                old.unlink()
++
++    notice = (
++        "DIGEST TRUNCATED: treat omitted sections as unread, even if marked complete.\n"
++        "Check the WAKE QUEUE and final status before acting. Never acknowledge unread wakes.\n"
++        f"Full digest: {snapshot.name}\n"
++    ).encode()
++    end = text.rfind(b"\n", 0, LIMIT - len(notice)) + 1
++    return notice + text[:end]
++
++
++if __name__ == "__main__":
++    sys.stdout.buffer.write(compact(sys.stdin.buffer, Path(sys.argv[1])))
+diff --git a/bin/fm-sessionstart-run.sh b/bin/fm-sessionstart-run.sh
+index f79c60e..860d062 100755
+--- a/bin/fm-sessionstart-run.sh
++++ b/bin/fm-sessionstart-run.sh
+@@ -142,10 +142,15 @@ case "$SOURCE" in
+     exec "$SCRIPT_DIR/fm-sessionstart-nudge.sh"
+     ;;
+   clear|compact)
++    set -- --source "$SOURCE"
+     if session_start_completed; then
+-      "$SCRIPT_DIR/fm-session-start.sh" --reemit --source "$SOURCE" || true
++      set -- --reemit "$@"
++    fi
++    if [ "$SOURCE" = compact ]; then
++      "$SCRIPT_DIR/fm-session-start.sh" "$@" | python3 -I "$SCRIPT_DIR/fm-compact-digest.py" "$STATE" ||
++        printf 'DIGEST TRUNCATED: could not filter startup output. Stay read-only and check Python 3.\n'
+     else
+-      "$SCRIPT_DIR/fm-session-start.sh" --source "$SOURCE" || true
++      "$SCRIPT_DIR/fm-session-start.sh" "$@" || true
+     fi
+     ;;
+   *)
