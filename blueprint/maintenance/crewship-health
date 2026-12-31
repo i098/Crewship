@@ -54,11 +54,14 @@ check_unit() {
       [[ ${props[ConditionResult]-} == no && ${props[ConditionTimestampMonotonic]:-0} != 0 ]] && return 0
       [[ $unit == *.slice || ( $unit == *@*.* && ${props[UnitFileState]-} != enabled ) ]] && return 0
       runner_on_hold "$unit" && return 0 ;;
+    deactivating)
+      [[ ${props[Type]-} == oneshot && ${props[RemainAfterExit]-} == no && ${props[Result]-} == success ]] && return 0
+      fail "$unit is $state (${props[Result]-unknown result})" ;;
   esac
   fail "$unit is $state"
 }
 
-states=$(systemctl show -p Id,LoadState,ActiveState,UnitFileState,Type,RemainAfterExit,ConditionResult,ConditionTimestampMonotonic -- "${units[@]}") || fail 'cannot read managed unit states'
+states=$(systemctl show -p Id,LoadState,ActiveState,UnitFileState,Type,RemainAfterExit,Result,ConditionResult,ConditionTimestampMonotonic -- "${units[@]}") || fail 'cannot read managed unit states'
 [[ -n $states ]] || fail 'no managed unit states'
 declare -A props=()
 while IFS='=' read -r key value; do
