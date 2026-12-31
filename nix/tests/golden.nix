@@ -884,6 +884,36 @@ PY
   };
   memoryCapsHomeCheckData = pkgs.writeText "memory-caps-home-check" memoryCapsHome.config.home.activation.checkRexMemoryCap.data;
   memoryCapsHomeApplyData = pkgs.writeText "memory-caps-home-apply" memoryCapsHome.config.home.activation.applyRexMemoryCaps.data;
+  memoryCapsParityCheck =
+    let
+      steps = lib.genList (i: i - 2) 5;
+      spread = lib.genList (i: 512 + i * i * 911) 40;
+      sizes = lib.concatMap (kink: map (step: kink + step) steps) [ 2048 3938 12800 25600 252062 ] ++ spread;
+      expected = map (memtotal_mb:
+        let c = memoryCapsLib.compute { inherit memtotal_mb; swaptotal_mb = 0; };
+        in "${toString memtotal_mb} " + (if c.enoughRam
+          then "reserve=${toString c.reserveMiB} user_max=${toString c.userMaxMiB} tmpfs_max=${toString c.tmpfsMaxMiB} early_margin=${toString c.earlyoomMarginMiB} alert_margin=${toString c.alertMarginMiB}"
+          else "too-little")) sizes;
+    in
+    pkgs.runCommand "crewship-memory-caps-parity" { } ''
+      mkdir -p root/proc
+      echo 'tmpfs /tmp tmpfs rw 0 0' > root/proc/mounts
+      while read -r size want; do
+        printf 'MemTotal: %s kB\nSwapTotal: 0 kB\n' "$((size * 1024))" > root/proc/meminfo
+        if CREWSHIP_MEMORY_GUARD_SYSTEMCTL=true bash -x ${../../blueprint}/maintenance/crewship-memory-guard-install \
+          --root "$PWD/root" --user crew --dry-run > log 2>&1; then
+          got=$(for name in reserve user_max tmpfs_max early_margin alert_margin; do
+            sed -nE "s/^\++ ($name=[0-9]+)\$/\1/p" log | tail -1
+          done | paste -sd' ')
+        elif grep -q 'too little' log; then
+          got=too-little
+        else
+          cat log >&2; exit 1
+        fi
+        [ "$got" = "$want" ] || { echo "$size MiB: Nix gives '$want', the installer gives '$got'" >&2; exit 1; }
+      done < ${pkgs.writeText "memory-caps-expected" (lib.concatMapStrings (line: line + "\n") expected)}
+      touch $out
+    '';
   memoryCapsCheck =
     let
       enabled = memoryCapsSystem.config;
@@ -2617,6 +2647,7 @@ in
     bad-host-assertions = badHostCheck;
     rust-ram-disk = rustRamDiskCheck;
     memory-caps = memoryCapsCheck;
+    memory-caps-parity = memoryCapsParityCheck;
     tmp-hardening = tmpHardeningCheck;
     firewall-bounded-check = firewallBoundedCheck;
     native-units-check = nativeUnitsCheck;
