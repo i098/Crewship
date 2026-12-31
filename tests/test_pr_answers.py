@@ -1,12 +1,15 @@
 import itertools
+import json
 import os
 import subprocess
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from unittest import mock
 
 import pytest
 import yaml
-from test_pr_body import TEMPLATE, checker
+from test_pr_body import TEMPLATE, VALID_BODY, checker
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -86,7 +89,7 @@ def branch(tmp_path, *changes):
     return repo
 
 
-def run_check(repo, body, *, batch=True):
+def run_check(repo, body, *, batch=True, api="http://127.0.0.1:9"):
     """Run the workflow's own check step on base..HEAD of repo, as on an Infinitary batch branch."""
     return subprocess.run(
         ["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", check_step()["run"]],
@@ -95,6 +98,7 @@ def run_check(repo, body, *, batch=True):
             **os.environ,
             "GIT_DIR": str(repo / ".git"),
             "GIT_WORK_TREE": str(repo),
+            "GITHUB_API_URL": api,
             "PR_BODY": body,
             "PR_TITLE": "merge 2 approved changes",
             "PR_BASE": "base",
@@ -279,3 +283,114 @@ def test_a_batch_whose_base_lacks_the_rule_passes_without_answers_files(tmp_path
         git("commit", "--allow-empty", "-m", SECOND)
         errors = checker.answers_errors("base", "HEAD", TEMPLATE, each_commit=True)
     assert errors == [f"{SECOND}: this commit adds no pr.d/**/*.md answers file."]
+
+
+OUTSIDE = "fix(omp): cap the memory view added after a compaction"
+UNANSWERED = "this commit adds no pr.d/**/*.md answers file."
+PICTURES = """
+## Review evidence
+
+![Before](https://github.com/user-attachments/assets/347457ab-5159-470e-913b-b2023f215541)
+![After](https://github.com/user-attachments/assets/347457ab-5159-470e-913b-b2023f215542)
+"""
+
+
+@pytest.fixture
+def pull_requests():
+    pulls = {}
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            pull = pulls.get(self.path)
+            self.send_response(200 if pull else 404)
+            self.end_headers()
+            self.wfile.write(json.dumps(pull or {}).encode())
+
+        def log_message(self, *args):
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    pulls["url"] = f"http://127.0.0.1:{server.server_port}"
+    yield pulls
+    server.shutdown()
+    server.server_close()
+
+
+def merge_outside(repo, *, marked=True, files=None):
+    def git(*args):
+        return subprocess.run(
+            ["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@t", *args],
+            check=True, capture_output=True, text=True,
+        ).stdout.strip()
+
+    git("checkout", "-b", "outside", "base")
+    for path, text in (files or {"omp.ts": "x\n"}).items():
+        (repo / path).parent.mkdir(parents=True, exist_ok=True)
+        (repo / path).write_text(text)
+        git("add", path)
+    git("commit", "-m", OUTSIDE)
+    git("commit", "--allow-empty", "-m", "test(omp): cover the cap")
+    head = git("rev-parse", "HEAD")
+    git("checkout", "main")
+    trailer = "\n\nInfinitary-Outside-Pull-Request: someone/Crewship#2006" if marked else ""
+    git("merge", "--no-ff", "-m", OUTSIDE + trailer, "outside")
+    return head
+
+
+def serve(pull_requests, head, body):
+    pull_requests["/repos/i098/Crewship/pulls/2006"] = {"head": {"sha": head}, "body": body}
+
+
+@pytest.fixture(autouse=True)
+def crewship_repository(monkeypatch):
+    monkeypatch.setenv("GITHUB_REPOSITORY", "i098/Crewship")
+
+
+@pytest.mark.parametrize("own_answered", [True, False], ids=["own answered", "own unanswered"])
+@pytest.mark.parametrize(
+    "outside", ["filled", "blank", "unticked", "moved", "unreadable", "unmarked"]
+)
+def test_an_outside_pull_request_answers_only_in_its_own_filled_body(
+    outside, own_answered, pull_requests, tmp_path
+):
+    files = {"pr.d/own.md": FIRST_ANSWERS} if own_answered else {"own.py": "x\n"}
+    repo = branch(tmp_path, (FIRST, files))
+    head = merge_outside(repo, marked=outside != "unmarked")
+    tests_item = "- [x] Tests pass (`uv run pytest`)."
+    body = {"blank": None, "unticked": VALID_BODY.replace(tests_item, tests_item.replace("x", " ", 1))}
+    if outside != "unreadable":
+        serve(pull_requests, "0" * 40 if outside == "moved" else head, body.get(outside, VALID_BODY))
+    result = run_check(repo, BATCH, api=pull_requests["url"])
+    expected = {
+        "filled": [],
+        "blank": ["#2006: Start the body with Closes #N"],
+        "unticked": ["#2006: Check the completed item or add Not applicable: <reason>: Tests pass"],
+        "moved": ["#2006: the batch does not merge this pull request's current head."],
+        "unreadable": ["#2006: cannot read the pull request: HTTP Error 404"],
+        "unmarked": [f"{OUTSIDE}: {UNANSWERED}", f"test(omp): cover the cap: {UNANSWERED}"],
+    }[outside] + ([] if own_answered else [f"{FIRST}: {UNANSWERED}"])
+    assert result.returncode == (1 if expected else 0), result.stderr
+    for error in expected:
+        assert error in result.stderr
+    assert (f"{FIRST}: {UNANSWERED}" in result.stderr) != own_answered
+    assert (f"{OUTSIDE}: {UNANSWERED}" in result.stderr) == (outside == "unmarked")
+
+
+@pytest.mark.parametrize("own_ui", [False, True], ids=["outside screen", "both screens"])
+@pytest.mark.parametrize("pictured", [True, False], ids=["pictures", "no pictures"])
+def test_an_outside_screen_change_shows_its_pictures_in_its_own_body(
+    pictured, own_ui, pull_requests, tmp_path
+):
+    own = {"pr.d/own.md": FIRST_ANSWERS}
+    if own_ui:
+        own["site/public/own.css"] = "body { color: red; }\n"
+    repo = branch(tmp_path, (FIRST, own))
+    head = merge_outside(repo, files={"site/public/outside.css": "body { color: blue; }\n"})
+    serve(pull_requests, head, VALID_BODY + (PICTURES if pictured else ""))
+    result = run_check(repo, BATCH, api=pull_requests["url"])
+    missing = "Include exactly one ## Review evidence section."
+    errors = result.stderr.splitlines()
+    assert (missing in errors) == own_ui, result.stderr
+    assert (f"#2006: {missing}" in errors) != pictured, result.stderr
+    assert result.returncode == (0 if pictured and not own_ui else 1)
