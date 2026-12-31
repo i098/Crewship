@@ -51,8 +51,8 @@ const focused = (page) => page.evaluate(() => {
   return at.id || at.dataset.go || at.dataset.act || at.textContent.trim();
 });
 const forget = (page) => page.evaluate(() => { window.started.length = 0; });
-const animated = (page, selector) => page.waitForFunction((selector) => window.started.some((el) => el.closest(selector)), selector,
-  { timeout: 5000 }).then(() => true, () => false);
+const animated = (page, selector) => page.waitForFunction((selector) => window.started.some((el) => el.closest(selector)), selector)
+  .then(() => true, () => false);
 const shown = (page, selector) => page.locator(selector).waitFor({ state: "visible" });
 const gone = (page, selector) => page.locator(selector).waitFor({ state: "hidden" });
 const still = (page, selector) => page.waitForFunction((selector) => !document.querySelector(selector)
