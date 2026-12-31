@@ -107,14 +107,14 @@ async function start() {
 <div class="cs-pins" aria-hidden="true">${places.map((p) => `<button type="button" tabindex="-1" class="wp" data-go="${p.id}"><b>${p.number}</b><span>${escape(p.name)}</span></button>`).join("")}</div>
 <section class="cs-sign" aria-label="Sign" aria-live="polite" hidden data-state="closed"><div class="sg"></div></section>
 <p class="here"><span>You are here</span> <b>On the dock</b></p>
-<div class="tools" role="toolbar" aria-label="Harbor"></div>
+<div class="tools" role="group" aria-label="Harbor"></div>
 <button type="button" class="mini" data-act="places" aria-label="${places.length} places: open the map and the list">${drawMap(false)}<span>${places.length} places</span></button>
 <div class="cs-route" hidden data-state="closed"><i class="prog" aria-hidden="true"><i></i></i><span class="way">${icon("arrow")}</span><span class="rt" role="status"></span><button type="button" data-act="skip">Skip ahead</button><button type="button" data-act="stop">Stop</button></div>
 <p class="cs-hint" hidden data-state="closed"><span>${touch.matches ? "Drag to look. Use the left pad to walk. Tap a number to go there." : "Drag to look. Arrow keys walk. Click a number to go there."}</span><button type="button" data-act="hint" aria-label="Hide this hint">${icon("close")}</button></p>
 <div class="cs-dim" aria-hidden="true"></div>
 </div>`);
 
-  const listing = element(`<dialog class="cs cs-places" aria-labelledby="cs-places-title" data-state="closed">
+  const listing = element(`<dialog class="cs cs-places" aria-labelledby="cs-places-title" data-state="closed" closedby="any">
 <div class="pl">
 <div class="ph"><h2 id="cs-places-title">Places</h2><button type="button" class="x" data-act="close" aria-label="Close the list of places">${icon("close")}</button></div>
 <div class="find"><label for="cs-find">Find a place</label><input id="cs-find" type="search" autocomplete="off" spellcheck="false" placeholder="Type a name" aria-controls="cs-list"></div>
@@ -160,6 +160,7 @@ async function start() {
       if (turn !== signTurn) return;
     }
     const focused = signBody.contains(document.activeElement);
+    show(sign);
     signBody.innerHTML = `<p class="no"><b>${place.number}</b><span>${AREAS[place.area]}</span></p><h2>${escape(place.name)}</h2><p class="tx">${escape(place.text)}</p><div class="acts"><a class="main" target="_blank" rel="noopener" href="${escape(place.href)}">${place.action}</a><button type="button" data-go="${next.id}"><span>Next: ${escape(next.name)}</span>${icon("next")}</button></div>`;
     if (open) {
       signBody.dataset.swap = "in";
@@ -168,7 +169,6 @@ async function start() {
     delete signBody.dataset.swap;
     hinted = true;
     hide(hint);
-    show(sign);
     hud.dataset.sign = "";
     if (focused) $(".main", signBody).focus({ preventScroll: true });
     placeSign(harbor.view.marks.find((m) => m.id === id), true);
@@ -188,13 +188,13 @@ async function start() {
 
   function placeSign(mark, jump) {
     if (sign.hidden || matchMedia("(max-width: 700px), (max-height: 500px)").matches) { sign.style.translate = ""; return; }
-    const [width, height] = stageSize, w = sign.offsetWidth, h = sign.offsetHeight, mini = $(".mini");
+    const [width, height] = stageSize, w = sign.offsetWidth, h = sign.offsetHeight, mini = $(".mini"), flag = $(".here");
     const ax = mark ? mark.x : width / 2, ay = mark ? mark.y : height / 2;
     let x = ax + 70;
     if (x + w > width - 20) x = ax - 70 - w;
     x = Math.max(20, Math.min(width - w - 20, x));
     const foot = x + w > width - mini.offsetWidth - 32 ? mini.offsetHeight + 36 : 90;
-    const y = Math.max(70, Math.min(height - h - foot, ay - h * 0.62));
+    const y = Math.max(flag.offsetTop + flag.offsetHeight + 12, Math.min(height - h - foot, ay - h * 0.62));
     const [oldX, oldY] = sign.style.translate.split(" ").map(parseFloat);
     const ease = jump || Number.isNaN(oldX) ? 1 : 0.18;
     sign.style.translate = `${(ease === 1 ? x : oldX + (x - oldX) * ease).toFixed(1)}px ${(ease === 1 ? y : oldY + (y - oldY) * ease).toFixed(1)}px`;
@@ -230,9 +230,9 @@ async function start() {
       return;
     }
     walking = { id, total: 0, end: path[path.length - 1] };
+    show(route);
     $(".rt", route).innerHTML = `Walking to <b>${escape(byId.get(id).name)}</b>`;
     progress.style.transform = "scaleX(0)";
-    show(route);
   }
 
   async function flash(change) {
@@ -320,7 +320,7 @@ async function start() {
       const on = button.dataset.go === id;
       button.tabIndex = on ? 0 : -1;
       button.classList.toggle("on", on);
-      button.toggleAttribute("aria-current", on);
+      button.setAttribute("aria-current", on);
       if (on && focus) button.focus({ preventScroll: true });
       if (on && focus !== undefined) button.scrollIntoView({ block: "nearest" });
     }
@@ -394,7 +394,8 @@ async function start() {
 
   listing.addEventListener("cancel", (e) => { e.preventDefault(); closePlaces(); });
   listing.addEventListener("close", () => { if (listing.dataset.state === "open") { listing.showModal(); closePlaces(); } });
-  listing.addEventListener("pointerover", (e) => {
+  listing.addEventListener("pointermove", (e) => {
+    if (e.pointerType === "touch") return;
     const over = e.target.closest(".pr, .mp");
     const id = over && (over.dataset.go || over.dataset.id);
     if (id && id !== picked) choose(id);
