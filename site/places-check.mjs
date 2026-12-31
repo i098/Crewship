@@ -145,15 +145,6 @@ async function parts(name, options) {
   await gone(page, ".cs-places");
   assert.equal(await focused(page), "places-open", "focus did not return to the button");
 
-  await page.locator("#places-open").click();
-  await shown(page, ".cs-places");
-  await still(page, ".cs-places");
-  await forget(page);
-  await page.mouse.click(page.viewportSize().width - 3, page.viewportSize().height / 2);
-  assert(await animated(page, ".cs-places"), "a click outside the list gives no exit animation");
-  await gone(page, ".cs-places");
-  assert.equal(await focused(page), "places-open", "focus did not return after a click outside the list");
-
   await page.locator("#stage").focus();
   await page.keyboard.press("m");
   await shown(page, ".cs-places");

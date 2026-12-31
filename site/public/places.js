@@ -65,7 +65,7 @@ function element(html) {
   return template.content.firstElementChild;
 }
 
-async function start() {
+if (harbor?.on) {
   const { MAP, STANDS } = await import("./places-map.js");
   harbor.stands = STANDS;
 
@@ -114,7 +114,7 @@ async function start() {
 <div class="cs-dim" aria-hidden="true"></div>
 </div>`);
 
-  const listing = element(`<dialog class="cs cs-places" aria-labelledby="cs-places-title" data-state="closed" closedby="any">
+  const listing = element(`<dialog class="cs cs-places" aria-labelledby="cs-places-title" data-state="closed">
 <div class="pl">
 <div class="ph"><h2 id="cs-places-title">Places</h2><button type="button" class="x" data-act="close" aria-label="Close the list of places">${icon("close")}</button></div>
 <div class="find"><label for="cs-find">Find a place</label><input id="cs-find" type="search" autocomplete="off" spellcheck="false" placeholder="Type a name" aria-controls="cs-list"></div>
@@ -250,32 +250,35 @@ async function start() {
     return z > 13 ? "Harbor square" : x < -14 ? "The headland" : "On the dock";
   }
 
-  function frame() {
-    const player = harbor.player, { target, marks } = harbor.view;
-    stageSize = [stage.clientWidth, stage.clientHeight];
-    const [width, height] = stageSize;
+  function showWhere(player) {
     const at = area(player);
     if (here.textContent !== at) here.textContent = at;
     hud.toggleAttribute("data-room", !!player.room);
-    if (!player.room) {
-      const heading = Math.round((player.yaw * 180) / Math.PI);
-      for (const me of arrows) me.setAttribute("transform", `translate(${mapX(player.x).toFixed(1)} ${mapY(player.z).toFixed(1)}) rotate(${heading})`);
-    }
+    if (player.room) return;
+    const heading = Math.round((player.yaw * 180) / Math.PI);
+    for (const me of arrows) me.setAttribute("transform", `translate(${mapX(player.x).toFixed(1)} ${mapY(player.z).toFixed(1)}) rotate(${heading})`);
+  }
 
-    if (walking) {
-      if (player.to === walking.id) {
-        const points = [[player.x, player.z], ...player.path];
-        const left = points.slice(1).reduce((sum, p, i) => sum + Math.hypot(p[0] - points[i][0], p[1] - points[i][1]), 0);
-        walking.total ||= left;
-        progress.style.transform = `scaleX(${Math.max(0, 1 - left / walking.total).toFixed(3)})`;
-        const goal = byId.get(walking.id);
-        arrow.style.rotate = `${Math.round(((Math.atan2(goal.x - player.x, goal.z - player.z) - player.yaw) * 180) / Math.PI)}deg`;
-        const d = `M${points.map(([x, z]) => `${mapX(x).toFixed(0)} ${mapY(z).toFixed(0)}`).join("L")}`;
-        for (const trail of trails) trail.setAttribute("d", d);
-      } else if (Math.hypot(player.x - walking.end[0], player.z - walking.end[1]) < 0.5) arrive(walking.id);
-      else endWalk();
-    }
+  function showWay(player) {
+    const points = [[player.x, player.z], ...player.path];
+    const left = points.slice(1).reduce((sum, p, i) => sum + Math.hypot(p[0] - points[i][0], p[1] - points[i][1]), 0);
+    walking.total ||= left;
+    progress.style.transform = `scaleX(${Math.max(0, 1 - left / walking.total).toFixed(3)})`;
+    const goal = byId.get(walking.id);
+    arrow.style.rotate = `${Math.round(((Math.atan2(goal.x - player.x, goal.z - player.z) - player.yaw) * 180) / Math.PI)}deg`;
+    const d = `M${points.map(([x, z]) => `${mapX(x).toFixed(0)} ${mapY(z).toFixed(0)}`).join("L")}`;
+    for (const trail of trails) trail.setAttribute("d", d);
+  }
 
+  function followWalk(player) {
+    if (!walking) return;
+    if (player.to === walking.id) showWay(player);
+    else if (Math.hypot(player.x - walking.end[0], player.z - walking.end[1]) < 0.5) arrive(walking.id);
+    else endWalk();
+  }
+
+  function placePins(marks) {
+    const [width, height] = stageSize;
     const near = marks.filter((m) => byId.has(m.id) && m.distance < 30 && m.x > 14 && m.x < width - 14 && m.y > 14 && m.y < height - 14)
       .sort((a, b) => (b.id === shownSign) - (a.id === shownSign) || a.distance - b.distance);
     const put = new Map();
@@ -288,6 +291,32 @@ async function start() {
       pin.toggleAttribute("data-on", !!mark);
       pin.toggleAttribute("data-now", !!mark && pin.dataset.go === shownSign);
     }
+  }
+
+  function aimSign(target) {
+    clearTimeout(grace);
+    grace = 0;
+    if (target !== shownSign && target !== aimed) {
+      clearTimeout(dwell);
+      dwell = setTimeout(() => !walking && !menuUp() && aimed === target && showSign(target), 180);
+    }
+    aimed = target;
+  }
+
+  function leaveSign() {
+    if (aimed !== shownSign) aimed = null;
+    const busy = () => sign.matches(":hover, :focus-within");
+    if (shownSign && !grace && !busy() && performance.now() > hold) {
+      grace = setTimeout(() => { grace = 0; if (!busy()) hideSign(); }, 700);
+    }
+  }
+
+  function frame() {
+    const { target, marks } = harbor.view;
+    stageSize = [stage.clientWidth, stage.clientHeight];
+    showWhere(harbor.player);
+    followWalk(harbor.player);
+    placePins(marks);
     if (shownSign) placeSign(marks.find((m) => m.id === shownSign));
 
     if (!hinted && !menuUp()) {
@@ -295,21 +324,8 @@ async function start() {
       show(hint);
     }
     if (walking || menuUp()) return;
-    if (target && byId.has(target)) {
-      clearTimeout(grace);
-      grace = 0;
-      if (target !== shownSign && target !== aimed) {
-        clearTimeout(dwell);
-        dwell = setTimeout(() => !walking && !menuUp() && aimed === target && showSign(target), 180);
-      }
-      aimed = target;
-    } else {
-      if (aimed !== shownSign) aimed = null;
-      const busy = () => sign.matches(":hover, :focus-within");
-      if (shownSign && !grace && !busy() && performance.now() > hold) {
-        grace = setTimeout(() => { grace = 0; if (!busy()) hideSign(); }, 700);
-      }
-    }
+    if (target && byId.has(target)) aimSign(target);
+    else leaveSign();
   }
 
   const visibleRows = () => rows.filter((li) => !("off" in li.dataset));
@@ -409,12 +425,17 @@ async function start() {
     const first = visibleRows()[0];
     if (first) choose($(".pr", first).dataset.go, false);
   });
+  function arrowTo(key, at, count, typing) {
+    const to = { ArrowDown: at + 1, ArrowUp: at - 1, Home: typing ? undefined : 0, End: typing ? undefined : count - 1 }[key];
+    return to === undefined || !count ? undefined : (to + count) % count;
+  }
+
   listing.addEventListener("keydown", (e) => {
     if (e.altKey || e.ctrlKey || e.metaKey) return;
-    const typing = e.target === search, ids = visibleRows().map((li) => $(".pr", li).dataset.go), i = ids.indexOf(picked);
-    const to = { ArrowDown: i + 1, ArrowUp: i - 1, Home: typing ? undefined : 0, End: typing ? undefined : ids.length - 1 }[e.key];
+    const typing = e.target === search, ids = visibleRows().map((li) => $(".pr", li).dataset.go);
+    const to = arrowTo(e.key, ids.indexOf(picked), ids.length, typing);
     if (e.key === "Escape") closePlaces();
-    else if (to !== undefined && ids.length) choose(ids[(to + ids.length) % ids.length], !typing);
+    else if (to !== undefined) choose(ids[to], !typing);
     else if (e.key === "Enter" && typing && ids.length) goTo(picked);
     else if (e.code === "KeyM" && !typing) closePlaces();
     else return;
@@ -438,5 +459,3 @@ async function start() {
   });
   stage.addEventListener("harbor:places", () => openPlaces());
 }
-
-if (harbor?.on) start();
