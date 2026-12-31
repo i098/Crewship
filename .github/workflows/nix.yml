@@ -31,8 +31,16 @@ jobs:
         run: |
           nix build --no-link --print-build-logs .#blaze .#blaze-offline
           nix build --no-link --print-build-logs .#checks.x86_64-linux.system-manager-backups .#checks.x86_64-linux.system-manager-tmpfiles-reload
-          nix build --no-link --print-build-logs .#checks.x86_64-linux.nixos-host
-      - run: nix flake check --print-build-logs
+      - name: Check flake outputs and build non-VM checks
+        run: |
+          nix flake check --no-build
+          checks=$(nix eval --raw .#checks.x86_64-linux --apply '
+            checks: builtins.concatStringsSep "\n" (map
+              (name: ".#checks.x86_64-linux." + name)
+              (builtins.filter (name: name != "nixos-host") (builtins.attrNames checks)))
+          ')
+          mapfile -t check_targets <<< "$checks"
+          nix build --no-link --print-build-logs "${check_targets[@]}"
       - name: Build every package and smoke check its output
         run: |
           # Data, skill, library, and non-CLI packages excused from --help checks.
@@ -58,10 +66,26 @@ jobs:
             printf '%s\n' "$help_out" | head -n 3
           done
 
+  nixos-host:
+    name: nixos-host check
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: DeterminateSystems/nix-installer-action@3138316df39ed29be04236d7ffc686fa525866aa # v23
+        with:
+          extra-conf: |
+            extra-substituters = https://pub-e320d05b07bb4ef7a14eb2b68889e382.r2.dev?priority=50
+            extra-trusted-public-keys = crewship-nix-cache-1:ouFNR1IKQcR4oZ4UeI32Xc52pjdikveKCm5hiVNaJvw= crewship-nix-cache-2:nTks//ri3Ztbj2SOOSTmuknZLAekDhu22RSkPcozDVM=
+            http-connections = 2
+            fallback = true
+      - name: Build nixos-host
+        run: nix build --no-link --print-build-logs .#checks.x86_64-linux.nixos-host
+
   cache:
     # Only main writes the cache; pull requests and forks never see the secrets.
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    needs: build
+    needs: [build, nixos-host]
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
