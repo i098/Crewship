@@ -12,12 +12,15 @@
 <meta property="og:description" content="Learn how the Crewship harbor draws a walkable text scene with ray casting, a 2D canvas, and web workers.">
 <meta property="og:image" content="https://crewship.si/og.png">
 <meta name="twitter:card" content="summary_large_image">
-<meta name="theme-color" content="#0a0f1c">
+<meta name="theme-color" content="#eef4f2">
 <link rel="icon" href="favicon.svg" type="image/svg+xml">
 <link rel="apple-touch-icon" href="apple-touch-icon.png">
-<link rel="stylesheet" href="harbor.css">
+<link rel="stylesheet" href="/look.css">
+<link rel="stylesheet" href="/pages.css">
 </head>
-<body class="how">
+<body class="cs">
+<header class="bar"></header>
+<main class="prose">
 <pre aria-hidden="true">
         |>
        _|_            how this is built
@@ -26,15 +29,15 @@
 ~~~\_________/~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 </pre>
 <h1>How this harbor is built</h1>
-<p class="lede">Drawn natively. Every frame is maths per character.</p>
+<p class="lead">Drawn natively. Every frame is maths per character.</p>
 
-<section class="post">
+<section>
 <h2>1. No engine. No WebGL. No 3D models.</h2>
 <p>One plain JS file draws on a 2D canvas. That is all.</p>
 <pre aria-hidden="true">harbor.js  -->  2D canvas  -->  text</pre>
 </section>
 
-<section class="post">
+<section>
 <h2>2. One ray per character</h2>
 <p>Each character cell asks: what do I see first, looking through me?</p>
 <pre aria-hidden="true">          +---+---+---+
@@ -46,7 +49,7 @@
  RAY > HIT > LIGHT > GLYPH > COLOUR</pre>
 </section>
 
-<section class="post">
+<section>
 <h2>3. Shapes are formulas, not meshes</h2>
 <p>A ray solves each formula to find where it touches. No triangles.</p>
 <div class="shapes">
@@ -77,7 +80,7 @@
 <p>Sea and island are height fields. Sails are curved cloth. Grass and spray are dots.</p>
 </section>
 
-<section class="post">
+<section>
 <h2>4. Big things are many small shapes</h2>
 <p>The ship is 169 shapes. The whole scene is 444. A ray still tests about one.</p>
 <pre aria-hidden="true">444 shapes in the scene
@@ -96,7 +99,7 @@
   it enters, nearest first</pre>
 </section>
 
-<section class="post">
+<section>
 <h2>5. Light picks the character</h2>
 <p>Moon, lamps and the lighthouse beam add up. Brighter spot, denser glyph.</p>
 <pre aria-hidden="true">   *###*+=~
@@ -113,7 +116,7 @@
 <p>A shadow ray per lamp. A solid in the way means no light. Colour is the material, in 8 brightness levels.</p>
 </section>
 
-<section class="post">
+<section>
 <h2>6. Cost is the cell count, on every core</h2>
 <p>Rays per frame at the default glyph size. Bigger screen, more cells, until the cell cap holds 4K down.</p>
 <pre aria-hidden="true">iPhone ###                           15,194
@@ -123,7 +126,7 @@
 <p>On a desktop, web workers cast and draw bands of rows on the other cores. Desktops keep every row and every shadow, and never grow glyphs. Only a slow phone turns shadows off, then grows glyphs up to 1.5x.</p>
 </section>
 
-<section class="post">
+<section>
 <h2>7. How you move</h2>
 <p>You walk in 10 cm hops. Before each hop the page asks two questions.</p>
 <pre aria-hidden="true">  hop 10 cm
@@ -138,7 +141,7 @@
 <p>Is there ground, and is it no more than 0.6 m above or below the last hop? Is a solid in the way between 0.3 m and 1.7 m above your feet? Each solid is an invisible box, 25 cm wider on every side. A yes to either stops you on the spot.</p>
 </section>
 
-<section class="post">
+<section>
 <h2>8. Where everything lives</h2>
 <p>In one fixed list in memory. The page loads no models and no pictures. Only the sound loops are fetched.</p>
 <pre aria-hidden="true">harbor.js starts
@@ -151,7 +154,7 @@
 <p>Each shape is a box plus a formula. The list is built once and never reloaded. The sea and the clouds are formulas, worked out for each ray. The hills and roads are formulas sampled once onto a grid. Trees and grass come from fixed seeds, so they stand in the same place on every visit.</p>
 </section>
 
-<section class="post">
+<section>
 <h2>9. See-through windows</h2>
 <p>A window is an opening that a room shares with the wall around it. A ray goes through it and carries on.</p>
 <pre aria-hidden="true">  outside      wall        room
@@ -165,7 +168,7 @@
 <p>The ray carries on from where the room stands in the scene. So a room shows through its panes and the outside shows through its openings. The page looks at the far side only for the screen area of the openings. No window has its own drawing pass.</p>
 </section>
 
-<section class="post">
+<section>
 <h2>10. Zoom changes the detail</h2>
 <p>Zoom out with <kbd>Ctrl</kbd>/<kbd>Cmd</kbd> <kbd>&minus;</kbd> for more, finer characters. Zoom in with <kbd>+</kbd> for bigger ones and a lighter load. Chromium and WebKit behave the same.</p>
 <pre aria-hidden="true">zoom   50%  ######################  72,000
@@ -177,6 +180,7 @@ zoom  300%  ##                        8,000</pre>
 
 <details>
 <summary>All the detail (long)</summary>
+<div>
 <h3>Cells per screen</h3>
 <p>One ray per cell, plus shadow rays for lit cells. Glyphs are 0.9 of the old 6.5 to 11 px range up to 2560 by 1440 CSS pixels, and taller above that, because the cell cap is 76,000 and falls with the square root of the stage area above 2560 by 1440 (about 51,000 cells at 3840 by 2160). Cells are whole device pixels. The counts assume a glyph 0.6 times as wide as tall, a 393 by 852 phone at pixel ratio 3, and desktops at pixel ratio 1. Frame time depends on the device, so it is not listed here.</p>
 <div class="scroll"><table>
@@ -349,7 +353,9 @@ zoom  300%  ##                        8,000</pre>
   <li><b>Deploy.</b> See the <a href="https://github.com/i098/Crewship/tree/main/site/#deploy" target="_blank" rel="noopener">deployment guidance</a>.
   The page has no runtime dependencies; nothing in <code>site/</code> reaches a Crewship host or worker image.</li>
 </ul>
+</div>
 </details>
 <p><a href="https://github.com/i098/Crewship/tree/main/site/" target="_blank" rel="noopener">The source on GitHub</a> &middot; <a href="/about">About Crewship</a> &middot; <a href="./">Back to the harbor</a></p>
+</main>
 </body>
 </html>

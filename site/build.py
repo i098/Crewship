@@ -10,6 +10,8 @@ import posixpath
 import re
 import shutil
 import sys
+import textwrap
+from datetime import date as Date
 from html.parser import HTMLParser
 from pathlib import Path
 from urllib.parse import unquote, urljoin, urlsplit, urlunsplit
@@ -40,6 +42,33 @@ SCENE = {
     "docs/google-workspace.md": ("mailbox", "The mailbox"),
     "docs/agent-host-move.md": ("tender", "The tender"),
 }
+
+GUIDE_GROUPS = {
+    "Start here": "readme features install setup configuration default-config",
+    "Run the crew": "omp rex upgrade-rex herdr runner-up board github-board github-webhook jj usage",
+    "Talk to it": "chat imessage google-workspace",
+    "Keep it safe": "security gateway secrets fleet-guards",
+    "Look after the host": "capacity recovery agent-host-move project-databases forgejo",
+    "How it is built": "architecture dependencies review-evidence validation-postmortems",
+}
+BAR = '<header class="bar"></header>'
+
+
+def page_bar(route):
+    def current(href):
+        if route == href:
+            return ' aria-current="page"'
+        return ' aria-current="true"' if route.startswith(href + "/") else ""
+
+    links = "".join(
+        f'<a href="{href}"{current(href)}>{name}</a>'
+        for href, name in (("/about", "About"), ("/docs", "Docs"), ("/changelog", "What's new"), (REPO, "GitHub"))
+    )
+    return (
+        '<header class="bar"><a class="home" href="/" aria-label="Crewship, back to the harbor">'
+        '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M13.5 8H2.6M7 3.4 2.4 8 7 12.6"/></svg>'
+        f'<span>Crewship</span></a><nav aria-label="Site">{links}</nav></header>'
+    )
 
 
 def features(readme, index=""):
@@ -422,8 +451,9 @@ def doc_page(title, description, route, body, source=None):
             for i, (name, url) in enumerate(crumbs, 1)
         ],
     }, ensure_ascii=False).replace("<", "\\u003c")
-    source_link = (
-        f' · <a href="{REPO}/blob/main/{html.escape(source)}">View Markdown source</a>'
+    footer = (
+        '<footer><p><a href="/docs">All documentation</a> · '
+        f'<a href="{REPO}/blob/main/{html.escape(source)}">View Markdown source</a></p></footer>'
         if source else ""
     )
     return f"""<!doctype html>
@@ -440,27 +470,24 @@ def doc_page(title, description, route, body, source=None):
 <meta property="og:description" content="{html.escape(description)}">
 <meta property="og:image" content="{ORIGIN}/og.png">
 <meta name="twitter:card" content="summary_large_image">
-<meta name="theme-color" content="#0a0f1c">
+<meta name="theme-color" content="#eef4f2">
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
 <link rel="apple-touch-icon" href="/apple-touch-icon.png">
-<link rel="stylesheet" href="/harbor.css">
-<script type="application/ld+json">{structured}</script>
+<link rel="stylesheet" href="/look.css">
+<link rel="stylesheet" href="/pages.css">
+<script type="application/ld+json">{structured}</script>{"" if source else '<script src="/pages.js" defer></script>'}
 </head>
-<body class="how about docs">
-<header class="top">
-  <nav aria-label="Site links"><a href="/">Return to Harbor</a><a href="/about">About</a><a href="/docs">Docs</a><a href="/changelog">What's new</a></nav>
-</header>
-<main><article class="post">
-{body}
-</article></main>
-<footer class="foot"><p><a href="/docs">All documentation</a>{source_link}</p></footer>
+<body class="cs">
+{page_bar(route)}
+{f'<main class="prose">{body}</main>' if source else f"<main>{body}</main>"}
+{footer}
 </body>
 </html>
 """
 
 
 def build_docs(dist):
-    routes, entries = doc_routes(), []
+    routes, entries = doc_routes(), {}
     (dist / "docs").mkdir()
     for source, route in routes.items():
         body = render_markdown((ROOT / source).read_text(), source, routes)
@@ -480,14 +507,26 @@ def build_docs(dist):
         (dist / f"{route.lstrip('/')}.html").write_text(
             doc_page(title, description, route, body, source)
         )
-        entries.append(
-            f'<li><a href="{route}">{html.escape(title)}</a><p>{html.escape(description)}</p></li>'
+        summary = re.match(r".{18,150}?[.!?](?=\s|$)", description.removesuffix("..."))
+        words = " ".join([title, description, *(plain_text(h) for h in re.findall(r"<h[2-6][^>]*>(.*?)</h", body))]).lower()
+        entries[route.removeprefix("/docs/")] = (
+            f'<li data-find="{html.escape(words)}"><a href="{route}">'
+            f'<b>{html.escape(title.removesuffix(" (for an AI agent)"))}</b> '
+            f'<span>{html.escape(summary[0] if summary else textwrap.shorten(description, 120, placeholder="…"))}</span></a></li>'
         )
     description = "Crewship guides for installation, configuration, coding agents, and host operations."
-    index = (
-        '<h1 id="documentation">Crewship documentation</h1>'
-        f"<p>{description}</p><ul>" + "\n".join(entries) + "</ul>"
+    groups = {name: slugs.split() for name, slugs in GUIDE_GROUPS.items()}
+    groups["How it is built"] += entries.keys() - set(sum(groups.values(), []))
+    sections = "\n".join(
+        f'<section class="group"><div><h2>{name} <span>{len(found)}</span></h2><ul>' + "\n".join(found) + "</ul></div></section>"
+        for name, slugs in groups.items()
+        if (found := [entries[slug] for slug in slugs if slug in entries])
     )
+    index = f"""<h1 id="documentation">Crewship documentation</h1>
+<p class="lead">Guides for setup, agents, safety and the host.</p>
+<search class="find"><label for="find">Find a guide</label><input id="find" type="search" autocomplete="off" spellcheck="false" placeholder="Type a word, such as backup"><output for="find">{len(entries)} guides</output></search>
+<div class="groups">{sections}</div>
+<p class="none" hidden>No guide has that word. Try a shorter one.</p>"""
     (dist / "docs.html").write_text(doc_page("Documentation", description, "/docs", index))
     urls = ["/", "/how", "/about", "/changelog", "/docs", *(r for r in routes.values() if r not in UNLISTED)]
     (dist / "sitemap.xml").write_text(
@@ -537,29 +576,46 @@ def fragment_notes(directory):
     return kinds
 
 
-def release_html(version, date, kinds, href=None):
-    title = f'<a href="{html.escape(href)}">{html.escape(version)}</a>' if href else html.escape(version)
-    stamp = f'<time datetime="{date}">{html.escape(date)}</time>' if date else ""
+def release_name(version):
+    return "Coming next" if version == "Unreleased" else html.escape(version)
+
+
+def release_html(version, date, kinds, href=None, opened=False):
+    if date:
+        day = Date.fromisoformat(date)
+        stamp = f'<time class="when" datetime="{date}">{day.day} {day:%B %Y}</time>'
+    else:
+        stamp = '<span class="when">Not released yet</span>'
+    shown = [kind for kind in KINDS if kinds.get(kind)]
+    totals = " ".join(f"<span>{len(kinds[kind])} {kind.lower()}</span>" for kind in shown)
     groups = "".join(
-        f'<h3 class="{kind.lower()}">{kind}</h3><ul>'
+        f'<section data-kind="{kind.lower()}"><h3>{kind}</h3><ul>'
         + "".join(
             f"<li>{text}"
-            + (f' <a class="ref" href="{REPO}/issues/{issue}">#{issue}</a>' if issue else "")
+            + (f' <a href="{REPO}/issues/{issue}">#{issue}</a>' if issue else "")
             + "</li>"
             for text, issue in kinds[kind]
         )
-        + "</ul>"
-        for kind in KINDS
-        if kinds.get(kind)
+        + "</ul></section>"
+        for kind in shown
     )
-    return f'<section class="release"><h2 id="{version.lower()}">{title}{stamp}</h2><div class="notes">{groups}</div></section>'
+    link = f'<p><a href="{html.escape(href)}">{html.escape(version)} on GitHub</a></p>' if href else ""
+    return (
+        f'<details class="release"{" open" if opened else ""}><summary><h2>{release_name(version)}</h2> {stamp} '
+        f'<span class="sum">{totals}</span></summary><div class="notes" id="{version.lower()}">{groups}{link}</div></details>'
+    )
 
 
 def changelog_page(unreleased, releases, tags):
     canonical = ORIGIN + "/changelog"
     description = "What changed in each Crewship release, with the changes that have not shipped yet."
-    sections = [release_html("Unreleased", None, unreleased)] if unreleased else []
-    sections += [release_html(v, d, k, tags.get(v)) for v, d, k in releases]
+    listed = ([("Unreleased", None, unreleased)] if unreleased else []) + releases
+    sections = "".join(release_html(v, d, k, tags.get(v), v == releases[0][0]) for v, d, k in listed)
+    versions = "".join(f'<li><a href="#{v.lower()}">{release_name(v)}</a></li>' for v, _, _ in listed)
+    kinds = "".join(
+        f'<button type="button" data-kind="{kind.lower()}" aria-pressed="{str(kind == "All").lower()}">{kind}</button>'
+        for kind in ("All", "Added", "Changed", "Fixed", "Security")
+    )
     return f"""<!doctype html>
 <html lang="en">
 <head>
@@ -574,20 +630,26 @@ def changelog_page(unreleased, releases, tags):
 <meta property="og:description" content="{description}">
 <meta property="og:image" content="{ORIGIN}/og.png">
 <meta name="twitter:card" content="summary_large_image">
-<meta name="theme-color" content="#0a0f1c">
+<meta name="theme-color" content="#eef4f2">
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
 <link rel="apple-touch-icon" href="/apple-touch-icon.png">
-<link rel="stylesheet" href="/changelog.css">
+<link rel="stylesheet" href="/look.css">
+<link rel="stylesheet" href="/pages.css">
+<script src="/pages.js" defer></script>
 </head>
-<body>
-<header class="top">
-  <nav aria-label="Site links"><a href="/">Return to Harbor</a><a href="/about">About</a><a href="/docs">Docs</a><a href="/changelog" aria-current="page">What's new</a></nav>
-</header>
+<body class="cs">
+{page_bar("/changelog")}
 <main>
 <h1>What's new</h1>
-{"".join(sections)}
+<p class="lead">Every version of Crewship, newest first.</p>
+<div class="tabs" role="group" aria-label="Show">{kinds}</div>
+<output class="said"></output>
+<div class="cols">
+<nav class="side" aria-labelledby="versions"><h2 id="versions">Versions</h2><ul>{versions}</ul></nav>
+<div>{sections}</div>
+</div>
 </main>
-<footer class="foot"><a href="{REPO}/blob/main/CHANGELOG.md">Full changelog on GitHub</a></footer>
+<footer><p><a href="{REPO}/blob/main/CHANGELOG.md">Full changelog on GitHub</a></p></footer>
 </body>
 </html>
 """
@@ -614,6 +676,9 @@ def build(dist=HARBOR / "dist"):
     shutil.copytree(HARBOR / "public", dist)
     page = dist / "index.html"
     page.write_text(page.read_text().replace(MARK, items))
+    for name in ("about", "how", "404"):
+        page = dist / f"{name}.html"
+        page.write_text(page.read_text().replace(BAR, page_bar(f"/{name}")))
     build_docs(dist)
     build_changelog(dist)
     return dist

@@ -215,7 +215,7 @@ def test_pages_carry_json_ld(tmp_path):
     assert faq["@type"] == "FAQPage"
     page = (dist / "about.html").read_text()
     visible = re.findall(
-        r"<h3>(.*?)</h3>\s*<p>(.*?)</p>", page.split("Short factual answers")[1], re.S
+        r"<h3>(.*?)</h3>\s*<p>(.*?)</p>", page.split("Short factual answers")[-1], re.S
     )
     assert [(q["name"], q["acceptedAnswer"]["text"]) for q in faq["mainEntity"]] == visible
     assert 'href="/how"' in (dist / "about.html").read_text()
@@ -404,7 +404,7 @@ def test_every_document_is_indexed_with_unique_metadata_and_working_links(tmp_pa
         assert head.meta["og:url"] == head.links["canonical"]
         assert (head.meta["og:title"], head.meta["og:description"]) == (title, head.meta["description"])
         assert {"/", "/about", "/docs"} <= set(head.anchors)
-        assert head.links["stylesheet"] == "/harbor.css"
+        assert head.links["stylesheet"] == "/pages.css"
         assert len(head.ids) == len(set(head.ids)), route
         assert len(re.findall(r"<h1\b", page)) == 1, route
         structured = json.loads(
@@ -446,16 +446,86 @@ def test_changelog_page_shows_fragments_then_released_versions_with_issue_links(
         build.fragment_notes(fragments), build.release_notes(released), tags
     )
 
-    headings = re.findall(r"<h2 [^>]*>(.*?)</h2>", page)
-    assert [re.sub(r"<[^>]+>", " ", h).split() for h in headings] == [
-        ["Unreleased"], ["1.2.0", "2026-01-02"], ["1.1.0", "2025-12-01"]
+    versions = re.findall(r"<details([^>]*)><summary>(.*?)</summary>", page)
+    assert [(unescape(re.sub(r"<[^>]+>", "", text)), "open" in attrs) for attrs, text in versions] == [
+        ("Coming next Not released yet 2 added 1 fixed", False),
+        ("1.2.0 2 January 2026 2 added 1 fixed", True),
+        ("1.1.0 1 December 2025 1 changed", False),
     ]
-    assert '<a href="https://example.test/tag/v1.2.0">1.2.0</a>' in page
+    assert '<a href="https://example.test/tag/v1.2.0">1.2.0 on GitHub</a>' in page
     unreleased = page.split('id="1.2.0"')[0]
     assert unreleased.index("#12") < unreleased.index("#7"), "newest fragment first"
     assert "&lt;b&gt;thing&lt;/b&gt;" in unreleased and "template" not in page
     assert "<code>thing</code>" in unreleased
     assert 'href="https://github.com/i098/Crewship/issues/5">#5</a>' in page
     assert "second line" not in page, "only the first line of an entry is shown"
-    assert page.count("<li>") == 7 and page.count('class="ref"') == 4
+    notes = "".join(re.findall(r'<div class="notes".*?</div>', page))
+    assert notes.count("<li>") == 7 and notes.count("/issues/") == 4
     assert len(re.findall(r"<h1\b", page)) == 1
+
+
+def test_guides_sit_in_six_groups_and_a_new_guide_still_shows(tmp_path, monkeypatch):
+    root = tmp_path / "repo"
+    (root / "docs").mkdir(parents=True)
+    for source in [*build.doc_routes(), "CHANGELOG.md"]:
+        (root / source).write_text((ROOT / source).read_text())
+    (root / "docs/new-thing.md").write_text("# New thing\n\nA guide that no group names.\n")
+    monkeypatch.setattr(build, "ROOT", root)
+    page = (build.build(tmp_path / "dist") / "docs.html").read_text()
+
+    groups = {
+        re.search(r"<h2>(.*?) <span>", body)[1]: re.findall(r'<li [^>]*><a href="(/docs/[^"]+)">', body)
+        for body in re.findall(r'<section class="group">(.*?)</section>', page, re.S)
+    }
+    assert list(groups) == [
+        "Start here", "Run the crew", "Talk to it", "Keep it safe", "Look after the host", "How it is built",
+    ]
+    assert groups["Talk to it"] == ["/docs/chat", "/docs/imessage", "/docs/google-workspace"]
+    assert "/docs/new-thing" in groups["How it is built"]
+    published = ["/docs/readme", "/docs/setup", *(f"/docs/{p.stem}" for p in (root / "docs").glob("*.md"))]
+    assert sorted(sum(groups.values(), [])) == sorted(published)
+
+
+def test_whats_new_holds_every_released_change_and_opens_the_newest_version(tmp_path):
+    changelog = (ROOT / "CHANGELOG.md").read_text()
+    released = re.split(r"^## \[(?!Unreleased)", changelog, flags=re.M)[1:]
+    page = (build.build(tmp_path / "dist") / "changelog.html").read_text()
+
+    versions = re.findall(r'<details class="release"( open)?>.*?<div class="notes" id="([^"]+)">(.*?)</div>', page)
+    assert [version for opened, version, _ in versions if opened] == [released[0].split("]")[0]]
+    assert {version: notes.count("<li>") for _, version, notes in versions if version != "unreleased"} == {
+        text.split("]")[0]: len(re.findall(r"^- ", text, re.M)) for text in released
+    }
+    assert re.findall(r'<li><a href="#([^"]+)">', page) == [version for _, version, _ in versions]
+    filters = re.findall(r'data-kind="(\w+)" aria-pressed="(\w+)"', page)
+    assert filters == [
+        ("all", "true"), ("added", "false"), ("changed", "false"), ("fixed", "false"), ("security", "false"),
+    ]
+
+
+def test_content_pages_share_one_bar_and_keep_their_search_data(tmp_path):
+    dist = build.build(tmp_path / "dist")
+    expected = {
+        "about.html": ("About Crewship: a cloud host for coding agents", "https://crewship.si/about", ' aria-current="page"'),
+        "docs.html": ("Documentation - Crewship docs", "https://crewship.si/docs", ' aria-current="page"'),
+        "docs/setup.html": (
+            "Set up Crewship (for an AI agent) - Crewship docs", "https://crewship.si/docs/setup", ' aria-current="true"',
+        ),
+        "changelog.html": ("What's new - Crewship", "https://crewship.si/changelog", ' aria-current="page"'),
+        "how.html": ("How this is built: Crewship harbor", "https://crewship.si/how", ""),
+        "404.html": ("Page not found - Crewship", None, ""),
+    }
+    bars = set()
+    for name, (title, canonical, current) in expected.items():
+        page = (dist / name).read_text()
+        head = Head()
+        head.feed(page)
+        assert unescape(re.search(r"<title>(.*?)</title>", page)[1]) == title
+        assert head.links.get("canonical") == canonical
+        (bar,) = re.findall(r'<header class="bar">.*?</header>', page)
+        assert re.findall(r' aria-current="\w+"', bar) == ([current] if current else []), name
+        bars.add(re.sub(r' aria-current="\w+"', "", bar))
+    assert len(bars) == 1
+    assert re.findall(r'href="([^"]+)"', bars.pop()) == [
+        "/", "/about", "/docs", "/changelog", "https://github.com/i098/Crewship",
+    ]
