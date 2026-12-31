@@ -2783,8 +2783,15 @@ function compose() {
   const hovering = hover >= 0 && !document.pointerLockElement && !mapMode, aim = hovering ? hover : mid;
   const spot = SP[aim], looked = spot && D[aim] < (RANGE[spot] || 12);
   show(moved || hovering ? jumped || (looked ? spot : nearby()) : null);
-  minimap();
-  labelTarget(spot, looked);
+  if (hook?.on) {
+    LINE.clear();
+    signBox = mapBox = null;
+    MAPCELLS = new Map();
+    stage.dispatchEvent(new Event("harbor:frame"));
+  } else {
+    minimap();
+    labelTarget(spot, looked);
+  }
   return mid;
 }
 // A hill crest against the sky, the sea or far ground catches the moon: two colour tiers brighter, and a surface id of
@@ -3436,6 +3443,7 @@ function setMap(mode) {
 }
 // M picks on the map, M again fills the screen, M or Escape closes; arrows or the mouse choose, Enter goes.
 function mapKey(e) {
+  if (hook?.on) return false;
   if (interior) return e.code === "KeyM";
   if (e.code === "KeyM") setMap((mapMode + 1) % 3);
   else if (!mapMode) return false;
@@ -4369,7 +4377,8 @@ function openMenu() {
   if (exploring) { render(); dirty = layoutDirty; }
   if (document.pointerLockElement) document.exitPointerLock();
   stage.classList.add("menu-active");
-  menu.showModal();
+  if (hook.on) stage.dispatchEvent(new Event("harbor:menu"));
+  else menu.showModal();
   setSound(soundOn);
 }
 if (PAGE) {
@@ -4381,7 +4390,7 @@ if (PAGE) {
   document.getElementById("menu-open").addEventListener("click", openMenu);
   menu.addEventListener("cancel", (e) => e.preventDefault());
   menu.addEventListener("close", () => {
-    if (!menu.open && stage.classList.contains("menu-active") && document.documentElement.classList.contains("js")) openMenu();
+    if (!hook.on && !menu.open && stage.classList.contains("menu-active") && document.documentElement.classList.contains("js")) openMenu();
   });
   document.getElementById("settings-open").addEventListener("click", () => {
     releaseInput();
@@ -4425,6 +4434,42 @@ if (PAGE) {
     stage.focus({ preventScroll: true });
   });
 }
+function jumpTo(id) {
+  if (interior) crossInto(null, {});
+  const stand = standFor(anchors[id]);
+  if (!stand) return;
+  walkPath = []; walkTo = null; moved = dirty = true;
+  [me.x, me.z] = stand;
+  me.eye = floorAt(...stand) + 1.6;
+  face(id);
+  releaseDoorInput();
+}
+const hook = PAGE && (window.harbor = {
+  on: window.harbor?.on === true,
+  get places() {
+    return ORDER.map((id) => ({ id, title: spots[id].title, href: spots[id].href, x: anchors[id].x, z: anchors[id].z }));
+  },
+  get view() {
+    const marks = interior || !cam.f ? [] : ORDER.flatMap((id) => {
+      const at = project(anchors[id], (n) => n);
+      return at ? [{ id, x: padX + at[0] * cellW, y: padY + at[1] * cellH,
+        distance: Math.hypot(anchors[id].x - me.x, anchors[id].z - me.z) }] : [];
+    });
+    return { target: target || null, marks };
+  },
+  get player() {
+    return { x: me.x, z: me.z, yaw: me.yaw, to: walkPath.length ? walkTo : null, path: walkPath.map(([x, z]) => [x, z]),
+      room: !interior ? null : interior === HOUSE ? "house" : interior === CABIN ? "cabin" : "gundeck" };
+  },
+  walk(id) { if (interior) jumpTo(id); else go(id); },
+  jump: jumpTo,
+  stop() { walkPath = []; walkTo = null; dirty = true; },
+  nearest() {
+    const away = ({ x, z }) => Math.hypot(x - me.x, z - me.z);
+    return interior ? null : ORDER.reduce((best, id) => (away(anchors[id]) < away(anchors[best]) ? id : best));
+  },
+});
+
 // Web Audio's z axis points the other way from the scene's.
 function place(node, [x, y, z], t) {
   node.positionX.setTargetAtTime(x, t, 0.1);

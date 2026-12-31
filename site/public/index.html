@@ -34,7 +34,12 @@ addEventListener("error", (e) => (e.filename || e.target.src || "").endsWith("/h
 addEventListener("unhandledrejection", (e) => String(e.reason?.stack).includes("/harbor.js") && plainFallback());
 </script>
 <link rel="stylesheet" href="harbor.css">
+<link rel="stylesheet" href="look.css">
+<link rel="stylesheet" href="menu.css">
+<link rel="stylesheet" href="places.css">
 <script type="module" src="harbor.js"></script>
+<script type="module" src="menu.js"></script>
+<script type="module" src="places.js"></script>
 </head>
 <body>
 <div id="page" class="page">
