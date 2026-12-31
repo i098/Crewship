@@ -170,6 +170,7 @@ async function parts(name, options) {
   await frozen(page, async () => {
     await page.locator("#places-open").click();
     await page.locator('.cs-places .pr[data-go="helm"]').click();
+    await gone(page, ".cs-sign");
     await forget(page);
     await page.getByRole("button", { name: "Skip ahead" }).press("Enter");
   });
