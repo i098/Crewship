@@ -1,4 +1,4 @@
-Refs #1495: keeps the minutely Blaze output prune working on a slow disk and stops a slow run from rolling a release back; the live check on agents waits for the fleet switch.
+Refs #1495: keeps the minutely Blaze output prune working on a slow disk and stops a slow run from rolling a release back; the live check waits for the fleet switch.
 
 - [x] One concern in this PR.
 - [x] The title uses the commit format, for example `fix(provisions): check the digest before install`.

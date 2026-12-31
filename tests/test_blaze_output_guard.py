@@ -341,7 +341,7 @@ def test_crew_300_dry_run_reports_without_deleting(tmp_path: Path) -> None:
 
 
 def test_scan_stays_out_of_mounts_below_a_scan_root(tmp_path: Path) -> None:
-    """A cold container mount under /tmp blocked the minutely prune run on agents for 46 s in one read."""
+    """A cold container mount under /tmp blocked the minutely prune run for 46 s in one read."""
     shared_memory = Path("/dev/shm")
     if not os.path.ismount(shared_memory):
         pytest.skip("/dev/shm is not a mount of its own here")
