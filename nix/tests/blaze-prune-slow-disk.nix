@@ -79,7 +79,7 @@ pkgs.testers.runNixOSTest {
     )
     host.succeed(
         "dmsetup create slow --table \"0 $(blockdev --getsz /dev/vdb) linear /dev/vdb 0\" && "
-        "mkfs.ext4 -q /dev/mapper/slow && mount /dev/mapper/slow /mnt && "
+        "mkfs.ext4 -q /dev/mapper/slow && mkdir -p /mnt && mount /dev/mapper/slow /mnt && "
         "mkdir -p /mnt/job/target && umount /mnt"
     )
     host.succeed("${installed}/bin/activate && systemctl is-active system-manager.target")
