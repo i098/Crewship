@@ -167,10 +167,12 @@ async function parts(name, options) {
   await gone(page, ".cs-route");
   assert.equal(await page.evaluate(() => window.harbor.player.to), null);
 
-  await page.locator("#places-open").click();
-  await page.locator('.cs-places .pr[data-go="helm"]').click();
-  await forget(page);
-  await page.getByRole("button", { name: "Skip ahead" }).press("Enter");
+  await frozen(page, async () => {
+    await page.locator("#places-open").click();
+    await page.locator('.cs-places .pr[data-go="helm"]').click();
+    await forget(page);
+    await page.getByRole("button", { name: "Skip ahead" }).press("Enter");
+  });
   await shown(page, ".cs-sign");
   assert(await animated(page, ".cs-sign"), "the sign has no enter animation");
   await still(page, ".cs-sign");
