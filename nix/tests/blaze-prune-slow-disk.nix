@@ -98,6 +98,7 @@ pkgs.testers.runNixOSTest {
 
     with subtest("a release switch leaves a blocked run alone and stays healthy"):
         freeze_cold_disk_at("/var/tmp")
+        host.succeed("systemctl start infinitary-blaze-prune.timer")
         start_blocked_run()
         running = state()
         assert health("${installed}") == (0, ""), health("${installed}")
