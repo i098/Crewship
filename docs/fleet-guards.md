@@ -209,6 +209,20 @@ Sizes come from the host's `MemTotal` and `SwapTotal` at switch time:
 | `/etc/systemd/system/system.slice.d/` and `/etc/systemd/user/rex.service.d/` limits | Rex `TasksMax=8192`, `OOMPolicy=continue`, at most 5 starts in 15 minutes | |
 | `~/.config/systemd/user/rex.service.d/61-crewship-memory.conf` | Rex `MemoryMax` and `MemorySwapMax` | 90% of the account cap, 90% of swap |
 
+A host can set its own levels under `crewship.fleet.memory_caps`, in MiB. A level it leaves unset keeps the size in the table.
+
+| Key | Sets |
+| --- | --- |
+| `earlyoom_mib` | available memory at which earlyoom sends SIGTERM to the largest run |
+| `earlyoom_kill_mib` | available memory at which it sends SIGKILL; at most `earlyoom_mib`, and `earlyoom_mib` is below RAM |
+| `alert_mib` | available memory at which the guard alerts |
+| `tmpfs_max_mib` | the `/tmp` and `/dev/shm` cap |
+| `shm_max_mib` | the `/dev/shm` cap alone; `0` sets none, so the guard neither remounts `/dev/shm` nor alerts on its use |
+
+For example, `memory_caps: { earlyoom_mib: 10240, earlyoom_kill_mib: 5120, alert_mib: 25600, shm_max_mib: 0 }` suits a host that builds in `/dev/shm`.
+A `/dev/shm` cap that the guard set earlier stays until the next remount or boot.
+The standalone installer (see [Hosts outside Crewship](#hosts-outside-crewship)) does not read these keys.
+
 One cap on `user.slice` covers every user account on the host, including plain SSH session scopes under `user.slice/user-<uid>.slice/session-*.scope`, Infinitary app and crew scopes under `user@<uid>.service`, and load-manager scopes. It also covers crew runs under a separate worker account whose UID differs from the Crewship account.
 On a host with 270 GB of RAM (257558 MiB), this cap is 236954 MiB (248 GB) and leaves a 20604 MiB (21.6 GB) reserve; the protected minimums total 2304 MiB and the tmpfs cap is 32 GiB.
 Long runs should still start through `infinitary-load-axi run` so the load manager counts them; the cap also covers runs that start in a plain SSH session.

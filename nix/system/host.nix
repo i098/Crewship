@@ -37,6 +37,7 @@ let
   memoryCaps = memoryCapsLib.compute {
     memtotal_mb = cfg.facts.memtotal_mb or null;
     swaptotal_mb = cfg.facts.swaptotal_mb or null;
+    levels = (cfg.config.fleet or { }).memory_caps or { };
   };
   startServices = doc.start_services or true;
   supportedUbuntu = [ "24.04" "26.04" ];
@@ -156,6 +157,10 @@ let
     {
       assertion = !memoryCapsOn || memoryCaps.swapKnown;
       message = "crewship.config.fleet.memory_caps needs crewship.facts.swaptotal_mb";
+    }
+    {
+      assertion = !memoryCapsOn || !memoryCaps.enoughRam || memoryCapsLib.levelsOk memoryCaps;
+      message = "crewship.config.fleet.memory_caps needs earlyoom_kill_mib (${toString memoryCaps.earlyoomKillMiB}) <= earlyoom_mib (${toString memoryCaps.earlyoomTriggerMiB}) < RAM (${toString memoryCaps.memTotalMiB} MiB)";
     }
     {
       assertion = !cfg.blaze.enable

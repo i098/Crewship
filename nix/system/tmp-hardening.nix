@@ -10,8 +10,10 @@ let
   memoryCaps = memoryCapsLib.compute {
     memtotal_mb = hostFacts.memtotal_mb or null;
     swaptotal_mb = hostFacts.swaptotal_mb or null;
+    levels = memoryCapsDoc;
   };
-  memoryCapsOn = ((((config.crewship.config or { }).fleet or { }).memory_caps or { }).enabled or true);
+  memoryCapsDoc = (((config.crewship.config or { }).fleet or { }).memory_caps or { });
+  memoryCapsOn = memoryCapsDoc.enabled or true;
   tmpSize = if memoryCapsOn && memoryCaps.enoughRam then "${toString memoryCaps.tmpfsMaxMiB}M" else "50%%";
   tmpOptions = "mode=1777,strictatime,nosuid,nodev"
     + optionalString cfg.tmpNoexec ",noexec"
