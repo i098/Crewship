@@ -20,10 +20,10 @@ import time
 from pathlib import Path
 
 import pytest
+from firstmate_git import git
 
 ROOT = Path(__file__).parents[1]
 SCRIPT = ROOT / "scripts/firstmate-patch-layer.sh"
-GIT = ["git", "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"]
 
 # A lifecycle-modelling tmux: `/exit` stops the agent, a launch line starts it.
 TMUX = r"""#!/usr/bin/env bash
@@ -61,12 +61,6 @@ FAKE_SPAWN = """#!/usr/bin/env bash
 rm -f "$FM_HOME/state/$1.meta"
 exit 1
 """
-
-
-def git(repo, *args):
-    return subprocess.run(
-        [*GIT, "-C", str(repo), *args], check=True, capture_output=True, text=True
-    ).stdout.strip()
 
 
 @pytest.fixture
