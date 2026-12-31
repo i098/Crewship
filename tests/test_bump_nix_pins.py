@@ -1670,3 +1670,88 @@ def test_tla_ts_bump_promotes_mature_release_and_refreshes_own_lock(tmp_path: Pa
         {"tla-ts": "0.0.31"},
         cutoff=now - dt.timedelta(hours=72),
     )
+
+
+def test_tla_ts_bump_refuses_a_mature_version_below_current_pin(tmp_path: Path) -> None:
+    now = dt.datetime(2026, 12, 31, 12, 0, 0, tzinfo=UTC)
+    current_version = "0.0.30"
+    lower_version = "0.0.27"
+    lower_bytes = b"tla-ts-0.0.27-tarball"
+    lower_sri = "sha512-" + base64.b64encode(hashlib.sha512(lower_bytes).digest()).decode("ascii")
+    lower_url = "https://registry.npmjs.org/tla-ts/-/tla-ts-0.0.27.tgz"
+    published_at = (now - dt.timedelta(hours=80)).isoformat().replace("+00:00", "Z")
+    pins_file = tmp_path / "pins.json"
+    pins_file.write_text(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "min_age_hours": 72,
+                "platform": "linux-x86_64",
+                "tools": {
+                    "tla-ts": {
+                        "kind": "npm",
+                        "package": "tla-ts",
+                        "version": current_version,
+                        "published_at": published_at,
+                        "url": "https://registry.npmjs.org/tla-ts/-/tla-ts-0.0.30.tgz",
+                        "integrity": "sha512-current",
+                        "sha256": "a" * 64,
+                    }
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    metadata = {
+        "time": {lower_version: published_at},
+        "versions": {
+            lower_version: {
+                "dist": {"tarball": lower_url, "integrity": lower_sri}
+            }
+        },
+    }
+
+    def fake_fetch(url: str, what: str) -> bytes:
+        if url == "https://registry.npmjs.org/tla-ts":
+            return json.dumps(metadata).encode()
+        if url == lower_url:
+            return lower_bytes
+        raise AssertionError(f"unexpected fetch URL: {url}")
+
+    with (
+        mock.patch.object(provisions, "fetch", side_effect=fake_fetch),
+        mock.patch.object(bmp, "_refresh_npm_lock") as refresh_lock,
+    ):
+        res = bmp.bump_pins(pins_file, now=now, only=["tla-ts"], min_age_hours=72.0)
+
+    assert res["errors"] == []
+    assert res["changed"] == []
+    assert res["skipped"] == [
+        {"tool": "tla-ts", "reason": "no eligible release >= 72h old"}
+    ]
+    saved = json.loads(pins_file.read_text(encoding="utf-8"))
+    assert saved["tools"]["tla-ts"]["version"] == current_version
+    assert saved["tools"]["tla-ts"]["sha256"] == "a" * 64
+    refresh_lock.assert_not_called()
+
+
+def test_npm_selection_allows_a_new_pin() -> None:
+    now = dt.datetime(2026, 12, 31, 12, 0, 0, tzinfo=UTC)
+    published_at = (now - dt.timedelta(hours=80)).isoformat().replace("+00:00", "Z")
+    version = "0.0.27"
+    metadata = {
+        "time": {version: published_at},
+        "versions": {
+            version: {
+                "dist": {
+                    "tarball": f"https://registry.npmjs.org/tla-ts/-/tla-ts-{version}.tgz",
+                    "integrity": "sha512-placeholder",
+                }
+            }
+        },
+    }
+
+    assert bmp.select_eligible_npm_version(metadata, now, min_age_hours=72.0) is not None
+    assert bmp.select_eligible_npm_version(
+        metadata, now, min_age_hours=72.0, current_version="bad"
+    ) is None
