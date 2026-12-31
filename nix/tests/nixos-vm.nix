@@ -17,6 +17,18 @@ let
       serviceConfig = { Type = "oneshot"; RemainAfterExit = true; ExecStart = "${pkgs.coreutils}/bin/false"; };
     };
   };
+  ubuntuKvmPermissions = ''
+    KERNEL=="kvm", GROUP="kvm", MODE="0660", OPTIONS+="static_node=kvm"
+  '';
+  kvmBuild = name: "NIX_REMOTE=daemon nix-build --max-jobs 1 --no-out-link ${pkgs.writeText "kvm-${name}.nix" ''
+    derivation {
+      name = "kvm-${name}";
+      system = "${pkgs.stdenv.hostPlatform.system}";
+      requiredSystemFeatures = [ "kvm" ];
+      builder = "''${builtins.storePath "${pkgs.bash}"}/bin/bash";
+      args = [ "-c" "[[ -r /dev/kvm && -w /dev/kvm ]] || { echo kvm-refused; exit 1; }; echo ok > $out" ];
+    }
+  ''} 2>&1";
 in
 pkgs.testers.runNixOSTest {
   name = "crewship-nixos-host";
@@ -53,6 +65,7 @@ pkgs.testers.runNixOSTest {
         ];
         systemd.services.home-manager-crew.serviceConfig.TimeoutStartSec = lib.mkForce "15min";
         nix.settings.substituters = lib.mkForce [ ];
+        services.udev.extraRules = ubuntuKvmPermissions;
         virtualisation = {
           cores = 4;
           memorySize = 4096;
@@ -93,6 +106,14 @@ pkgs.testers.runNixOSTest {
       host.succeed("systemctl start crewship-tmp-quota.service")
       host.fail("${pkgs.openssl}/bin/openssl storeutl -noout -text -certs /etc/ssl/certs/ca-certificates.crt | grep -qi 'Subject:.*\\(emsign\\|emudhra\\)'")
       first = host.succeed("${profile}").strip()
+
+      with subtest("a sandboxed Nix build opens /dev/kvm under Ubuntu's permissions"):
+          assert host.succeed("stat -c '%U:%G %a' /dev/kvm").strip() == "root:kvm 660"
+          host.succeed("${kvmBuild "booted"}")
+          host.succeed("setfacl -x g:nixbld /dev/kvm")
+          assert "kvm-refused" in host.fail("${kvmBuild "refused"}")
+          host.succeed("systemd-tmpfiles --create --prefix=/dev/kvm")
+          host.succeed("${kvmBuild "switched"}")
 
       host.succeed(
           "git init --bare -b release /tmp/fleet.git && "
