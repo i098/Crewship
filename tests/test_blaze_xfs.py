@@ -92,6 +92,25 @@ def test_a_build_fails_when_the_mount_is_missing_and_nothing_is_written_under_it
     assert not (mount / "targets").exists()
 
 
+@pytest.mark.parametrize(
+    "args, queued",
+    [
+        (["check", "--help"], False),
+        (["test", "-h"], False),
+        (["build", "--release", "--help"], False),
+        (["test", "--", "--help"], True),
+        (["build"], True),
+    ],
+)
+def test_only_real_builds_wait_in_the_build_line(host, args, queued):
+    tmp, _, env = host
+    stub(tmp / "bin/build-gate", 'echo queued\nexec "$@"')
+    done = run(args, env, tmp)
+    assert done.returncode == 0, done.stderr
+    assert done.stdout.startswith("queued") == queued
+    assert f"args={' '.join(args)}" in done.stdout
+
+
 def test_without_the_settings_file_the_shim_leaves_the_environment_alone(host):
     tmp, mount, env = host
     done = run(["build"], {**env, "BLAZE_XFS_ENV": str(tmp / "absent")}, tmp)

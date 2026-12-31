@@ -70,7 +70,7 @@ class Guard:
         self.stub = tmp / "stub"
         (self.stub / "bin").mkdir(parents=True)
         self.doctor.mkdir()
-        for script in ("storage-guard.sh", "worktree-prune.sh", "treehouse-roots.py"):
+        for script in ("crew-guard.sh", "storage-guard.sh", "worktree-prune.sh", "treehouse-roots.py"):
             shutil.copy(ROOT / "blueprint/fleet/doctor" / script, self.doctor)
         self._exe(self.doctor / "notify-master.sh", 'echo broadcast >> "$STUB/broadcasts"', "sh")
         home = self.stub / "firstmate"

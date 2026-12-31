@@ -12,6 +12,14 @@ for d in $PATH; do
 done
 IFS=$old_ifs
 [ -n "$real" ] || { echo "blaze-gate: no blaze on PATH besides $here" >&2; exit 127; }
+for arg in "$@"; do
+  case "$arg" in
+    --) break ;;
+    -h | --help)
+      exec "$real" "$@"
+      ;;
+  esac
+done
 xfs=${BLAZE_XFS_ENV:-${HOME-}/.config/blaze/xfs.env}
 if [ "$real" = "$here/blaze-bin" ] && [ -r "$xfs" ]; then
   . "$xfs"

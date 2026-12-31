@@ -54,6 +54,7 @@ class Reaper:
         for d in (self.doctor, self.stub, self.session):
             d.mkdir(parents=True)
         shutil.copy(ROOT / "blueprint/fleet/doctor/devtools-bridge-reaper.sh", self.doctor)
+        shutil.copy(ROOT / "blueprint/fleet/doctor/crew-guard.sh", self.doctor)
         self.state = self.doctor / "devtools-bridge-reaper.state"
         self.mark = f"fixture-bridge-{uuid.uuid4().hex}.js"
         self.script = self.stub / self.mark

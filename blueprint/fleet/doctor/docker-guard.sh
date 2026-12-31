@@ -20,6 +20,8 @@
 # Runs every hour from crewship-docker-guard.timer.
 set -u
 HERE=$(cd "$(dirname "$0")" && pwd)
+GUARD=docker-guard
+. "$HERE/crew-guard.sh" || exit 1
 LOG=$HERE/docker-guard.log
 COMMS=$HERE/COMMS.md
 STATE=$HERE/.docker-guard-reported
@@ -35,10 +37,6 @@ for v in STOPPED_H RUNNING_H; do
   [[ ${!v} =~ ^[1-9][0-9]*$ ]] || { echo "docker-guard: $v=${!v} is not a whole number of hours" >&2; exit 2; }
 done
 
-log() { printf '[%s] %s\n' "$(date -u +%FT%TZ)" "$*" >> "$LOG"; }
-say() { if [ "$DRY" = 1 ]; then printf '%s\n' "$*"; else log "$*"; fi; }
-comms() { printf '\n## [docker-guard -> orchestrator] %s %s\n' "$(date '+%Y-%m-%d %H:%M')" "$*" >> "$COMMS"; }
-notify() { [ -x "$HERE/notify-master.sh" ] && "$HERE/notify-master.sh" "$1" "docker-guard" >/dev/null 2>&1; return 0; }
 # Docker reports the zero time 0001-01-01T00:00:00Z for "never".
 epoch() { case "$1" in 0001-*) echo 0 ;; *) date -d "$1" +%s 2>/dev/null || echo 0 ;; esac; }
 
