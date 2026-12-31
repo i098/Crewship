@@ -12,18 +12,12 @@ import subprocess
 from pathlib import Path
 
 import pytest
+from firstmate_git import git
 
 ROOT = Path(__file__).parents[1]
 SCRIPT = ROOT / "scripts/firstmate-patch-layer.sh"
-GIT = ["git", "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"]
 
 PROSE = "2026-12-06 02:38 UTC mate: persisted open work as task t1. Ready for restart."
-
-
-def git(repo, *args):
-    return subprocess.run(
-        [*GIT, "-C", str(repo), *args], check=True, capture_output=True, text=True
-    ).stdout.strip()
 
 
 @pytest.fixture

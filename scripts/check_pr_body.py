@@ -1,13 +1,17 @@
 #!/usr/bin/env python3
 import argparse
+import json
+import os
 import re
 import subprocess
 import sys
+import urllib.request
 from html import unescape
 from pathlib import Path
 
 TEMPLATE = Path(__file__).resolve().parents[1] / ".github/PULL_REQUEST_TEMPLATE.md"
 ANSWERS = "pr.d/**/*.md"
+OUTSIDE_TRAILER = "Infinitary-Outside-Pull-Request"
 CLOSING_KEYWORD = re.compile(
     r"\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\b:?[ \t]+(?:[\w.-]+/[\w.-]+)?#[0-9]+", re.I
 )
@@ -281,9 +285,46 @@ def answers_file_errors(text, template):
     return check_issue_reference(text) + checklist_errors(body_lines(text), checklist)
 
 
+def outside_merges(base, head):
+    log = git(
+        "log", "--first-parent", "--merges",
+        f"--format=%H %(trailers:key={OUTSIDE_TRAILER},valueonly,separator=%x20)",
+        f"{base}..{head}",
+    )
+    return dict(re.findall(r"^(\w+) \S+#([1-9][0-9]*)$", log, re.M))
+
+
+def changes_own_ui(base, head, outside):
+    commits = git("rev-list", "--first-parent", f"{base}..{head}").split()
+    return any(changes_ui(f"{commit}^", head=commit) for commit in commits if commit not in outside)
+
+
+def read_pull_request(number):
+    api = os.environ.get("GITHUB_API_URL", "https://api.github.com")
+    repo = os.environ.get("GITHUB_REPOSITORY", "i098/Crewship")
+    token = os.environ.get("GITHUB_TOKEN")
+    request = urllib.request.Request(
+        f"{api}/repos/{repo}/pulls/{number}",
+        headers={"Authorization": f"Bearer {token}"} if token else {},
+    )
+    with urllib.request.urlopen(request, timeout=30) as response:
+        return json.load(response)
+
+
+def outside_errors(merge, number, template):
+    try:
+        pull = read_pull_request(number)
+    except OSError as error:
+        return [f"#{number}: cannot read the pull request: {error}"]
+    if pull["head"]["sha"] != git("rev-parse", f"{merge}^2").strip():
+        return [f"#{number}: the batch does not merge this pull request's current head."]
+    ui = changes_ui(f"{merge}^1", head=f"{merge}^2")
+    return [f"#{number}: {error}" for error in check_body(pull["body"] or "", template, ui=ui)]
+
+
 def answers_errors(base, head, template, *, each_commit=False):
     """Check the answers files that base..head adds or changes; with each_commit, require one in
-    every commit."""
+    every commit, except that an outside pull request answers in its own body."""
     spec = f":(top,glob){ANSWERS}"
     paths = git(
         "diff", "--name-only", "--no-renames", "--no-relative", "--diff-filter=AM",
@@ -306,6 +347,9 @@ def answers_errors(base, head, template, *, each_commit=False):
             in_force = False
         if not in_force:
             return errors
+        for merge, number in outside_merges(base, head).items():
+            answered.update(git("rev-list", f"{merge}^1..{merge}^2").split())
+            errors += outside_errors(merge, number, template)
         log = git("log", "--no-merges", "--format=%H %s", f"{base}..{head}")
         for line in log.splitlines():
             commit, subject = line.split(" ", 1)
@@ -345,7 +389,7 @@ def main():
     parser.add_argument(
         "--each-commit", action="store_true",
         help=f"with --base, a batch: every commit adds a {ANSWERS} answers file, which the body "
-        "then need not repeat",
+        "then need not repeat; an outside pull request answers in its own body",
     )
     args = parser.parse_args()
     body = sys.stdin.read() if args.body_file == "-" else Path(args.body_file).read_text()
@@ -364,6 +408,8 @@ def main():
         # answers file does.
         batch = args.each_commit and bool(args.base) and bool(errors)
         if batch:
+            outside = outside_merges(args.base, args.head)
+            ui = ui and changes_own_ui(args.base, args.head, outside)
             errors = check_body(body, template, ui=ui, answered=True)
         if args.base:
             errors += answers_errors(args.base, args.head, template, each_commit=batch)

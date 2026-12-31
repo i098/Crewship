@@ -172,6 +172,8 @@ The host flake has one input, the public Crewship flake at the installed release
 Supported systems: Ubuntu 24.04 and 26.04 on x86-64. `ship.sh switch` does not switch a NixOS host; see [NixOS hosts](agent-host-move.md#nixos-hosts).
 A host gets the built packages from the Crewship cache.
 A path that is not in the cache builds on the host itself.
+A switch gives the `nixbld` group read and write access to `/dev/kvm`, and a udev rule gives it again at each boot.
+A Nix build that needs KVM, such as a NixOS VM test, then does not fall back to software emulation.
 
 `./ship.sh plan` builds the same flake without a switch and lists the changed units and files.
 On a host with no systemd, such as the worker image, `switch` switches only the home and then runs `crewship-verify`.

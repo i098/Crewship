@@ -194,6 +194,7 @@ It uses Python's standard library, runs its focused checker tests, and validates
 It rejects a closing keyword in the body, the PR title, and the commits.
 It has no path, label, author, or release exemption.
 For an Infinitary [batch of changes](../../CONTRIBUTING.md#changes-that-merge-in-a-batch) on an `infinitary-batch/` branch, the job passes `--each-commit`: each change's commit carries its issue reference and checklist in a `pr.d/*.md` file, which the checker reads from git, so the app's description needs no filled template.
+An outside contributor's pull request in a batch answers in its own body, which the checker reads through GitHub's API with the job's read-only token.
 The screenshot check then reads the description's Review evidence or the views in each story's `## Before and after` section.
 Body edits do not restart the main build workflow.
 `.github/workflows/close-merged-issues.yml` runs on pushes to `main` with `contents: read` and `issues: write`.

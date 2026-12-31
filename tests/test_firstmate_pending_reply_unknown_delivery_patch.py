@@ -12,21 +12,15 @@ import subprocess
 from pathlib import Path
 
 import pytest
+from firstmate_git import git
 
 ROOT = Path(__file__).parents[1]
 SCRIPT = ROOT / "scripts/firstmate-patch-layer.sh"
-GIT = ["git", "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"]
 
 CREATED = 1000
 FIRST_GRACE = 1800
 SECOND_GRACE = 21600
 META = "window=sess:w1:p1\nbackend=herdr\nkind=secondmate\nharness=omp\n"
-
-
-def git(repo, *args):
-    return subprocess.run(
-        [*GIT, "-C", str(repo), *args], check=True, capture_output=True, text=True
-    ).stdout.strip()
 
 
 @pytest.fixture
