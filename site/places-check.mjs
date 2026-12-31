@@ -1,7 +1,3 @@
-// Loads the built page (dist/) in Playwright Chromium with the new look switched on and fails when the
-// signs, mini map, places list, walking bar or scene buttons break: keyboard use, the same number in
-// every place, an enter and an exit animation (none with reduced motion), accessible names, or parts
-// that leave the screen or cover each other. Run site/build.py first.
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import AxeBuilder from "@axe-core/playwright";
@@ -86,7 +82,6 @@ async function accessible(page, include) {
   assert.deepEqual(violations.map((v) => `${v.id}: ${v.nodes.map((n) => n.target).join(" ")}`), [], `axe in ${include}`);
 }
 
-// A walk ends on its own, so the scene's loop is held still while a slow check reads the walking bar.
 async function frozen(page, check) {
   await page.evaluate(() => {
     window.realFrame = window.requestAnimationFrame;

@@ -1,9 +1,3 @@
-"""The places the new signs, mini map and list show.
-
-Intent: the accepted crewship.si look plan, part "places": 20 numbered places in five groups, the same
-number on the map, the list, the sign and the scene; arriving faces the place, never a blank wall.
-"""
-
 import importlib.util
 import json
 import re
@@ -92,7 +86,7 @@ def places(built):
 
 def test_every_built_place_is_numbered_once_in_five_groups(built, places):
     ids = [place for place, _ in places["tour"]]
-    assert len(ids) == len(set(ids)) == 20
+    assert len(ids) == len(set(ids)) == 20, "the accepted look plan: 20 numbered places"
     assert set(ids) == set(built)
     groups = [group for _, group in places["tour"]]
     assert len(set(groups)) == 5
@@ -104,9 +98,9 @@ def test_the_map_data_matches_the_scene(built, places):
     (west, north), scale = places["origin"], places["scale"]
     for place, seen in places["scene"].items():
         x, z = seen["anchor"]
-        assert places["pins"][place][:2] == pytest.approx([(x - west) * scale, (north - z) * scale], abs=0.51), (
-            f"{place} moved: run the map generator"
-        )
+        assert places["pins"][place][:2] == pytest.approx(
+            [(x - west) * scale, (north - z) * scale], abs=0.51
+        ), f"{place} moved: run the map generator"
 
 
 def test_arriving_at_every_place_faces_it(places):
@@ -128,4 +122,4 @@ def test_arriving_at_every_place_faces_it(places):
             problems.append(f"something within 3 m fills {seen['close']:.0%} of the view")
         if problems:
             wrong[place] = problems
-    assert not wrong
+    assert not wrong, "the accepted look plan: arriving faces the place, never a blank wall"
