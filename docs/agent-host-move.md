@@ -256,7 +256,22 @@ The tmpfs options apply when `/tmp` mounts at boot; tmpfs refuses quota limits o
 Set `crewship.lockdown.tmpMounts.enable = false` to disable both mounts by default, or set `tmpEnable` and `varTmpEnable` separately to manage `tmp.mount` and `var-tmp.mount` independently.
 
 On the `agents` profile, `nix/system/agents-system.nix` also enables `tmp-inode-guard.service`, its 30-minute `tmp-inode-guard.timer`, `/usr/local/sbin/tmp-inode-guard`, and `/usr/local/share/tmp-inode-guard/UNDO`.
-When `/tmp` inode use reaches 60% (`crewship.tmpInodeGuard.thresholdPercent`), the guard removes stale, unopened throwaway test entries older than 12 hours (`crewship.tmpInodeGuard.ageMinutes = 720`).
+Every run removes the `/tmp` entries that are named for a closed task, such as `map-468`, `map468-final` or an 8-character task id. An entry stays when it is open in a process, changed in the last 12 hours (`crewship.tmpInodeGuard.ageMinutes = 720`), changed after its task closed, or also names an open task.
+When `/tmp` inode use, or the block use of one account against its limit, reaches 60% (`crewship.tmpInodeGuard.thresholdPercent`), the guard also removes stale, unopened throwaway test entries of the same age. It never removes one that names an open task.
+When an account still uses 80% of its block limit after the cleanup (`crewship.tmpInodeGuard.warnPercent`), the guard sends an Inbox note through `fm-inbox.sh` with the five largest entries: one note for each 10% step and day. When a note cannot be delivered or an entry cannot be removed, the run finishes with status 75 and the next run tries again. The unit accepts that status, so it does not block a switch; a missing tool still fails the unit.
+
+The guard reads the task states from `crewship.tmpInodeGuard.taskList`, by default `~/.config/infinitary/work/task-list.tsv` of the worker account, and only removes task entries of the account that owns that file. Without the file it removes no task entry.
+`blueprint/maintenance/push-task-list` writes the file from the Infinitary task record. Run it as a user timer on the computer that keeps that record, with an SSH host that signs in to the worker account:
+
+```bash
+install -Dm755 blueprint/maintenance/push-task-list ~/.local/bin/push-task-list
+install -Dm644 -t ~/.config/systemd/user blueprint/maintenance/push-task-list@.{service,timer}
+systemctl --user enable --now push-task-list@agents.timer
+```
+
+Undo: `systemctl --user disable --now push-task-list@agents.timer`, then remove those three files.
+The list holds only keys, task ids and close times.
+
 Set `crewship.tmpInodeGuard.enable = false` and switch to disable and remove the Nix-managed guard.
 
 On the `agents` profile, `crewship.keySweep.enable` installs `crew-key-sweep.service`, `crew-key-sweep-start.service`, the daily `crew-key-sweep.timer`, `/usr/local/lib/crew-key-sweep`, and `/usr/local/share/crew-key-sweep/UNDO`.

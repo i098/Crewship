@@ -1,5 +1,6 @@
 #!/bin/bash
-# Remove stale, unopened throwaway test entries from /tmp when inode use reaches THRESHOLD percent.
+# Remove unopened /tmp entries of closed tasks, and stale throwaway test entries when inode use or
+# an account's block use reaches THRESHOLD percent. Warn when an account reaches WARN_PERCENT of its limit.
 # Test runners leave many small files behind, and the stock tmpfiles rule keeps them 10 days.
 # Undo: see /usr/local/share/tmp-inode-guard/UNDO.
 set -euo pipefail
@@ -10,17 +11,27 @@ TMP_ROOT=${TMP_ROOT:-/tmp}
 TMP_ROOT=${TMP_ROOT%/}
 PROC_ROOT=${PROC_ROOT:-/proc}
 OPEN_TMP_DIR=${OPEN_TMP_DIR:-/dev/shm}
+TASK_LIST=${TASK_LIST:-}
+WARN_PERCENT=${WARN_PERCENT:-80}
 LOG_TAG=tmp-inode-guard
+RETRY_NEXT_RUN=75
+
+command -v quota >/dev/null || { echo "$LOG_TAG: quota is not installed" >&2; exit 1; }
+
+account_block_use() {
+  local uid
+  find "$TMP_ROOT" -ignore_readdir_race -mindepth 1 -maxdepth 1 -printf '%U\n' | sort -u | while read -r uid; do
+    { quota -u -w -p --filesystem="$TMP_ROOT" "$uid" || true; } | awk -v uid="$uid" '
+      NR > 2 && $4 > 0 { used = $2 + 0; printf "%d %d %d %d\n", used * 100 / $4, uid, used / 1024, $4 / 1024 }'
+  done
+}
 
 used=$(df --output=ipcent "$TMP_ROOT" | tail -1 | tr -dc '0-9')
 if [ -z "$used" ]; then
   echo "$LOG_TAG: cannot read inode use for $TMP_ROOT" >&2
   exit 1
 fi
-if [ "${FORCE:-0}" != 1 ] && [ "$used" -lt "$THRESHOLD" ]; then
-  echo "$LOG_TAG: $TMP_ROOT inodes ${used}% < ${THRESHOLD}%, nothing to do"
-  exit 0
-fi
+used=$({ echo "$used"; account_block_use; } | sort -rn | awk 'NR == 1 { print $1 }')
 
 # Keep the open-path list out of /tmp so the guard still runs when /tmp is at 100% inodes.
 open=$(mktemp -p "$OPEN_TMP_DIR" tmp-inode-guard.XXXXXX)
@@ -48,8 +59,11 @@ trap 'rm -f "$open"' EXIT
 
 removed=0
 inodes=0
+exit_code=0
+declare -A open_task_entries=()
 consider() {
   local d=$1
+  [ -z "${open_task_entries[$d]:-}" ] || return 0
   [ -e "$d" ] || [ -L "$d" ] || return 0
   # Exact string and prefix match avoids regex metacharacters in entry names.
   if awk -v d="$d" -v open_file="$open" '
@@ -68,16 +82,41 @@ consider() {
   fi
   local n
   n=$(( $( (find "$d" -xdev -printf '.' 2>/dev/null || true) | wc -c) ))
-  if [ "${DRY_RUN:-0}" != 1 ]; then
-    rm -rf --one-file-system -- "$d"
+  printf '%s: removing %q, %d inodes\n' "$LOG_TAG" "$d" "$n"
+  if [ "${DRY_RUN:-0}" != 1 ] && ! rm -rf --one-file-system -- "$d"; then
+    exit_code=$RETRY_NEXT_RUN
+    return 0
   fi
   removed=$((removed + 1))
   inodes=$((inodes + n))
 }
 
-candidates() {
+task_entries() {
+  [ -r "$TASK_LIST" ] || return 0
+  find "$TMP_ROOT" -mindepth 1 -maxdepth 1 -user "$(stat -c %u "$TASK_LIST")" ! -name $'*\n*' -printf '%f\n' |
+    awk -F'\t' '
+      function learn(name, at) { closed_at[name] = (name in closed_at && closed_at[name] != at) ? 0 : at }
+      function match_task(name) {
+        if (!(name in closed_at)) return
+        if (closed_at[name] == 0) open = 1
+        else if (!closed || closed_at[name] < closed) closed = closed_at[name]
+      }
+      FILENAME != "-" { key = tolower($1); sub(/-/, "", key); learn(key, $3 + 0); learn($2, $3 + 0); next }
+      {
+        open = closed = 0
+        n = split(tolower($0), word, /[^a-z0-9]+/)
+        for (i = 1; i <= n; i++) {
+          match_task(word[i])
+          if (word[i] ~ /^[a-z]+[0-9]+[a-z]$/) match_task(substr(word[i], 1, length(word[i]) - 1))
+          if (word[i] ~ /^[a-z]/ && word[i + 1] ~ /^[0-9]+$/) match_task(word[i] word[i + 1])
+        }
+        if (closed || open) print (open ? 0 : closed) "\t" $0
+      }' "$TASK_LIST" -
+}
+
+throwaway_entries() {
   find "$TMP_ROOT" -mindepth 1 -maxdepth 1 -regextype posix-extended \
-    -regex ".*/[A-Za-z0-9_-]{21}" -print0 2>/dev/null || true
+    -regex ".*/[A-Za-z0-9_-]{21}" -name '*[[:upper:]]*' -print0 2>/dev/null || true
   find "$TMP_ROOT" -mindepth 2 -maxdepth 2 -path "$TMP_ROOT/pytest-of-*/pytest-[0-9]*" \
     -print0 2>/dev/null || true
   for ct in "$TMP_ROOT"/crew-tmp-*; do
@@ -93,8 +132,35 @@ candidates() {
   \) -print0 2>/dev/null || true
 }
 
-while IFS= read -r -d '' d; do
-  consider "$d"
-done < <(candidates | sort -zu)
+while IFS=$'\t' read -r closed name; do
+  if [ "$closed" = 0 ]; then
+    open_task_entries["$TMP_ROOT/$name"]=1
+  elif [ -z "$(find "$TMP_ROOT/$name" -xdev -newerct "@$closed" -print -quit)" ]; then
+    consider "$TMP_ROOT/$name"
+  fi
+done < <(task_entries)
 
-echo "$LOG_TAG: $TMP_ROOT inodes were ${used}%; removed $removed entries, $inodes inodes (dry_run=${DRY_RUN:-0})"
+if [ "${FORCE:-0}" = 1 ] || [ "$used" -ge "$THRESHOLD" ]; then
+  while IFS= read -r -d '' d; do
+    consider "$d"
+  done < <(throwaway_entries | sort -zu)
+fi
+
+echo "$LOG_TAG: $TMP_ROOT use was ${used}%; removed $removed entries, $inodes inodes (dry_run=${DRY_RUN:-0})"
+
+warn() {
+  local percent=$1 uid=$2 used_mib=$3 limit_mib=$4 largest message
+  largest=$({ find "$TMP_ROOT" -mindepth 1 -maxdepth 1 -user "$uid" -print0 | du -0xsm --files0-from=- || true; } |
+    sort -zrn | tr -c '[:alnum:]._/\t\0-' '?' | tr '\0' '\n' |
+    awk -F'\t' 'NR <= 5 { n = split($2, part, "/"); printf "%s%s %s MiB", (NR > 1 ? ", " : ""), part[n], $1 }')
+  message="$(id -un "$uid") uses $used_mib of $limit_mib MiB (${percent}%) of its $TMP_ROOT limit. Writes fail at the limit. Largest: $largest."
+  echo "$LOG_TAG: $message" >&2
+  [ "${DRY_RUN:-0}" != 1 ] || return 0
+  runuser -u "$ALERT_USER" -- env FM_HOME="$FM_HOME" timeout -k 2 10 "$FM_HOME/bin/fm-inbox.sh" \
+    note --request-id "tmp-quota-$uid-$((percent / 10 * 10))-$(date -u +%F)" --json -- "$message"
+}
+
+while read -r percent uid used_mib limit_mib; do
+  [ "$percent" -lt "$WARN_PERCENT" ] || warn "$percent" "$uid" "$used_mib" "$limit_mib" || exit_code=$RETRY_NEXT_RUN
+done < <(account_block_use)
+exit "$exit_code"
