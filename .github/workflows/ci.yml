@@ -457,7 +457,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 20
     container:
       image: mcr.microsoft.com/playwright:v1.64.1-noble
       options: --ipc=host
@@ -479,13 +479,16 @@ jobs:
 
       - name: Install Playwright
         working-directory: site
-        run: npm install --no-save --no-package-lock --prefix . playwright@1.64.1
+        run: npm install --no-save --no-package-lock --prefix . playwright@1.64.1 @axe-core/playwright@4.14.1
 
       - name: WebKit iPhone check
         run: node site/webkit-check.mjs
 
       - name: Chromium desktop high-DPR check
         run: node site/chromium-check.mjs
+
+      - name: Chromium signs, map and places check
+        run: node site/places-check.mjs
 
   quality-gate:
     name: quality gate

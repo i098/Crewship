@@ -1,0 +1,7 @@
+{
+  "name": "crewship-places-map",
+  "private": true,
+  "type": "module",
+  "scripts": { "generate": "node generate.mjs" },
+  "devDependencies": { "d3-contour": "4.0.2", "d3-force": "3.0.0" }
+}
