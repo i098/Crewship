@@ -274,8 +274,30 @@ export async function checkNewMenu(browser, origin, { width, height, fontScale =
   await context.close();
 }
 
+export async function checkMenuText() {
+  const { setMenuText } = await import(`data:text/javascript,${encodeURIComponent(await readFile(new URL("public/menu.js", import.meta.url), "utf8"))}`);
+  const writes = {};
+  const menu = {
+    innerHTML: "built",
+    querySelector(selector) {
+      return { set textContent(value) { writes[selector] = value; } };
+    },
+  };
+  const tagline = 'Run <img src=x onerror="fail()"> many agents.';
+  setMenuText(menu, tagline, "9.9.9");
+  assert.equal(writes[".line"], tagline);
+  assert.equal(writes['[href="/changelog"] .note'], "Version 9.9.9");
+  assert.equal(menu.innerHTML, "built");
+  delete writes['[href="/changelog"] .note'];
+  setMenuText(menu, tagline, undefined);
+  assert.equal(writes[".line"], tagline);
+  assert.equal('[href="/changelog"] .note' in writes, false);
+  return "Menu text is set with textContent, not HTML";
+}
+
 if (argv[1] && import.meta.url === pathToFileURL(argv[1]).href) {
   console.log(await checkPanels());
+  console.log(await checkMenuText());
   if (argv[2]) {
     const { chromium, webkit } = await import("playwright");
     for (const engine of [chromium, webkit]) {

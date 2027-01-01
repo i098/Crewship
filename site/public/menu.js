@@ -53,6 +53,11 @@ export function panelStack({ settled, focus, emptied }) {
   };
 }
 
+export function setMenuText(menu, tagline, version) {
+  menu.querySelector(".line").textContent = tagline;
+  if (version) menu.querySelector('[href="/changelog"] .note').textContent = `Version ${version}`;
+}
+
 const row = (i, name, note, attributes) => {
   const tag = attributes.startsWith("href") ? "a" : "button";
   return `<li style="--i:${i}"><${tag} class="row" ${attributes}${tag === "button" ? ' type="button"' : ""}><span class="name">${name}</span><span class="note">${note}</span></${tag}></li>`;
@@ -78,12 +83,13 @@ function start() {
   menu.className = "cs cs-panel cs-menu";
   menu.setAttribute("aria-labelledby", "cs-menu-title");
   menu.innerHTML = `${rose}
-<header><h2 id="cs-menu-title">Crewship</h2><p class="line">${tagline}</p></header>
+<header><h2 id="cs-menu-title">Crewship</h2><p class="line"></p></header>
 <nav aria-label="Start menu">
 <ul>${row(0, "Walk the harbor", "Look around the ship and the dock", 'data-go="walk" autofocus')}${row(1, "Find a place", `All ${harbor.places.length} places on one map`, 'data-go="places"')}</ul>
-<ul>${row(2, "Quick start", "Install it on your server", external(`${REPO}#quick-start`))}${row(3, "Docs", "Guides for setup, agents and safety", 'href="/docs"')}${row(4, "What's new", version ? `Version ${version}` : "Every release", 'href="/changelog"')}${row(5, "About", "What it is and who it is for", 'href="/about"')}</ul>
+<ul>${row(2, "Quick start", "Install it on your server", external(`${REPO}#quick-start`))}${row(3, "Docs", "Guides for setup, agents and safety", 'href="/docs"')}${row(4, "What's new", "Every release", 'href="/changelog"')}${row(5, "About", "What it is and who it is for", 'href="/about"')}</ul>
 <ul class="small"><li style="--i:6"><button type="button" data-go="settings">Settings</button></li><li style="--i:7"><a ${external(REPO)}>GitHub</a></li></ul>
 </nav>`;
+  setMenuText(menu, tagline, version);
 
   const settings = document.createElement("dialog");
   settings.className = "cs cs-panel cs-settings";
