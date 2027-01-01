@@ -155,8 +155,11 @@ When the free space on the disk of `data_dir` (the home when unset) is below `jo
 A large test job builds about 26 GB in its container layer, so this rule stops new starts before a wave of jobs fills the disk. It is a soft limit; see the limits below.
 The rule counts GB, not percent: one percent of a large data disk is tens of GB, and a disk that rests between `resume_pct` and `pause_pct` once kept every coordinator stopped for 4 hours with room for several jobs ([#1745](https://github.com/i098/Crewship/issues/1745)).
 Each run also removes every stopped place container, with the job's target directory in its layer, so a crashed place does not hold the disk for an hour; a running container stays.
-With room for one more `job_gb` beyond the running places, the guard queues starts only for the coordinators it stopped.
+With room for one more `job_gb` beyond the running places, the guard begins starting the coordinators it stopped.
+Once a resume begins, each later run finishes starting the coordinators still off, even when a new job starts between runs and there is no longer room for one more job, unless the free space falls below the stop level again.
+So the start level gates only when a resume begins, and the stop level ends it.
 When `docker ps` fails or times out, or `df` gives no free space, the guard uses the percent rule instead: it stops the coordinators at or above `pause_pct` (80) and starts them below `resume_pct` (75). Keep `pause_pct` below the 85% level where the [build gate](#build-gate) stops all builds, so the guard acts first.
+The guard starts each coordinator with its own `systemctl` call. `RUNNER_UP_START_TIMEOUT` (2 seconds) limits each call and `RUNNER_UP_START_TOTAL_TIMEOUT` (20 seconds) limits the whole batch, so a busy disk leaves no coordinator out and the pass stays within the service's 60-second limit.
 The guard leaves a coordinator with an I/O pause to the I/O resume rule.
 For the other coordinators, the guard keeps each entry until the coordinator is active.
 Use `runner-up-maintain io-pause <unit...>` to pause only runner-up coordinators for I/O pressure. The guard resumes them after pressure decreases.
