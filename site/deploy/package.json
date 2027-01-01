@@ -1,6 +1,6 @@
 {
   "private": true,
   "dependencies": {
-    "vercel": "69.6.0"
+    "vercel": "69.10.0"
   }
 }
