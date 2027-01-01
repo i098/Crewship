@@ -56,8 +56,9 @@ rustPlatform.buildRustPackage {
     rev = "v${version}";
     hash = "sha256-vP4FOhkHS6G+gfnarNNRzaD7e8dGVnQRJsHhqKu7a4M=";
   };
-  # Only macro-reads-workspace-root must come after looks-outside-macro-package
-  # (README.md, "The patches").
+  # macro-reads-workspace-root must come after looks-outside-macro-package, and
+  # wasm-macro-heap-state after upstream's commit a33cfd177 and wasm-macro-fuel (README.md,
+  # "The patches").
   patches = [
     ./keep-first-unit-record.patch
     ./macro-written-before-mod.patch
@@ -133,6 +134,10 @@ rustPlatform.buildRustPackage {
     })
     ./watch-walk-off-loop.patch
     ./write-image-in-chunks.patch
+    # Upstream's fix for a static that holds a heap address runs a session's earlier calls again
+    # before each one. Keep the instance's linear memory and mutable globals and restore them
+    # into the next fresh instance instead (README.md, "Upstream commit a33cfd177").
+    ./wasm-macro-heap-state.patch
   ];
   # It adds a line to Cargo.lock, which the vendored crates must have too: buildRustPackage
   # applies cargoPatches to them and, before `patches`, to the source.

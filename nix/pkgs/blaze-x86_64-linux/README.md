@@ -7,7 +7,7 @@ It stops on each one, exits 1 and says that the check is incomplete:
 unsupported host platform x86_64-linux ... (only arm64 macOS and arm64 Linux are supported)
 ```
 
-This folder gives a blaze that runs them there: blaze 0.20261105.4 for x86-64 Linux, built from its source with thirty-two patch files and two upstream commits, and with a small library (`ficlone-copy.c`) that lets it write its files on ext4 and tmpfs.
+This folder gives a blaze that runs them there: blaze 0.20261105.4 for x86-64 Linux, built from its source with thirty-three patch files and two upstream commits, and with a small library (`ficlone-copy.c`) that lets it write its files on ext4 and tmpfs.
 The patches fix a fault of blaze's store in a home that is used again, a fault of its store key for derived `Clone` code over a projected field, faults of blaze's proc macro host, its wasm code generator, its name resolution, its syntax ids and a lint, which stopped the check of real workspaces, a fault of its x86-64 argument ABI, a fault of its rustc stand-in's answers and a fault of its daemon when a job's front-end write runs on the loop's turn ("The patches").
 Its `blaze` also picks a home that blaze accepts inside a sandbox that maps only the user ("In a sandbox that maps only the user").
 `blaze.nix` builds it with Nix.
@@ -68,12 +68,13 @@ There is no macOS seatbelt on Linux.
 
 ## The patches
 
-`blaze.nix` applies thirty-two patch files and upstream's commits `a33cfd177` and `6e0fb7779` to its source.
+`blaze.nix` applies thirty-three patch files and upstream's commits `a33cfd177` and `6e0fb7779` to its source.
 Each patch file starts with what it fixes.
-The table lists 27 patches, including the daemon's front-end cache limit, the watch walk off the loop, chunked writes above 2 GiB, and the x86-64 AES keygenassist instruction. See also "What the patches change" and "Repeated read-only data, and a build id".
+The table lists 28 patches, including the daemon's front-end cache limit, the watch walk off the loop, chunked writes above 2 GiB, the wasm macro session's kept heap and mutable globals, and the x86-64 AES keygenassist instruction. See also "What the patches change" and "Repeated read-only data, and a build id".
 `wasm-values-share-locals.patch` changes `Cargo.lock`, so `blaze.nix` applies it as a cargo patch (`cargoPatches`), before the others.
 `macro-reads-workspace-root.patch` changes lines that `looks-outside-macro-package.patch` changes, so it comes after it.
 The others apply in any order. Commit `a33cfd177` and `wasm-macro-fuel.patch` change separate parts of `wasm/host.rs`.
+`wasm-macro-heap-state.patch` changes lines that commit `a33cfd177` and `wasm-macro-fuel.patch` change, so it comes after them.
 `keep-one-front-end.patch` and `front-end-writes-off-the-loop.patch` change separate parts of `serve/job.rs` and `serve/tests.rs`.
 
 | Patch | Without it | Its failing check |
@@ -85,6 +86,7 @@ The others apply in any order. Commit `a33cfd177` and `wasm-macro-fuel.patch` ch
 | `looks-outside-macro-package.patch` | A proc macro that looks for a file outside its crate, where nothing is, or canonicalizes a path in its crate, stops. | `crates/xml-beside-macro`, and two tests in blaze's `blaze-macro-eval` |
 | `long-fn-bodies-first.patch` | A file with many short fn bodies and then a long one can make the daemon panic. | a test in blaze's `span` |
 | `wasm-macro-fuel.patch` | A proc macro that spends more than 2^34 units of fuel, as gpui's `derive_inspector_reflection` does, stops. | a test in blaze's `blaze-macro-eval` |
+| `wasm-macro-heap-state.patch` | A macro whose static holds an address of its heap repeats all earlier calls of its session, so time grows with the square of the call count. | a test in blaze's `blaze-macro-eval` |
 | `wasm-values-share-locals.patch` | A proc macro with a function of more than 50,000 values, as sha2's in `rust-embed`'s derive, does not compile. | `crates/embed-workspace-assets`, and three tests in blaze's `hir-ty-codegen` |
 | `macro-reads-workspace-root.patch` | A proc macro of a workspace member that reads the workspace's files outside its crate, as `rust-embed`'s derive does, stops. | `crates/embed-workspace-assets`, and two tests in blaze's `blaze-macro-eval` |
 | `harness-false-is-no-test.patch` | A `harness = false` test target gets `cfg(test)` and a harness, and stops. | `crates/app-test-targets`, and a test in blaze's `blaze-lower` |
@@ -697,6 +699,12 @@ Without this commit, `const-random-macro` (through `ahash` 0.8's `compile-time-r
 Upstream fixed this after the release, in commit [`a33cfd177`](https://github.com/indexable-inc/blaze/commit/a33cfd177d23858db5c844aa8df0d7f09f5a7970).
 `blaze.nix` downloads that commit by its hash and applies its changes to `crates/`.
 Blaze then runs a macro's earlier calls again, in order, before a call that needs what they left.
+That repeat makes a session's cost grow with the square of its call count: a 120-call probe
+added 8.95 ms per earlier call. `wasm-macro-heap-state.patch` replaces it: after each call,
+blaze keeps the instance's linear memory and mutable globals and writes them into the next fresh
+instance, so earlier calls do not run again. The output stays the same and the time per call
+stays flat. Its test `a_calls_linear_memory_and_mutable_globals_are_kept_for_the_next_instance`
+checks the kept heap memory and allocator global.
 
 ## What it costs
 
@@ -932,7 +940,7 @@ A home at `/blaze` in a sandbox goes when the sandbox ends.
 - The source's `hash` and the `cargoHash` of its crates.
 - The Rust nightly, as the tag's `harness/toolchain` names it, and the `rust-overlay` commit that has it (the one in the tag's `flake.lock`).
 - The LLVM build and its `sha256`, as the tag's `crates/hir-ty-codegen/llvm.json` names them for `x86_64-unknown-linux-gnu`.
-- The thirty-two `.patch` files, and upstream's commits `a33cfd177` and `6e0fb7779` with the `hash` of their changes to `crates/`.
+- The thirty-three `.patch` files, and upstream's commits `a33cfd177` and `6e0fb7779` with the `hash` of their changes to `crates/`.
 
 Blaze 0.20261105.4 does not install updates by itself: its `[update] mode` is `warn` unless a user sets it.
 After an edit to this folder, build again and install the result as before.
@@ -972,6 +980,7 @@ Retire a patch when the release passes its failing check without it ("The patche
 - `looks-outside-macro-package.patch`: the same as for `no-std-wasm-macro-glue.patch`, in a copy of `crates/xml-beside-macro`.
 - `long-fn-bodies-first.patch`: blaze's test `a_long_body_after_many_short_ones_has_its_ids`, with the patch's lines added, passes without the rest of the patch.
 - `wasm-macro-fuel.patch`: blaze's test `the_budget_runs_gpuis_inspector_expansion_to_its_end`, with the patch's lines added, passes without the rest of the patch.
+- `wasm-macro-heap-state.patch`: blaze's test `a_calls_linear_memory_and_mutable_globals_are_kept_for_the_next_instance` fails without it, and a 120-call probe repeats earlier calls with a rising time per call.
 - `wasm-values-share-locals.patch`: the release has blaze's commits ce85d4fed and 4f47df5e9.
 - `macro-reads-workspace-root.patch`: the same as for `no-std-wasm-macro-glue.patch`, in a copy of `crates/embed-workspace-assets`, with `wasm-values-share-locals.patch` or the release's own fix.
 - `harness-false-is-no-test.patch`, `fork-server-names-std-macros.patch` and `compile-env-has-cargo.patch`: build the release without the patch and run `check.sh`; `crates/app-test-targets` must pass.
