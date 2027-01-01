@@ -17,6 +17,13 @@ let
       lib.concatMapStrings (d: "ExecStartPre=/usr/bin/mountpoint -q -- ${firstmateDir}/${d}\n    ") dirs
     );
 
+  envLine = name: value:
+    let assignment = "${name}=${lib.replaceStrings [ "%" ] [ "%%" ] (toString value)}";
+    in
+    if builtins.match ".*[[:space:]\"'\\\\].*" assignment == null
+    then "Environment=${assignment}"
+    else "Environment=\"${lib.escape [ "\"" "\\" ] assignment}\"";
+
   fleetDoctorDir = "${home}/oss-fleet/doctor";
   firstmateDir = "${workspace}/firstmate";
   userUnits = "${home}/.config/systemd/user";
@@ -37,7 +44,7 @@ let
     [Service]
     Type=oneshot
     Environment=PATH=%h/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
-    Environment=DOCKER_GUARD_STOPPED_HOURS=${toString dockerStoppedHours}
+    ${envLine "DOCKER_GUARD_STOPPED_HOURS" dockerStoppedHours}
     ExecStart=${fleetDoctorDir}/docker-guard.sh
     TimeoutStartSec=600
     Nice=5
@@ -94,9 +101,9 @@ let
     [Service]
     Type=oneshot
     Environment=PATH=%h/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
-    Environment=RUNNER_UP_IMAGE=${runnerUpImage}
-    Environment=RUNNER_UP_DIND_IMAGE=${runnerUpDindImage}
-    Environment=FM_HOME=${firstmateDir}
+    ${envLine "RUNNER_UP_IMAGE" runnerUpImage}
+    ${envLine "RUNNER_UP_DIND_IMAGE" runnerUpDindImage}
+    ${envLine "FM_HOME" firstmateDir}
     Environment="STORAGE_DATA_DIR=${data_dir}"
     Environment=STORAGE_WARN_PCT=85
     Environment=STORAGE_CRIT_PCT=92
@@ -137,9 +144,9 @@ let
     [Service]
     Type=oneshot
     Environment=PATH=%h/.local/bin:%h/.bun/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
-    Environment=RUNNER_UP_IMAGE=${runnerUpImage}
-    Environment=RUNNER_UP_DIND_IMAGE=${runnerUpDindImage}
-    Environment=FM_HOME=${firstmateDir}
+    ${envLine "RUNNER_UP_IMAGE" runnerUpImage}
+    ${envLine "RUNNER_UP_DIND_IMAGE" runnerUpDindImage}
+    ${envLine "FM_HOME" firstmateDir}
     Environment="STORAGE_DATA_DIR=${data_dir}"
     Environment=PRESSURE_PCT=70
     Environment=PRESSURE_REPEAT_MIN=30
@@ -211,6 +218,7 @@ let
 in
 {
   home.file = lib.optionalAttrs guardsOn {
+    "oss-fleet/doctor/crew-guard.sh".source = ../../blueprint/fleet/doctor/crew-guard.sh;
     "oss-fleet/doctor/docker-guard.sh" = {
       source = ../../blueprint/fleet/doctor/docker-guard.sh;
       executable = true;
