@@ -135,7 +135,7 @@ The account has lingering on, so its user units run without a login.
    `NIX_CONFIG` reaches that `nix-env`, which reads `max-jobs = 0` from `nix.conf` otherwise.
    A changed `/etc/nix/nix.conf` restarts `nix-daemon`.
 4. After `CREWSHIP_PULL_SETTLE` seconds (default 20), `crewship-health` checks `system-manager.target`, its dependencies and the unmasked units in the system profile's `services/services.json`. On NixOS it also checks unit files in the system generation with a Crewship management description, plus runner-up and the temporary directory inode guard.
-   A failed unit or an inactive unit that should stay up rolls back both generations. The check allows completed one-shot jobs, skipped conditions and coordinators that the guard paused or the switch just added for the next boot.
+   A failed unit or an inactive unit that should stay up rolls back both generations. The check allows one-shot jobs that completed, still run or stop without an error, skipped conditions and coordinators that the guard paused or the switch just added for the next boot.
    It runs `systemctl start crewship-verify.service` afresh. A failed check of an expected user unit, disk or firewall also rolls back both generations.
    Before the verification, it restarts `crewship-sysctl` to load the declared sysctl files again.
    A hand-run `ufw enable` loads `/etc/ufw/sysctl.conf`, which sets `log_martians` to 0, and without this every later pull rolls back until a reboot.
@@ -292,6 +292,7 @@ Set `crewship.sentruxPlugins.enable = false` and switch to disable and remove th
 The guard scans the configured Blaze account's root-owned cache mount (`crewship.blaze.cacheMount`, default `/var/cache/infinitary-blaze`), `~/.cache/blaze/{build,std,sandbox,sources}`, `~/.blaze`, `$BLAZE_HOME`, `/tmp`, `/var/tmp`, `/dev/shm`, `${data_dir}/tmp`, `$BLAZE_XFS_MOUNT/targets`, and every target path registered by builds through `blaze-output-lock`.
 It removes outputs (and stopped private daemon homes containing `.blaze-collector` and `v2/serve.lock` under scan roots) unused for `crewship.blaze.outputMaxAgeMinutes` (default 720 minutes; registry source crates are kept until the cap needs space) and then removes the oldest unused outputs until their total fits under `crewship.blaze.outputMaxBytes` (default 32 GiB).
 It never removes an output that is recent, open by a process, named in a process argument or environment, locked through `.blaze-lease`, `.blaze-guard-lock`, or `v2/serve.lock`, or a mount point.
+It does not enter or count a filesystem mounted below a scan root, such as a container's temporary mount under `/tmp`; give such a mount its own `--scan-root` to prune it.
 Private `blaze` invocations whose canonical `BLAZE_HOME` lies strictly under `/tmp` or `/dev/shm` run inside a transient user systemd scope (`blueprint/maintenance/blaze-private-scope`) with `MemoryHigh`, `MemoryMax`, `MemorySwapMax=0`, `TasksMax`, and `RuntimeMaxSec` instead of relying on `/proc` daemon polling in `blaze-output-guard`; running `blaze stop` stops any matching active `blaze-private-<hash>-*.scope` units. Shared daemon homes and `blaze-shared.service` are never wrapped in a private scope.
 Blaze's own `~/.cache/blaze/v2` store and database stay owned by Blaze and are not pruned by this guard; hosts with the RAM-backed XFS cache cap them with its 16 GiB image.
 
@@ -305,6 +306,7 @@ The helper (`blueprint/maintenance/infinitary-blaze-ram-xfs`) refuses any symlin
 Smaller hosts skip both units cleanly and keep `~/.cache/blaze` on disk.
 `infinitary-blaze-seed.service` runs as `${crewship.blaze.uid}` after the RAM XFS mount to symlink `~/.cache/blaze` to `crewship.blaze.cacheMount` when absent or already a symlink, link the pinned `nightly-2026-10-27-x86_64-unknown-linux-gnu` toolchain into `${crewship.blaze.home}/.blaze/toolchains/`, and verify `blaze toolchain --json` offline without internet access.
 `infinitary-blaze-prune.timer` runs `blaze-output-guard` every minute as `${crewship.blaze.uid}` to prune expired outputs and enforce `crewship.blaze.outputMaxBytes` without calling `blaze cache gc`.
+A run may take up to 30 minutes on a slow disk, the timer starts no second run meanwhile, and a switch leaves a running one alone.
 
 When crew sessions run under a separate worker account (such as `infworker`, uid `987`, home `/var/lib/infinitary-worker`), set `crewship.blaze.home`, `crewship.blaze.uid`, and `crewship.blaze.group` in the fleet config.
 Set `crewship.blaze.enable = false` to opt out on a host; `aarch64` hosts default it to `false`.
