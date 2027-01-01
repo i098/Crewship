@@ -242,7 +242,7 @@ The existing tool installer owns both wrappers under `~/.local/share/crewship/gh
 Adjacent `gh-real` and `gh-axi-real` links name the verified native release and installed npm entrypoint directly.
 The wrappers never search PATH for their real executable.
 Normal native and npm upgrades preserve this arrangement and do not replace unmanaged commands.
-Arguments, environment, stdin, working directory, and exit status pass through unchanged.
+Arguments, environment, stdin, working directory, and exit status pass through unchanged, with two exceptions: a plain `gh api` read gets `--cache 60s`, and the [pull request gate](#pull-request-gate) pins a merge.
 The omp pattern-kill extension retains its process checks and does not parse GitHub command text.
 Run `uv run pytest tests/test_omp_github_target.py tests/test_github_board.py tests/test_new_issue.py tests/test_omp_no_pattern_kill.py` for local checks with recording stubs.
 
@@ -293,6 +293,21 @@ The [pin update workflow](../.github/workflows/bump-nix-pins.yml) updates these 
 Both commands compare against the pull request’s base branch.
 The job also runs `bun blueprint/config/omp-quality-gate.ts` against the committed [sentrux baseline](../.sentrux/baseline.json).
 Unlike the omp extension, the CI job fails closed: it also exits 1, naming the cause, when `.sentrux/baseline.json` is missing, when `sentrux` is missing, crashes or times out, or when its output has no parseable `Quality:` line.
+
+## Pull request gate
+
+`ship-gate` is an opt-in gate. When it is on, the `gh` and `gh-axi` wrappers stop `pr create`, `new`, `ready`, `reopen` and `merge` until the head commit has a complete record of four checks. `ship-gate on` turns it on for the account, and `ship-gate off` turns it off. `./ship.sh switch` does not change that.
+
+| Check | How it is recorded | Accepted without a pass |
+| --- | --- | --- |
+| sentrux | `ship-gate run <base>` compares the base and the head in scratch clones. | A written reason, when sentrux gave no verdict or when the drop is intended. |
+| ponytail-review | `ship-gate run <base>` runs it on the diff. | A written answer to each finding. |
+| pstack | You name the report of a blast-radius and adversarial review. The report must contain the full commit ID. | A written reason why it does not apply. |
+| review | You name the report of a reviewer that did not write the change. The report must contain the full commit ID. | Nothing. |
+
+`<base>` is the branch that the pull request merges into. The record shows it, but nothing compares it with the pull request. A new commit needs a new record. A merge gets `--match-head-commit` with the checked commit, so GitHub refuses it when someone pushed in between. `pr merge --auto` is stopped, because it can merge a later commit. A branch with a merge queue can still do that. With `--head`, the repository of the branch must be a remote of the checkout. The no-mistakes pipeline pushes to a fork by URL, so add the fork as a remote in its gate repository.
+
+`gh api`, `gh stack`, `gh pr revert` and `git push` are not stopped. `ship-gate sweep` lists your open pull requests (at most 1,000) whose head has no complete record. The gate reminds agents that follow instructions. It is not a security lock, because the same account can write the record.
 
 ## no-mistakes pipeline agent
 

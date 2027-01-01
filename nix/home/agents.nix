@@ -740,6 +740,7 @@ in
     }
     // lib.optionalAttrs agentsOn {
       ".local/bin/ponytail-review" = { source = ../../blueprint/maintenance/ponytail-review; executable = true; };
+      ".local/bin/ship-gate" = { source = ../../blueprint/maintenance/ship-gate; executable = true; };
       ".local/bin/gh-read-token" = { source = ../../blueprint/maintenance/gh-read-token; executable = true; };
       ".local/bin/cf-sandbox" = { source = ../../blueprint/maintenance/cf-sandbox; executable = true; };
       ".local/bin/mate-archive" = { source = ../../blueprint/maintenance/mate-archive; executable = true; };

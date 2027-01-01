@@ -31,6 +31,8 @@ The wrapper runs the review with omp. When omp is missing or has no model sign-i
 
 A large lean diff is fine. A small bloated one is not.
 
+When `ship-gate` stops a `gh pr` command, run `ship-gate run <base>`, then write the lines that `ship-gate --help` lists. It reviews each head commit that you ship. That is the one exception to the single review round. Answer a repeated finding in the record.
+
 ## Splitting
 
 Split when the change has genuinely independent seams, not because a total looked big.

@@ -1,0 +1,214 @@
+#!/usr/bin/env bash
+# ship-gate: stop "gh pr create|new|ready|reopen|merge" (and gh-axi) until the head commit has a record of
+# four checks: sentrux, ponytail-review, a pstack review and a review by an agent that did not write it.
+# It is off until "ship-gate on". The gh guard (blueprint/maintenance/gh) asks it before those commands.
+#
+# ship-gate run <base>      run sentrux and ponytail-review on HEAD and record both; <base> is the
+#                           branch that the pull request merges into, for example origin/main
+# ship-gate path [commit]   print the file for the lines that you write (default HEAD)
+# ship-gate check [commit]  exit 0 when the record is complete
+# ship-gate sweep           list your open pull requests (at most 1,000) whose head has no complete record
+# ship-gate on | off        turn the gate on or off for this account
+#
+# Lines that you write, one for each check. The last line for a check wins:
+#   pstack: pass - <absolute path of the report>   the report must contain the full commit ID
+#   review: pass - <absolute path of the report>   the same; keep both files until the merge, so not in /tmp
+#   pstack: does not apply - <reason>
+#   ponytail: pass - <what you did with each finding>   only when "run" recorded findings
+#   sentrux: does not apply - <reason>                  only when sentrux gave no verdict
+#   sentrux: accepted - <why the drop is right>         only when sentrux found a drop
+# "run" removes your earlier ponytail and sentrux lines, because they answer an earlier result.
+#
+# shortcut: a reminder for agents that follow instructions, not a security lock. The record is a file
+# that the same account can write, and nothing compares <base> with the base of the pull request.
+# "gh api", "gh stack" and "git push" are not stopped; "sweep" finds those commits while the pull request is open.
+set -eu
+
+records=$HOME/.local/state/ship-gate
+
+stop() { printf 'ship-gate: stopped: %s\n' "$1" >&2; exit 3; }
+commit() { git rev-parse --verify -q "$1^{commit}" 2>/dev/null; }
+last() { grep "^$2: " "$1" 2>/dev/null | tail -n 1 || true; }  # <file> <check>
+
+reported() {  # <sha> <check>: the line names a report that contains the commit ID
+  local line; line=$(last "$records/$1" "$2")
+  case $line in "$2: pass - "/*) grep -qF "$1" "${line#"$2: pass - "}" 2>/dev/null ;; *) return 1 ;; esac
+}
+
+wrote() { [[ $(last "$records/$1" "$2") =~ ^$2:\ $3\ -\ +[^[:space:]] ]]; }  # <sha> <check> <result>
+
+complete() {  # <full sha>: prints the checks that are missing
+  local auto; auto=$(cat "$records/auto/$1" 2>/dev/null) || true  # read once: a new run can replace it
+  case $(last - sentrux <<<"$auto") in
+    "sentrux: pass "*) ;;
+    "sentrux: error "*) wrote "$1" sentrux "does not apply" || echo sentrux ;;
+    "sentrux: fail "*) wrote "$1" sentrux accepted || echo sentrux ;;
+    *) echo sentrux ;;
+  esac
+  case $(last - ponytail <<<"$auto") in
+    "ponytail: pass "*) ;;
+    "ponytail: findings "*) wrote "$1" ponytail pass || echo ponytail ;;
+    *) echo ponytail ;;
+  esac
+  reported "$1" pstack || wrote "$1" pstack "does not apply" || echo pstack
+  reported "$1" review || echo review
+}
+
+check() {
+  local missing; missing=$(complete "$1" | tr '\n' ' ')
+  [ -z "$missing" ] || stop "commit $1 has no passing record for: $missing
+Run \"ship-gate run <base>\" for sentrux and ponytail. Write the lines for pstack and review in
+$records/$1 (see \"ship-gate --help\").$(sed 's/^/\n  recorded: /' "$records/auto/$1" 2>/dev/null)"
+}
+
+run_sentrux() {  # <root> <base> <sha> <tmp> <report>
+  local side
+  export GIT_LFS_SKIP_SMUDGE=1
+  # A git hook sets GIT_DIR and GIT_INDEX_FILE. With them, the commands below would change the caller's repository.
+  # shellcheck disable=SC2046 # one variable name for each word
+  unset $(git rev-parse --local-env-vars)
+  # A global git hook must not run for the clones.
+  export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.hooksPath GIT_CONFIG_VALUE_0=/dev/null
+  for side in base head; do
+    git clone -q --shared --no-checkout "$1" "$4/$side" || return 1
+  done
+  git -C "$4/base" checkout -q --detach "$2" && git -C "$4/head" checkout -q --detach "$3" || return 1
+  # A committed link could lead the new baseline to a file outside the clones.
+  [ ! -L "$4/base/.sentrux" ] && [ ! -L "$4/head/.sentrux" ] || return 1
+  rm -f "$4/base/.sentrux/baseline.json" "$4/head/.sentrux/baseline.json"
+  (cd "$4/base" && sentrux gate --save .) >"$5" 2>&1 || return 1
+  mkdir -p "$4/head/.sentrux" && cp "$4/base/.sentrux/baseline.json" "$4/head/.sentrux/" || return 1
+  (cd "$4/head" && sentrux gate .) >"$5" 2>&1 || true
+}
+
+run() {  # <base>
+  local sha base root quality dirty drop=0 limit=${FM_QUALITY_MAX_DROP:-250} rc=0
+  [[ $limit =~ ^[0-9]+$ ]] || stop "FM_QUALITY_MAX_DROP must be a whole number"
+  root=$(git rev-parse --show-toplevel) || stop "run this in a git repository"
+  sha=$(commit HEAD) || stop "this repository has no commit"
+  dirty=$(git --no-optional-locks status --porcelain --untracked-files=no) || stop "git status failed"
+  [ -z "$dirty" ] || stop "commit your changes first"
+  base=$(git merge-base "$1" HEAD) || stop "no common commit with $1"
+  [ "$base" != "$sha" ] || stop "HEAD has no commit that $1 does not have"
+  mkdir -p "$records/auto"
+  out=$records/auto/$sha
+  mkdir "$out.lock" 2>/dev/null || stop "another run checks this commit; if none does, remove $out.lock"
+  tmp=''
+  trap 'rm -rf "$out.lock" ${tmp:+"$tmp"}' EXIT
+  tmp=$(mktemp -d)
+  # Nothing of an earlier run may count for this one.
+  rm -f "$out"
+  [ ! -e "$records/$sha" ] || sed -i.old '/^sentrux: /d; /^ponytail: /d' "$records/$sha"
+  rm -f "$records/$sha.old"
+  git diff --no-relative --no-ext-diff "$base" "$sha" >"$tmp/diff"
+  (run_sentrux "$root" "$base" "$sha" "$tmp" "$tmp/sentrux") || echo "sentrux did not run" >>"$tmp/sentrux"
+  ponytail-review --stdin <"$tmp/diff" >"$tmp/ponytail" 2>&1 || rc=$?
+  quality=$(sed -n 's/^Quality: *//p' "$tmp/sentrux" | head -n 1)
+  # The same limit as in omp-quality-gate.ts: sentrux calls a large drop "No degradation" when no rule broke.
+  [[ ! $quality =~ ^([0-9]+)\ -\>\ ([0-9]+) ]] || drop=$((10#${BASH_REMATCH[1]} - 10#${BASH_REMATCH[2]}))
+  {
+    if grep -q DEGRADED "$tmp/sentrux" || [ "$drop" -gt "$limit" ]; then echo "sentrux: fail - ${quality:-DEGRADED}, base $base, $out.sentrux"
+    elif grep -q 'No degradation' "$tmp/sentrux"; then echo "sentrux: pass - ${quality:-no degradation}, base $base"
+    else echo "sentrux: error - no verdict, $out.sentrux"; fi
+    case $rc in
+      0) echo "ponytail: pass - base $base" ;;
+      2) echo "ponytail: findings - $out.ponytail" ;;
+      *) echo "ponytail: error - exit $rc, $out.ponytail" ;;
+    esac
+  } >"$tmp/record"
+  mv "$tmp/sentrux" "$out.sentrux"
+  mv "$tmp/ponytail" "$out.ponytail"
+  mv "$tmp/record" "$out"
+  cat "$out"
+}
+
+sweep() {
+  local url sha missing found=0 list
+  # shellcheck disable=SC2016 # $endCursor belongs to the query
+  list=$(gh api graphql --paginate --jq '.data.search.nodes[] | .url + " " + .headRefOid' -f query='
+    query($endCursor: String) { search(query: "is:pr is:open author:@me", type: ISSUE, first: 100, after: $endCursor) {
+      pageInfo { hasNextPage endCursor } nodes { ... on PullRequest { url headRefOid } } } }') || stop "cannot list your pull requests"
+  while read -r url sha; do
+    [ -n "$url" ] || continue
+    missing=$(complete "$sha" | tr '\n' ' ')
+    [ -z "$missing" ] || { echo "$url $sha $missing"; found=1; }
+  done <<<"$list"
+  return "$found"
+}
+
+turn_on() {
+  grep -q 'def ship_gate' "$(readlink -f "$(command -v gh)")" 2>/dev/null ||
+    stop "gh is not the Crewship guard that asks this gate; run ./ship.sh switch first"
+  mkdir -p "$records" && touch "$records/on"
+}
+
+# The commits that "pr create" can open. Without --head, gh pushes the local HEAD. With --head, gh uses a
+# branch that is already pushed. Every remote of this checkout that has the branch counts, so there is no
+# guess about which one gh means. One remote must be the repository in --repo, or belong to another owner that
+# --head <owner>:<branch> names.
+heads() {  # <value of --head> <value of --repo>
+  local remote url answer want=${2#*://} head=${1,,} known=''
+  [ -n "$1" ] || { commit HEAD || true; return; }
+  [[ $want != */*/* ]] || want=${want#*/}
+  want=${want%.git}
+  want=${want,,}
+  [[ $head != *:* || ${want%%/*} == "${head%%:*}" ]] || want=${head%%:*}
+  for remote in $(git remote); do
+    url=$(git remote get-url --push "$remote")
+    answer=$(git ls-remote "$url" "refs/heads/${1#*:}") || stop "cannot read the remote $remote"
+    url=${url%.git}/
+    [[ ${url,,} != *[:/]"$want"/* ]] || known=1
+    printf '%s' "${answer:+${answer%%[[:space:]]*} }"
+  done
+  [ -z "$want" ] || [ -n "$known" ] || stop "no remote of this checkout is for $want; add it: git remote add <name> <url>"
+}
+
+hook() {  # <gh arguments>: stops the command, or prints the checked commit of a merge that names none
+  local kind='' verb='' selector='' head='' repo='' pinned='' want='' skip=0 attached='' auto='' arg sha
+  for arg in "$@"; do
+    if [ -n "$want" ]; then printf -v "$want" %s "$arg"; want=; continue; fi
+    if [ "$skip" = 1 ]; then skip=0; continue; fi
+    case $arg in
+      --auto|--auto=[1tT]*) auto=1 ;;
+      --help|-h|--undo|--undo=[1tT]*|--disable-auto|--disable-auto=[1tT]*) return ;;
+      -R|--repo) want="repo" ;;
+      --repo=*) repo=${arg#*=} ;;
+      -H) if [ "$verb" = create ] || [ "$verb" = new ]; then want="head"; fi ;;
+      --head) want="head" ;;
+      --head=*) head=${arg#*=} ;;
+      --match-head-commit) want="pinned" ;;
+      --match-head-commit=*) pinned=${arg#*=} ;;
+      -b|-c|-F|-t|-A|-B|-T|--body|--body-file|--comment|--subject|--author-email|--title|--base|--template|--method|--hostname) skip=1 ;;
+      -*) # -Hbranch and -Rowner/name, alone or after switches: gh accepts them, this script does not read them.
+        if [[ $arg =~ ^-[dfwesmr]*[HR]. || $arg =~ ^-[dfwesmr]+[HR]$ ]]; then attached=$arg
+        elif [[ $arg =~ ^-[dfwesmr]+[bcFtABT]$ ]]; then skip=1; fi ;;
+      *) if [ -z "$kind" ]; then kind=$arg; elif [ -z "$verb" ]; then verb=$arg; elif [ -z "$selector" ]; then selector=$arg; fi ;;
+    esac
+  done
+  [ "$kind" = pr ] || return 0
+  case $verb in create|new|ready|reopen|merge) ;; *) return 0 ;; esac
+  [ -z "$attached" ] || stop "cannot read $attached; write each short flag and its value as separate words"
+  case $verb in
+    create|new)
+      sha=$(heads "$head" "${repo:-${GH_REPO:-}}") || exit 3  # heads gave the reason
+      [ -n "$sha" ] || stop "no commit found for ${head:-HEAD}; with --head, push the branch to a remote of this checkout first" ;;
+    *)
+      [ -z "$auto" ] || stop "--auto can merge a later commit that nobody checked; merge after the tests passed"
+      sha=$(commit "$pinned") || sha=$pinned
+      [ -n "$sha" ] || sha=$(gh pr view ${selector:+"$selector"} ${repo:+-R "$repo"} --json headRefOid --jq .headRefOid) || sha=
+      [ -n "$sha" ] || stop "cannot read the head commit of this pull request" ;;
+  esac
+  for arg in $sha; do check "$arg"; done
+  if [ "$verb" = merge ] && [ -z "$pinned" ]; then echo "$sha"; fi
+}
+
+case ${1:-} in
+  run) [ -n "${2:-}" ] || stop "name the base, for example: ship-gate run origin/main"; run "$2" ;;
+  path) mkdir -p "$records"; sha=$(commit "${2:-HEAD}") || stop "no commit ${2:-HEAD} here"; echo "$records/$sha" ;;
+  check) sha=$(commit "${2:-HEAD}") || stop "no commit ${2:-HEAD} here"; check "$sha" ;;
+  sweep) sweep ;;
+  on) turn_on ;;
+  off) rm -f "$records/on" ;;
+  hook) shift; hook "$@" ;;
+  *) sed -n '2,/^set -eu/{/^set -eu/d;s/^# \{0,1\}//p;}' "$0"; [ "${1:-}" = --help ] || exit 2 ;;
+esac

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 import os
 import re
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -315,6 +316,20 @@ def app_read(argv, cli):
     return method == "GET" and bool(re.match(r"(?:https://api\.github\.com)?/?repos/", positionals[1]))
 
 
+def ship_gate(argv):
+    """Ask the pull request gate when "ship-gate on" turned it on, and pin a merge to the checked commit."""
+    if "pr" not in argv or not {"create", "new", "ready", "reopen", "merge"} & set(argv):
+        return argv
+    if not os.path.exists(os.path.expanduser("~/.local/state/ship-gate/on")):
+        return argv
+    gate = os.path.expanduser("~/.local/bin/ship-gate")
+    done = subprocess.run([gate, "hook", *argv], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, text=True)
+    if done.returncode:
+        sys.exit(done.returncode)
+    checked = done.stdout.strip()
+    return [*argv, "--match-head-commit", checked] if checked else argv
+
+
 def main():
     cli = Path(sys.argv[0]).name
     if cli not in {"gh", "gh-axi"}:
@@ -324,7 +339,7 @@ def main():
     real = wrapper.with_name(cli + "-real").resolve(strict=True)
     if real == wrapper:
         raise ValueError(f"Blocked: the managed {cli} target points back to its wrapper.")
-    argv = read_cache(sys.argv[1:], cli)
+    argv = read_cache(ship_gate(sys.argv[1:]), cli)
     # gh-read-token runs the read with the repository's app token and, if that fails, again as the user.
     # The wrapper lives in .local/share/crewship/gh-guard; the helper is installed in .local/bin.
     helper = wrapper.parent.parent.parent.parent / "bin/gh-read-token"
