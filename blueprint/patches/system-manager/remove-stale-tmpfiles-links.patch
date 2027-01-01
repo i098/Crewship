@@ -1,0 +1,223 @@
+From 5768595604a0851ff9566b73eb2effb27a0ddd79 Mon Sep 17 00:00:00 2001
+From: Crewship <crewship@users.noreply.github.com>
+Date: Fri, 1 Jan 2027 20:51:58 +0000
+Subject: [PATCH] fix(activate): remove stale tmpfiles symlinks from earlier
+ generations
+
+---
+ crates/system-manager-engine/src/activate.rs  |  10 +-
+ .../src/activate/tmp_files.rs                 | 132 +++++++++++++++++-
+ .../system-manager-engine/src/deactivate.rs   |   3 +
+ 3 files changed, 140 insertions(+), 5 deletions(-)
+
+diff --git a/crates/system-manager-engine/src/activate.rs b/crates/system-manager-engine/src/activate.rs
+index 675c4c8..8f8cdd8 100644
+--- a/crates/system-manager-engine/src/activate.rs
++++ b/crates/system-manager-engine/src/activate.rs
+@@ -1,6 +1,6 @@
+ pub(crate) mod etc_files;
+ pub(crate) mod services;
+-mod tmp_files;
++pub(crate) mod tmp_files;
+ pub(crate) mod users;
+ 
+ use anyhow::{anyhow, Result};
+@@ -143,13 +143,19 @@ pub fn activate(store_path: &StorePath, ephemeral: bool) -> Result<()> {
+     let old_state = StateV1::from_file(state_file)?;
+ 
+     log::info!("Activating etc files...");
++    let old_links = tmp_files::declared_links(&old_state.file_tree.files);
+ 
+     match etc_files::activate(store_path, old_state.file_tree, ephemeral) {
+         Ok(etc_tree) => {
++            let new_links = tmp_files::declared_links(&etc_tree.files);
+             let (final_services, step_error) = run_post_etc(
+                 services::restart_sysinit_reactivation_target,
+                 services::restart_userborn_if_exists,
+-                || tmp_files::activate(&etc_tree.files).map_err(Into::into),
++                || {
++                    let result = tmp_files::activate(&etc_tree.files).map_err(Into::into);
++                    tmp_files::remove_stale_links(&old_links, &new_links);
++                    result
++                },
+                 services::daemon_reload,
+                 || match services::activate(store_path, old_state.services, ephemeral) {
+                     Ok(services) => services,
+diff --git a/crates/system-manager-engine/src/activate/tmp_files.rs b/crates/system-manager-engine/src/activate/tmp_files.rs
+index b454347..3c595b9 100644
+--- a/crates/system-manager-engine/src/activate/tmp_files.rs
++++ b/crates/system-manager-engine/src/activate/tmp_files.rs
+@@ -1,14 +1,64 @@
+ use crate::activate;
+ 
+ use super::ActivationResult;
+-use std::collections::HashSet;
+-use std::path::PathBuf;
++use crate::remove_link;
++use std::collections::{HashMap, HashSet};
++use std::fs;
++use std::path::{Path, PathBuf};
+ use std::process;
+ 
+ type TmpFilesActivationResult = ActivationResult<()>;
+ 
++const TMP_FILES_PREFIX: &str = "/etc/tmpfiles.d";
++
++pub fn declared_links(etc_tree: &HashSet<PathBuf>) -> HashMap<PathBuf, PathBuf> {
++    let mut links = HashMap::new();
++    for path in etc_tree {
++        if !path.starts_with(TMP_FILES_PREFIX) {
++            continue;
++        }
++        if let Ok(text) = fs::read_to_string(path) {
++            links.extend(parse_declared_links(&text));
++        }
++    }
++    links
++}
++
++fn parse_declared_links(text: &str) -> HashMap<PathBuf, PathBuf> {
++    let mut links = HashMap::new();
++    for line in text.lines() {
++        let line = line.trim();
++        if line.is_empty() || line.starts_with('#') {
++            continue;
++        }
++        let fields: Vec<&str> = line.split_whitespace().collect();
++        if fields.len() >= 7 && fields[0].starts_with('L') {
++            links.insert(PathBuf::from(fields[1]), PathBuf::from(fields[6]));
++        }
++    }
++    links
++}
++
++pub fn remove_stale_links(
++    old_links: &HashMap<PathBuf, PathBuf>,
++    new_links: &HashMap<PathBuf, PathBuf>,
++) {
++    for (path, target) in old_links {
++        if new_links.contains_key(path) {
++            continue;
++        }
++        if let Ok(current) = fs::read_link(path) {
++            if current == *target {
++                if let Err(e) = remove_link(path) {
++                    log::warn!("Could not remove stale tmpfiles link {}: {e}", path.display());
++                }
++            }
++        }
++    }
++}
++
+ pub fn activate(etc_tree: &HashSet<PathBuf>) -> TmpFilesActivationResult {
+-    let tmp_files_prefix = PathBuf::from("/etc/tmpfiles.d");
++    let tmp_files_prefix = PathBuf::from(TMP_FILES_PREFIX);
+     // List and collect managed files under /etc/tmpFiles.d
+     let tmpfiles_conf_files: Vec<&str> = etc_tree
+         .iter()
+@@ -42,3 +92,79 @@ pub fn activate(etc_tree: &HashSet<PathBuf>) -> TmpFilesActivationResult {
+         }
+     })
+ }
++
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use std::os::unix::fs as unixfs;
++
++    #[test]
++    fn parses_only_symlink_directives_with_a_target() {
++        let links = parse_declared_links(
++            "# comment\n\
++             d /run/crewship 0755 root root -\n\
++             L /run/current-system - - - - /run/system-manager\n\
++             L+ /usr/local/bin/sudo - root root - /etc/crewship/infinitary-sudo\n\
++             L+ /usr/local/bin/missing-target\n\
++             C /etc/kept - - - - /nix/store/kept\n",
++        );
++        assert_eq!(
++            links,
++            HashMap::from([
++                (
++                    PathBuf::from("/run/current-system"),
++                    PathBuf::from("/run/system-manager")
++                ),
++                (
++                    PathBuf::from("/usr/local/bin/sudo"),
++                    PathBuf::from("/etc/crewship/infinitary-sudo")
++                ),
++            ])
++        );
++    }
++
++    #[test]
++    fn removes_an_old_symlink_that_the_new_generation_no_longer_declares() {
++        let dir = tempfile::tempdir().unwrap();
++        let target = PathBuf::from("/etc/crewship/infinitary-sudo");
++        let link = dir.path().join("sudo");
++        unixfs::symlink(&target, &link).unwrap();
++
++        remove_stale_links(&HashMap::from([(link.clone(), target)]), &HashMap::new());
++
++        assert!(!link.is_symlink());
++    }
++
++    #[test]
++    fn keeps_a_symlink_that_the_new_generation_still_declares() {
++        let dir = tempfile::tempdir().unwrap();
++        let target = PathBuf::from("/etc/crewship/infinitary-sudo");
++        let link = dir.path().join("sudo");
++        unixfs::symlink(&target, &link).unwrap();
++        let links = HashMap::from([(link.clone(), target)]);
++
++        remove_stale_links(&links, &links);
++
++        assert_eq!(fs::read_link(&link).unwrap(), Path::new("/etc/crewship/infinitary-sudo"));
++    }
++
++    #[test]
++    fn keeps_a_replaced_file_and_a_link_with_another_target() {
++        let dir = tempfile::tempdir().unwrap();
++        let target = PathBuf::from("/etc/crewship/infinitary-sudo");
++        let file = dir.path().join("file");
++        fs::write(&file, "kept\n").unwrap();
++        let other = dir.path().join("other");
++        unixfs::symlink("/usr/bin/sudo", &other).unwrap();
++        let old = HashMap::from([
++            (file.clone(), target.clone()),
++            (other.clone(), target),
++        ]);
++
++        remove_stale_links(&old, &HashMap::new());
++
++        assert_eq!(fs::read_to_string(&file).unwrap(), "kept\n");
++        assert_eq!(fs::read_link(&other).unwrap(), Path::new("/usr/bin/sudo"));
++    }
++}
+diff --git a/crates/system-manager-engine/src/deactivate.rs b/crates/system-manager-engine/src/deactivate.rs
+index 3b80f2b..9e832dc 100644
+--- a/crates/system-manager-engine/src/deactivate.rs
++++ b/crates/system-manager-engine/src/deactivate.rs
+@@ -2,6 +2,7 @@ use anyhow::Result;
+ 
+ use crate::activate::etc_files;
+ use crate::activate::services;
++use crate::activate::tmp_files;
+ use crate::activate::users;
+ use crate::activate::{get_state_file, ActivationError, StateV1};
+ 
+@@ -21,8 +22,10 @@ pub fn deactivate() -> Result<()> {
+         log::error!("Error restoring original shell paths: {e}");
+     }
+ 
++    let old_links = tmp_files::declared_links(&old_state.file_tree.files);
+     match etc_files::deactivate(old_state.file_tree) {
+         Ok(etc_tree) => {
++            tmp_files::remove_stale_links(&old_links, &std::collections::HashMap::new());
+             log::info!("Deactivating systemd services...");
+             match services::deactivate(old_state.services) {
+                 Ok(services) => StateV1 {
+-- 
+2.53.0
+

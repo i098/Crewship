@@ -45,6 +45,8 @@
         nixos-host = import ./nix/tests/nixos-vm.nix { inherit pkgs nixosModule; };
         # A switch or rollback to a generation that no longer replaces a host /etc file restores it.
         system-manager-backups = import ./nix/tests/system-manager-backups.nix { inherit pkgs system-manager; };
+        # A switch or rollback to a generation that no longer declares a tmpfiles symlink removes the old link.
+        system-manager-tmpfiles-links = import ./nix/tests/system-manager-tmpfiles-links.nix { inherit pkgs system-manager; };
         system-manager-tmpfiles-reload = import ./nix/tests/system-manager-tmpfiles-reload.nix { inherit pkgs system-manager; };
         blaze-prune-slow-disk = import ./nix/tests/blaze-prune-slow-disk.nix { inherit pkgs system-manager; };
         # TLC on the pull model and Z3 on its idle guard (nix/tests/model).
