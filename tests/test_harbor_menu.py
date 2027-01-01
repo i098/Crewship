@@ -11,3 +11,4 @@ def test_panel_rule_holds_in_every_order_of_moves():
     )
     assert result.returncode == 0, f"{RULE}\n{result.stderr}"
     assert "Panel rule held" in result.stdout
+    assert "Menu text is set with textContent, not HTML" in result.stdout
