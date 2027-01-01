@@ -1,0 +1,746 @@
+blaze 0.20261105.4: a wasm macro session keeps its instance's memory between calls.
+
+Upstream commit a33cfd177, applied above, fixed a static that keeps a heap address by running a
+session's earlier calls again in the fresh instance before each next call. A session's cost then
+grows with the square of its call count: a 120-call probe added 8.95 ms per earlier call.
+Now each wasm call keeps its instance's linear memory and mutable globals in the session. The
+next fresh instance is given them in place of running the earlier calls again, so the output is
+the same and the time per call stays flat. The test checks that a second call starts with the
+first call's heap memory and allocator global.
+
+diff --git a/crates/blaze-macro-eval/src/wasm/host.rs b/crates/blaze-macro-eval/src/wasm/host.rs
+--- a/crates/blaze-macro-eval/src/wasm/host.rs
++++ b/crates/blaze-macro-eval/src/wasm/host.rs
+@@ -1,8 +1,9 @@
+-//! One run in a fresh instance of a macro's module: its calls in order (the session's earlier
+-//! calls run again for the state they leave, then the one expanded), each one's input written
+-//! to the module's memory, its macro run, and each request its `proc_macro` client makes answered by
+-//! [`Server::dispatch`] through the bridge's shims ([`abi::BRIDGE_SHIMS`]); the WASI calls of
+-//! its std by `blaze_wasi` over the sandbox's [`wasi`].
++//! One run in a fresh instance of a macro's module: its calls in order, each one's input
++//! written to the module's memory, its macro run, and each request its `proc_macro` client
++//! makes answered by [`Server::dispatch`] through the bridge's shims ([`abi::BRIDGE_SHIMS`]);
++//! the WASI calls of its std by `blaze_wasi` over the sandbox's [`wasi`]. A session's linear
++//! memory and mutable globals are kept in a [`State`] between calls and restored into the next
++//! fresh instance, so earlier calls do not run again for them.
+ //!
+ //! A Wasmtime store's data is `'static`, and what a call answers from borrows the calling
+ //! crate's environment and the [`Answer`] for the call. So the store holds a pointer to the
+@@ -12,10 +13,11 @@
+ //! [`expand`] runs on an expansion thread, never a fiber's ([`super::thread`]): what it asks
+ //! of the database goes back to the job through the [`Answer`].
+ 
+-use std::ptr::NonNull;
++use std::{ptr::NonNull, sync::Arc};
+ 
+ use wasmtime::{
+-    Caller, Engine, InstancePre, Linker, Memory, ResourceLimiter, Store, Trap, TypedFunc,
++    Caller, Engine, Instance, InstancePre, Linker, Memory, Mutability, ResourceLimiter, Store,
++    Trap, TypedFunc, Val,
+ };
+ 
+ use super::{
+@@ -97,10 +99,11 @@
+     }
+ }
+ 
+-/// A store's data: the call's [`Cx`] while the call runs, and the instance's memory.
++/// A store's data: the call's [`Cx`] while the call runs, and the instance's memory and handle.
+ pub(crate) struct Host {
+     cx: Option<NonNull<Cx<'static>>>,
+     memory: Option<Memory>,
++    instance: Option<Instance>,
+     limits: Limits,
+     /// The requests its `proc_macro` client sent, which the `macro wasm run` span says.
+     requests: u64,
+@@ -280,12 +283,43 @@
+     pub(crate) input: Vec<u8>,
+ }
+ 
+-/// What one run used: the fuel of all its calls, its memory at its largest, and the budget it
+-/// ran past.
++/// What one run used: the fuel of all its calls, its memory at its largest, the budget it ran
++/// past, and the instance's state to keep for the session's next call when it left any.
+ pub(crate) struct Used {
+     pub(crate) fuel: u64,
+     pub(crate) peak_bytes: u64,
+     pub(crate) over: Option<Over>,
++    pub(crate) state: Option<Arc<State>>,
++}
++
++/// A wasm instance's linear memory and mutable globals, kept after one call of a session and
++/// restored into the next fresh instance.
++#[derive(Clone)]
++pub(crate) struct State {
++    memory: Vec<u8>,
++    globals: Vec<GlobalValue>,
++}
++
++/// A mutable global's value, which can be sent between expansion threads.
++#[derive(Clone, Copy)]
++enum GlobalValue {
++    I32(i32),
++    I64(i64),
++    F32(u32),
++    F64(u64),
++    V128(u128),
++}
++
++impl GlobalValue {
++    fn into_val(self) -> Val {
++        match self {
++            GlobalValue::I32(value) => Val::I32(value),
++            GlobalValue::I64(value) => Val::I64(value),
++            GlobalValue::F32(value) => Val::F32(value),
++            GlobalValue::F64(value) => Val::F64(value),
++            GlobalValue::V128(value) => Val::V128(value.into()),
++        }
++    }
+ }
+ 
+ /// Runs `calls` in order in one instance of the module `pre`, each with [`FUEL`] of its own,
+@@ -299,14 +333,22 @@
+     cx: &mut Cx<'_>,
+     calls: &mut [Call],
+     watch: &mut Watch,
++    state: Option<Arc<State>>,
+ ) -> (Result<Result<Stream, String>, Stop>, Used) {
+     // The pointer is valid until the store drops at this function's end (`with`'s SAFETY).
+     let pointer = NonNull::from(&mut *cx).cast::<Cx<'static>>();
+-    let host = Host { cx: Some(pointer), memory: None, limits: Limits::default(), requests: 0 };
++    let host = Host {
++        cx: Some(pointer),
++        memory: None,
++        instance: None,
++        limits: Limits::default(),
++        requests: 0,
++    };
+     let mut store = Store::new(pre.module().engine(), host);
+     store.limiter(|host| &mut host.limits);
+     let mut fuel = 0;
+-    let ran = run(&mut store, pre, calls, watch, &mut fuel);
++    let had_state = state.is_some();
++    let ran = run(&mut store, pre, calls, watch, &mut fuel, state.as_deref());
+     let watched = match store.data().memory {
+         Some(memory) if watch.started => {
+             watch.memory_len = memory.data_size(&store);
+@@ -314,14 +356,31 @@
+         }
+         _ => Ok(()),
+     };
++    let mut capture_error = None;
++    let state = match (watch.started, store.data().instance, store.data().memory) {
++        (true, Some(instance), Some(memory)) if had_state || watch.before != watch.after => {
++            match capture(&mut store, instance, memory) {
++                Ok(state) => Some(Arc::new(state)),
++                Err(error) => {
++                    capture_error = Some(error);
++                    state
++                }
++            }
++        }
++        _ => state,
++    };
+     let limits = &store.data().limits;
+-    let mut spent = Used { fuel, peak_bytes: limits.peak as u64, over: None };
++    let mut spent = Used { fuel, peak_bytes: limits.peak as u64, over: None, state };
+     let over_memory = limits.over;
+     drop(store);
+     if let Err(error) = watched {
+         // alloc: error path
+         return (Err(Stop(format!("left its state where it can't be read: {error:#}"))), spent);
+     }
++    if let Some(error) = capture_error {
++        // alloc: error path
++        return (Err(Stop(format!("left its state where it can't be kept: {error:#}"))), spent);
++    }
+     let result = match ran {
+         Ok(()) => match cx.output.take() {
+             Some(bytes) => cx.server.output(&bytes),
+@@ -438,6 +497,68 @@
+     })
+ }
+ 
++/// Copies the instance's linear memory and mutable globals.
++fn capture(
++    store: &mut Store<Host>,
++    instance: Instance,
++    memory: Memory,
++) -> wasmtime::Result<State> {
++    let memory = memory.data(&*store).to_vec();
++    let mut globals = Vec::new();
++    for global in instance.all_globals_in_order(&mut *store) {
++        if global.ty(&*store).mutability() != Mutability::Var {
++            continue;
++        }
++        globals.push(match global.get(&mut *store) {
++            Val::I32(value) => GlobalValue::I32(value),
++            Val::I64(value) => GlobalValue::I64(value),
++            Val::F32(value) => GlobalValue::F32(value),
++            Val::F64(value) => GlobalValue::F64(value),
++            Val::V128(value) => GlobalValue::V128(value.as_u128()),
++            other => {
++                return Err(wasmtime::Error::msg(format!(
++                    "a mutable global holds {other:?}, which the host does not keep"
++                )));
++            }
++        });
++    }
++    Ok(State { memory, globals })
++}
++
++/// Writes `saved` into the fresh instance's memory and mutable globals.
++fn restore(
++    store: &mut Store<Host>,
++    instance: Instance,
++    memory: Memory,
++    saved: &State,
++) -> wasmtime::Result<()> {
++    const PAGE: u64 = 64 * 1024;
++    let current = memory.data_size(&*store) as u64;
++    let wanted = saved.memory.len() as u64;
++    if wanted > current {
++        memory.grow(&mut *store, wanted.div_ceil(PAGE) - current / PAGE)?;
++    }
++    memory.write(&mut *store, 0, &saved.memory)?;
++    let mut values = saved.globals.iter();
++    for global in instance.all_globals_in_order(&mut *store) {
++        if global.ty(&*store).mutability() != Mutability::Var {
++            continue;
++        }
++        let Some(value) = values.next() else {
++            return Err(wasmtime::Error::msg(
++                "the saved state has fewer mutable globals than the module",
++            ));
++        };
++        global.set(&mut *store, value.into_val())?;
++    }
++    if values.next().is_some() {
++        return Err(wasmtime::Error::msg(
++            "the saved state has more mutable globals than the module",
++        ));
++    }
++    Ok(())
++}
++
+ /// Runs `f` on the run's [`Cx`] between two calls into the module.
+ #[allow(unsafe_code)]
+ fn between(store: &mut Store<Host>, f: impl FnOnce(&mut Cx<'_>)) {
+@@ -458,6 +579,7 @@
+     calls: &mut [Call],
+     watch: &mut Watch,
+     fuel: &mut u64,
++    state: Option<&State>,
+ ) -> Result<(), (usize, wasmtime::Error)> {
+     let last = calls.len().saturating_sub(1);
+     let first = |error| (last, error);
+@@ -471,16 +593,21 @@
+         return Err(first(wasmtime::Error::msg("the module has no memory export")));
+     };
+     store.data_mut().memory = Some(memory);
++    store.data_mut().instance = Some(instance);
+     // Required (`abi::EXPORTS`, checked before instantiating): a reactor's constructors and
+     // wasi-libc's start-up run there, and skipping them would expand with them unrun.
+     let init: TypedFunc<(), ()> =
+         instance.get_typed_func(&mut *store, abi::INITIALIZE).map_err(first)?;
+     init.call(&mut *store, ()).map_err(first)?;
+     drop(instantiating);
+-    // The state the calls before it left, over what `_initialize` made: then what the calls
+-    // change of it.
+-    for (at, bytes) in &watch.writes {
+-        memory.write(&mut *store, *at as usize, bytes).map_err(|e| first(e.into()))?;
++    // The state the session's earlier calls left, over what `_initialize` made: then what the
++    // calls change of it. Without one, the statics the evaluator session left are written.
++    if let Some(saved) = state {
++        restore(&mut *store, instance, memory, saved).map_err(first)?;
++    } else {
++        for (at, bytes) in &watch.writes {
++            memory.write(&mut *store, *at as usize, bytes).map_err(|e| first(e.into()))?;
++        }
+     }
+     read(store, memory, &watch.statics, &mut watch.before).map_err(first)?;
+     watch.started = true;
+diff --git a/crates/blaze-macro-eval/src/wasm.rs b/crates/blaze-macro-eval/src/wasm.rs
+--- a/crates/blaze-macro-eval/src/wasm.rs
++++ b/crates/blaze-macro-eval/src/wasm.rs
+@@ -56,6 +56,7 @@
+     host::{Cx, Host, Watch},
+     statics::{List, Statics},
+ };
++pub(crate) use self::host::State;
+ pub use self::{
+     code::Loads,
+     glue::{MODULE as GLUE_MODULE, wasm_glue},
+@@ -254,10 +255,11 @@
+ 
+     /// Runs `expansions` in order in one fresh instance, each the macro at its
+     /// [`Expansion::index`], with the calling crate's `env`, from the statics `preset` (what the
+-    /// calls before them left, as [`Ran::statics`] said each), in the working directory `cwd`
+-    /// (the call's, which the module's glue enters): what the last gave, and what all of them
+-    /// did. The ones before the last are the session's earlier calls, run again for the state
+-    /// they leave on the heap, as on the evaluator ([`run::run`](crate::run::run)).
++    /// calls before them left, as [`Ran::statics`] said each) or from the instance `state` the
++    /// session kept, in the working directory `cwd` (the call's, which the module's glue
++    /// enters): what the last gave, and what all of them did. When `state` is given, it is
++    /// restored into the fresh instance in place of running earlier calls again, and the state
++    /// this run leaves is stored back into it.
+     pub(crate) fn run(
+         &self,
+         db: &Db,
+@@ -266,6 +268,7 @@
+         preset: &[(StaticId, Vec<u8>)],
+         cwd: &str,
+         spent: &mut Spent,
++        state: &mut Option<Arc<State>>,
+     ) -> Result<Ran, Stop> {
+         spent.evaluated = false;
+         // alloc: once per run, what each of its calls is given
+@@ -281,7 +284,7 @@
+                 (it.index, given)
+             })
+             .collect();
+-        self.expand(db, env, &calls, preset, cwd, spent)
++        self.expand_state(db, env, &calls, preset, cwd, spent, state)
+     }
+ 
+     /// Runs `calls` (each a macro's index and what it is given) in order in one fresh instance
+@@ -296,6 +299,22 @@
+         cwd: &str,
+         spent: &mut Spent,
+     ) -> Result<Ran, Stop> {
++        let mut state = None;
++        self.expand_state(db, env, calls, preset, cwd, spent, &mut state)
++    }
++
++    /// [`Library::expand`] keeping the instance's linear memory and mutable globals in `state`
++    /// from one call of a session to the next.
++    fn expand_state(
++        &self,
++        db: &Db,
++        env: &Env,
++        calls: &[(u32, Given<'_>)],
++        preset: &[(StaticId, Vec<u8>)],
++        cwd: &str,
++        spent: &mut Spent,
++        state: &mut Option<Arc<State>>,
++    ) -> Result<Ran, Stop> {
+         let Some((_, last)) = calls.last() else {
+             return Err(Stop("was given nothing to expand".to_owned())); // alloc: error path
+         };
+@@ -346,10 +365,12 @@
+         let env = env.clone();
+         // alloc: the call's directory, given to the expansion's thread once per run
+         let cwd = cwd.to_owned();
++        // clone: a handle of the session's state, given to the expansion's thread
++        let given = state.clone();
+         let (ran, used, watch) =
+             thread::run(db, move |link: &thread::Link<(Result<Ran, Stop>, host::Used, Watch)>| {
+                 let mut cx = Cx::new(link, server, Os::wasm_in(&env, &cwd));
+-                let (output, used) = host::expand(&pre, &mut cx, &mut runs, &mut watch);
++                let (output, used) = host::expand(&pre, &mut cx, &mut runs, &mut watch, given);
+                 let Cx { server, os, .. } = cx;
+                 let ran = output.map(|output| Ran {
+                     output,
+@@ -363,9 +384,11 @@
+                 });
+                 (ran, used, watch)
+             })?;
+-        spent.steps = used.fuel;
+-        spent.peak_bytes = used.peak_bytes;
+-        spent.over = used.over;
++        let host::Used { fuel, peak_bytes, over, state: left } = used;
++        spent.steps = fuel;
++        spent.peak_bytes = peak_bytes;
++        spent.over = over;
++        *state = left;
+         let mut ran = ran?;
+         ran.statics = self.left(&watch);
+         Ok(ran)
+@@ -373,7 +396,8 @@
+ 
+     /// The statics `watch` saw the run change, each with its bytes as the run left them and
+     /// whether they hold an address of the instance's heap, which a next instance has only
+-    /// when the calls that made it run again in it first ([`Library::run`]).
++    /// when the calls that made it run again in it first ([`Library::run`]) or the session
++    /// restores its kept instance state ([`Library::expand_state`]).
+     fn left(&self, watch: &Watch) -> Vec<(StaticId, Vec<u8>, bool)> {
+         let statics = &*self.statics;
+         // alloc: once per run, what it left (nothing for most)
+diff --git a/crates/blaze-macro-eval/src/expander.rs b/crates/blaze-macro-eval/src/expander.rs
+--- a/crates/blaze-macro-eval/src/expander.rs
++++ b/crates/blaze-macro-eval/src/expander.rs
+@@ -377,7 +377,8 @@
+             .map_err(|why| system(why.said(&said)))?;
+         let mut held = session.lock();
+         let calls = std::mem::take(&mut held.calls);
+-        Ok(SessionTurn { session, at: held.at, calls, _turn: turn })
++        let carry = held.carry.take();
++        Ok(SessionTurn { session, at: held.at, calls, carry, _turn: turn })
+     }
+ 
+     /// The roots `calling`'s expansion with `roots` is kept against, given `passed`: made once
+@@ -458,6 +459,8 @@
+     /// The revision the session was of when the turn was taken.
+     at: Option<(Nonce, blaze_query::db::View)>,
+     calls: Vec<Kept>,
++    /// The wasm instance's kept linear memory and mutable globals, if any.
++    carry: Option<Arc<wasm::State>>,
+     // Dropped after `drop` has put the calls back: the next holder finds them there.
+     _turn: Turn<'s>,
+ }
+@@ -474,8 +477,10 @@
+ impl Drop for SessionTurn<'_> {
+     fn drop(&mut self) {
+         let calls = std::mem::take(&mut self.calls);
++        let carry = self.carry.take();
+         if let Some(mut held) = self.update() {
+             held.calls = calls;
++            held.carry = carry;
+         }
+     }
+ }
+@@ -486,8 +491,11 @@
+     at: Option<(Nonce, blaze_query::db::View)>,
+     /// The statics the calls so far left that hold no address.
+     statics: Vec<(StaticId, Vec<u8>)>,
+-    /// Whether a static they left holds an address: then [`Session::calls`] are run again.
++    /// Whether a static they left holds an address: a wasm session then keeps its instance's
++    /// state instead of running its calls again, and the evaluator runs them again.
+     holds: bool,
++    /// The wasm instance's linear memory and mutable globals after its last call.
++    carry: Option<Arc<wasm::State>>,
+     /// The calls so far, while [`Session::holds`] can still become true or is.
+     calls: Vec<Kept>,
+     /// The calls run in this revision, at their turn.
+@@ -505,25 +513,33 @@
+ /// which its turn unwinds with as a run at its turn would have.
+ type AheadRan = Result<Result<Ran, ProcMacroExpansionError>, Box<dyn std::any::Any + Send>>; // dyn: a panic's payload, as `catch_unwind` gives it
+ 
+-/// A call run ahead of its turn, from `preset`.
++/// A call run ahead of its turn, from `preset` and `start`.
+ struct Ahead {
+     this: Kept,
+     preset: Vec<(StaticId, Vec<u8>)>,
++    start: Option<Arc<wasm::State>>,
++    left: Option<Arc<wasm::State>>,
+     ran: AheadRan,
+ }
+ 
+ impl Session {
+-    /// What `this`'s run ahead gave, when it ran from the statics the session has now: then
+-    /// what its turn gives is what a run at its turn gives. A run ahead from other statics is
+-    /// dropped, and no call of the session runs ahead again in this revision.
+-    fn take_ahead(&mut self, this: &Kept) -> Option<AheadRan> {
++    /// What `this`'s run ahead gave, when it ran from the statics and instance state the
++    /// session has now: then what its turn gives is what a run at its turn gives. A run ahead
++    /// from other statics or state is dropped, and no call of the session runs ahead again in
++    /// this revision.
++    fn take_ahead(&mut self, this: &Kept) -> Option<(AheadRan, Option<Arc<wasm::State>>)> {
+         if self.holds {
+             return None;
+         }
+         let at = self.ahead.iter().position(|it| it.this == *this)?;
+         let ahead = self.ahead.swap_remove(at);
+-        if ahead.preset == self.statics {
+-            return Some(ahead.ran);
++        let same = match (&ahead.start, &self.carry) {
++            (None, None) => true,
++            (Some(a), Some(b)) => Arc::ptr_eq(a, b),
++            _ => false,
++        };
++        if ahead.preset == self.statics && same {
++            return Some((ahead.ran, ahead.left));
+         }
+         self.serial = true;
+         self.ahead.clear();
+@@ -872,7 +888,7 @@
+         let (stateless, holds, preset, ahead) = {
+             let mut held = session.lock();
+             held.taken += 1;
+-            let stateless = held.statics.is_empty() && !held.holds;
++            let stateless = held.statics.is_empty() && !held.holds && held.carry.is_none();
+             let ahead = held.take_ahead(&this);
+             // clone: the statics the call runs from, once per call of a session with state:
+             // read outside the lock, which no query or run is made under
+@@ -881,15 +897,17 @@
+         };
+         let from =
+             From { replayed: holds, start: if holds { None } else { start_digest(db, &preset) } };
+-        let ran = if let Some(ahead) = ahead {
++        let ran = if let Some((ahead, left)) = ahead {
+             // Run ahead from the statics the session has now: what a run now would give.
+             let ran = match ahead {
+-                Ok(ran) => ran?,
++                Ok(ran) => ran,
+                 Err(panic) => {
+                     drop(turn);
+                     std::panic::resume_unwind(panic);
+                 }
+             };
++            turn.carry = left;
++            let ran = ran?;
+             tracing::Span::current().record("ahead", true);
+             if ran.asked {
+                 // What it asked the database of a span was read outside this query, which so
+@@ -906,12 +924,16 @@
+         } else if stateless {
+             // Its calls run at once: the state of each is the start, which none of them change.
+             drop(turn);
+-            let ran = self.run_on(db, calling, call, &[], &[], &this);
++            let mut carry = None;
++            let ran = self.run_on(db, calling, call, &[], &[], &this, &mut carry);
+             turn = library.turn(db, calling, &session)?;
++            turn.carry = carry;
+             ran?
+         } else {
+-            let replayed: &[Kept] = if holds { &turn.calls } else { &[] };
+-            self.run_on(db, calling, call, &preset, replayed, &this)?
++            let wasm_carried =
++                matches!(&library.engine, Engine::Wasm(_)) && turn.carry.is_some();
++            let replayed: &[Kept] = if holds && !wasm_carried { &turn.calls } else { &[] };
++            self.run_on(db, calling, call, &preset, replayed, &this, &mut turn.carry)?
+         };
+         let left_holding = ran.statics.iter().any(|it| it.2);
+         library.saw(match () {
+@@ -965,7 +987,8 @@
+         Ok(())
+     }
+ 
+-    /// Runs `this` after `replayed`, from the statics `preset`.
++    /// Runs `this` after `replayed`, from the statics `preset` and the wasm instance state
++    /// `state`.
+     #[allow(clippy::too_many_arguments)]
+     fn run_on(
+         &self,
+@@ -975,6 +998,7 @@
+         preset: &[(StaticId, Vec<u8>)],
+         replayed: &[Kept],
+         this: &Kept,
++        state: &mut Option<Arc<wasm::State>>,
+     ) -> Result<Ran, ProcMacroExpansionError> {
+         // alloc: once per call, its streams and those of the calls run again
+         let streams: Vec<Vec<Stream>> = replayed
+@@ -1015,9 +1039,15 @@
+                 &expansions,
+                 &mut spent,
+             ),
+-            Engine::Wasm(module) => {
+-                module.run(db, call.env, &expansions, preset, call.current_dir, &mut spent)
+-            }
++            Engine::Wasm(module) => module.run(
++                db,
++                call.env,
++                &expansions,
++                preset,
++                call.current_dir,
++                &mut spent,
++                state,
++            ),
+         };
+         run::ran_on(span, &spent, &ran);
+         // An expansion that stopped (a budget, a refused call) names what it expanded and where,
+@@ -1029,8 +1059,8 @@
+     }
+ 
+     /// Whether the session of `calling` can give its state to a run ahead of a call's turn: a
+-    /// call of the session ran in this revision, no static it left holds an address (then each
+-    /// call runs the earlier ones again), and no call's turn found its run ahead stale.
++    /// call of the session ran in this revision, no static it left holds an address, and no
++    /// call's turn found its run ahead stale.
+     fn speculates_in(&self, db: &Db, calling: Crate) -> bool {
+         let session = self.library.session(db, calling);
+         let held = session.lock();
+@@ -1045,8 +1075,12 @@
+             return;
+         }
+         let session = self.library.session(db, calling);
+-        // clone: the statics a run ahead starts from, once per call run ahead
+-        let preset = session.lock().statics.clone();
++        // clone: the statics and instance state a run ahead starts from, once per call run ahead
++        let (preset, start) = {
++            let held = session.lock();
++            (held.statics.clone(), held.carry.clone())
++        };
++        let mut left = start.clone();
+         let this = self.kept(db, calling, call);
+         let _span = tracing::info_span!(
+             target: "blaze",
+@@ -1056,7 +1090,7 @@
+         )
+         .entered();
+         let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+-            self.run_on(db, calling, call, &preset, &[], &this)
++            self.run_on(db, calling, call, &preset, &[], &this, &mut left)
+         }));
+         let ran = match ran {
+             Err(payload) if payload.is::<blaze_query::db::Cancelled>() => {
+@@ -1070,7 +1104,7 @@
+         if held.serial || held.holds {
+             return;
+         }
+-        held.ahead.push(Ahead { this, preset, ran });
++        held.ahead.push(Ahead { this, preset, start, left, ran });
+     }
+ 
+     /// The state the session of `calling` would start its next call from: `None` when the
+@@ -1210,7 +1244,8 @@
+                 from_fresh = other.is_empty(),
+             )
+             .entered();
+-            self.run_on(db, calling, call, &other, &[], &this)?
++            let mut state = None;
++            self.run_on(db, calling, call, &other, &[], &this, &mut state)?
+         };
+         if again.asked || again.unkeyable.is_some() || again.statics.iter().any(|it| it.2) {
+             return Ok(Err(UNSHOWN));
+diff --git a/crates/blaze-macro-eval/src/wasm/tests.rs b/crates/blaze-macro-eval/src/wasm/tests.rs
+--- a/crates/blaze-macro-eval/src/wasm/tests.rs
++++ b/crates/blaze-macro-eval/src/wasm/tests.rs
+@@ -192,7 +192,7 @@
+             };
+             let mut cx =
+                 super::host::Cx::new(link, placeholder, crate::os::Os::wasm_in(&env, &cwd));
+-            let (output, _) = super::host::expand(&pre, &mut cx, &mut calls, &mut watch);
++            let (output, _) = super::host::expand(&pre, &mut cx, &mut calls, &mut watch, None);
+             let seen = cx.os.seen().map(|(seen, what)| (seen, what.to_owned())).collect();
+             let output = match output {
+                 Ok(Ok(_)) => Ok(()),
+@@ -973,6 +973,94 @@
+     assert!(spent.steps > alone, "the fuel of all three calls: {} after {alone}", spent.steps);
+ }
+ 
++/// [`ECHO`] whose macro keeps a pointer to heap memory in one watched static and a count in
++/// another: it points the first static at 5000 once, adds one to the `u32` there, and stores
++/// that count in the second. Its heap memory must be kept between calls for the count to rise.
++fn heap_counting(item: &[u8; 32]) -> String {
++    let entry = super::statics::encode::entry(4096, item, &[(64, 4), (68, 4)]);
++    ECHO.replacen(
++        "(@custom \"blaze.statics\" \"\")",
++        &format!("(@custom \"blaze.statics\" \"{}\")", super::statics::encode::wat_string(&entry)),
++        1,
++    )
++    .replacen(
++        "(i32.store8 (i32.const 0) (i32.const 0))",
++        "(if (i32.eqz (i32.load (i32.const 64))) (then (i32.store (i32.const 64) (i32.const 5000))))\n    \
++         (i32.store (i32.load (i32.const 64)) (i32.add (i32.load (i32.load (i32.const 64))) (i32.const 1)))\n    \
++         (i32.store (i32.const 68) (i32.load (i32.load (i32.const 64))))\n    \
++         (i32.store8 (i32.const 0) (i32.const 0))",
++        1,
++    )
++}
++
++/// [`ECHO`] whose macro stores its allocator's mutable global `$next` in its watched static:
++/// a fresh instance that did not restore `$next` would store the same value every call.
++fn global_counting(item: &[u8; 32]) -> String {
++    let entry = super::statics::encode::entry(4096, item, &[(64, 4)]);
++    ECHO.replacen(
++        "(@custom \"blaze.statics\" \"\")",
++        &format!("(@custom \"blaze.statics\" \"{}\")", super::statics::encode::wat_string(&entry)),
++        1,
++    )
++    .replacen(
++        "(i32.store8 (i32.const 0) (i32.const 0))",
++        "(i32.store (i32.const 64) (global.get $next))\n    \
++         (i32.store8 (i32.const 0) (i32.const 0))",
++        1,
++    )
++}
++
++/// The state a session keeps between calls is the instance's linear memory and mutable
++/// globals: a second fresh instance given the first call's state starts with the heap byte the
++/// first left and the allocator global it moved, where a fresh instance would reset both.
++#[test]
++fn a_calls_linear_memory_and_mutable_globals_are_kept_for_the_next_instance() {
++    let (db, krate, id, item) = counter_crate();
++    let input = [a_plus()];
++    let env = Env::default();
++    let mut spent = Spent::default();
++
++    let (mut library, _) =
++        Library::load_with(&modules(), &binary(&heap_counting(&item)), None, WHAT).unwrap();
++    library.watch(&db, krate).unwrap();
++    let mut state = None;
++    let first = library
++        .expand_state(&db, &env, &[(0, given(&input))], &[], "/", &mut spent, &mut state)
++        .unwrap();
++    let started = [5000u32.to_le_bytes(), 1u32.to_le_bytes()].concat();
++    assert_eq!(first.statics, [(id, started, true)]);
++    assert!(state.is_some(), "the first call left memory and a global to keep");
++    let second = library
++        .expand_state(&db, &env, &[(0, given(&input))], &[], "/", &mut spent, &mut state)
++        .unwrap();
++    let counted = [5000u32.to_le_bytes(), 2u32.to_le_bytes()].concat();
++    assert_eq!(
++        second.statics,
++        [(id, counted, true)],
++        "the second instance started from the first's heap memory, which held 1"
++    );
++    assert_eq!(format!("{:?}", first.output), format!("{:?}", second.output));
++
++    let (mut library, _) =
++        Library::load_with(&modules(), &binary(&global_counting(&item)), None, WHAT).unwrap();
++    library.watch(&db, krate).unwrap();
++    let mut state = None;
++    let first = library
++        .expand_state(&db, &env, &[(0, given(&input))], &[], "/", &mut spent, &mut state)
++        .unwrap();
++    let first_next = u32::from_le_bytes(first.statics[0].1.as_slice().try_into().unwrap());
++    let second = library
++        .expand_state(&db, &env, &[(0, given(&input))], &[], "/", &mut spent, &mut state)
++        .unwrap();
++    assert_eq!(second.statics.len(), 1, "the allocator global moved");
++    let second_next = u32::from_le_bytes(second.statics[0].1.as_slice().try_into().unwrap());
++    assert!(
++        second_next > first_next,
++        "the second instance started from the first's allocator global: {first_next} then {second_next}"
++    );
++    assert_eq!(format!("{:?}", first.output), format!("{:?}", second.output));
++}
++
+ /// A call run again before the one expanded that stops stops the run, naming which of the
+ /// earlier calls it was and why: here one asking for a macro the module has not.
+ #[test]
+diff --git a/vendor/wasmtime/src/runtime/instance.rs b/vendor/wasmtime/src/runtime/instance.rs
+--- a/vendor/wasmtime/src/runtime/instance.rs
++++ b/vendor/wasmtime/src/runtime/instance.rs
+@@ -620,6 +620,18 @@
+         store[self.id].all_globals(store_id)
+     }
+ 
++    /// Returns every global of this instance in module order, imported and defined, exported
++    /// or not.
++    ///
++    /// # Panics
++    ///
++    /// Panics if `store` does not own this instance.
++    pub fn all_globals_in_order(&self, mut store: impl AsContextMut) -> Vec<Global> {
++        let store = store.as_context_mut().0;
++        let store_id = store.id();
++        store[self.id].all_globals(store_id).map(|(_, global)| global).collect()
++    }
++
+     /// Get all memories within this instance.
+     ///
+     /// Returns both import and defined memories.
+diff --git a/vendor/wasmtime/SOURCE.md b/vendor/wasmtime/SOURCE.md
+--- a/vendor/wasmtime/SOURCE.md
++++ b/vendor/wasmtime/SOURCE.md
+@@ -19,7 +19,7 @@
+ Changes, each marked `blaze:`. 1 and 2 are under `not(has_virtual_memory)`, so every target
+ with virtual memory (Unix and Windows, so every native blaze) compiles upstream's code there; 3
+ adds API under the `async` feature, which only the seed runner (blaze-wasi's `seed` feature)
+-enables:
++enables; 4 adds an API every target compiles:
+ 
+ 1. `src/runtime/vm/sys/custom/mod.rs`: with `std` and no virtual memory, a `mmap` module whose
+    `open_file_for_mmap` opens the file.
+@@ -34,6 +34,9 @@
+    `func` now `pub(crate)`), since `TypedFunc::call` refuses a call from an async context, a
+    check against a future polled on another thread that a guest fiber never has. This is the
+    bootstrap seed's fiber switch (todo/bootstrap/plan.md, "Fibers in the seed").
++4. `src/runtime/instance.rs`: `Instance::all_globals_in_order` returns every global of an instance in
++   module order, exported or not, so the wasm macro host can keep a session's mutable globals
++   between calls.
+ 
+ Report upstream: `std` without virtual memory is a configuration Wasmtime's build script makes
+ (`has_virtual_memory` is false for any `std` target that is neither Unix nor Windows).
