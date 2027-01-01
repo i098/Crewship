@@ -26,6 +26,8 @@
 # orchestrator, notify-master.sh when present.
 set -u
 HERE=$(cd "$(dirname "$0")" && pwd)
+GUARD=dev-server-reaper
+. "$HERE/crew-guard.sh" || exit 1
 LOG=$HERE/dev-server-reaper.log
 COMMS=$HERE/COMMS.md
 IDLE_MIN=${REAPER_IDLE_MIN:-30}
@@ -44,9 +46,6 @@ is_worktree() {
   [[ $rel =~ ^[^/]+/[^/]+$ ]]
 }
 
-log() { printf '[%s] %s\n' "$(date -u +%FT%TZ)" "$*" >> "$LOG"; }
-comms() { printf '\n## [dev-server-reaper -> orchestrator] %s %s\n' "$(date '+%Y-%m-%d %H:%M')" "$*" >> "$COMMS"; }
-notify() { [ -x "$HERE/notify-master.sh" ] && "$HERE/notify-master.sh" "$1" "dev-server-reaper" >/dev/null 2>&1; return 0; }
 
 cmdline() { tr '\0' ' ' < "/proc/$1/cmdline" 2>/dev/null; }
 comm_of() { cat "/proc/$1/comm" 2>/dev/null; }
