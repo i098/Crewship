@@ -214,6 +214,7 @@ EOF
           (host { profiles.agents = false; })
         ];
       };
+      sudoLink = "L+ /usr/local/bin/sudo - root root - /etc/crewship/infinitary-sudo";
       assertRule = cond: msg: if cond then true else throw "infinitary update right check failed: ${msg}";
       evalOk =
         assertRule (rule.mode == "0440") "default rule mode must be 0440"
@@ -221,14 +222,34 @@ EOF
         && assertRule (customRule.mode == "0440") "custom account rule missing"
         && assertRule (
           !(agentsOffCfg.config.environment.etc ? "sudoers.d/91-crew-infinitary-update")
-        ) "agents off still emits the update right";
+        ) "agents off still emits the update right"
+        && assertRule (lib.elem sudoLink systemConfigs.agent.config.systemd.tmpfiles.rules) "sudo link missing"
+        && assertRule (
+          !(lib.elem sudoLink agentsOffCfg.config.systemd.tmpfiles.rules)
+        ) "agents off still links sudo";
     in
     assert evalOk;
     pkgs.runCommand "crewship-infinitary-update-right-check" { } ''
       rule='${rule.source}'
       custom_rule='${customRule.source}'
-      grep -q '^crew ALL=(root) NOPASSWD: /usr/bin/true, /bin/true, /usr/bin/sh, /bin/sh$' "$rule"
-      grep -q '^infworker ALL=(root) NOPASSWD: /usr/bin/true, /bin/true, /usr/bin/sh, /bin/sh$' "$custom_rule"
+      grants() {
+        updater=/opt/infinitary/resources/updater/infinitary-update
+        printf '%s ALL=(root) NOPASSWD: %s' "$1" "$updater check, $updater stable *, $updater alpha *, $first_install *"
+      }
+      shim='${etc."crewship/infinitary-sudo".source}'
+      first_install=$(sed -n 's/^first_install=//p' "$shim")
+      [ -x "$shim" ] && [ -x "$first_install" ]
+      [ "$(grep -v '^#' "$rule")" = "$(grants crew)" ]
+      [ "$(grep -v '^#' "$custom_rule")" = "$(grants infworker)" ]
+      for visudo in ${pkgs.sudo}/bin/visudo ${pkgs.sudo-rs}/bin/visudo; do
+        "$visudo" -c -f "$custom_rule"
+      done
+      [ "$("$first_install" check; echo $?)" = 0 ]
+      for refused in 1.2 1.2.3-beta.4 ../1.2.3 '1.2.3 -o x' '1.2.3;id'; do
+        rc=0
+        "$first_install" "$refused" || rc=$?
+        [ "$rc" = 2 ]
+      done
       grep -q '^# Crewship managed: Infinitary' "$rule"
       ${pkgs.jq}/bin/jq -e '.infinitary_account == "crew"' '${etc."crewship/verify.json".source}'
       ${pkgs.jq}/bin/jq -e '.update_rights_script | endswith("/libexec/update-rights/check.sh")' '${etc."crewship/verify.json".source}'
