@@ -1125,7 +1125,10 @@ if [ "$1" = show ]; then
         echo ConditionResult=no
         echo ConditionTimestampMonotonic=123 ;;
     esac
-    if [ "$unit" = "$TEST_UNIT" ]; then state=$TEST_STATE; fi
+    if [ "$unit" = "$TEST_UNIT" ]; then
+      state=$TEST_STATE
+      if [ -n "$TEST_RESULT" ]; then echo "Type=$TEST_TYPE"; echo "RemainAfterExit=$TEST_REMAIN"; echo "Result=$TEST_RESULT"; fi
+    fi
     echo "ActiveState=$state"
     echo
   done
@@ -1189,6 +1192,39 @@ def test_pull_allows_a_paused_or_new_coordinator_but_not_failure(tmp_path: Path,
         ["bash", PULL_BIN.with_name("crewship-health")], env=env, capture_output=True, text=True
     )
     assert result.returncode == 1 and env["TEST_UNIT"] in result.stdout
+
+
+SYSTEMD_SERVICE_RESULTS = (
+    "success", "resources", "protocol", "timeout", "exit-code", "signal", "core-dump", "watchdog",
+    "start-limit-hit", "oom-kill", "exec-condition",
+)
+
+
+@pytest.mark.parametrize("kind", [("oneshot", "no"), ("oneshot", "yes"), ("simple", "no")])
+def test_health_accepts_a_stopping_unit_only_when_it_is_a_timer_job_without_a_failure(
+    tmp_path: Path, kind: tuple[str, str]
+) -> None:
+    """A slow Blaze prune run made crewship-health reject a release; a run that really fails must still fail it."""
+    env, system, _, _ = _setup_pull_env(tmp_path, verify_rc=0, new_firewall=True)
+    unit = "infinitary-blaze-prune.service"
+    manifest = system / "services/services.json"
+    manifest.parent.mkdir()
+    manifest.write_text(json.dumps({unit: {"masked": False}}))
+    env.update(
+        CREWSHIP_HEALTH_SETTLE="0", TEST_UNIT=unit, TEST_STATE="deactivating",
+        TEST_TYPE=kind[0], TEST_REMAIN=kind[1],
+    )
+    accepted = set()
+    for result in SYSTEMD_SERVICE_RESULTS:
+        health = subprocess.run(
+            ["bash", PULL_BIN.with_name("crewship-health")],
+            env={**env, "TEST_RESULT": result}, capture_output=True, text=True,
+        )
+        if health.returncode == 0:
+            accepted.add(result)
+        else:
+            assert health.stdout == f"{unit} is deactivating ({result})\n"
+    assert accepted == ({"success"} if kind == ("oneshot", "no") else set())
 
 
 @pytest.mark.parametrize("unit", ["runner-up-demo.service", "extra.timer"])

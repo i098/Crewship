@@ -51,7 +51,7 @@ NIX_EXACT_CHECKS = {
     "nix/system/firewall-ruleset.nix": (False, ("firewall-bounded-check",)),
     "nix/tests/verify_firewall.py": (False, ("firewall-bounded-check",)),
     "nix/system/rust-ram-disk.nix": (False, ("rust-ram-disk",)),
-    "nix/system/blaze.nix": (False, ("blaze-ram-cache", "blaze-patched")),
+    "nix/system/blaze.nix": (False, ("blaze-ram-cache", "blaze-patched", "blaze-prune-slow-disk")),
     "nix/system/worker-caps-system.nix": (False, ("worker-caps",)),
     "nix/home/worker-caps.nix": (False, ("worker-caps",)),
     "nix/system/agents-system.nix": (
@@ -94,6 +94,7 @@ NIX_EXACT_CHECKS = {
     "nix/system/nixos.nix": (True, CORE_NIX_CHECKS),
     "nix/tests/golden.nix": (True, CORE_NIX_CHECKS),
     "nix/tests/system-manager-backups.nix": (False, ("system-manager-backups",)),
+    "nix/tests/blaze-prune-slow-disk.nix": (False, ("blaze-prune-slow-disk",)),
     "nix/tests/nixos-vm.nix": (False, ("nixos-host",)),
     "nix/tests/smoke.nix": (True, ()),
 }
