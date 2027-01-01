@@ -124,10 +124,10 @@
     "concord": {
       "kind": "github",
       "repo": "chojs23/concord",
-      "version": "2.8.1",
-      "published_at": "2026-12-24T05:46:01Z",
-      "url": "https://github.com/chojs23/concord/releases/download/v2.8.1/concord-x86_64-unknown-linux-gnu.tar.xz",
-      "sha256": "ac34c8fdd30095241972215e1a8f6dc1a15598031126b6dc77a3d0a78c19cd30",
+      "version": "2.8.2",
+      "published_at": "2026-12-26T14:43:12Z",
+      "url": "https://github.com/chojs23/concord/releases/download/v2.8.2/concord-x86_64-unknown-linux-gnu.tar.xz",
+      "sha256": "4f289e62227cf6f4e332bff7cbfa7739d17de5c1f4e70af58ef266322f50567f",
       "asset": "concord-x86_64-unknown-linux-gnu.tar.xz",
       "binaries": {
         "concord": "concord-*/concord"
@@ -136,10 +136,10 @@
     "fallow": {
       "kind": "github",
       "repo": "fallow-rs/fallow",
-      "version": "4.0.1",
-      "published_at": "2026-12-24T23:00:34Z",
-      "url": "https://github.com/fallow-rs/fallow/releases/download/v4.0.1/fallow-linux-x64-musl",
-      "sha256": "c3bc1c9e3ae71391d6dbdc0800a2894ba484f67b2be58d4db376dc43ccc46327",
+      "version": "4.1.0",
+      "published_at": "2026-12-27T15:45:45Z",
+      "url": "https://github.com/fallow-rs/fallow/releases/download/v4.1.0/fallow-linux-x64-musl",
+      "sha256": "d86a72d2fc8f31162f08d2e58a4f15c88f9f2e225aed0798f84a98fdd838e9ea",
       "asset": "fallow-linux-x64-musl",
       "binaries": {
         "fallow": "fallow"
@@ -148,11 +148,11 @@
     "firstmate": {
       "kind": "git",
       "repo": "kunchenguid/firstmate",
-      "version": "ed7ea46a36af",
-      "rev": "ed7ea46a36af068badcd1c2adbcd268f3e75cd55",
-      "published_at": "2026-12-17T19:45:09Z",
-      "url": "https://github.com/kunchenguid/firstmate/archive/ed7ea46a36af068badcd1c2adbcd268f3e75cd55.tar.gz",
-      "sha256": "a85783667a073233c91e3cb75cd6ec3b0053c2ff6b5f2cd5f4803c6275bd2ce0"
+      "version": "a1397834fca2",
+      "rev": "a1397834fca2e241be9334e6f9cb0435b60badac",
+      "published_at": "2026-12-29T15:47:15Z",
+      "url": "https://github.com/kunchenguid/firstmate/archive/a1397834fca2e241be9334e6f9cb0435b60badac.tar.gz",
+      "sha256": "d592c0e80df2a49047d87ecce42b56c25923fbcf80ad14347063a446a958a229"
     },
     "forgejo": {
       "kind": "forgejo",
@@ -192,11 +192,11 @@
     "gh-axi": {
       "kind": "npm",
       "package": "gh-axi",
-      "version": "0.1.56",
-      "published_at": "2026-12-25T15:00:01.561000Z",
-      "url": "https://registry.npmjs.org/gh-axi/-/gh-axi-0.1.56.tgz",
-      "integrity": "sha512-A+jNjDxjd3M9Tk3lKkC0hoEhsHeznzRDTu9v6ny3Dv7pqcvDWmwYur4JTkkX94PJqd8Omt8cOs90dgBAg+gpJg==",
-      "sha256": "85fe48dc7a99241a09cfbe5aba1802cef969f454f29db502115989d089fb8056"
+      "version": "0.1.58",
+      "published_at": "2026-12-27T15:04:51.439000Z",
+      "url": "https://registry.npmjs.org/gh-axi/-/gh-axi-0.1.58.tgz",
+      "integrity": "sha512-jl2OKgf7BQXZ6Yq0RmYIFTPJIHjuEyyFjK3q4q0WEApzjNApx3ZEZ9wnagD6kea9nrqUex+kduq2hw3RHT3+pA==",
+      "sha256": "875bbd33fcfb194edb1910ab15b26ff353d8948ee1f4ac64f238aaead97d0a4a"
     },
     "gws": {
       "kind": "github",
@@ -225,10 +225,10 @@
     "koncreet": {
       "kind": "github",
       "repo": "jimididit/koncreet",
-      "version": "0.2.5",
-      "published_at": "2026-11-06T22:46:16Z",
-      "url": "https://github.com/jimididit/koncreet/releases/download/v0.2.5/koncreet.tar.gz",
-      "sha256": "50a818343d2b623823aa2eb8952c7c042664e1941fdcc2afe658644678de3486",
+      "version": "0.3.0",
+      "published_at": "2026-12-27T23:44:30Z",
+      "url": "https://github.com/jimididit/koncreet/releases/download/v0.3.0/koncreet.tar.gz",
+      "sha256": "55cc07c3a91a480617562c3da0e4098532a8dfb6b72ec31f390904ebffc777ba",
       "asset": "koncreet.tar.gz",
       "binaries": {
         "koncreet": "koncreet/koncreet"
@@ -237,11 +237,11 @@
     "kun": {
       "kind": "git",
       "repo": "kunchenguid/kun",
-      "version": "90c624e1a012",
-      "rev": "90c624e1a012bb389f6143bffa62eb1b605f92bb",
-      "published_at": "2026-12-25T10:50:01Z",
-      "url": "https://github.com/kunchenguid/kun/archive/90c624e1a012bb389f6143bffa62eb1b605f92bb.tar.gz",
-      "sha256": "9c55df39b31f61b930ee1397a858d1e0b5467611d4686afd5a0fb53569b46a7a"
+      "version": "72dc2e137195",
+      "rev": "72dc2e1371956bd3df061a4ba4f4a77738643eae",
+      "published_at": "2026-12-29T10:54:53Z",
+      "url": "https://github.com/kunchenguid/kun/archive/72dc2e1371956bd3df061a4ba4f4a77738643eae.tar.gz",
+      "sha256": "a95b9b14a2a910877e0e09ab4b21dad86667bf1049993d6b800100645e70f002"
     },
     "lavish-axi": {
       "kind": "npm",
@@ -292,10 +292,10 @@
     "obscura": {
       "kind": "github",
       "repo": "h4ckf0r0day/obscura",
-      "version": "0.2.9",
-      "published_at": "2026-12-10T13:15:33Z",
-      "url": "https://github.com/h4ckf0r0day/obscura/releases/download/v0.2.9/obscura-x86_64-linux.tar.gz",
-      "sha256": "c96b3997f6a9993b113d3f680d4c0799583dace51bc6329803b34d9ec9c71b25",
+      "version": "0.3.0",
+      "published_at": "2026-12-27T19:06:32Z",
+      "url": "https://github.com/h4ckf0r0day/obscura/releases/download/v0.3.0/obscura-x86_64-linux.tar.gz",
+      "sha256": "ec768f4ebe0148c32985e62114397a86974691e9f0364d14b24057aab4df1bdd",
       "asset": "obscura-x86_64-linux.tar.gz",
       "binaries": {
         "obscura": "obscura",
@@ -305,11 +305,11 @@
     "omp": {
       "kind": "npm",
       "package": "@oh-my-pi/pi-coding-agent",
-      "version": "19.8.14",
-      "published_at": "2026-12-24T05:14:43.092000Z",
-      "url": "https://registry.npmjs.org/@oh-my-pi/pi-coding-agent/-/pi-coding-agent-19.8.14.tgz",
-      "integrity": "sha512-dg93VsYxfxEFXWhg5xKrGTF/cF2pOjoA4PhHdKSfXdLvDC99tyXLpasNTdQ92yLv0X1dNAaBfCdl/8jsCEDIbQ==",
-      "sha256": "991b495e681e291a165a8f7d11c63b35a1f8516a2720b31789e3991392a904fa"
+      "version": "19.8.16",
+      "published_at": "2026-12-29T04:23:21.754000Z",
+      "url": "https://registry.npmjs.org/@oh-my-pi/pi-coding-agent/-/pi-coding-agent-19.8.16.tgz",
+      "integrity": "sha512-EYob+UEbr1vA8CR8DhK0r/wvxMZyYV1xc17nISxjbCTUx7eHYP+w2DL0cKe+JCHWwLbz7aq0TNml9EfBDSENSw==",
+      "sha256": "8b87dd250de1b333d205ae28a842f501d01730615353f6926fa63776b0ba661e"
     },
     "ondine": {
       "kind": "npm",
@@ -348,20 +348,20 @@
     "quota-axi": {
       "kind": "npm",
       "package": "quota-axi",
-      "version": "0.1.76",
-      "published_at": "2026-12-25T15:11:26.950000Z",
-      "url": "https://registry.npmjs.org/quota-axi/-/quota-axi-0.1.76.tgz",
-      "integrity": "sha512-nnF31ZtdUq5QbS8RfAixCWsHYFFs8gh3t1rQsDikxCAPDXrNo4zjmvIED6glISo6MM+MYtXh2P7FuUdhAIuX4A==",
-      "sha256": "51ce801f3b9e001854b7a4928877585bf32a3b00b0f80206aad2cdb5615502cb"
+      "version": "0.1.77",
+      "published_at": "2026-12-26T15:15:33.856000Z",
+      "url": "https://registry.npmjs.org/quota-axi/-/quota-axi-0.1.77.tgz",
+      "integrity": "sha512-BOhvwLC2N3Xk8GIUZilrKXeOX9YqReUsnDaqw8Ka3Tan2LpDt3ixKLwQvyOi2v5rNDJgEp8CHk3szqVs09HCXg==",
+      "sha256": "42f49ebbc06744a62942d224deba6d0ed91dc0a8a324efef835f379e1ded8424"
     },
     "ratchet": {
       "kind": "github",
       "repo": "itsthecsguy/ratchet",
-      "version": "0.7.0",
-      "published_at": "2026-12-24T05:31:06Z",
-      "url": "https://github.com/itsthecsguy/ratchet/releases/download/v0.7.0/ratchet-v0.7.0-x86_64-unknown-linux-gnu.tar.gz",
-      "sha256": "3283b39c0f2a55be7920991be9bd52fd7ba4c1168b3b302e32e3ba7ad5c6bb69",
-      "asset": "ratchet-v0.7.0-x86_64-unknown-linux-gnu.tar.gz",
+      "version": "0.8.3",
+      "published_at": "2026-12-28T20:48:26Z",
+      "url": "https://github.com/itsthecsguy/ratchet/releases/download/v0.8.3/ratchet-v0.8.3-x86_64-unknown-linux-gnu.tar.gz",
+      "sha256": "816fc1c1247090bcf53cf6591a9dc56d6bb92c5963922e9927bc852bb0f43d9d",
+      "asset": "ratchet-v0.8.3-x86_64-unknown-linux-gnu.tar.gz",
       "binaries": {
         "ratchet": "ratchet-v*/ratchet"
       }
@@ -487,11 +487,11 @@
     "slk": {
       "kind": "github",
       "repo": "gammons/slk",
-      "version": "0.68.1",
-      "published_at": "2026-12-24T14:28:35Z",
-      "url": "https://github.com/gammons/slk/releases/download/v0.68.1/slk_0.68.1_linux_x86_64.tar.gz",
-      "sha256": "3f92ce9f0070480a7393057ece4698af6e4c636102f288bb907509fc9192a27b",
-      "asset": "slk_0.68.1_linux_x86_64.tar.gz",
+      "version": "0.69.0",
+      "published_at": "2026-12-28T01:23:03Z",
+      "url": "https://github.com/gammons/slk/releases/download/v0.69.0/slk_0.69.0_linux_x86_64.tar.gz",
+      "sha256": "ca16a268e9398ca2b8ea67ca4131b048a7c4101c2f4eb8e0f61fa9a4a74ff856",
+      "asset": "slk_0.69.0_linux_x86_64.tar.gz",
       "binaries": {
         "slk": "slk"
       }
@@ -517,11 +517,11 @@
     "tla-ts": {
       "kind": "npm",
       "package": "tla-ts",
-      "version": "0.0.30",
-      "published_at": "2026-12-27T02:13:35.014000Z",
-      "url": "https://registry.npmjs.org/tla-ts/-/tla-ts-0.0.30.tgz",
-      "integrity": "sha512-DRAyrE4Uj79apk+lq6QQpd3vK0N9wn+J0ey3Tw/ymlgKibfkxIN+R4LMbQEZ/V7gXH6Bm5pH/fQ8TZsr0UTAQg==",
-      "sha256": "cb9fcb460ca7a1c3fae2a1c0da3bffb2426978f3cb046498132ea53e06052cec"
+      "version": "0.0.36",
+      "published_at": "2026-12-29T12:27:36.611000Z",
+      "url": "https://registry.npmjs.org/tla-ts/-/tla-ts-0.0.36.tgz",
+      "integrity": "sha512-DVFoAXHwPYGS4xMqweEuHw7ft/PLKFpsirUv8MV9DuoKhM8YYfqQe50kVIXWVhMIFIIu6A52JeP70+1wwKEBVA==",
+      "sha256": "21f0d27aef8004e6e1e355736a1714b1f92a234ff4d8f86fd0b71fcb8a7db9d2"
     },
     "treehouse": {
       "kind": "github",
