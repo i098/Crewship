@@ -1783,7 +1783,8 @@ function crossInto(next, place) {
   layoutDirty = true;
   doorInputHeld = true;
 
-  walkPath = []; walkTo = jumped = null;
+  stopWalk(); forgetTaps();
+  walkTo = jumped = null;
   setMap(0); mapBox = null; MAPCELLS = new Map(); LINE.clear();
   moved = dirty = true;
   show(null);
@@ -2203,6 +2204,25 @@ function grassBladeGlyph(slope, t, high) {
 const me = { x: 6.5, z: -15, yaw: -0.6, pitch: 0.4 };
 const keys = new Set();
 const stick = { x: 0, y: 0 };
+const unseenPresses = new Map(), unseenTaps = new Map();
+const TAP_LIMIT_MS = 100;
+function pressKey(k, at) {
+  if (!keys.has(k)) unseenPresses.set(k, at);
+  keys.add(k);
+}
+function liftKey(k, at) {
+  if (unseenPresses.has(k)) unseenTaps.set(k, (unseenTaps.get(k) ?? 0) + at - unseenPresses.get(k));
+  unseenPresses.delete(k);
+  keys.delete(k);
+}
+function forgetTaps() {
+  unseenPresses.clear();
+  unseenTaps.clear();
+}
+function heldShare(k, dt) {
+  if (keys.has(k)) return 1;
+  return dt && unseenTaps.has(k) ? Math.min(unseenTaps.get(k), TAP_LIMIT_MS) / 1000 / dt : 0;
+}
 let moved = false;
 let doorInputHeld = false;
 function releaseDoorInput() {
@@ -3174,18 +3194,21 @@ let walkPath = [], walkTo = null;
 function go(id) {
   const stand = standFor(anchors[id]);
   setMap(0); moved = true; dirty = true; jumped = null;
-  walkPath = []; walkTo = null;
+  stopWalk(); walkTo = null;
   if (!stand) return;
   if (reduced.matches) { me.x = stand[0]; me.z = stand[1]; me.eye = floorAt(...stand) + 1.6; face(id); return; }
   const path = route(nearestNode(me.x, me.z), nearestNode(...stand));
   if (!path.length) return;
-  const points = [[me.x, me.z], ...path, stand], steps = [];
+  const points = [[me.x, me.z], ...path, stand];
+  const obstacles = routeObstaclesForWalk();
   for (let i = 1; i < points.length; i++) {
-    const leg = approach(points[i - 1], points[i]);
-    if (!leg.length) return;
-    steps.push(...leg);
+    if (!clear(points[i - 1], points[i], obstacles)) {
+      if (approachGraph) buildWalk(points, id, approachGraph);
+      else requestWalkGraph(points, id);
+      return;
+    }
   }
-  walkPath = steps;
+  walkPath = points.slice(1);
   walkTo = id;
 }
 function face(id) {
@@ -3350,28 +3373,56 @@ function detourCorners(b) {
 function clear(a, c, obstacles) {
   return walkable(a) && walkable(c) && floorCovered(a, c) && !obstacles.some(s => segmentBlocked(a, c, s));
 }
-function clearLinks(nodes, obstacles) {
+function* linkSteps(nodes, obstacles) {
   const links = [];
   for (let a = 0; a < nodes.length; a++) {
-    for (let c = a + 1; c < nodes.length; c++) if (clear(nodes[a], nodes[c], obstacles)) links.push([a, c]);
+    for (let c = a + 1; c < nodes.length; c++) {
+      if (clear(nodes[a], nodes[c], obstacles)) links.push([a, c]);
+      yield;
+    }
   }
   return links;
 }
-let approachGraph;
-function rebuildRoutes() {
-  const obstacles = routeObstacles(), nodes = NODES.slice(0, JUNCTIONS).filter(walkable);
+function clearLinks(nodes, obstacles) {
+  const steps = linkSteps(nodes, obstacles);
+  let step = steps.next();
+  while (!step.done) step = steps.next();
+  return step.value;
+}
+let approachGraph, routeObstacleList, routeJob, routeTimer, pendingWalk;
+const ROUTE_SLICE_MS = 24;
+function stationaryRoutes(run) {
+  const motion = [bob, rc, rs];
+  bob = 0; rc = 1; rs = 0;
+  try { return run(); }
+  finally { [bob, rc, rs] = motion; }
+}
+function routeObstaclesForWalk() {
+  return routeObstacleList ??= stationaryRoutes(routeObstacles);
+}
+function routeNodes(obstacles) {
+  const nodes = NODES.slice(0, JUNCTIONS).filter(walkable);
   nodes.push(...[[5, -15], [5, 0], [5, 10],
     [SX + 1.7, -5.4], [SX + 1.7, -9.2], [SX, -12]].filter(walkable));
   for (const { bb } of obstacles) nodes.push(...detourCorners(bb));
-  approachGraph = { obstacles, nodes, edges: routeEdges(nodes, clearLinks(nodes, obstacles)) };
-  return approachGraph;
+  return nodes;
 }
-// Build on the first map walk, with the same level ship used at startup. Keep the live view's motion unchanged.
-function initialRoutes() {
-  const motion = [bob, rc, rs];
-  bob = 0; rc = 1; rs = 0;
-  try { return rebuildRoutes(); }
-  finally { [bob, rc, rs] = motion; }
+function rebuildRoutes() {
+  if (routeTimer) clearTimeout(routeTimer);
+  routeTimer = null; routeJob = null;
+  return stationaryRoutes(() => {
+    const obstacles = routeObstacles();
+    routeObstacleList = obstacles;
+    const nodes = routeNodes(obstacles);
+    approachGraph = { obstacles, nodes, edges: routeEdges(nodes, clearLinks(nodes, obstacles)) };
+    return approachGraph;
+  });
+}
+function stopWalk() {
+  walkPath = [];
+  pendingWalk = null;
+  if (routeTimer) clearTimeout(routeTimer);
+  routeTimer = null;
 }
 function nearestClear(point, nodes, obstacles) {
   const order = nodes.map((n, i) => [i, Math.hypot(point[0] - n[0], point[1] - n[1])]);
@@ -3379,13 +3430,53 @@ function nearestClear(point, nodes, obstacles) {
   for (const [i] of order) if (clear(point, nodes[i], obstacles)) return i;
   return -1;
 }
-function approach(from, to) {
-  const { obstacles, nodes, edges } = approachGraph ?? initialRoutes();
+function approachFromGraph(from, to, { obstacles, nodes, edges }) {
   if (clear(from, to, obstacles)) return [to];
   const a = nearestClear(from, nodes, obstacles), b = nearestClear(to, nodes, obstacles);
   if (a < 0 || b < 0) return [];
   const path = route(a, b, nodes, edges);
   return path.length ? [...path, to] : [];
+}
+function approach(from, to) {
+  return approachFromGraph(from, to, approachGraph ?? rebuildRoutes());
+}
+function buildWalk(points, id, graph) {
+  const steps = [];
+  for (let i = 1; i < points.length; i++) {
+    const leg = approachFromGraph(points[i - 1], points[i], graph);
+    if (!leg.length) return;
+    steps.push(...leg);
+  }
+  walkPath = steps;
+  walkTo = id;
+}
+function routeBuildSlice() {
+  routeTimer = null;
+  const job = routeJob;
+  if (!job || !pendingWalk) return;
+  const deadline = performance.now() + ROUTE_SLICE_MS;
+  const step = stationaryRoutes(() => {
+    let next;
+    do next = job.steps.next(); while (!next.done && performance.now() < deadline);
+    return next;
+  });
+  if (!step.done) {
+    routeTimer = setTimeout(routeBuildSlice, 0);
+    return;
+  }
+  const { points, id } = pendingWalk;
+  approachGraph = { obstacles: job.obstacles, nodes: job.nodes, edges: routeEdges(job.nodes, step.value) };
+  routeJob = pendingWalk = null;
+  buildWalk(points, id, approachGraph);
+}
+function requestWalkGraph(points, id) {
+  pendingWalk = { points, id };
+  if (!routeJob) {
+    const obstacles = routeObstaclesForWalk();
+    const nodes = stationaryRoutes(() => routeNodes(obstacles));
+    routeJob = { obstacles, nodes, steps: linkSteps(nodes, obstacles) };
+  }
+  routeTimer = setTimeout(routeBuildSlice, 0);
 }
 function routeEdges(nodes, links) {
   const edges = nodes.map(() => []);
@@ -4180,14 +4271,14 @@ if (PAGE) {
     const k = KEYS[e.code];
     if (!k || e.altKey || e.ctrlKey || e.metaKey) return;
     e.preventDefault();
-    keys.add(k);
+    pressKey(k, e.timeStamp);
   });
-  stage.addEventListener("keyup", (e) => { keys.delete(KEYS[e.code]); releaseDoorInput(); });
-  stage.addEventListener("blur", () => { keys.clear(); releaseDoorInput(); });
+  stage.addEventListener("keyup", (e) => { liftKey(KEYS[e.code], e.timeStamp); releaseDoorInput(); });
+  stage.addEventListener("blur", () => { keys.clear(); forgetTaps(); releaseDoorInput(); });
   const look = (dx, dy, k) => {
     me.yaw += dx * k;
     me.pitch = Math.max(-1.2, Math.min(1.2, me.pitch - dy * k));
-    moved = true; jumped = null; walkPath = [];
+    moved = true; jumped = null; stopWalk();
     dirty = true;
   };
   // The grid cell under a screen point, or -1 off the grid.
@@ -4217,12 +4308,12 @@ if (PAGE) {
   document.getElementById("page").addEventListener("focusin", (e) => {
     const id = e.target.closest("[data-spot]")?.dataset.spot;
     if (id && anchors[id]) {
-      setMap(0); walkPath = []; walkTo = null;
+      setMap(0); stopWalk(); walkTo = null;
       moved = true; face(id); dirty = true;
     }
   });
   card.addEventListener("focusin", () => {
-    setMap(0); walkPath = []; walkTo = null;
+    setMap(0); stopWalk(); walkTo = null;
     if (target) jumped = target;
     dirty = true;
   });
@@ -4268,12 +4359,13 @@ if (PAGE) {
 
 function step(dt) {
   releaseDoorInput();
-  const turn = (keys.has("tr") ? 1 : 0) - (keys.has("tl") ? 1 : 0);
-  const tilt = (keys.has("u") ? 1 : 0) - (keys.has("d") ? 1 : 0);
-  const fwd = (keys.has("f") ? 1 : 0) - (keys.has("b") ? 1 : 0) + stick.y;
-  const side = (keys.has("r") ? 1 : 0) - (keys.has("l") ? 1 : 0) + stick.x;
+  const turn = heldShare("tr", dt) - heldShare("tl", dt);
+  const tilt = heldShare("u", dt) - heldShare("d", dt);
+  const fwd = heldShare("f", dt) - heldShare("b", dt) + stick.y;
+  const side = heldShare("r", dt) - heldShare("l", dt) + stick.x;
+  if (dt) forgetTaps();
   if (!turn && !tilt && !fwd && !side) return walkPath.length ? autoStep(dt) : false;
-  moved = true; jumped = null; walkPath = [];
+  moved = true; jumped = null; stopWalk();
   me.yaw += turn * 1.9 * dt;
   me.pitch = Math.max(-1.2, Math.min(1.2, me.pitch + tilt * 1.2 * dt));
   const c = Math.cos(me.yaw), s = Math.sin(me.yaw), v = 3.4 * dt;
@@ -4356,11 +4448,12 @@ function applyPreferences() {
 }
 function releaseInput() {
   keys.clear();
+  forgetTaps();
   stick.x = stick.y = 0;
   for (const id of [padId, lookId]) if (id !== null && stage.hasPointerCapture(id)) stage.releasePointerCapture(id);
   padId = lookId = null;
   knob.style.transform = "";
-  walkPath = [];
+  stopWalk();
   releaseDoorInput();
 }
 function openMenu() {

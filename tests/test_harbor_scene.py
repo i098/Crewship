@@ -52,7 +52,7 @@ const context = vm.createContext({
     fonts: { load: () => Promise.resolve(), ready: Promise.resolve() }},
   matchMedia: () => ({matches: false, addEventListener() {}}),
   getComputedStyle: () => ({getPropertyValue: () => 'monospace'}),
-  devicePixelRatio: 1, innerWidth: 600, performance: {now: () => 0},
+  devicePixelRatio: 1, innerWidth: 600, performance: {now: () => 0}, setTimeout: run => run(), clearTimeout() {},
   IntersectionObserver: class {observe() {}},
   ResizeObserver: class {observe() {}}, requestAnimationFrame() {},
   console, window: {}, assert, addEventListener() {}
