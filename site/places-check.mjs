@@ -152,6 +152,7 @@ async function parts(name, options) {
   await page.locator("#cs-find").fill("architecture");
   await forget(page);
   await page.locator("#cs-find").press("Enter");
+  await gone(page, ".cs-places");
   await shown(page, ".cs-route");
   assert(await animated(page, ".cs-route"), "the walking bar has no enter animation");
   assert.match(await page.locator(".cs-route [role=status]").textContent(), /Walking to Architecture/);
@@ -171,6 +172,7 @@ async function parts(name, options) {
     await page.locator("#places-open").click();
     await page.locator('.cs-places .pr[data-go="helm"]').click();
     await gone(page, ".cs-sign");
+    await gone(page, ".cs-places");
     await forget(page);
     await page.getByRole("button", { name: "Skip ahead" }).press("Enter");
   });
