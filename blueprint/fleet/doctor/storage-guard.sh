@@ -13,6 +13,8 @@
 # whole leaked worktrees and /tmp litter.
 set -u
 HERE=$(cd "$(dirname "$0")" && pwd)
+GUARD=storage-guard
+. "$HERE/crew-guard.sh" || exit 1
 DATA_DIR=${STORAGE_DATA_DIR:-}
 STATE=${DATA_DIR:+$DATA_DIR/storage-guard}
 STATE=${STATE:-$HERE/.storage-guard}
@@ -56,8 +58,6 @@ log() {
   printf '[%s] %s\n' "$(date -u +%FT%TZ)" "$*" >> "$LOG"
 }
 show() { [ "$DRY" = 1 ] && printf '%s\n' "$*"; return 0; }  # dry-run narration only
-say() { if [ "$DRY" = 1 ]; then printf '%s\n' "$*"; else log "$*"; fi; }  # events
-comms() { printf '\n## [storage-guard -> orchestrator] %s %s\n' "$(date '+%Y-%m-%d %H:%M')" "$*" >> "$COMMS"; }
 valid_receipt() {
   jq -e --arg id "$1" '
     .schema == "fm-inbox-note.v1" and .request_id == $id and .saved == true

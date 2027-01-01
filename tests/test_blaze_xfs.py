@@ -92,6 +92,36 @@ def test_a_build_fails_when_the_mount_is_missing_and_nothing_is_written_under_it
     assert not (mount / "targets").exists()
 
 
+def test_only_real_builds_wait_in_the_build_line_and_only_help_skips_the_output_lock(host):
+    tmp, _, env = host
+    stub(tmp / "bin/build-gate", 'echo queued\nexec "$@"')
+    stub(tmp / "bin/blaze-output-lock", 'echo locked\nshift\nexec "$@"')
+
+    def check(args, queued, locked):
+        done = run(list(args), env, tmp)
+        assert done.returncode == 0, done.stderr
+        *marks, last = done.stdout.splitlines()
+        assert ("queued" in marks, "locked" in marks) == (queued, locked), args
+        assert last.endswith(f"args={' '.join(args)}"), args
+
+    words = ["build", "run", "foo", "--bin", "--help", "-h", "--", "--helper"]
+    for length in range(4):
+        for args in itertools.product(words, repeat=length):
+            own = list(itertools.takewhile(lambda word: word != "--", args))
+            # run's first bare word is its program argument, unless `--bin` takes it as its value.
+            if own[:1] == ["run"]:
+                for at in range(1, len(own)):
+                    if not own[at].startswith("-") and own[at - 1] != "--bin":
+                        own = own[:at]
+                        break
+            helps = any(word in ("-h", "--help") for word in own)
+            sub = args[0] if args else ""
+            check(args, sub == "build" and not helps, sub in ("build", "run") and not helps)
+
+    check(["run", "--bin", "foo", "--help"], queued=False, locked=False)
+    check(["run", "--bin", "x", "foo", "--help"], queued=False, locked=True)
+
+
 def test_without_the_settings_file_the_shim_leaves_the_environment_alone(host):
     tmp, mount, env = host
     done = run(["build"], {**env, "BLAZE_XFS_ENV": str(tmp / "absent")}, tmp)

@@ -24,13 +24,21 @@ let
   pkgSets = import ../pkgs/lib/pkg-sets.nix pkgs;
   caBundle = pkgs.callPackage ../pkgs/ca-bundle.nix { };
   caFile = "${caBundle}/etc/ssl/certs/ca-bundle.crt";
-  # The Infinitary app installs and updates itself as its own account. Its Ubuntu package path first runs
-  # `sudo -n true`, then its stage script through `sudo -n -- /bin/sh -c`. No narrower sudoers command matches the
-  # multi-line stage argument, so the rule grants only true and sh, without a password.
+  infinitaryUpdater = "/opt/infinitary/resources/updater/infinitary-update";
+  infinitaryFirstInstall = pkgs.writeShellApplication {
+    name = "crewship-infinitary-first-install";
+    runtimeInputs = [ pkgs.coreutils pkgs.curl ];
+    runtimeEnv.CURL_CA_BUNDLE = caFile;
+    text = builtins.readFile ../../blueprint/maintenance/update-rights/first-install.sh;
+  };
+  infinitarySudo = pkgs.replaceVarsWith {
+    src = ../../blueprint/maintenance/update-rights/sudo.sh;
+    isExecutable = true;
+    replacements.firstInstall = lib.getExe infinitaryFirstInstall;
+  };
   infinitarySudoersFile = pkgs.writeText "infinitary-update-sudoers" ''
-    # Crewship managed: Infinitary runs `sudo -n true` and
-    # `sudo -n -- /bin/sh -c <stage script>` as ${infinitaryAccount}.
-    ${infinitaryAccount} ALL=(root) NOPASSWD: /usr/bin/true, /bin/true, /usr/bin/sh, /bin/sh
+    # Crewship managed: Infinitary installs and updates itself as ${infinitaryAccount}, with these commands only.
+    ${infinitaryAccount} ALL=(root) NOPASSWD: ${infinitaryUpdater} check, ${infinitaryUpdater} stable *, ${infinitaryUpdater} alpha *, ${lib.getExe infinitaryFirstInstall} *
   '';
 
   agentSysctlFile = pkgs.writeText "60-agent-host.conf" ''
@@ -331,6 +339,9 @@ in
     ++ lib.optionals (startServices && enableLinger) [
       "f /var/lib/systemd/linger/${user} 0644 root root -"
     ]
+    ++ lib.optionals (cs.on "agents" && !cs.nixos) [
+      "L+ /usr/local/bin/sudo - root root - /etc/crewship/infinitary-sudo"
+    ]
     ++ lib.optionals (dataDir != "") [
       "d ${dataDir}/cache :0700 ${user} ${group} -"
       "d ${dataDir}/.treehouse :0700 ${user} ${group} -"
@@ -374,6 +385,7 @@ in
         mode = "0440";
         replaceExisting = true;
       };
+      "crewship/infinitary-sudo".source = infinitarySudo;
     }
     // lib.optionalAttrs startServices {
       "sysctl.d/60-agent-host.conf".source = agentSysctlFile;

@@ -12,6 +12,29 @@ for d in $PATH; do
 done
 IFS=$old_ifs
 [ -n "$real" ] || { echo "blaze-gate: no blaze on PATH besides $here" >&2; exit 127; }
+# Words after the first program argument of run belong to that program, so its --help is not blaze's.
+sub=
+value=0
+for arg in "$@"; do
+  case "$arg" in
+    --) break ;;
+    -h | --help) exec "$real" "$@" ;;
+    --color | --config | -Z | -C | --lockfile-path | --message-format | -p | --package | --bin | --example | -F | --features | -j | --jobs | --profile | --target | --target-dir | -m | --manifest-path | --refused)
+      value=1
+      continue
+      ;;
+    -* | +*) ;;
+    *)
+      if [ "$value" = 0 ]; then
+        case "$sub" in
+          '') sub=$arg ;;
+          run | r) break ;;
+        esac
+      fi
+      ;;
+  esac
+  value=0
+done
 xfs=${BLAZE_XFS_ENV:-${HOME-}/.config/blaze/xfs.env}
 if [ "$real" = "$here/blaze-bin" ] && [ -r "$xfs" ]; then
   . "$xfs"

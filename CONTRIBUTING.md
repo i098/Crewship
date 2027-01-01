@@ -268,7 +268,7 @@ python3 scripts/check_pr.py /tmp/pr-body.md [--base origin/main] [--head HEAD] [
 python3 scripts/check_pr.py --pre-queue [BODY_FILE] [--base origin/main] [--head HEAD] [--title "<PR title>"]
 ```
 
-`--pre-queue` runs the batch checks locally before a branch is queued: commit format, closing keywords, `pr.d/` answers for every commit (`check_pr_body.py --each-commit`), `towncrier check --compare-with <base>`, `ruff check .`, `bun blueprint/config/omp-quality-gate.ts` (`sentrux gate`), `fallow audit --base <base>`, `ratchet check --ci --base <base>`, touched Python tests, and the matching configuration, desk, runtime, crewboard, and container smoke checks. Heavy checks use the same commands as CI and should run on agents. Touched Nix checks run when `nix/**`, `flake.*`, or `.github/workflows/nix.yml` change. Every check fails closed: a missing tool or non-zero exit fails the run. CodeQL still runs through GitHub default setup.
+`--pre-queue` runs the batch checks locally before a branch is queued: commit format, closing keywords, `pr.d/` answers for every commit (`check_pr_body.py --each-commit`), `towncrier check --compare-with <base>`, `ruff check .`, `bun blueprint/config/omp-quality-gate.ts` (`sentrux gate`), `fallow audit --base <base>`, `ratchet check --ci --base <base>`, touched Python tests, and the matching configuration, desk, runtime, and crewboard smoke checks. It does not build the worker image; [the branch checks](#branch-checks-on-github) do that. Heavy checks use the same commands as CI and should run on agents. Touched Nix checks run when `nix/**`, `flake.*`, or `.github/workflows/nix.yml` change. Every check fails closed: a missing tool or non-zero exit fails the run. CodeQL still runs through GitHub default setup.
 
 It fails when a commit subject in `base..HEAD` is not Conventional Commits (`<type>[(<scope>)][!]: <text>`, 100 characters at most, no final period). It also accepts `no-mistakes(<step>): <text>` subjects from the no-mistakes pipeline.
 The allowed types are `build`, `chore`, `ci`, `docs`, `feat`, `fix`, `perf`, `refactor`, `revert`, `style`, and `test`.
@@ -293,6 +293,16 @@ The description does not hold each change's filled template, so every change com
 
 3. Commit the file with the change. The batch merges each change as its own commit, so the file must be in that commit.
 4. Run `python3 scripts/check_pr.py --pre-queue --base origin/main` before queueing the branch.
+5. Push the branch and wait for [its checks](#branch-checks-on-github) to pass before queueing it.
+
+#### Branch checks on GitHub
+
+Each push to an `inf/**` branch runs `.github/workflows/branch.yml` with a read-only token:
+
+- `branch answers files` fails when a commit in `origin/main..HEAD` adds no `pr.d/` answers file, or an answers file is incomplete.
+  A branch pushed before its answers file is committed shows red.
+- `branch image smoke` builds the worker image and runs `tests/container-smoke.sh` when the branch changes `scripts/`, `blueprint/`, `nix/pkgs/`, `Dockerfile`, `.dockerignore`, `.devcontainer/`, `compose.yml`, `ship.sh` or the smoke script.
+  Otherwise it is skipped.
 
 After a batch merges to `main`, the `close merged issues` workflow reads the `pr.d/` files that merge added, closes each issue named by an opening `Closes`, `Fixes` or `Resolves` line when it is still open, and comments the fixing commit. `Refs #N` lines stay open, and an issue that a single pull request already closed is skipped.
 

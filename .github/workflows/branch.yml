@@ -1,0 +1,82 @@
+name: branch
+
+on:
+  push:
+    branches: ["inf/**"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: branch-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  answers:
+    name: branch answers files
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Check each commit's answers file
+        run: |
+          python3 - <<'PY'
+          import sys
+
+          sys.path.insert(0, "scripts")
+          from check_pr_body import TEMPLATE, answers_errors
+
+          errors = answers_errors("origin/main", "HEAD", TEMPLATE.read_text(), each_commit=True)
+          sys.exit("\n".join(errors) or None)
+          PY
+
+  changes:
+    name: classify branch changes
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      image: ${{ steps.diff.outputs.image }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Classify changed paths
+        id: diff
+        run: |
+          python3 - >> "$GITHUB_OUTPUT" <<'PY'
+          import sys
+
+          sys.path.insert(0, "scripts")
+          from check_pr import CONTAINER_SMOKE_PATHS, changed_files, touches
+
+          image = touches(changed_files("origin/main"), CONTAINER_SMOKE_PATHS)
+          print(f"image={str(image).lower()}")
+          PY
+
+  image:
+    name: branch image smoke
+    needs: changes
+    if: needs.changes.outputs.image == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Behavior smoke in the worker image
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          CF_SMOKE_MEMORY: 6g
+          CF_SMOKE_CPUS: 2
+          CF_SMOKE_TIMEOUT: "2700"
+        run: tests/container-smoke.sh

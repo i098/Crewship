@@ -5,6 +5,7 @@ let
   caps = memoryCapsLib.compute {
     memtotal_mb = facts.memtotal_mb or null;
     swaptotal_mb = facts.swaptotal_mb or null;
+    levels = (cs.doc.fleet or { }).memory_caps or { };
   };
   on = (((cs.doc.fleet or { }).memory_caps or { }).enabled or true);
   startServices = cs.doc.start_services;
@@ -13,40 +14,18 @@ let
   home = cs.doc.home;
   fmHome = "${workspace}/firstmate";
 
-  userSliceDropIn = pkgs.writeText "60-crewship-memory.conf" (memoryCapsLib.userSliceDropIn caps);
-  sliceDropIn = pkgs.writeText "60-crewship-memory.conf" (memoryCapsLib.sliceDropIn caps);
-  sshDropIn = pkgs.writeText "60-crewship-memory.conf" (memoryCapsLib.sshDropIn caps);
-  tailscaleDropIn = pkgs.writeText "60-crewship-memory.conf" (memoryCapsLib.tailscaleDropIn caps);
-  infinitarySliceDropIn = pkgs.writeText "60-crewship-memory.conf" (memoryCapsLib.infinitarySliceDropIn caps);
-  infinitaryDropIn = pkgs.writeText "60-crewship-memory.conf" (memoryCapsLib.infinitaryServiceDropIn caps);
-  systemUnits = pkgs.runCommand "crewship-memory-caps-units" { } ''
-    mkdir -p \
-      $out/lib/systemd/system/user.slice.d \
-      $out/lib/systemd/system/system.slice.d \
-      $out/lib/systemd/system/crew-recovery-ssh.service.d \
-      $out/lib/systemd/system/ssh.service.d \
-      $out/lib/systemd/system/sshd.service.d \
-      $out/lib/systemd/system/tailmux.service.d \
-      $out/lib/systemd/system/tailscaled.service.d \
-      $out/lib/systemd/system/crewship-tailscaled.service.d \
-      $out/lib/systemd/system/infinitary.service.d \
-      $out/lib/systemd/user/app.slice.d \
-      $out/lib/systemd/user/infinitary.service.d
-    cp ${userSliceDropIn} $out/lib/systemd/system/user.slice.d/60-crewship-memory.conf
-    cp ${sliceDropIn} $out/lib/systemd/system/system.slice.d/60-crewship-memory.conf
-    cp ${sshDropIn} $out/lib/systemd/system/crew-recovery-ssh.service.d/60-crewship-memory.conf
-    cp ${sshDropIn} $out/lib/systemd/system/ssh.service.d/60-crewship-memory.conf
-    cp ${sshDropIn} $out/lib/systemd/system/sshd.service.d/60-crewship-memory.conf
-    cp ${tailscaleDropIn} $out/lib/systemd/system/tailmux.service.d/60-crewship-memory.conf
-    cp ${tailscaleDropIn} $out/lib/systemd/system/tailscaled.service.d/60-crewship-memory.conf
-    cp ${tailscaleDropIn} $out/lib/systemd/system/crewship-tailscaled.service.d/60-crewship-memory.conf
-    cp ${infinitaryDropIn} $out/lib/systemd/system/infinitary.service.d/60-crewship-memory.conf
-    cp ${infinitarySliceDropIn} $out/lib/systemd/user/app.slice.d/60-crewship-memory.conf
-    cp ${infinitaryDropIn} $out/lib/systemd/user/infinitary.service.d/60-crewship-memory.conf
-  '';
+  dropIns = map (d: d // {
+    file = pkgs.writeText "60-crewship-memory.conf" d.text;
+    path = "${d.unit}.d/60-crewship-memory.conf";
+  }) (memoryCapsLib.dropIns caps);
+  userDropIns = builtins.filter (d: d.scope == "user") dropIns;
+  systemUnits = pkgs.runCommand "crewship-memory-caps-units" { } (
+    lib.concatMapStrings (d: ''
+      install -D -m 0444 ${d.file} $out/lib/systemd/${d.scope}/${d.path}
+    '') dropIns
+  );
 
   guardScript = ../../blueprint/fleet/doctor/memory-guard.sh;
-  earlyoomIgnore = "^(sshd|sshd-session|ssh|tailmux|tailscaled|infinitary|systemd-journal)$";
 
   checkUse = pkgs.writeShellScript "crewship-system-memory-caps-check" ''
     set -eu
@@ -92,10 +71,9 @@ in
   config = lib.mkIf on {
     systemd.packages = [ systemUnits ];
 
-    environment.etc = lib.mkIf (!cs.nixos) {
-      "systemd/user/app.slice.d/60-crewship-memory.conf".text = memoryCapsLib.infinitarySliceDropIn caps;
-      "systemd/user/infinitary.service.d/60-crewship-memory.conf".text = memoryCapsLib.infinitaryServiceDropIn caps;
-    };
+    environment.etc = lib.mkIf (!cs.nixos) (
+      builtins.listToAttrs (map (d: lib.nameValuePair "systemd/user/${d.path}" { inherit (d) text; }) userDropIns)
+    );
 
     system-manager.preActivationAssertions.crewshipMemoryCaps = lib.mkIf startServices {
       enable = true;
@@ -105,7 +83,7 @@ in
     systemd.services.crewship-memory-caps = lib.mkIf startServices {
       description = "Apply Crewship memory caps to running units (Crewship managed)";
       wantedBy = [ "system-manager.target" ];
-      restartTriggers = [ userSliceDropIn sliceDropIn ];
+      restartTriggers = map (d: d.file) (builtins.filter (d: lib.hasSuffix ".slice" d.unit && d.scope == "system") dropIns);
       serviceConfig = {
         Type = "oneshot";
         RemainAfterExit = true;
@@ -129,6 +107,7 @@ in
         MEMORY_TAILSCALE_MIN_MIB = toString caps.tailscaleMinMiB;
         MEMORY_INFINITARY_MIN_MIB = toString caps.infinitaryMinMiB;
         MEMORY_TMPFS_MAX_MIB = toString caps.tmpfsMaxMiB;
+        MEMORY_SHM_MAX_MIB = toString caps.shmMaxMiB;
         MEMORY_ALERT_AVAIL_MIB = toString caps.alertAvailMiB;
         MEMORY_RESERVE_MIB = toString caps.reserveMiB;
         MEMORY_LIMIT_MIB = toString caps.userMaxMiB;
@@ -162,7 +141,7 @@ in
       wantedBy = [ "multi-user.target" "system-manager.target" ];
       serviceConfig = {
         Type = "simple";
-        ExecStart = "${pkgs.earlyoom}/bin/earlyoom -M ${toString (caps.earlyoomTriggerMiB * 1024)},${toString (caps.earlyoomKillMiB * 1024)} -s 100,100 -r 60 --ignore '${earlyoomIgnore}'";
+        ExecStart = "${pkgs.earlyoom}/bin/earlyoom -M ${toString (caps.earlyoomTriggerMiB * 1024)},${toString (caps.earlyoomKillMiB * 1024)} -s 100,100 -r 60 --ignore '${memoryCapsLib.earlyoomIgnore}'";
         Restart = "always";
         RestartSec = 2;
         OOMScoreAdjust = -1000;

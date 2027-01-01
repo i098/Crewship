@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+host=${1:?usage: push-task-list SSH_HOST}
+db=${INFINITARY_DB:-$HOME/.config/infinitary/firstmate.db}
+
+rows=$(python3 -I - "$db" <<'PY'
+import pathlib
+import sqlite3
+import sys
+
+with sqlite3.connect(f"{pathlib.Path(sys.argv[1]).absolute().as_uri()}?mode=ro", uri=True) as db:
+    rows = db.execute(
+        "select key, task_id, case when status in ('done', 'dropped') then closed_at / 1000 else 0 end"
+        " from v_tasks_v1 where key is not null"
+    ).fetchall()
+if not rows:
+    sys.exit("push-task-list: the task record is empty")
+for row in rows:
+    print(*row, sep="\t")
+PY
+)
+
+gzip <<<"$rows" | ssh -o BatchMode=yes -o ConnectTimeout=10 "$host" 'set -e
+  list=$HOME/.config/infinitary/work/task-list.tsv
+  gunzip >"$list.new"
+  mv -f "$list.new" "$list"'

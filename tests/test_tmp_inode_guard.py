@@ -7,6 +7,7 @@ keeping its 60% inode threshold and only removing stale, unopened throwaway entr
 import os
 import random
 import subprocess
+import time
 from pathlib import Path
 
 from host_path import host_path
@@ -48,6 +49,20 @@ def _make_df_stub(bin_dir: Path, percent: str) -> None:
     stub.chmod(0o755)
 
 
+def _make_quota_stub(bin_dir: Path, used_mib: int, limit_mib: int) -> None:
+    stub = bin_dir / "quota"
+    used, limit = used_mib * 1024, limit_mib * 1024
+    over = "*" if used >= limit > 0 else ""
+    stub.write_text(
+        "#!/bin/sh\n"
+        "echo 'Disk quotas for user worker (uid 1): '\n"
+        "echo '     Filesystem  blocks   quota   limit   grace   files   quota   limit   grace'\n"
+        f"echo '          tmpfs {used}{over}  {limit} {limit}       0  694223       0       0       0'\n",
+        encoding="utf-8",
+    )
+    stub.chmod(0o755)
+
+
 def _run_guard(
     tmp_root: Path,
     proc_root: Path,
@@ -55,9 +70,12 @@ def _run_guard(
     bin_dir: Path,
     *,
     percent: str = "60%",
+    used_mib: int = 0,
+    limit_mib: int = 32768,
     env_extra: dict[str, str] | None = None,
 ) -> subprocess.CompletedProcess[str]:
     _make_df_stub(bin_dir, percent)
+    _make_quota_stub(bin_dir, used_mib, limit_mib)
     env = {
         "PATH": host_path(bin_dir),
         "TMP_ROOT": str(tmp_root),
@@ -111,7 +129,7 @@ def test_default_threshold_skips_at_59_and_acts_at_60(tmp_path: Path) -> None:
 
     skipped = _run_guard(tmp_root, proc_root, open_dir, bin_dir, percent="59%", env_extra={"AGE_MIN": "0"})
     assert skipped.returncode == 0
-    assert "59% < 60%, nothing to do" in skipped.stdout
+    assert "use was 59%; removed 0 entries" in skipped.stdout
     assert entry.exists()
 
     acted = _run_guard(tmp_root, proc_root, open_dir, bin_dir, percent="60%", env_extra={"AGE_MIN": "0"})
@@ -290,3 +308,240 @@ def test_open_temp_file_is_not_created_in_tmp_root(tmp_path: Path) -> None:
     res = _run_guard(tmp_root, proc_root, open_dir, bin_dir, percent="90%", env_extra=env_extra)
     assert res.returncode == 0
     assert os.listdir(open_dir) == []
+
+
+def _dirs(tmp_path: Path) -> tuple[Path, Path, Path, Path]:
+    dirs = (tmp_path / "faketmp", tmp_path / "fakeproc", tmp_path / "shm", tmp_path / "bin")
+    for d in dirs:
+        d.mkdir()
+    return dirs
+
+
+def _task_list(tmp_path: Path, *rows: tuple[str, str, int]) -> dict[str, str]:
+    path = tmp_path / "task-list.tsv"
+    path.write_text("".join(f"{key}\t{task_id}\t{closed}\n" for key, task_id, closed in rows), encoding="utf-8")
+    return {"TASK_LIST": str(path), "AGE_MIN": "0"}
+
+
+LATER = int(time.time()) + 3600
+EARLIER = int(time.time()) - 3600
+
+
+def test_closed_task_entries_go_below_the_threshold_and_open_ones_stay(tmp_path: Path) -> None:
+    dirs = _dirs(tmp_path)
+    closed = (
+        "boa-221",
+        "boa221-premr8",
+        "boa55m-state.x1",
+        "mach1-map468-final",
+        "err.a8e5dc48",
+        "run_BOA-221.log",
+        "inp2-14-x",
+    )
+    kept = (
+        "boa-679",
+        "boa2210",
+        "boa-62f72430",
+        "boa-221-for-boa-679",
+        "ina-cf69-fast",
+        "infinitary-worker-62f72430",
+        "node-compile-cache",
+        "xboa221",
+        "inp2-15-x",
+    )
+    for name in (*closed, *kept):
+        _populate_entry(dirs[0], name)
+    settings = _task_list(
+        tmp_path,
+        ("BOA-221", "aaaaaaa1", LATER),
+        ("BOA-55", "aaaaaaa2", LATER),
+        ("BOA-62", "aaaaaaa3", LATER),
+        ("MAP-468", "aaaaaaa4", LATER),
+        ("WHIR-3", "a8e5dc48", LATER),
+        ("BOA-679", "aaaaaaa5", 0),
+        ("BOA-698", "62f72430", 0),
+        ("INP-2", "aaaaaaa6", LATER),
+        ("INP2-14", "aaaaaaa8", LATER),
+        ("INP2-15", "aaaaaaa9", 0),
+        ("INP-215", "aaaaaaa7", LATER),
+    )
+
+    result = _run_guard(*dirs, percent="1%", env_extra=settings)
+
+    assert result.returncode == 0, result.stderr
+    assert sorted(p.name for p in dirs[0].iterdir()) == sorted(kept)
+    assert f"removed {len(closed)} entries" in result.stdout
+
+
+def test_closed_task_entry_changed_after_the_close_stays(tmp_path: Path) -> None:
+    dirs = _dirs(tmp_path)
+    entry = _populate_entry(dirs[0], "map-10-tiles")
+    result = _run_guard(*dirs, percent="1%", env_extra=_task_list(tmp_path, ("MAP-10", "aaaaaaa1", EARLIER)))
+    assert result.returncode == 0, result.stderr
+    assert entry.exists()
+
+
+def test_closed_task_entry_in_use_or_fresh_stays(tmp_path: Path) -> None:
+    dirs = _dirs(tmp_path)
+    opened = _populate_entry(dirs[0], "boa-221-open")
+    _add_proc_ref(dirs[1], 100, "cwd", f"{opened}/nested dir")
+    settings = _task_list(tmp_path, ("BOA-221", "aaaaaaa1", LATER))
+    assert _run_guard(*dirs, percent="1%", env_extra=settings).returncode == 0
+    assert opened.exists()
+
+    fresh = _populate_entry(dirs[0], "boa-221-fresh")
+    assert _run_guard(*dirs, percent="1%", env_extra={**settings, "AGE_MIN": "720"}).returncode == 0
+    assert fresh.exists()
+
+
+def test_task_list_covers_only_the_entries_of_its_owner(tmp_path: Path) -> None:
+    dirs = _dirs(tmp_path)
+    entry = _populate_entry(dirs[0], "boa-221")
+    stat = dirs[3] / "stat"
+    stat.write_text(f"#!/bin/sh\necho {os.getuid() + 1}\n", encoding="utf-8")
+    stat.chmod(0o755)
+    result = _run_guard(*dirs, percent="1%", env_extra=_task_list(tmp_path, ("BOA-221", "aaaaaaa1", LATER)))
+    assert result.returncode == 0, result.stderr
+    assert entry.exists()
+
+
+def test_missing_task_list_removes_no_task_entry(tmp_path: Path) -> None:
+    dirs = _dirs(tmp_path)
+    entry = _populate_entry(dirs[0], "boa-221")
+    settings = {"TASK_LIST": str(tmp_path / "absent.tsv"), "AGE_MIN": "0"}
+    result = _run_guard(*dirs, percent="99%", env_extra=settings)
+    assert result.returncode == 0, result.stderr
+    assert entry.exists()
+
+
+def _alert_settings(tmp_path: Path, bin_dir: Path, exit_code: int = 0) -> tuple[dict[str, str], Path]:
+    runuser = bin_dir / "runuser"
+    runuser.write_text('#!/bin/sh\necho "$2" >"$SENT.user"\nshift 3\nexec "$@"\n', encoding="utf-8")
+    runuser.chmod(0o755)
+    inbox = tmp_path / "fm/bin/fm-inbox.sh"
+    inbox.parent.mkdir(parents=True)
+    inbox.write_text(f"#!/bin/sh\nprintf '%s\\n' \"$@\" >>\"$SENT\"\nexit {exit_code}\n", encoding="utf-8")
+    inbox.chmod(0o755)
+    sent = tmp_path / "sent"
+    return {"FM_HOME": str(tmp_path / "fm"), "ALERT_USER": "crew", "SENT": str(sent), "AGE_MIN": "0"}, sent
+
+
+def test_warning_starts_at_80_percent_of_the_block_limit(tmp_path: Path) -> None:
+    dirs = _dirs(tmp_path)
+    _populate_entry(dirs[0], "boa-679")
+    _populate_entry(dirs[0], "odd\nname $(x)")
+    settings, sent = _alert_settings(tmp_path, dirs[3])
+
+    below = _run_guard(*dirs, percent="1%", used_mib=26214, env_extra=settings)
+    assert below.returncode == 0, below.stderr
+    assert not sent.exists()
+
+    at = _run_guard(*dirs, percent="1%", used_mib=26215, env_extra=settings)
+    assert at.returncode == 0, at.stderr
+    args = sent.read_text(encoding="utf-8").splitlines()
+    assert args[:2] == ["note", "--request-id"]
+    assert args[2].startswith(f"tmp-quota-{os.getuid()}-80-")
+    assert args[3:5] == ["--json", "--"]
+    assert len(args) == 6
+    assert "26215 of 32768 MiB (80%)" in args[5]
+    assert "boa-679" in args[5]
+    assert "$" not in args[5]
+    assert Path(f"{sent}.user").read_text(encoding="utf-8").strip() == "crew"
+
+
+def test_warning_reads_an_exceeded_limit(tmp_path: Path) -> None:
+    dirs = _dirs(tmp_path)
+    _populate_entry(dirs[0], "boa-679")
+    settings, sent = _alert_settings(tmp_path, dirs[3])
+    assert _run_guard(*dirs, percent="1%", used_mib=32768, env_extra=settings).returncode == 0
+    assert "-100-" in sent.read_text(encoding="utf-8").splitlines()[2]
+
+
+def test_failed_warning_fails_the_run(tmp_path: Path) -> None:
+    dirs = _dirs(tmp_path)
+    _populate_entry(dirs[0], "boa-679")
+    settings, _ = _alert_settings(tmp_path, dirs[3], exit_code=1)
+    result = _run_guard(*dirs, percent="1%", used_mib=30000, env_extra=settings)
+    assert result.returncode == 75
+    assert "30000 of 32768 MiB" in result.stderr
+
+
+def test_block_use_alone_removes_throwaway_entries(tmp_path: Path) -> None:
+    dirs = _dirs(tmp_path)
+    entry = _populate_entry(dirs[0], "cf-sandbox.blocks")
+    result = _run_guard(*dirs, percent="1%", used_mib=19661, env_extra={"AGE_MIN": "0"})
+    assert result.returncode == 0, result.stderr
+    assert not entry.exists()
+
+
+def test_entries_that_vanish_during_the_listing_do_not_stop_the_warning(tmp_path: Path) -> None:
+    dirs = _dirs(tmp_path)
+    settings, sent = _alert_settings(tmp_path, dirs[3])
+    churn = subprocess.Popen(
+        ["/bin/sh", "-c", 'cd "$1" && while :; do touch $(seq 1500); rm -f $(seq 1500); done', "churn", str(dirs[0])],
+        stderr=subprocess.DEVNULL,
+    )
+    try:
+        for _ in range(4):
+            result = _run_guard(*dirs, percent="1%", used_mib=28_705, env_extra=settings)
+            assert result.returncode == 0, result.stderr
+    finally:
+        churn.kill()
+        churn.wait()
+    assert "28705 of 32768 MiB (87%)" in sent.read_text(encoding="utf-8")
+
+
+def test_unlimited_account_is_ignored(tmp_path: Path) -> None:
+    dirs = _dirs(tmp_path)
+    entry = _populate_entry(dirs[0], "cf-sandbox.free")
+    result = _run_guard(*dirs, percent="1%", used_mib=90000, limit_mib=0, env_extra={"AGE_MIN": "0"})
+    assert result.returncode == 0, result.stderr
+    assert entry.exists()
+
+
+def test_dry_run_sends_and_removes_nothing(tmp_path: Path) -> None:
+    dirs = _dirs(tmp_path)
+    entry = _populate_entry(dirs[0], "boa-221")
+    alert, sent = _alert_settings(tmp_path, dirs[3])
+    settings = {**alert, **_task_list(tmp_path, ("BOA-221", "aaaaaaa1", LATER)), "DRY_RUN": "1"}
+    result = _run_guard(*dirs, percent="1%", used_mib=30000, env_extra=settings)
+    assert result.returncode == 0, result.stderr
+    assert "removed 1 entries" in result.stdout
+    assert entry.exists()
+    assert not sent.exists()
+
+
+def test_throwaway_rules_keep_named_folders_and_open_tasks(tmp_path: Path) -> None:
+    dirs = _dirs(tmp_path)
+    readable_name = _populate_entry(dirs[0], "mach1-map468-repair2b")
+    open_task = _populate_entry(dirs[0], "borg-map-468")
+    random_id = _populate_entry(dirs[0], "1TjXTd6J0PD1a3K6VLXJo")
+    settings = _task_list(tmp_path, ("MAP-468", "aaaaaaa4", 0))
+
+    assert _run_guard(*dirs, percent="99%", env_extra=settings).returncode == 0
+    assert readable_name.exists()
+    assert open_task.exists()
+    assert not random_id.exists()
+
+    without_list = {"TASK_LIST": str(tmp_path / "absent.tsv"), "AGE_MIN": "0"}
+    assert _run_guard(*dirs, percent="99%", env_extra=without_list).returncode == 0
+    assert readable_name.exists()
+
+
+def test_entry_that_cannot_be_removed_does_not_stop_the_run(tmp_path: Path) -> None:
+    dirs = _dirs(tmp_path)
+    locked = _populate_entry(dirs[0], "boa-221-locked")
+    removable = _populate_entry(dirs[0], "boa-221-second")
+    alert, sent = _alert_settings(tmp_path, dirs[3])
+    rm = dirs[3] / "rm"
+    rm.write_text('#!/bin/sh\ncase "$*" in *locked*) exit 1 ;; esac\nPATH=${PATH#*:}\nexec rm "$@"\n', encoding="utf-8")
+    rm.chmod(0o755)
+    settings = {**alert, **_task_list(tmp_path, ("BOA-221", "aaaaaaa1", LATER))}
+
+    result = _run_guard(*dirs, percent="1%", used_mib=30000, env_extra=settings)
+
+    assert result.returncode == 75
+    assert locked.exists()
+    assert not removable.exists()
+    assert "removed 1 entries" in result.stdout
+    assert sent.exists()

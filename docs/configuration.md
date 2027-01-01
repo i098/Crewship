@@ -583,12 +583,26 @@ Running processes keep their inherited paths until a new process receives new se
 
 With `profiles.agents` on, Crewship writes `/etc/sudoers.d/91-<account>-infinitary-update` (mode `0440`, root-owned, validated with `visudo`).
 The account is `infinitary.account`, or `user` when `infinitary.account` is empty.
-The rule lets that account run `/usr/bin/true`, `/bin/true`, `/usr/bin/sh` and `/bin/sh` as root without a password.
-That is the narrowest rule that matches Infinitary's update path: `sudo -n true` for the install look and `sudo -n -- /bin/sh -c <stage script>` for the install step.
+The rule lets that account run these commands as root without a password, and nothing else:
+
+| Command | What it does |
+|---|---|
+| `/opt/infinitary/resources/updater/infinitary-update` with `check`, `stable <version>` or `alpha <version>` | Infinitary's own updater: installs a published newer version from its release source after a SHA-256 check |
+| `crewship-infinitary-first-install <version>`, in the Nix store | The same install for a computer that has no `/opt/infinitary` yet |
+
+No entry allows a shell, because `sudo` accepts any arguments for a command that is listed without arguments.
+Infinitary itself still asks for one: `sudo -n true` to look, then `sudo -n -- /bin/sh -c <stage script>` with a package that it sends.
+`/usr/local/bin/sudo` (`blueprint/maintenance/update-rights/sudo.sh`) comes before `/usr/bin/sudo` in the default `PATH` and answers those steps without a root shell.
+It checks the package that was sent, reads its version, and gives only that version to the allowed command, which downloads the published package again.
+It passes every other command, and each command of an account that already has full `sudo`, to `/usr/bin/sudo` unchanged.
+For an account that has only this rule, `sudo -n true` therefore means that Infinitary can install, not that the account can run other root commands.
+Two limits follow: Infinitary cannot install a version that is not published, and it cannot go back to an older version.
+Remove `/usr/local/bin/sudo` when Infinitary uses its own updater over SSH.
+
 On Nix hosts, Crewship owns the `/etc` entry with `replaceExisting`, so a switch replaces a hand-added file at the same path.
 
 Verification runs `blueprint/maintenance/update-rights/check.sh` as the Infinitary account.
-The script runs the same `sudo -n` checks on Ubuntu 24.04 and 26.04, or the AppImage cache and work-folder checks on other Linux systems.
+The script runs the look and starts the install step without a package on Ubuntu 24.04 and 26.04, or the AppImage cache and work-folder checks on other Linux systems.
 Verification fails when the script does not print `ok`.
 The check runs from `crewship-verify`.
 

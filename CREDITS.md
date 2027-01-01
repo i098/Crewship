@@ -87,6 +87,10 @@ Crewship installs or builds on these third-party projects. Each license comes fr
 - [Python](https://github.com/python/cpython): runs the recipe scripts. License: PSF-2.0.
 - [Git](https://github.com/git/git): version control for every lane. License: GPL-2.0-only.
 
+## Letters
+
+The new look on [crewship.si](https://crewship.si) is set in [Old Standard TT](https://github.com/google/fonts/tree/main/ofl/oldstandardtt) by Alexey Kryukov. License: SIL Open Font License 1.1 (`site/public/fonts/OFL.txt`).
+
 ## Paintings
 
 The harbor house on [crewship.si](https://crewship.si) shows these public-domain works as glyph textures that `site/art.py` converts. Each artist died more than 100 years ago, and each source page marks the image as public domain.

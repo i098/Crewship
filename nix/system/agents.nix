@@ -112,14 +112,28 @@ in
       default = false;
       description = ''
         Install the `tmp-inode-guard` service, 30-minute timer, `/usr/local/sbin/tmp-inode-guard` link,
-        and `/usr/local/share/tmp-inode-guard/UNDO` file to remove stale, unopened throwaway test entries
-        from `/tmp` when inode use reaches `thresholdPercent`. Defaults to `profiles.agents`.
+        and `/usr/local/share/tmp-inode-guard/UNDO` file to remove unopened `/tmp` entries of closed tasks,
+        remove stale throwaway test entries when inode use or an account's block use reaches
+        `thresholdPercent`, and warn when an account reaches `warnPercent`. Defaults to `profiles.agents`.
       '';
     };
     thresholdPercent = mkOption {
       type = types.ints.between 1 100;
       default = 60;
-      description = "Remove stale throwaway `/tmp` entries when `/tmp` inode use reaches this percent.";
+      description = "Remove stale throwaway `/tmp` entries when `/tmp` inode use, or an account's block use, reaches this percent.";
+    };
+    warnPercent = mkOption {
+      type = types.ints.between 1 100;
+      default = 80;
+      description = "Send an Inbox warning when an account uses this percent of its `/tmp` block limit.";
+    };
+    taskList = mkOption {
+      type = types.str;
+      default = "/var/lib/infinitary-worker/.config/infinitary/work/task-list.tsv";
+      description = ''
+        Task list that `push-task-list` sends: key, task id and close time in seconds, 0 while open.
+        Only `/tmp` entries of the account that owns this file are matched. Without it, no task entry is removed.
+      '';
     };
     ageMinutes = mkOption {
       type = types.ints.positive;

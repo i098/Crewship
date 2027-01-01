@@ -1,0 +1,1 @@
+The minutely Blaze output prune no longer enters other mounts such as container layers under `/tmp`, may take up to 30 minutes on a slow disk, and keeps running through a switch, so a slow run no longer makes `crewship-health` roll a release back; a run that fails or reaches its limit still does.

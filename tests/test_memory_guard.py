@@ -1,4 +1,6 @@
+import itertools
 import os
+import shutil
 import subprocess
 import time
 from pathlib import Path
@@ -200,6 +202,33 @@ def test_tmpfs_size_is_capped_by_remount(guard):
     assert r.returncode == 0, r.stderr
     assert "remount,size=512M /tmp" in guard.calls
     assert "remount,size=512M /dev/shm" in guard.calls
+
+
+def test_each_tmpfs_limit_acts_on_its_own_mount_and_zero_means_none(guard):
+    # CREW-307's card: a host keeps the /tmp limit with no limit on /dev/shm.
+    guard.mem()
+    guard.ps([])
+    limits = (0, 512, 1024)
+    for tmp_max, shm_max, size_mib, used_mib in itertools.product(
+        limits, limits, (256, 2048), (100, 900)
+    ):
+        case = f"tmp={tmp_max} shm={shm_max} size={size_mib} used={used_mib}"
+        for name in ("calls", "wall"):
+            (guard.stub / name).unlink(missing_ok=True)
+        shutil.rmtree(guard.state, ignore_errors=True)
+        guard.mounts_text(tmp_size=f"{size_mib}m", shm_size=f"{size_mib}m")
+        guard.df(shm_kb=used_mib * 1024)
+
+        r = guard(MEMORY_TMPFS_MAX_MIB=tmp_max, MEMORY_SHM_MAX_MIB=shm_max)
+
+        assert r.returncode == 0, (case, r.stderr)
+        expected = [
+            f"-o remount,size={limit}M {mount}"
+            for mount, limit in (("/tmp", tmp_max), ("/dev/shm", shm_max))
+            if 0 < limit < size_mib
+        ]
+        assert guard.calls.splitlines() == expected, case
+        assert bool(guard.wall) == (shm_max > 0 and used_mib >= shm_max * 0.8), case
 
 
 def test_tmpfs_already_at_or_below_cap_and_non_tmpfs_are_left_alone(guard):

@@ -44,6 +44,7 @@ def reaper(tmp_path):
     doctor.mkdir()
     for source in DOCTOR.glob("*.py"):
         shutil.copy(source, doctor)
+    shutil.copy(DOCTOR / "crew-guard.sh", doctor)
     shutil.copy(DOCTOR / "dev-server-reaper.sh", doctor)
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()

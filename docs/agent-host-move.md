@@ -135,7 +135,7 @@ The account has lingering on, so its user units run without a login.
    `NIX_CONFIG` reaches that `nix-env`, which reads `max-jobs = 0` from `nix.conf` otherwise.
    A changed `/etc/nix/nix.conf` restarts `nix-daemon`.
 4. After `CREWSHIP_PULL_SETTLE` seconds (default 20), `crewship-health` checks `system-manager.target`, its dependencies and the unmasked units in the system profile's `services/services.json`. On NixOS it also checks unit files in the system generation with a Crewship management description, plus runner-up and the temporary directory inode guard.
-   A failed unit or an inactive unit that should stay up rolls back both generations. The check allows completed one-shot jobs, skipped conditions and coordinators that the guard paused or the switch just added for the next boot.
+   A failed unit or an inactive unit that should stay up rolls back both generations. The check allows one-shot jobs that completed, still run or stop without an error, skipped conditions and coordinators that the guard paused or the switch just added for the next boot.
    It runs `systemctl start crewship-verify.service` afresh. A failed check of an expected user unit, disk or firewall also rolls back both generations.
    Before the verification, it restarts `crewship-sysctl` to load the declared sysctl files again.
    A hand-run `ufw enable` loads `/etc/ufw/sysctl.conf`, which sets `log_martians` to 0, and without this every later pull rolls back until a reboot.
@@ -256,7 +256,22 @@ The tmpfs options apply when `/tmp` mounts at boot; tmpfs refuses quota limits o
 Set `crewship.lockdown.tmpMounts.enable = false` to disable both mounts by default, or set `tmpEnable` and `varTmpEnable` separately to manage `tmp.mount` and `var-tmp.mount` independently.
 
 On the `agents` profile, `nix/system/agents-system.nix` also enables `tmp-inode-guard.service`, its 30-minute `tmp-inode-guard.timer`, `/usr/local/sbin/tmp-inode-guard`, and `/usr/local/share/tmp-inode-guard/UNDO`.
-When `/tmp` inode use reaches 60% (`crewship.tmpInodeGuard.thresholdPercent`), the guard removes stale, unopened throwaway test entries older than 12 hours (`crewship.tmpInodeGuard.ageMinutes = 720`).
+Every run removes the `/tmp` entries that are named for a closed task, such as `map-468`, `map468-final` or an 8-character task id. An entry stays when it is open in a process, changed in the last 12 hours (`crewship.tmpInodeGuard.ageMinutes = 720`), changed after its task closed, or also names an open task.
+When `/tmp` inode use, or the block use of one account against its limit, reaches 60% (`crewship.tmpInodeGuard.thresholdPercent`), the guard also removes stale, unopened throwaway test entries of the same age. It never removes one that names an open task.
+When an account still uses 80% of its block limit after the cleanup (`crewship.tmpInodeGuard.warnPercent`), the guard sends an Inbox note through `fm-inbox.sh` with the five largest entries: one note for each 10% step and day. When a note cannot be delivered or an entry cannot be removed, the run finishes with status 75 and the next run tries again. The unit accepts that status, so it does not block a switch; a missing tool still fails the unit.
+
+The guard reads the task states from `crewship.tmpInodeGuard.taskList`, by default `~/.config/infinitary/work/task-list.tsv` of the worker account, and only removes task entries of the account that owns that file. Without the file it removes no task entry.
+`blueprint/maintenance/push-task-list` writes the file from the Infinitary task record. Run it as a user timer on the computer that keeps that record, with an SSH host that signs in to the worker account:
+
+```bash
+install -Dm755 blueprint/maintenance/push-task-list ~/.local/bin/push-task-list
+install -Dm644 -t ~/.config/systemd/user blueprint/maintenance/push-task-list@.{service,timer}
+systemctl --user enable --now push-task-list@agents.timer
+```
+
+Undo: `systemctl --user disable --now push-task-list@agents.timer`, then remove those three files.
+The list holds only keys, task ids and close times.
+
 Set `crewship.tmpInodeGuard.enable = false` and switch to disable and remove the Nix-managed guard.
 
 On the `agents` profile, `crewship.keySweep.enable` installs `crew-key-sweep.service`, `crew-key-sweep-start.service`, the daily `crew-key-sweep.timer`, `/usr/local/lib/crew-key-sweep`, and `/usr/local/share/crew-key-sweep/UNDO`.
@@ -277,6 +292,7 @@ Set `crewship.sentruxPlugins.enable = false` and switch to disable and remove th
 The guard scans the configured Blaze account's root-owned cache mount (`crewship.blaze.cacheMount`, default `/var/cache/infinitary-blaze`), `~/.cache/blaze/{build,std,sandbox,sources}`, `~/.blaze`, `$BLAZE_HOME`, `/tmp`, `/var/tmp`, `/dev/shm`, `${data_dir}/tmp`, `$BLAZE_XFS_MOUNT/targets`, and every target path registered by builds through `blaze-output-lock`.
 It removes outputs (and stopped private daemon homes containing `.blaze-collector` and `v2/serve.lock` under scan roots) unused for `crewship.blaze.outputMaxAgeMinutes` (default 720 minutes; registry source crates are kept until the cap needs space) and then removes the oldest unused outputs until their total fits under `crewship.blaze.outputMaxBytes` (default 32 GiB).
 It never removes an output that is recent, open by a process, named in a process argument or environment, locked through `.blaze-lease`, `.blaze-guard-lock`, or `v2/serve.lock`, or a mount point.
+It does not enter or count a filesystem mounted below a scan root, such as a container's temporary mount under `/tmp`; give such a mount its own `--scan-root` to prune it.
 Private `blaze` invocations whose canonical `BLAZE_HOME` lies strictly under `/tmp` or `/dev/shm` run inside a transient user systemd scope (`blueprint/maintenance/blaze-private-scope`) with `MemoryHigh`, `MemoryMax`, `MemorySwapMax=0`, `TasksMax`, and `RuntimeMaxSec` instead of relying on `/proc` daemon polling in `blaze-output-guard`; running `blaze stop` stops any matching active `blaze-private-<hash>-*.scope` units. Shared daemon homes and `blaze-shared.service` are never wrapped in a private scope.
 Blaze's own `~/.cache/blaze/v2` store and database stay owned by Blaze and are not pruned by this guard; hosts with the RAM-backed XFS cache cap them with its 16 GiB image.
 
@@ -290,6 +306,7 @@ The helper (`blueprint/maintenance/infinitary-blaze-ram-xfs`) refuses any symlin
 Smaller hosts skip both units cleanly and keep `~/.cache/blaze` on disk.
 `infinitary-blaze-seed.service` runs as `${crewship.blaze.uid}` after the RAM XFS mount to symlink `~/.cache/blaze` to `crewship.blaze.cacheMount` when absent or already a symlink, link the pinned `nightly-2026-10-27-x86_64-unknown-linux-gnu` toolchain into `${crewship.blaze.home}/.blaze/toolchains/`, and verify `blaze toolchain --json` offline without internet access.
 `infinitary-blaze-prune.timer` runs `blaze-output-guard` every minute as `${crewship.blaze.uid}` to prune expired outputs and enforce `crewship.blaze.outputMaxBytes` without calling `blaze cache gc`.
+A run may take up to 30 minutes on a slow disk, the timer starts no second run meanwhile, and a switch leaves a running one alone.
 
 When crew sessions run under a separate worker account (such as `infworker`, uid `987`, home `/var/lib/infinitary-worker`), set `crewship.blaze.home`, `crewship.blaze.uid`, and `crewship.blaze.group` in the fleet config.
 Set `crewship.blaze.enable = false` to opt out on a host; `aarch64` hosts default it to `false`.

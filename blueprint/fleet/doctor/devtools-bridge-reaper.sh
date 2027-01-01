@@ -41,6 +41,8 @@
 # orchestrator, notify-master.sh when present.
 set -u
 HERE=$(cd "$(dirname "$0")" && pwd)
+GUARD=devtools-bridge-reaper
+. "$HERE/crew-guard.sh" || exit 1
 LOG=$HERE/devtools-bridge-reaper.log
 COMMS=$HERE/COMMS.md
 STATE=$HERE/devtools-bridge-reaper.state
@@ -64,12 +66,6 @@ case "${1:-}" in
   ;;
 esac
 
-log() { printf '[%s] %s\n' "$(date -u +%FT%TZ)" "$*" >>"$LOG"; }
-comms() { printf '\n## [devtools-bridge-reaper -> orchestrator] %s %s\n' "$(date '+%Y-%m-%d %H:%M')" "$*" >>"$COMMS"; }
-notify() {
-  [ -x "$HERE/notify-master.sh" ] && "$HERE/notify-master.sh" "$1" "devtools-bridge-reaper" >/dev/null 2>&1
-  return 0
-}
 
 # One pass over the process table per run: "pid ppid ticks start" for every
 # process. /proc/<pid>/stat fields after the ")" that closes comm: $2 ppid,

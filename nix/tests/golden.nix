@@ -124,6 +124,10 @@ let
       };
       expect = "swaptotal_mb";
     };
+    bad-memory-caps-levels = {
+      mod.crewship.config.fleet.memory_caps = { earlyoom_mib = 5120; earlyoom_kill_mib = 10240; };
+      expect = "needs earlyoom_kill_mib (10240) <= earlyoom_mib (5120)";
+    };
     bad-blaze-home = { mod = { crewship.blaze.home = "/root"; }; expect = "crewship.blaze.home"; };
     bad-blaze-uid = { mod = { crewship.blaze.uid = 0; }; expect = "crewship.blaze.uid"; };
     bad-imessage-cred-name = { mod = { crewship.imessage.credentialName = "../bad"; }; expect = "crewship.imessage.credentialName"; };
@@ -214,6 +218,7 @@ EOF
           (host { profiles.agents = false; })
         ];
       };
+      sudoLink = "L+ /usr/local/bin/sudo - root root - /etc/crewship/infinitary-sudo";
       assertRule = cond: msg: if cond then true else throw "infinitary update right check failed: ${msg}";
       evalOk =
         assertRule (rule.mode == "0440") "default rule mode must be 0440"
@@ -221,14 +226,34 @@ EOF
         && assertRule (customRule.mode == "0440") "custom account rule missing"
         && assertRule (
           !(agentsOffCfg.config.environment.etc ? "sudoers.d/91-crew-infinitary-update")
-        ) "agents off still emits the update right";
+        ) "agents off still emits the update right"
+        && assertRule (lib.elem sudoLink systemConfigs.agent.config.systemd.tmpfiles.rules) "sudo link missing"
+        && assertRule (
+          !(lib.elem sudoLink agentsOffCfg.config.systemd.tmpfiles.rules)
+        ) "agents off still links sudo";
     in
     assert evalOk;
     pkgs.runCommand "crewship-infinitary-update-right-check" { } ''
       rule='${rule.source}'
       custom_rule='${customRule.source}'
-      grep -q '^crew ALL=(root) NOPASSWD: /usr/bin/true, /bin/true, /usr/bin/sh, /bin/sh$' "$rule"
-      grep -q '^infworker ALL=(root) NOPASSWD: /usr/bin/true, /bin/true, /usr/bin/sh, /bin/sh$' "$custom_rule"
+      grants() {
+        updater=/opt/infinitary/resources/updater/infinitary-update
+        printf '%s ALL=(root) NOPASSWD: %s' "$1" "$updater check, $updater stable *, $updater alpha *, $first_install *"
+      }
+      shim='${etc."crewship/infinitary-sudo".source}'
+      first_install=$(sed -n 's/^first_install=//p' "$shim")
+      [ -x "$shim" ] && [ -x "$first_install" ]
+      [ "$(grep -v '^#' "$rule")" = "$(grants crew)" ]
+      [ "$(grep -v '^#' "$custom_rule")" = "$(grants infworker)" ]
+      for visudo in ${pkgs.sudo}/bin/visudo ${pkgs.sudo-rs}/bin/visudo; do
+        "$visudo" -c -f "$custom_rule"
+      done
+      [ "$("$first_install" check; echo $?)" = 0 ]
+      for refused in 1.2 1.2.3-beta.4 ../1.2.3 '1.2.3 -o x' '1.2.3;id'; do
+        rc=0
+        "$first_install" "$refused" || rc=$?
+        [ "$rc" = 2 ]
+      done
       grep -q '^# Crewship managed: Infinitary' "$rule"
       ${pkgs.jq}/bin/jq -e '.infinitary_account == "crew"' '${etc."crewship/verify.json".source}'
       ${pkgs.jq}/bin/jq -e '.update_rights_script | endswith("/libexec/update-rights/check.sh")' '${etc."crewship/verify.json".source}'
@@ -531,6 +556,21 @@ EOF
       }))
     ];
   };
+  spacedGuardHome = home-manager.lib.homeManagerConfiguration {
+    inherit pkgs;
+    modules = [ ../home/crew.nix (host (roles.fleet // { workspace = "/srv/my 50% work"; })) ];
+  };
+  guardEnvQuotedCheck =
+    let
+      files = spacedGuardHome.config.home.file;
+      lines = lib.concatMap (name: lib.splitString "\n" files.".config/systemd/user/crewship-${name}.service".text)
+        [ "docker-guard" "storage-guard" "pressure-guard" ];
+      env = builtins.filter (lib.hasPrefix "Environment=") lines;
+      unquoted = builtins.filter (l: lib.hasInfix " " l && !(lib.hasPrefix ''Environment="'' l)) env;
+    in
+    if unquoted == [ ] && builtins.elem ''Environment="FM_HOME=/srv/my 50%% work/firstmate"'' env
+    then pkgs.runCommand "crewship-guard-env-quoted" { } "touch $out"
+    else throw "guard units split a value at a space: ${lib.concatStringsSep "; " unquoted}";
   fleetEtc = systemConfigs.fleet.config.environment.etc;
   agentEtc = systemConfigs.agent.config.environment.etc;
   fleetHomeFiles = homeConfigurations.fleet.config.home-files;
@@ -839,6 +879,14 @@ PY
   memoryCapsSystem = system-manager.lib.makeSystemConfig {
     modules = [ ../system/base.nix (hostWithFacts memoryCapsFacts { fleet.memory_caps.enabled = true; }) ];
   };
+  memoryCapsLevelsSystem = system-manager.lib.makeSystemConfig {
+    modules = [
+      ../system/base.nix
+      (hostWithFacts { processor_vcpus = 8; memtotal_mb = 253206; swaptotal_mb = 0; distribution_release = "noble"; } {
+        fleet.memory_caps = { enabled = true; earlyoom_mib = 10240; earlyoom_kill_mib = 5120; alert_mib = 25600; shm_max_mib = 0; };
+      })
+    ];
+  };
   memoryCapsSmallSystem = system-manager.lib.makeSystemConfig {
     modules = [
       ../system/base.nix
@@ -869,6 +917,73 @@ PY
   };
   memoryCapsHomeCheckData = pkgs.writeText "memory-caps-home-check" memoryCapsHome.config.home.activation.checkRexMemoryCap.data;
   memoryCapsHomeApplyData = pkgs.writeText "memory-caps-home-apply" memoryCapsHome.config.home.activation.applyRexMemoryCaps.data;
+  memoryCapsParityCheck =
+    let
+      steps = lib.genList (i: i - 2) 5;
+      spread = lib.genList (i: 512 + i * i * 911) 40;
+      sizes = lib.concatMap (kink: map (step: kink + step) steps) [ 2048 3938 12800 25600 252062 ] ++ spread;
+      expected = map (memtotal_mb:
+        let c = memoryCapsLib.compute { inherit memtotal_mb; swaptotal_mb = 0; };
+        in "${toString memtotal_mb} " + (if c.enoughRam
+          then "reserve=${toString c.reserveMiB} user_max=${toString c.userMaxMiB} tmpfs_max=${toString c.tmpfsMaxMiB} early_margin=${toString c.earlyoomMarginMiB} alert_margin=${toString c.alertMarginMiB}"
+          else "too-little")) sizes;
+    in
+    pkgs.runCommand "crewship-memory-caps-parity" { } ''
+      mkdir -p root/proc
+      echo 'tmpfs /tmp tmpfs rw 0 0' > root/proc/mounts
+      while read -r size want; do
+        printf 'MemTotal: %s kB\nSwapTotal: 0 kB\n' "$((size * 1024))" > root/proc/meminfo
+        if CREWSHIP_MEMORY_GUARD_SYSTEMCTL=true bash -x ${../../blueprint}/maintenance/crewship-memory-guard-install \
+          --root "$PWD/root" --user crew --dry-run > log 2>&1; then
+          got=$(for name in reserve user_max tmpfs_max early_margin alert_margin; do
+            sed -nE "s/^\++ ($name=[0-9]+)\$/\1/p" log | tail -1
+          done | paste -sd' ')
+        elif grep -q 'too little' log; then
+          got=too-little
+        else
+          cat log >&2; exit 1
+        fi
+        [ "$got" = "$want" ] || { echo "$size MiB: Nix gives '$want', the installer gives '$got'" >&2; exit 1; }
+      done < ${pkgs.writeText "memory-caps-expected" (lib.concatMapStrings (line: line + "\n") expected)}
+      touch $out
+    '';
+  # A host's levels reach the guard unchanged, an unset level keeps the size from RAM, and only a
+  # forced stop at or below the stop level, itself below RAM, is accepted (CREW-307's card).
+  memoryCapsLevelsCheck =
+    let
+      fields = {
+        earlyoom_mib = "earlyoomTriggerMiB";
+        earlyoom_kill_mib = "earlyoomKillMiB";
+        alert_mib = "alertAvailMiB";
+        tmpfs_max_mib = "tmpfsMaxMiB";
+        shm_max_mib = "shmMaxMiB";
+      };
+      values = { earlyoom_mib = 1111; earlyoom_kill_mib = 999; alert_mib = 2222; tmpfs_max_mib = 777; shm_max_mib = 0; };
+      subsets = lib.foldl' (sets: name: sets ++ map (set: set // { ${name} = values.${name}; }) sets) [ { } ] (builtins.attrNames fields);
+      keepsOthers = memtotal_mb: levels:
+        let
+          facts = { inherit memtotal_mb; swaptotal_mb = 0; };
+          base = memoryCapsLib.compute facts;
+          follows = lib.optionalAttrs (levels ? tmpfs_max_mib && !(levels ? shm_max_mib)) { shmMaxMiB = levels.tmpfs_max_mib; };
+          set = lib.mapAttrs' (name: value: lib.nameValuePair fields.${name} value) levels;
+        in
+        memoryCapsLib.compute (facts // { inherit levels; }) == base // follows // set;
+      ram = 16384;
+      points = [ 1 5119 5120 5121 10240 16383 16384 16385 ];
+      orderCases = lib.concatMap (stop: map (kill: { inherit stop kill; }) points) points;
+      orderOk = { stop, kill }:
+        memoryCapsLib.levelsOk (memoryCapsLib.compute {
+          memtotal_mb = ram;
+          swaptotal_mb = 0;
+          levels = { earlyoom_mib = stop; earlyoom_kill_mib = kill; };
+        }) == (kill <= stop && stop < ram);
+      bad = lib.concatMap (size: map (levels: "${toString size} ${builtins.toJSON levels}")
+          (builtins.filter (levels: !(keepsOthers size levels)) subsets)) [ 3900 23459 253206 ]
+        ++ map (c: "stop ${toString c.stop} kill ${toString c.kill}") (builtins.filter (c: !(orderOk c)) orderCases);
+    in
+    if bad == [ ]
+    then pkgs.runCommand "crewship-memory-caps-levels" { } "touch $out"
+    else throw "memory-caps levels check failed: ${lib.concatStringsSep "; " bad}";
   memoryCapsCheck =
     let
       enabled = memoryCapsSystem.config;
@@ -888,6 +1003,9 @@ PY
       userInfinitaryServiceTxt = enabled.environment.etc."systemd/user/infinitary.service.d/60-crewship-memory.conf".text;
       assertCaps = cond: msg: if cond then true else throw "memory-caps check failed: ${msg}";
       agentHost = memoryCapsLib.compute { memtotal_mb = 257558; swaptotal_mb = 0; };
+      levelled = memoryCapsLevelsSystem.config;
+      levelledEnv = levelled.systemd.services.crewship-memory-guard.environment;
+      levelledTmp = (lib.findFirst (m: m.where == "/tmp") null levelled.systemd.mounts).options;
       evalOk =
         assertCaps (lib.any (p: (p.name or "") == "crewship-memory-caps-units") enabled.systemd.packages) "enabled system config lacks memory-caps units package"
         && assertCaps (!(lib.any (p: (p.name or "") == "crewship-memory-caps-units") disabled.systemd.packages)) "disabled system config emits memory-caps units package"
@@ -900,6 +1018,12 @@ PY
         && assertCaps (!(disabled.systemd.services ? crewship-memory-guard)) "disabled system config emits crewship-memory-guard service"
         && assertCaps (!(disabled.systemd.timers ? crewship-memory-guard)) "disabled system config emits crewship-memory-guard timer"
         && assertCaps (guardEnv.MEMORY_TMPFS_MAX_MIB == "3049") "guard tmpfs cap is not the computed tmpfs cap"
+        && assertCaps (guardEnv.MEMORY_SHM_MAX_MIB == "3049") "default /dev/shm cap is not the tmpfs cap"
+        && assertCaps (lib.hasInfix "-M 10485760,5242880" levelled.systemd.services.crewship-earlyoom.serviceConfig.ExecStart) "host levels do not reach earlyoom"
+        && assertCaps (levelledEnv.MEMORY_ALERT_AVAIL_MIB == "25600") "host alert level does not reach the guard"
+        && assertCaps (levelledEnv.MEMORY_SHM_MAX_MIB == "0") "host without a /dev/shm limit still has one"
+        && assertCaps (levelledEnv.MEMORY_LIMIT_MIB == "232950") "host levels changed the user.slice cap"
+        && assertCaps (lib.hasInfix "size=32768M" levelledTmp) "host levels changed the /tmp cap"
         && assertCaps (agentHost.userMaxMiB == 236954) "270 GB host user.slice cap is not RAM minus 8 percent"
         && assertCaps (agentHost.tmpfsMaxMiB == 32768) "270 GB host tmpfs cap is not 32 GiB"
         && assertCaps (agentHost.earlyoomTriggerMiB == 25755) "270 GB host earlyoom trigger is not reserve plus 2 percent"
@@ -2092,6 +2216,12 @@ EOF
       grep -q '^IOSchedulingClass=idle$' "$svc"
       grep -q 'THRESHOLD=60' "$svc"
       grep -q 'AGE_MIN=720' "$svc"
+      grep -q 'WARN_PERCENT=80' "$svc"
+      grep -q '^SuccessExitStatus=75$' "$svc"
+      grep -q 'TASK_LIST=/var/lib/infinitary-worker/.config/infinitary/work/task-list.tsv' "$svc"
+      grep -Eq 'FM_HOME=/[^ "]+/firstmate' "$svc"
+      grep -Eq 'ALERT_USER=[a-z]+' "$svc"
+      PATH= ${pkgs.bash}/bin/bash -c 'source <(${pkgs.gnugrep}/bin/grep "^export PATH=" ${sbinPath}); for tool in awk find quota runuser python3 bash; do command -v "$tool" >/dev/null || exit 1; done'
       grep -q '^ExecStart=${sbinPath}$' "$svc" || grep -Eq '^ExecStart=/nix/store/[^ ]+-tmp-inode-guard$' "$svc"
       grep -q '^export PATH=/nix/store/.*coreutils.*findutils.*gnugrep.*gawk' '${sbinPath}'
       grep -q '^OnBootSec=10min$' "$timer"
@@ -2598,9 +2728,12 @@ in
   inherit systemConfigs homeConfigurations;
   checks = {
     tools-on-path = toolsOnPathCheck;
+    guard-env-quoted = guardEnvQuotedCheck;
     bad-host-assertions = badHostCheck;
     rust-ram-disk = rustRamDiskCheck;
     memory-caps = memoryCapsCheck;
+    memory-caps-levels = memoryCapsLevelsCheck;
+    memory-caps-parity = memoryCapsParityCheck;
     tmp-hardening = tmpHardeningCheck;
     firewall-bounded-check = firewallBoundedCheck;
     native-units-check = nativeUnitsCheck;

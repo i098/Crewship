@@ -138,6 +138,7 @@ in
       enable = !staged;
       description = "Prune old Blaze build outputs and enforce the Blaze output size cap (Crewship managed)";
       after = [ "infinitary-blaze-seed.service" ];
+      restartIfChanged = false;
       serviceConfig = {
         Type = "oneshot";
         User = toString b.uid;
@@ -145,7 +146,7 @@ in
         NoNewPrivileges = true;
         Environment = "HOME=${b.home}";
         ExecStart = lib.escapeShellArgs ([ outputGuard ] ++ outputGuardArgs);
-        TimeoutStartSec = 120;
+        TimeoutStartSec = "30min";
         Nice = 10;
         IOSchedulingClass = "idle";
       };

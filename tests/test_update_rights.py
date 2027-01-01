@@ -35,8 +35,8 @@ if [ "$2" = "true" ]; then
   echo "sudo: The 'no new privileges' flag is set" >&2
   exit 1
 fi
-if [ "$2" = "--" ] && [ "$3" = "/bin/sh" ] && [ "$4" = "-c" ] && [ "$5" = "id -u" ]; then
-  if [ "{shell_rc}" = 0 ]; then echo 0; exit 0; fi
+if [ "$2" = "--" ] && [ "$3" = "/bin/sh" ] && [ "$4" = "-c" ]; then
+  if [ "{shell_rc}" = 0 ]; then echo infinitary:ready; exit 6; fi
   echo "sudo: refused" >&2
   exit 1
 fi
@@ -82,7 +82,7 @@ def test_check_sh_reports_a_lost_sudo_true_right(tmp_path: Path) -> None:
     assert not res.stdout.startswith("ok ")
 
 
-def test_check_sh_reports_a_lost_root_shell_right(tmp_path: Path) -> None:
+def test_check_sh_reports_a_lost_install_step(tmp_path: Path) -> None:
     res = _run_check(tmp_path, shell_rc=1)
     assert res.returncode == 1
     assert "LOST: sudo -n -- /bin/sh -c:" in res.stdout

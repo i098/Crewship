@@ -161,6 +161,22 @@ The page uses plain HTML, CSS and JavaScript in `public/`, with no runtime depen
 Nothing here reaches a Crewship host or worker image: `.dockerignore` excludes `site/`, and the playbook never copies it.
 `tests/test_harbor_isolation.py` checks both.
 
+## The new look (switched off)
+
+[look.css](public/look.css) holds the colors, letters, spacing steps and motion times of the nautical chart look.
+Put the `cs` class on the root of each new part.
+The look has no frame, rule, divider, box outline or underlined menu item: empty space makes the groups.
+A soft fill marks a field or a choice.
+A solid fill marks the main button and the current item.
+The keyboard focus ring, the underline on links inside text, icons and map routes stay.
+The old standard letters in [fonts](public/fonts) come with their [license](public/fonts/OFL.txt).
+
+`harbor.js` puts `window.harbor` on the page for `menu.js` and `places.js`:
+`places`, `view`, `player`, `walk(id)`, `jump(id)`, `stop()` and `nearest()`.
+Its `on` switch is off.
+While on, the scene draws no sign or mini map and opens no start menu of its own, and the stage gets `harbor:frame` and `harbor:menu` events.
+To try it, set `window.harbor = { on: true }` before `harbor.js` runs.
+
 ## Content from the repository
 
 `build.py` (Python standard library) copies `public/` to `dist/` and fills the points of interest from the README's Features list and More docs row and from `docs/features.md`.

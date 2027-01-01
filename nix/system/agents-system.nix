@@ -164,7 +164,7 @@ let
     ) stagedUnitNames
   );
   tmpInodeGuardBin = pkgs.writeShellScript "tmp-inode-guard" ''
-    export PATH=${lib.makeBinPath [ pkgs.coreutils pkgs.findutils pkgs.gnugrep pkgs.gawk ]}:$PATH
+    export PATH=${lib.makeBinPath [ pkgs.coreutils pkgs.findutils pkgs.gnugrep pkgs.gawk pkgs.quota pkgs.util-linux pkgs.python3 pkgs.bash ]}:$PATH
     exec ${pkgs.bash}/bin/bash ${../../blueprint/maintenance/tmp-inode-guard} "$@"
   '';
   tmpInodeGuardUndo = pkgs.writeText "tmp-inode-guard-undo" ''
@@ -679,14 +679,20 @@ in
     (lib.mkIf tmpInodeGuardCfg.enable {
       tmp-inode-guard = {
         enable = !tmpInodeGuardStaged;
-        description = "Remove stale throwaway test folders from /tmp when its inodes run low";
+        description = "Remove /tmp entries of closed tasks and stale tests, and warn before an account reaches its limit";
         serviceConfig = {
           Type = "oneshot";
           Environment = [
             "THRESHOLD=${toString tmpInodeGuardCfg.thresholdPercent}"
             "AGE_MIN=${toString tmpInodeGuardCfg.ageMinutes}"
+            "WARN_PERCENT=${toString tmpInodeGuardCfg.warnPercent}"
+            "TASK_LIST=${tmpInodeGuardCfg.taskList}"
+            "FM_HOME=${firstmateDir}"
+            "ALERT_USER=${cs.doc.user}"
+            "HOME=${cs.doc.home}"
           ];
           ExecStart = "${tmpInodeGuardBin}";
+          SuccessExitStatus = 75;
           Nice = 10;
           IOSchedulingClass = "idle";
         };
@@ -782,7 +788,7 @@ in
     (lib.mkIf tmpInodeGuardCfg.enable {
       tmp-inode-guard = {
         enable = !tmpInodeGuardStaged;
-        description = "Check /tmp inode use every 30 minutes";
+        description = "Check /tmp inode and block use every 30 minutes";
         wantedBy = [ "timers.target" ];
         timerConfig = {
           OnBootSec = "10min";

@@ -7,9 +7,11 @@ import shutil
 import stat
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 
+import pytest
 from host_path import host_path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -336,6 +338,22 @@ def test_crew_300_dry_run_reports_without_deleting(tmp_path: Path) -> None:
     assert old.exists()
     assert "would_remove" in result.stdout
     assert "dry_run=1" in result.stdout
+
+
+def test_scan_stays_out_of_mounts_below_a_scan_root(tmp_path: Path) -> None:
+    """A cold container mount under /tmp blocked the minutely prune run for 46 s in one read."""
+    shared_memory = Path("/dev/shm")
+    if not os.path.ismount(shared_memory):
+        pytest.skip("/dev/shm is not a mount of its own here")
+    with tempfile.TemporaryDirectory(dir=shared_memory) as mounted:
+        make_tree(Path(mounted) / "target", 4096, 3600)
+        scan = ("--dry-run", "--max-bytes", "0", "--scan-depth", "3")
+        empty = {"cache_roots": [], "registry": tmp_path / "none", "proc_root": tmp_path}
+        inside = run_guard(tmp_path, *scan, "--cache-root", str(tmp_path / "none"), scan_roots=[Path(mounted)], **empty)
+        above = run_guard(tmp_path, *scan, "--cache-root", str(tmp_path / "none"), scan_roots=[Path("/dev")], **empty)
+    assert "units=1 removed_units=1" in inside.stdout, inside.stdout + inside.stderr
+    assert mounted not in above.stdout, above.stdout + above.stderr
+    assert above.returncode == 0
 
 
 def test_crew_300_lock_helper_registers_target_holds_lock_and_protects_unsafe_paths(

@@ -9,6 +9,7 @@ import tempfile
 from pathlib import Path
 
 import pytest
+import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "scripts/check_pr.py"
@@ -248,7 +249,6 @@ def test_select_test_commands_by_touched_paths(check_pr):
             "apps/imessage/relay.py",
             "tests/project-databases-smoke.sh",
             "apps/crewboard/src/lib.rs",
-            "Dockerfile",
         ]
     )
     names = [name for name, *_ in commands]
@@ -264,10 +264,10 @@ def test_select_test_commands_by_touched_paths(check_pr):
         "crewboard-build",
         "crewboard-test",
         "crewboard-clippy",
-        "container-smoke",
     ]
     pytest = commands[0][1]
     assert pytest[-1] == "tests/test_ship.py"
+    assert not [name for name, argv, *_ in commands if "pytest" in argv and "--only-group" in argv]
     assert commands[6][2] == {"FM_DESK_SMOKE_STRICT": "1"}
 
 
@@ -278,7 +278,6 @@ def test_each_declared_ci_surface_selects_its_local_check(check_pr):
         ("tests/test_imessage_v2.py", "desk-tests"),
         ("tests/project-databases-smoke.sh", "runtime-smoke"),
         ("apps/crewboard/src/lib.rs", "crewboard-build"),
-        ("Dockerfile", "container-smoke"),
     )
     for path, expected in cases:
         assert expected in [name for name, *_ in check_pr.test_commands([path])]
@@ -393,3 +392,78 @@ def test_run_command_check_fails_closed_on_timeout_and_oserror(check_pr, tmp_pat
     non_exec.chmod(0o644)
     os_err = check_pr.run_command_check("bad", [str(non_exec)], cwd=tmp_path)
     assert os_err is not None and os_err.startswith("bad: cannot run ")
+
+
+def _branch_workflow():
+    return yaml.safe_load((ROOT / ".github/workflows/branch.yml").read_text())
+
+
+def _run_branch_step(repo, job, name, output):
+    step = next(s for s in _branch_workflow()["jobs"][job]["steps"] if s.get("name") == name)
+    return subprocess.run(
+        ["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", step["run"]],
+        cwd=repo,
+        env={**os.environ, "GITHUB_OUTPUT": str(output)},
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+
+
+def _init_branch_repo(tmp_path):
+    repo = _init_pre_queue_repo(tmp_path)
+    for path in ("scripts/check_pr.py", ".github/PULL_REQUEST_TEMPLATE.md"):
+        target = repo / path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes((ROOT / path).read_bytes())
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-m", "chore: checker")
+    _git(repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+    return repo
+
+
+def test_branch_workflow_fails_a_push_until_each_commit_answers(tmp_path):
+    """Missing answers show red on the branch, before it joins a batch."""
+    workflow = _branch_workflow()
+    assert workflow[True] == {"push": {"branches": ["inf/**"]}}
+    assert workflow["permissions"] == {"contents": "read"}
+    assert not any("permissions" in job for job in workflow["jobs"].values())
+
+    repo = _init_branch_repo(tmp_path)
+    (repo / "app.py").write_text("x = 1\n")
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-m", "feat(app): add x")
+    step = ("answers", "Check each commit's answers file", tmp_path / "output")
+    missing = _run_branch_step(repo, *step)
+    assert missing.returncode == 1
+    assert "feat(app): add x: this commit adds no pr.d/**/*.md answers file." in missing.stderr
+
+    (repo / "pr.d").mkdir()
+    (repo / "pr.d/x.md").write_text(VALID_PRD)
+    _git(repo, "add", ".")
+    _git(repo, "commit", "--amend", "--no-edit")
+    answered = _run_branch_step(repo, *step)
+    assert answered.returncode == 0, answered.stderr
+
+
+@pytest.mark.parametrize(("path", "expected"), [
+    ("scripts/ship.py", "true"),
+    ("blueprint/config/default.yml", "true"),
+    ("nix/pkgs/omp.nix", "true"),
+    ("Dockerfile", "true"),
+    ("docs/notes.md", "false"),
+    ("nix/home/tools.nix", "false"),
+])
+def test_branch_workflow_selects_the_image_smoke_by_path(tmp_path, path, expected):
+    """The image check runs on GitHub for every path the local gate ran it for."""
+    repo = _init_branch_repo(tmp_path)
+    target = repo / path
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text("changed\n")
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-m", "chore: change")
+    _git(repo, "commit", "--allow-empty", "-m", "chore: later")
+    output = tmp_path / "output"
+    result = _run_branch_step(repo, "changes", "Classify changed paths", output)
+    assert result.returncode == 0, result.stderr
+    assert output.read_text() == f"image={expected}\n"

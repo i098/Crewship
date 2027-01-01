@@ -308,9 +308,15 @@ def scan_units(root: str, depth: int) -> list[Unit]:
     units: list[Unit] = []
     if not os.path.isdir(root) or os.path.islink(root):
         return units
+    root_device = os.lstat(root).st_dev
     stack = [(root, 0)]
     while stack:
         current, current_depth = stack.pop()
+        try:
+            if os.lstat(current).st_dev != root_device:
+                continue
+        except OSError:
+            continue
         if current_depth > 0 and is_build_tree(current):
             units.append(Unit(path=os.path.realpath(current), kind="target"))
             continue

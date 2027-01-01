@@ -51,6 +51,7 @@ class Guard:
         (self.stub / "bin").mkdir(parents=True)
         self.doctor.mkdir()
         shutil.copy(ROOT / "blueprint/fleet/doctor/docker-guard.sh", self.doctor)
+        shutil.copy(ROOT / "blueprint/fleet/doctor/crew-guard.sh", self.doctor)
         for path, body in (
             (self.stub / "bin/docker", DOCKER),
             (self.doctor / "notify-master.sh", 'echo "$1" >> "$STUB/alerts"'),
@@ -138,4 +139,4 @@ def test_dry_run_reports_verdicts_and_changes_nothing(guard):
     assert "REPORT forgotten running 50h" in result.stdout
     assert guard.removed() == []
     assert guard.alerts() == []
-    assert sorted(p.name for p in guard.doctor.iterdir()) == ["docker-guard.sh", "notify-master.sh"]
+    assert sorted(p.name for p in guard.doctor.iterdir()) == ["crew-guard.sh", "docker-guard.sh", "notify-master.sh"]

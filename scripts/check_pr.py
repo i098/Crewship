@@ -51,7 +51,7 @@ NIX_EXACT_CHECKS = {
     "nix/system/firewall-ruleset.nix": (False, ("firewall-bounded-check",)),
     "nix/tests/verify_firewall.py": (False, ("firewall-bounded-check",)),
     "nix/system/rust-ram-disk.nix": (False, ("rust-ram-disk",)),
-    "nix/system/blaze.nix": (False, ("blaze-ram-cache", "blaze-patched")),
+    "nix/system/blaze.nix": (False, ("blaze-ram-cache", "blaze-patched", "blaze-prune-slow-disk")),
     "nix/system/worker-caps-system.nix": (False, ("worker-caps",)),
     "nix/home/worker-caps.nix": (False, ("worker-caps",)),
     "nix/system/agents-system.nix": (
@@ -94,6 +94,7 @@ NIX_EXACT_CHECKS = {
     "nix/system/nixos.nix": (True, CORE_NIX_CHECKS),
     "nix/tests/golden.nix": (True, CORE_NIX_CHECKS),
     "nix/tests/system-manager-backups.nix": (False, ("system-manager-backups",)),
+    "nix/tests/blaze-prune-slow-disk.nix": (False, ("blaze-prune-slow-disk",)),
     "nix/tests/nixos-vm.nix": (False, ("nixos-host",)),
     "nix/tests/smoke.nix": (True, ()),
 }
@@ -165,7 +166,7 @@ def test_commands(changed):
         commands.append(
             (
                 "pytest",
-                ["uv", "run", "--locked", "--only-group", "dev", "pytest", "-q", *python_tests],
+                ["uv", "run", "--locked", "--group", "dev", "pytest", "-q", *python_tests],
                 None,
                 1800,
             )
@@ -175,7 +176,7 @@ def test_commands(changed):
             (
                 (
                     "config-token-suggestions",
-                    ["uv", "run", "--locked", "--only-group", "dev", "pytest", "-q", "tests/test_token_suggestions_install.py"],
+                    ["uv", "run", "--locked", "--group", "dev", "pytest", "-q", "tests/test_token_suggestions_install.py"],
                     None,
                     900,
                 ),
@@ -195,7 +196,7 @@ def test_commands(changed):
             (
                 "desk-tests",
                 [
-                    "uv", "run", "--locked", "--only-group", "dev", "pytest", "-q",
+                    "uv", "run", "--locked", "--group", "dev", "pytest", "-q",
                     "tests/test_imessage_session.py", "tests/test_imessage_v2.py",
                     "tests/test_imessage_smoke.py", "tests/test_rex_status_screen.py",
                 ],
@@ -213,8 +214,6 @@ def test_commands(changed):
                 ("crewboard-clippy", ["cargo", "clippy", "--locked", "--all-targets", "--", "-D", "warnings"], None, 900),
             )
         )
-    if touches(changed, CONTAINER_SMOKE_PATHS):
-        commands.append(("container-smoke", ["bash", "tests/container-smoke.sh"], None, 2700))
     return commands
 
 

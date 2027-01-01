@@ -832,6 +832,31 @@
               "properties": {
                 "enabled": {
                   "type": "boolean"
+                },
+                "earlyoom_mib": {
+                  "description": "Available memory at which earlyoom stops the largest run (SIGTERM). Unset: the reserve plus 2% of RAM, at least 512 MiB.",
+                  "type": "integer",
+                  "minimum": 1
+                },
+                "earlyoom_kill_mib": {
+                  "description": "Available memory at which earlyoom forces the stop (SIGKILL); at most earlyoom_mib. Unset: the reserve.",
+                  "type": "integer",
+                  "minimum": 1
+                },
+                "alert_mib": {
+                  "description": "Available memory at which the guard alerts. Unset: the reserve plus 8% of RAM, at least 1 GiB.",
+                  "type": "integer",
+                  "minimum": 1
+                },
+                "tmpfs_max_mib": {
+                  "description": "Size limit of the /tmp and /dev/shm tmpfs. Unset: 13% of RAM, 512 to 32768 MiB.",
+                  "type": "integer",
+                  "minimum": 1
+                },
+                "shm_max_mib": {
+                  "description": "Size limit of /dev/shm alone; 0 sets no limit. Unset: the tmpfs_max_mib value.",
+                  "type": "integer",
+                  "minimum": 0
                 }
               }
             },

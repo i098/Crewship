@@ -18,6 +18,7 @@ See [Project databases](project-databases.md#worktree-environment) for the separ
 
 | Path (under the account home)                          | Purpose                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
 | ------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `oss-fleet/doctor/crew-guard.sh`                        | Shared log, COMMS.md and alert functions that the guard scripts source. |
 | `oss-fleet/doctor/docker-guard.sh`                     | Every hour: removes stopped containers that agents left behind and reports long-running ones that nothing claims. See [Docker guard](#docker-guard).                                                                                                                                                                                                                                                                                                                        |
 | `oss-fleet/doctor/dev-server-reaper.sh`                | Every 2 minutes: kills `next dev`/`next-server`/`tsc --noEmit` trees in treehouse worktrees whose lane last reported `done:`/`paused:`/`blocked:`/`failed:`, has no agent process, or whose agent transcript is idle >= 30 min (`REAPER_IDLE_MIN`). A dev server is 3-4 GB and restarts in 10 s; idle ones from finished lanes are what filled swap. One `next dev` per branch is inherent - Next compiles the whole app per process - so the fix is lifetime, not sharing. |
 | `oss-fleet/doctor/storage-guard.sh`                    | Measures disk pressure, attempts alerts, and reclaims eligible data. See [Storage guard](#storage-guard) for delivery, retry, and reclaim rules.                                                                                                                                                                                                                                                                                                                            |
@@ -207,6 +208,20 @@ Sizes come from the host's `MemTotal` and `SwapTotal` at switch time:
 | `crewship-memory-guard.timer` | applies protection, caps tmpfs, remounts `/tmp` and `/dev/shm` at 13% of RAM, at most 32 GiB (at least 512 MiB), and alerts | every 5 seconds |
 | `/etc/systemd/system/system.slice.d/` and `/etc/systemd/user/rex.service.d/` limits | Rex `TasksMax=8192`, `OOMPolicy=continue`, at most 5 starts in 15 minutes | |
 | `~/.config/systemd/user/rex.service.d/61-crewship-memory.conf` | Rex `MemoryMax` and `MemorySwapMax` | 90% of the account cap, 90% of swap |
+
+A host can set its own levels under `crewship.fleet.memory_caps`, in MiB. A level it leaves unset keeps the size in the table.
+
+| Key | Sets |
+| --- | --- |
+| `earlyoom_mib` | available memory at which earlyoom sends SIGTERM to the largest run |
+| `earlyoom_kill_mib` | available memory at which it sends SIGKILL; at most `earlyoom_mib`, and `earlyoom_mib` is below RAM |
+| `alert_mib` | available memory at which the guard alerts |
+| `tmpfs_max_mib` | the `/tmp` and `/dev/shm` cap |
+| `shm_max_mib` | the `/dev/shm` cap alone; `0` sets none, so the guard neither remounts `/dev/shm` nor alerts on its use |
+
+For example, `memory_caps: { earlyoom_mib: 10240, earlyoom_kill_mib: 5120, alert_mib: 25600, shm_max_mib: 0 }` suits a host that builds in `/dev/shm`.
+A `/dev/shm` cap that the guard set earlier stays until the next remount or boot.
+The standalone installer (see [Hosts outside Crewship](#hosts-outside-crewship)) does not read these keys.
 
 One cap on `user.slice` covers every user account on the host, including plain SSH session scopes under `user.slice/user-<uid>.slice/session-*.scope`, Infinitary app and crew scopes under `user@<uid>.service`, and load-manager scopes. It also covers crew runs under a separate worker account whose UID differs from the Crewship account.
 On a host with 270 GB of RAM (257558 MiB), this cap is 236954 MiB (248 GB) and leaves a 20604 MiB (21.6 GB) reserve; the protected minimums total 2304 MiB and the tmpfs cap is 32 GiB.

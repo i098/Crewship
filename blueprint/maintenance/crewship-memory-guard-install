@@ -91,15 +91,29 @@ if [ ! -r "$GUARD_SRC" ]; then
   exit 1
 fi
 
-SYSTEM_MIN_MIB=1024
-SSH_MIN_MIB=256
-TAILSCALE_MIN_MIB=512
-INFINITARY_MIN_MIB=512
-PROTECTED_OOM_SCORE_ADJUST=-900
-TMPFS_ALERT_PCT=80
-ALERT_REPEAT_MIN=30
-GUARD_INTERVAL_SEC=5
-EARLYOOM_IGNORE='^(sshd|sshd-session|ssh|tailmux|tailscaled|infinitary|systemd-journal)$'
+SPEC="$SCRIPT_DIR/../fleet/doctor/memory-caps.spec"
+if [ ! -r "$SPEC" ]; then
+  echo "crewship-memory-guard-install: missing $SPEC" >&2
+  exit 1
+fi
+declare -A V=()
+DROPINS=()
+while read -r kind first rest; do
+  case "$kind" in
+    set) V[$first]=$rest ;;
+    dropin) DROPINS+=("$first $rest") ;;
+  esac
+done <"$SPEC"
+
+SYSTEM_MIN_MIB=${V[systemMinMiB]}
+SSH_MIN_MIB=${V[sshMinMiB]}
+TAILSCALE_MIN_MIB=${V[tailscaleMinMiB]}
+INFINITARY_MIN_MIB=${V[infinitaryMinMiB]}
+PROTECTED_OOM_SCORE_ADJUST=${V[protectedOomScoreAdjust]}
+TMPFS_ALERT_PCT=${V[tmpfsAlertPct]}
+ALERT_REPEAT_MIN=${V[alertRepeatMin]}
+GUARD_INTERVAL_SEC=${V[guardIntervalSec]}
+EARLYOOM_IGNORE=${V[earlyoomIgnore]}
 
 TARGET_HOME=
 TARGET_UID=
@@ -116,6 +130,36 @@ LIB_DIR=/usr/local/lib/crew-memory-guard
 UNIT_DIR=/etc/systemd/system
 USER_UNIT_DIR=/etc/systemd/user
 STATE_MARKER_DIR=/var/lib/crew-memory-guard
+
+dropin_files() {
+  local record scope section units unit_names lines dir unit
+  for record in "${DROPINS[@]}"; do
+    read -r scope section units lines <<<"$record"
+    dir=$UNIT_DIR
+    [ "$scope" = system ] || dir=$USER_UNIT_DIR
+    IFS=, read -ra unit_names <<<"$units"
+    for unit in "${unit_names[@]}"; do
+      "$1" "$dir/$unit.d" "$section" "$lines"
+    done
+  done
+}
+
+write_dropin() {
+  local text="[$2]"$'\n'"${3// /$'\n'}" name
+  for name in "${!V[@]}"; do
+    text=${text//"@$name@"/${V[$name]}}
+  done
+  file_write "$(p "$1/60-crew-memory.conf")" 0644 <<<"$text"
+}
+
+remove_dropin() {
+  rm -f "$(p "$1/60-crew-memory.conf")"
+  rmdir "$(p "$1")" 2>/dev/null || true
+}
+
+print_dropin() {
+  printf ' %s' "$1/60-crew-memory.conf"
+}
 
 manage_earlyoom() {
   if [ -x "$(p /usr/bin/earlyoom)" ]; then
@@ -182,20 +226,22 @@ install_guard() {
   fi
   [[ ${swap_kb} =~ ^[0-9]+$ ]] || swap_kb=0
   mem_total=$((meminfo_kb / 1024))
-  reserve=$((mem_total * 8 / 100))
-  [ "$reserve" -ge 1024 ] || reserve=1024
+  share() {
+    local value=$((mem_total * V[$1] / 100))
+    [ "$value" -ge "${V[$2]}" ] || value=${V[$2]}
+    echo "$value"
+  }
+  reserve=$(share reservePct reserveFloorMiB)
   user_max=$((mem_total - reserve))
   if [ "$user_max" -lt 1024 ]; then
     echo "crewship-memory-guard-install: host has $mem_total MiB RAM, too little for reserve $reserve MiB plus 1 GiB for crew runs" >&2
     exit 1
   fi
-  tmpfs_max=$((mem_total * 13 / 100))
-  [ "$tmpfs_max" -ge 512 ] || tmpfs_max=512
-  [ "$tmpfs_max" -le 32768 ] || tmpfs_max=32768
-  early_margin=$((mem_total * 2 / 100))
-  [ "$early_margin" -ge 512 ] || early_margin=512
-  alert_margin=$((mem_total * 8 / 100))
-  [ "$alert_margin" -ge 1024 ] || alert_margin=1024
+  V[userMaxMiB]=$user_max
+  tmpfs_max=$(share tmpfsPct tmpfsFloorMiB)
+  [ "$tmpfs_max" -le "${V[tmpfsCeilMiB]}" ] || tmpfs_max=${V[tmpfsCeilMiB]}
+  early_margin=$(share earlyoomMarginPct earlyoomMarginFloorMiB)
+  alert_margin=$(share alertMarginPct alertMarginFloorMiB)
   alert_avail=$((reserve + alert_margin))
   early_trigger=$((reserve + early_margin))
   early_kill=$reserve
@@ -328,50 +374,7 @@ Unit=crew-memory-guard.service
 WantedBy=timers.target
 EOF
 
-  file_write "$(p "$UNIT_DIR/user.slice.d/60-crew-memory.conf")" 0644 <<EOF
-[Slice]
-MemoryMax=${user_max}M
-EOF
-
-  file_write "$(p "$UNIT_DIR/system.slice.d/60-crew-memory.conf")" 0644 <<EOF
-[Slice]
-MemoryMin=${SYSTEM_MIN_MIB}M
-EOF
-
-  for unit in ssh.service sshd.service crew-recovery-ssh.service; do
-    file_write "$(p "$UNIT_DIR/$unit.d/60-crew-memory.conf")" 0644 <<EOF
-[Service]
-MemoryMin=${SSH_MIN_MIB}M
-OOMScoreAdjust=${PROTECTED_OOM_SCORE_ADJUST}
-EOF
-  done
-
-  for unit in tailmux.service tailscaled.service crewship-tailscaled.service; do
-    file_write "$(p "$UNIT_DIR/$unit.d/60-crew-memory.conf")" 0644 <<EOF
-[Service]
-MemoryMin=${TAILSCALE_MIN_MIB}M
-OOMScoreAdjust=${PROTECTED_OOM_SCORE_ADJUST}
-EOF
-  done
-
-  file_write "$(p "$UNIT_DIR/infinitary.service.d/60-crew-memory.conf")" 0644 <<EOF
-[Service]
-MemoryMin=${INFINITARY_MIN_MIB}M
-OOMScoreAdjust=${PROTECTED_OOM_SCORE_ADJUST}
-EOF
-
-  file_write "$(p "$USER_UNIT_DIR/app.slice.d/60-crew-memory.conf")" 0644 <<EOF
-[Slice]
-MemoryMin=${INFINITARY_MIN_MIB}M
-EOF
-
-  for unit in infinitary.service com.getinfinitary.infinitary.run.service; do
-    file_write "$(p "$USER_UNIT_DIR/$unit.d/60-crew-memory.conf")" 0644 <<EOF
-[Service]
-MemoryMin=${INFINITARY_MIN_MIB}M
-OOMScoreAdjust=${PROTECTED_OOM_SCORE_ADJUST}
-EOF
-  done
+  dropin_files write_dropin
 
   if awk '$2 == "/tmp" && $3 == "tmpfs" { found = 1 } END { exit !found }' "$(p /proc/mounts)" 2>/dev/null; then
     noexec=""
@@ -434,38 +437,11 @@ uninstall_guard() {
       "$UNIT_DIR/crew-memory-caps.service" \
       "$UNIT_DIR/crew-memory-guard.service" \
       "$UNIT_DIR/crew-memory-guard.timer" \
-      "$UNIT_DIR/user.slice.d/60-crew-memory.conf" \
-      "$UNIT_DIR/system.slice.d/60-crew-memory.conf" \
-      "$UNIT_DIR/ssh.service.d/60-crew-memory.conf" \
-      "$UNIT_DIR/sshd.service.d/60-crew-memory.conf" \
-      "$UNIT_DIR/crew-recovery-ssh.service.d/60-crew-memory.conf" \
-      "$UNIT_DIR/tailmux.service.d/60-crew-memory.conf" \
-      "$UNIT_DIR/tailscaled.service.d/60-crew-memory.conf" \
-      "$UNIT_DIR/crewship-tailscaled.service.d/60-crew-memory.conf" \
-      "$UNIT_DIR/infinitary.service.d/60-crew-memory.conf" \
-      "$UNIT_DIR/tmp.mount.d/60-crew-memory.conf" \
-      "$USER_UNIT_DIR/infinitary.service.d/60-crew-memory.conf" \
-      "$USER_UNIT_DIR/com.getinfinitary.infinitary.run.service.d/60-crew-memory.conf" \
-      "$USER_UNIT_DIR/app.slice.d/60-crew-memory.conf"; do
+      "$UNIT_DIR/tmp.mount.d/60-crew-memory.conf"; do
       rm -f "$(p "$f")"
     done
-    for d in \
-      "$UNIT_DIR/user.slice.d" \
-      "$UNIT_DIR/system.slice.d" \
-      "$UNIT_DIR/ssh.service.d" \
-      "$UNIT_DIR/sshd.service.d" \
-      "$UNIT_DIR/crew-recovery-ssh.service.d" \
-      "$UNIT_DIR/tailmux.service.d" \
-      "$UNIT_DIR/tailscaled.service.d" \
-      "$UNIT_DIR/crewship-tailscaled.service.d" \
-      "$UNIT_DIR/infinitary.service.d" \
-      "$UNIT_DIR/tmp.mount.d" \
-      "$USER_UNIT_DIR/infinitary.service.d" \
-      "$USER_UNIT_DIR/com.getinfinitary.infinitary.run.service.d" \
-      "$USER_UNIT_DIR/app.slice.d" \
-      "$LIB_DIR"; do
-      rmdir "$(p "$d")" 2>/dev/null || true
-    done
+    dropin_files remove_dropin
+    rmdir "$(p "$UNIT_DIR/tmp.mount.d")" "$(p "$LIB_DIR")" 2>/dev/null || true
     if [ -e "$(p "$STATE_MARKER_DIR/masked-earlyoom-service")" ]; then
       run_systemctl unmask earlyoom.service >/dev/null 2>&1 || true
     fi
@@ -502,11 +478,8 @@ mount -o remount,size=50% /tmp
 mount -o remount,size=50% /dev/shm
 rm -f ${LIB_DIR}/memory-guard.sh ${LIB_DIR}/apply-caps.sh ${LIB_DIR}/UNDO
 rm -f ${UNIT_DIR}/crew-memory-earlyoom.service ${UNIT_DIR}/crew-memory-caps.service ${UNIT_DIR}/crew-memory-guard.service ${UNIT_DIR}/crew-memory-guard.timer
-rm -f ${UNIT_DIR}/user.slice.d/60-crew-memory.conf ${UNIT_DIR}/system.slice.d/60-crew-memory.conf
-rm -f ${UNIT_DIR}/ssh.service.d/60-crew-memory.conf ${UNIT_DIR}/sshd.service.d/60-crew-memory.conf ${UNIT_DIR}/crew-recovery-ssh.service.d/60-crew-memory.conf
-rm -f ${UNIT_DIR}/tailmux.service.d/60-crew-memory.conf ${UNIT_DIR}/tailscaled.service.d/60-crew-memory.conf ${UNIT_DIR}/crewship-tailscaled.service.d/60-crew-memory.conf ${UNIT_DIR}/infinitary.service.d/60-crew-memory.conf
+rm -f$(dropin_files print_dropin)
 rm -f ${UNIT_DIR}/tmp.mount.d/60-crew-memory.conf
-rm -f ${USER_UNIT_DIR}/infinitary.service.d/60-crew-memory.conf ${USER_UNIT_DIR}/com.getinfinitary.infinitary.run.service.d/60-crew-memory.conf ${USER_UNIT_DIR}/app.slice.d/60-crew-memory.conf
 systemctl daemon-reload
 EOF
 fi
