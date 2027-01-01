@@ -157,6 +157,9 @@ const { checkMenu } = await import(process.cwd() + "/site/menu-check.mjs");
 console.log(await checkMenu(page, "http://127.0.0.1:8000/"));
 ```
 
+`node site/menu-check.mjs` checks the panel rule of [menu.js](public/menu.js): at most one panel is open, Escape closes the top one, and focus returns to the button that opened it.
+Add the preview server URL to also check the new start menu and settings in Chromium and WebKit; this needs Playwright.
+
 The page uses plain HTML, CSS and JavaScript in `public/`, with no runtime dependencies.
 Nothing here reaches a Crewship host or worker image: `.dockerignore` excludes `site/`, and the playbook never copies it.
 `tests/test_harbor_isolation.py` checks both.
