@@ -1,0 +1,1 @@
+A host can now set the memory guard levels: when earlyoom stops and forces the largest run, when the guard alerts, and the `/tmp` and `/dev/shm` caps, including no `/dev/shm` cap. Unset levels keep today's sizes.

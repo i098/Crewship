@@ -5,6 +5,7 @@ let
   caps = memoryCapsLib.compute {
     memtotal_mb = facts.memtotal_mb or null;
     swaptotal_mb = facts.swaptotal_mb or null;
+    levels = (cs.doc.fleet or { }).memory_caps or { };
   };
   on = (((cs.doc.fleet or { }).memory_caps or { }).enabled or true);
   startServices = cs.doc.start_services;
@@ -106,6 +107,7 @@ in
         MEMORY_TAILSCALE_MIN_MIB = toString caps.tailscaleMinMiB;
         MEMORY_INFINITARY_MIN_MIB = toString caps.infinitaryMinMiB;
         MEMORY_TMPFS_MAX_MIB = toString caps.tmpfsMaxMiB;
+        MEMORY_SHM_MAX_MIB = toString caps.shmMaxMiB;
         MEMORY_ALERT_AVAIL_MIB = toString caps.alertAvailMiB;
         MEMORY_RESERVE_MIB = toString caps.reserveMiB;
         MEMORY_LIMIT_MIB = toString caps.userMaxMiB;
