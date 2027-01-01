@@ -543,8 +543,9 @@ def test_guard_does_not_stop_at_79_percent_or_remember_a_unit_that_was_not_runni
 
 def test_guard_starts_only_the_coordinators_it_stopped_below_75_percent(stubs, tmp_path):
     calls, state = guard(stubs, tmp_path, 74, paused="a-b\nc-d\n", active=False, ps_fails=True)
-    assert [c for c in calls if " start " in c] == [
-        "systemctl --user --no-block start runner-up@a-b.service runner-up@c-d.service",
+    assert sorted(c for c in calls if " start " in c) == [
+        "systemctl --user --no-block start runner-up@a-b.service",
+        "systemctl --user --no-block start runner-up@c-d.service",
     ]
     assert state.read_text() == "a-b\nc-d\n"
     stubs[1].write_text("")
@@ -601,6 +602,87 @@ def test_guard_resumes_only_with_room_for_one_more_job_beyond_the_running_places
     calls, _ = guard(stubs, tmp_path, 50, paused="a-b\n", active=False, free=150, places=4)
     assert [c for c in calls if " start " in c] == [
         "systemctl --user --no-block start runner-up@a-b.service"
+    ]
+
+
+def test_guard_finishes_a_disk_resume_after_a_new_job_starts(stubs, tmp_path):
+    starts = [
+        "systemctl --user --no-block start runner-up@a-b.service",
+        "systemctl --user --no-block start runner-up@c-d.service",
+    ]
+    calls, _ = guard(stubs, tmp_path, 50, paused="a-b\nc-d\n", active=False, free=150, places=4)
+    assert sorted(c for c in calls if " start " in c) == starts
+    assert (tmp_path / "paused.resume").exists()
+    stubs[1].write_text("")
+    calls, _ = guard(stubs, tmp_path, 50, paused="a-b\nc-d\n", active=False, free=150, places=5)
+    assert sorted(c for c in calls if " start " in c) == starts
+    stubs[1].write_text("")
+    guard(stubs, tmp_path, 50, paused="a-b\nc-d\n", active=False, free=150, places=6)
+    assert not (tmp_path / "paused.resume").exists()
+    stubs[1].write_text("")
+    calls, _ = guard(stubs, tmp_path, 50, paused="a-b\nc-d\n", active=False, free=150, places=5)
+    assert not any(" start " in c for c in calls)
+
+
+def test_guard_starts_all_sixteen_coordinators_when_each_start_is_slow(stubs, tmp_path):
+    bin_dir, log = stubs
+    instances = [
+        "i098-a2d",
+        "i098-codex-gpui",
+        "i098-crewship",
+        "i098-ferrocraft",
+        "i098-firstmate",
+        "i098-foodie",
+        "i098-fpsmaxxing",
+        "i098-homes-3d",
+        "i098-ocd",
+        "i098-oss-contributions",
+        "i098-pk",
+        "i098-walkthrough-kit",
+        "i098-whirlwind",
+        "i098-windags-skills",
+        "i098-witch",
+        "i098-xiao-sh",
+    ]
+    active = tmp_path / "active"
+    active.mkdir()
+    (bin_dir / "docker").write_text(f'#!/bin/sh\necho "docker $*" >> {log}\nexit 0\n')
+    (bin_dir / "systemctl").write_text(
+        "#!/bin/bash\n"
+        'v=; units=()\n'
+        'for a in "$@"; do case $a in --*) ;; is-active|is-failed|start|stop|show) v=$a;; '
+        '*.service) units+=("$a");; esac; done\n'
+        'case $v in\n'
+        ' is-active) [ -e "$STUB/active.${units[0]}" ] && { echo active; exit 0; }; '
+        'echo inactive; exit 3;;\n'
+        ' is-failed) exit 1;;\n'
+        ' stop) rm -f "$STUB/active.${units[0]}";;\n'
+        ' start) for u in "${units[@]}"; do sleep "$LAG"; touch "$STUB/active.$u"; done;;\n'
+        'esac\n'
+        'exit 0\n'
+    )
+    for name in ("docker", "systemctl"):
+        (bin_dir / name).chmod(0o755)
+    state = tmp_path / "paused"
+    env = {
+        "RUNNER_UP_INSTANCES": " ".join(instances),
+        "RUNNER_UP_GUARD_STATE": str(state),
+        "RUNNER_UP_PRESSURE_FILE": str(tmp_path / "none"),
+        "STUB": str(active),
+        "LAG": "0.3",
+        "RUNNER_UP_START_TIMEOUT": "10",
+    }
+    for i in instances:
+        (active / f"active.runner-up@{i}.service").touch()
+    (bin_dir / "df").write_text('#!/bin/sh\necho "Use% Avail"\necho " 95% 10G"\n')
+    (bin_dir / "df").chmod(0o755)
+    run_script("runner-up-maintain", stubs, "guard", env=env)
+    assert list(active.iterdir()) == []
+    (bin_dir / "df").write_text('#!/bin/sh\necho "Use% Avail"\necho " 10% 9999G"\n')
+    (bin_dir / "df").chmod(0o755)
+    run_script("runner-up-maintain", stubs, "guard", env=env)
+    assert sorted(p.name.removeprefix("active.") for p in active.iterdir()) == [
+        f"runner-up@{i}.service" for i in sorted(instances)
     ]
 
 
@@ -734,8 +816,9 @@ def heal(
 
 
 def test_guard_restarts_a_failed_coordinator_held_by_no_pause(stubs, tmp_path):
-    assert heal(stubs, tmp_path, 10) == [
-        "systemctl --user --no-block start runner-up@a-b.service runner-up@c-d.service",
+    assert sorted(heal(stubs, tmp_path, 10)) == [
+        "systemctl --user --no-block start runner-up@a-b.service",
+        "systemctl --user --no-block start runner-up@c-d.service",
     ]
 
 
