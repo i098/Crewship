@@ -38,7 +38,7 @@ const context = vm.createContext({
   matchMedia: () => ({matches: false, addEventListener() {}}),
   getComputedStyle: () => ({getPropertyValue: () => 'monospace'}),
   Event: class { constructor(type) { this.type = type; } },
-  devicePixelRatio: 1, innerWidth: 1200, performance: {now: () => 0},
+  devicePixelRatio: 1, innerWidth: 1200, performance: {now: () => 0}, setTimeout: run => run(), clearTimeout() {},
   IntersectionObserver: class {observe() {}}, ResizeObserver: class {observe() {}},
   requestAnimationFrame() {}, cancelAnimationFrame() {}, console, assert, fired,
   modals: () => modals, window: JSON.parse(process.argv[4]), addEventListener() {}, removeEventListener() {},
