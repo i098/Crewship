@@ -520,6 +520,7 @@ check_agent_gate() {
     [ -f "${HOME}/.omp/agent/extensions/fm-no-pattern-kill.ts" ] || fail "the pattern-kill guard omp extension is not installed"
     [ -f "${HOME}/.omp/agent/extensions/fm-unii-memory.ts" ] && [ -f "${HOME}/.omp/agent/extensions/fm-unii-memory/memory.ts" ] || fail "the UniiChat memory omp extension is not installed"
     [ -f "${HOME}/.omp/agent/extensions/crewship-quality-gate.ts" ] || fail "the quality gate omp extension is not installed"
+    [ -f "${HOME}/.omp/agent/extensions/fm-thin-main.ts" ] || fail "the thin main chat omp extension is not installed"
     jq -e '.agents.omp.command == "omp acp"' "${HOME}/.acpx/config.json" >/dev/null || fail "~/.acpx/config.json does not map omp to omp acp"
     [ -x "${HOME}/.local/bin/acpx" ] || fail "acpx is not installed in ~/.local/bin"
     cf_python -c 'import sys, yaml; s = yaml.safe_load(open(sys.argv[1]))["statusLine"]; assert s["leftSegments"][-1] == "status" and s["showHookStatus"] is False' \
