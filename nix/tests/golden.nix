@@ -2092,6 +2092,12 @@ EOF
       grep -q '^IOSchedulingClass=idle$' "$svc"
       grep -q 'THRESHOLD=60' "$svc"
       grep -q 'AGE_MIN=720' "$svc"
+      grep -q 'WARN_PERCENT=80' "$svc"
+      grep -q '^SuccessExitStatus=75$' "$svc"
+      grep -q 'TASK_LIST=/var/lib/infinitary-worker/.config/infinitary/work/task-list.tsv' "$svc"
+      grep -Eq 'FM_HOME=/[^ "]+/firstmate' "$svc"
+      grep -Eq 'ALERT_USER=[a-z]+' "$svc"
+      PATH= ${pkgs.bash}/bin/bash -c 'source <(${pkgs.gnugrep}/bin/grep "^export PATH=" ${sbinPath}); for tool in awk find quota runuser python3 bash; do command -v "$tool" >/dev/null || exit 1; done'
       grep -q '^ExecStart=${sbinPath}$' "$svc" || grep -Eq '^ExecStart=/nix/store/[^ ]+-tmp-inode-guard$' "$svc"
       grep -q '^export PATH=/nix/store/.*coreutils.*findutils.*gnugrep.*gawk' '${sbinPath}'
       grep -q '^OnBootSec=10min$' "$timer"
