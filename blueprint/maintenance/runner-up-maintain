@@ -5,7 +5,7 @@
 #   runner-up-maintain clean              remove what the jobs left on the disk
 #   runner-up-maintain guard              stop the coordinators when less than RUNNER_UP_JOB_GB (30) per running place is
 #                                         free (the pause level of the disk instead when the place count or the free space is unknown),
-#                                         start them again below the resume level; also start the units
+#                                         start them again below the resume level, finishing any resume on later runs unless the disk reaches the pause level; also start the units
 #                                         recorded by io-pause, one per run, after 2 min of calm IO
 #                                         and start a failed coordinator that no pause holds
 #   runner-up-maintain io-pause <unit...> stop units for IO pressure and record them for that resume
@@ -171,13 +171,26 @@ guard)
     [ "$used" -ge "$resume" ] || roomy=1
   fi
   queue_start() {
-    if [ "${RUNNER_UP_SYSTEMCTL_SCOPE:-user}" = system ]; then
-      timeout --kill-after=1s 2s systemctl --no-block start "$@"
-    else
-      timeout --kill-after=1s 2s systemctl --user --no-block start "$@"
-    fi
+    [ "$#" -gt 0 ] || return 0
+    start_scope=--user
+    [ "${RUNNER_UP_SYSTEMCTL_SCOPE:-user}" = system ] && start_scope=system
+    timeout --kill-after=1s "${RUNNER_UP_START_TOTAL_TIMEOUT:-20}s" sh -s "${RUNNER_UP_START_TIMEOUT:-2}s" "$start_scope" "$@" <<'EOF'
+per=$1
+scope=$2
+shift 2
+for unit do
+  if [ "$scope" = system ]; then
+    timeout --kill-after=1s "$per" systemctl --no-block start "$unit" &
+  else
+    timeout --kill-after=1s "$per" systemctl --user --no-block start "$unit" &
+  fi
+done
+wait
+EOF
   }
+  resume_state=$state.resume
   if [ "$full" = 1 ]; then
+    rm -f "$resume_state"
     for i in ${RUNNER_UP_INSTANCES-}; do
       unit=${unit_prefix}$i.service
       case "$(sctl is-active "$unit")" in active|reloading|activating) ;; *) continue ;; esac
@@ -185,7 +198,7 @@ guard)
         printf '%s\n' "$i" >> "$state"
       fi
     done
-  elif [ "$roomy" = 1 ] && [ -s "$state" ]; then
+  elif [ -s "$state" ] && { [ "$roomy" = 1 ] || [ -e "$resume_state" ]; }; then
     : > "$state.new"
     set --
     while read -r i; do
@@ -196,8 +209,15 @@ guard)
       printf '%s\n' "$i" >> "$state.new"
       set -- "$@" "$unit"
     done < "$state"
-    if [ -s "$state.new" ]; then mv "$state.new" "$state"; else rm -f "$state.new" "$state"; fi
+    if [ -s "$state.new" ]; then
+      mv "$state.new" "$state"
+      : > "$resume_state"
+    else
+      rm -f "$state.new" "$state" "$resume_state"
+    fi
     [ "$#" -eq 0 ] || queue_start "$@" || :
+  elif [ ! -s "$state" ]; then
+    rm -f "$resume_state"
   fi
   # IO resume: /proc/pressure/io "full avg60" below the level for the whole window, then one unit per run.
   # The disk rule owns a unit it stopped: no unit the disk rule stopped starts while the disk is at the resume level or above.
