@@ -15,6 +15,7 @@ MOUNTS=${MEMORY_MOUNTS:-/proc/mounts}
 PROC=${MEMORY_PROC:-/proc}
 CGROUP_ROOT=${MEMORY_CGROUP_ROOT:-/sys/fs/cgroup}
 TMPFS_MAX_MIB=${MEMORY_TMPFS_MAX_MIB:-0}
+SHM_MAX_MIB=${MEMORY_SHM_MAX_MIB:-$TMPFS_MAX_MIB}
 ALERT_AVAIL_MIB=${MEMORY_ALERT_AVAIL_MIB:-0}
 TMPFS_ALERT_PCT=${MEMORY_TMPFS_ALERT_PCT:-80}
 REPEAT_MIN=${MEMORY_REPEAT_MIN:-30}
@@ -31,7 +32,7 @@ NOTIFY_MASTER=${MEMORY_NOTIFY_MASTER:-}
 NOTIFY_AXI=${MEMORY_NOTIFY_AXI:-}
 PROC_PS=${MEMORY_PS_FILE:-}
 
-for v in TMPFS_MAX_MIB ALERT_AVAIL_MIB TMPFS_ALERT_PCT REPEAT_MIN SYSTEM_MIN_MIB SSH_MIN_MIB TAILSCALE_MIN_MIB INFINITARY_MIN_MIB; do
+for v in TMPFS_MAX_MIB SHM_MAX_MIB ALERT_AVAIL_MIB TMPFS_ALERT_PCT REPEAT_MIN SYSTEM_MIN_MIB SSH_MIN_MIB TAILSCALE_MIN_MIB INFINITARY_MIN_MIB; do
   [[ ${!v} =~ ^[0-9]+$ ]] || { echo "memory-guard: MEMORY_${v} is not a whole number" >&2; exit 2; }
 done
 [ "$TMPFS_ALERT_PCT" -le 100 ] || { echo "memory-guard: MEMORY_TMPFS_ALERT_PCT must be 1-100" >&2; exit 2; }
@@ -113,29 +114,33 @@ protect_services() {
   done
 }
 
+cap_mount() {
+  local mp=$1 max_mib=$2 want_kb line fstype opts size cur_kb n
+  [ "$max_mib" -gt 0 ] || return 0
+  want_kb=$((max_mib * 1024))
+  line=$(awk -v p="$mp" '$2 == p { print $0; exit }' "$MOUNTS" 2>/dev/null)
+  [ -n "$line" ] || return 0
+  read -r _ _ fstype opts _ <<<"$line"
+  [ "$fstype" = tmpfs ] || return 0
+  size=$(tr ',' '\n' <<<"$opts" | awk -F= '$1 == "size" { print $2; exit }')
+  case "$size" in
+    ''|*%) cur_kb=$((want_kb + 1)) ;;
+    *[kK]) n=${size%?}; cur_kb=$((10#$n)) ;;
+    *[mM]) n=${size%?}; cur_kb=$((10#$n * 1024)) ;;
+    *[gG]) n=${size%?}; cur_kb=$((10#$n * 1048576)) ;;
+    *) n=$size; cur_kb=$((10#$n / 1024)) ;;
+  esac
+  [ "$cur_kb" -gt "$want_kb" ] || return 0
+  if [ "$DRY" = 1 ]; then
+    echo "memory-guard: would remount $mp size=${max_mib}M"
+  elif is_root; then
+    mount -o remount,size="${max_mib}M" "$mp" 2>/dev/null || echo "memory-guard: could not remount $mp size=${max_mib}M" >&2
+  fi
+}
+
 cap_tmpfs() {
-  [ "$TMPFS_MAX_MIB" -gt 0 ] || return 0
-  local want_kb=$((TMPFS_MAX_MIB * 1024)) mp line fstype opts size cur_kb n
-  for mp in /tmp /dev/shm; do
-    line=$(awk -v p="$mp" '$2 == p { print $0; exit }' "$MOUNTS" 2>/dev/null)
-    [ -n "$line" ] || continue
-    read -r _ _ fstype opts _ <<<"$line"
-    [ "$fstype" = tmpfs ] || continue
-    size=$(tr ',' '\n' <<<"$opts" | awk -F= '$1 == "size" { print $2; exit }')
-    case "$size" in
-      ''|*%) cur_kb=$((want_kb + 1)) ;;
-      *[kK]) n=${size%?}; cur_kb=$((10#$n)) ;;
-      *[mM]) n=${size%?}; cur_kb=$((10#$n * 1024)) ;;
-      *[gG]) n=${size%?}; cur_kb=$((10#$n * 1048576)) ;;
-      *) n=$size; cur_kb=$((10#$n / 1024)) ;;
-    esac
-    [ "$cur_kb" -gt "$want_kb" ] || continue
-    if [ "$DRY" = 1 ]; then
-      echo "memory-guard: would remount $mp size=${TMPFS_MAX_MIB}M"
-    elif is_root; then
-      mount -o remount,size="${TMPFS_MAX_MIB}M" "$mp" 2>/dev/null || echo "memory-guard: could not remount $mp size=${TMPFS_MAX_MIB}M" >&2
-    fi
-  done
+  cap_mount /tmp "$TMPFS_MAX_MIB"
+  cap_mount /dev/shm "$SHM_MAX_MIB"
 }
 
 is_tmpfs() {
@@ -193,7 +198,7 @@ build_message() {
     msg+="; tmpfs /tmp $(fmt_mib "$tmp_used")"
     [ "$TMPFS_MAX_MIB" -gt 0 ] && msg+="/$(fmt_mib "$TMPFS_MAX_MIB")"
     msg+=", /dev/shm $(fmt_mib "$shm_used")"
-    [ "$TMPFS_MAX_MIB" -gt 0 ] && msg+="/$(fmt_mib "$TMPFS_MAX_MIB")"
+    [ "$SHM_MAX_MIB" -gt 0 ] && msg+="/$(fmt_mib "$SHM_MAX_MIB")"
   fi
   msg+="; largest: $(largest_runs)"
   printf '%s' "$msg"
@@ -207,11 +212,10 @@ alert_triggered() {
   if [ "$ALERT_AVAIL_MIB" -gt 0 ] && [ "$avail_kb" -le $((ALERT_AVAIL_MIB * 1024)) ]; then
     return 0
   fi
-  [ "$TMPFS_MAX_MIB" -gt 0 ] || return 1
   tmp_used=$(tmpfs_used_mib /tmp)
   shm_used=$(tmpfs_used_mib /dev/shm)
-  [ $((tmp_used * 100)) -ge $((TMPFS_MAX_MIB * TMPFS_ALERT_PCT)) ] && return 0
-  [ $((shm_used * 100)) -ge $((TMPFS_MAX_MIB * TMPFS_ALERT_PCT)) ] && return 0
+  [ "$TMPFS_MAX_MIB" -gt 0 ] && [ $((tmp_used * 100)) -ge $((TMPFS_MAX_MIB * TMPFS_ALERT_PCT)) ] && return 0
+  [ "$SHM_MAX_MIB" -gt 0 ] && [ $((shm_used * 100)) -ge $((SHM_MAX_MIB * TMPFS_ALERT_PCT)) ] && return 0
   return 1
 }
 

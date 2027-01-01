@@ -124,6 +124,10 @@ let
       };
       expect = "swaptotal_mb";
     };
+    bad-memory-caps-levels = {
+      mod.crewship.config.fleet.memory_caps = { earlyoom_mib = 5120; earlyoom_kill_mib = 10240; };
+      expect = "needs earlyoom_kill_mib (10240) <= earlyoom_mib (5120)";
+    };
     bad-blaze-home = { mod = { crewship.blaze.home = "/root"; }; expect = "crewship.blaze.home"; };
     bad-blaze-uid = { mod = { crewship.blaze.uid = 0; }; expect = "crewship.blaze.uid"; };
     bad-imessage-cred-name = { mod = { crewship.imessage.credentialName = "../bad"; }; expect = "crewship.imessage.credentialName"; };
@@ -875,6 +879,14 @@ PY
   memoryCapsSystem = system-manager.lib.makeSystemConfig {
     modules = [ ../system/base.nix (hostWithFacts memoryCapsFacts { fleet.memory_caps.enabled = true; }) ];
   };
+  memoryCapsLevelsSystem = system-manager.lib.makeSystemConfig {
+    modules = [
+      ../system/base.nix
+      (hostWithFacts { processor_vcpus = 8; memtotal_mb = 253206; swaptotal_mb = 0; distribution_release = "noble"; } {
+        fleet.memory_caps = { enabled = true; earlyoom_mib = 10240; earlyoom_kill_mib = 5120; alert_mib = 25600; shm_max_mib = 0; };
+      })
+    ];
+  };
   memoryCapsSmallSystem = system-manager.lib.makeSystemConfig {
     modules = [
       ../system/base.nix
@@ -935,6 +947,43 @@ PY
       done < ${pkgs.writeText "memory-caps-expected" (lib.concatMapStrings (line: line + "\n") expected)}
       touch $out
     '';
+  # A host's levels reach the guard unchanged, an unset level keeps the size from RAM, and only a
+  # forced stop at or below the stop level, itself below RAM, is accepted (CREW-307's card).
+  memoryCapsLevelsCheck =
+    let
+      fields = {
+        earlyoom_mib = "earlyoomTriggerMiB";
+        earlyoom_kill_mib = "earlyoomKillMiB";
+        alert_mib = "alertAvailMiB";
+        tmpfs_max_mib = "tmpfsMaxMiB";
+        shm_max_mib = "shmMaxMiB";
+      };
+      values = { earlyoom_mib = 1111; earlyoom_kill_mib = 999; alert_mib = 2222; tmpfs_max_mib = 777; shm_max_mib = 0; };
+      subsets = lib.foldl' (sets: name: sets ++ map (set: set // { ${name} = values.${name}; }) sets) [ { } ] (builtins.attrNames fields);
+      keepsOthers = memtotal_mb: levels:
+        let
+          facts = { inherit memtotal_mb; swaptotal_mb = 0; };
+          base = memoryCapsLib.compute facts;
+          follows = lib.optionalAttrs (levels ? tmpfs_max_mib && !(levels ? shm_max_mib)) { shmMaxMiB = levels.tmpfs_max_mib; };
+          set = lib.mapAttrs' (name: value: lib.nameValuePair fields.${name} value) levels;
+        in
+        memoryCapsLib.compute (facts // { inherit levels; }) == base // follows // set;
+      ram = 16384;
+      points = [ 1 5119 5120 5121 10240 16383 16384 16385 ];
+      orderCases = lib.concatMap (stop: map (kill: { inherit stop kill; }) points) points;
+      orderOk = { stop, kill }:
+        memoryCapsLib.levelsOk (memoryCapsLib.compute {
+          memtotal_mb = ram;
+          swaptotal_mb = 0;
+          levels = { earlyoom_mib = stop; earlyoom_kill_mib = kill; };
+        }) == (kill <= stop && stop < ram);
+      bad = lib.concatMap (size: map (levels: "${toString size} ${builtins.toJSON levels}")
+          (builtins.filter (levels: !(keepsOthers size levels)) subsets)) [ 3900 23459 253206 ]
+        ++ map (c: "stop ${toString c.stop} kill ${toString c.kill}") (builtins.filter (c: !(orderOk c)) orderCases);
+    in
+    if bad == [ ]
+    then pkgs.runCommand "crewship-memory-caps-levels" { } "touch $out"
+    else throw "memory-caps levels check failed: ${lib.concatStringsSep "; " bad}";
   memoryCapsCheck =
     let
       enabled = memoryCapsSystem.config;
@@ -954,6 +1003,9 @@ PY
       userInfinitaryServiceTxt = enabled.environment.etc."systemd/user/infinitary.service.d/60-crewship-memory.conf".text;
       assertCaps = cond: msg: if cond then true else throw "memory-caps check failed: ${msg}";
       agentHost = memoryCapsLib.compute { memtotal_mb = 257558; swaptotal_mb = 0; };
+      levelled = memoryCapsLevelsSystem.config;
+      levelledEnv = levelled.systemd.services.crewship-memory-guard.environment;
+      levelledTmp = (lib.findFirst (m: m.where == "/tmp") null levelled.systemd.mounts).options;
       evalOk =
         assertCaps (lib.any (p: (p.name or "") == "crewship-memory-caps-units") enabled.systemd.packages) "enabled system config lacks memory-caps units package"
         && assertCaps (!(lib.any (p: (p.name or "") == "crewship-memory-caps-units") disabled.systemd.packages)) "disabled system config emits memory-caps units package"
@@ -966,6 +1018,12 @@ PY
         && assertCaps (!(disabled.systemd.services ? crewship-memory-guard)) "disabled system config emits crewship-memory-guard service"
         && assertCaps (!(disabled.systemd.timers ? crewship-memory-guard)) "disabled system config emits crewship-memory-guard timer"
         && assertCaps (guardEnv.MEMORY_TMPFS_MAX_MIB == "3049") "guard tmpfs cap is not the computed tmpfs cap"
+        && assertCaps (guardEnv.MEMORY_SHM_MAX_MIB == "3049") "default /dev/shm cap is not the tmpfs cap"
+        && assertCaps (lib.hasInfix "-M 10485760,5242880" levelled.systemd.services.crewship-earlyoom.serviceConfig.ExecStart) "host levels do not reach earlyoom"
+        && assertCaps (levelledEnv.MEMORY_ALERT_AVAIL_MIB == "25600") "host alert level does not reach the guard"
+        && assertCaps (levelledEnv.MEMORY_SHM_MAX_MIB == "0") "host without a /dev/shm limit still has one"
+        && assertCaps (levelledEnv.MEMORY_LIMIT_MIB == "232950") "host levels changed the user.slice cap"
+        && assertCaps (lib.hasInfix "size=32768M" levelledTmp) "host levels changed the /tmp cap"
         && assertCaps (agentHost.userMaxMiB == 236954) "270 GB host user.slice cap is not RAM minus 8 percent"
         && assertCaps (agentHost.tmpfsMaxMiB == 32768) "270 GB host tmpfs cap is not 32 GiB"
         && assertCaps (agentHost.earlyoomTriggerMiB == 25755) "270 GB host earlyoom trigger is not reserve plus 2 percent"
@@ -2674,6 +2732,7 @@ in
     bad-host-assertions = badHostCheck;
     rust-ram-disk = rustRamDiskCheck;
     memory-caps = memoryCapsCheck;
+    memory-caps-levels = memoryCapsLevelsCheck;
     memory-caps-parity = memoryCapsParityCheck;
     tmp-hardening = tmpHardeningCheck;
     firewall-bounded-check = firewallBoundedCheck;

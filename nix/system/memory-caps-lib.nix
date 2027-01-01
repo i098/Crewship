@@ -21,7 +21,7 @@ let
   startLimitBurst = 5;
 
   compute =
-    { memtotal_mb ? null, swaptotal_mb ? null }:
+    { memtotal_mb ? null, swaptotal_mb ? null, levels ? { } }:
     let
       memTotalMiB = if builtins.isInt memtotal_mb && memtotal_mb > 0 then memtotal_mb else 0;
       swapKnown = builtins.isInt swaptotal_mb && swaptotal_mb >= 0;
@@ -29,7 +29,11 @@ let
       share = pct: floor: lib.max (setting floor) (memTotalMiB * setting pct / 100);
       reserveMiB = share "reservePct" "reserveFloorMiB";
       userMaxMiB = memTotalMiB - reserveMiB;
-      tmpfsMaxMiB = lib.min (setting "tmpfsCeilMiB") (share "tmpfsPct" "tmpfsFloorMiB");
+      tmpfsMaxMiB = levels.tmpfs_max_mib or (lib.min (setting "tmpfsCeilMiB") (share "tmpfsPct" "tmpfsFloorMiB"));
+      shmMaxMiB = levels.shm_max_mib or tmpfsMaxMiB;
+      earlyoomTriggerMiB = levels.earlyoom_mib or (reserveMiB + earlyoomMarginMiB);
+      earlyoomKillMiB = levels.earlyoom_kill_mib or reserveMiB;
+      alertAvailMiB = levels.alert_mib or (reserveMiB + alertMarginMiB);
       earlyoomMarginMiB = share "earlyoomMarginPct" "earlyoomMarginFloorMiB";
       alertMarginMiB = share "alertMarginPct" "alertMarginFloorMiB";
     in
@@ -46,6 +50,10 @@ let
         infinitaryMinMiB
         protectedOomScoreAdjust
         tmpfsMaxMiB
+        shmMaxMiB
+        earlyoomTriggerMiB
+        earlyoomKillMiB
+        alertAvailMiB
         earlyoomMarginMiB
         alertMarginMiB
         terminalTasksMax
@@ -55,16 +63,14 @@ let
       enoughRam = builtins.isInt memtotal_mb && memtotal_mb > 0 && userMaxMiB >= 1024;
       terminalMaxMiB = userMaxMiB * 90 / 100;
       terminalSwapMaxMiB = swapTotalMiB * 90 / 100;
-      earlyoomTriggerMiB = reserveMiB + earlyoomMarginMiB;
-      earlyoomKillMiB = reserveMiB;
-      alertAvailMiB = reserveMiB + alertMarginMiB;
       tmpfsAlertPct = setting "tmpfsAlertPct";
       alertRepeatMin = setting "alertRepeatMin";
       guardIntervalSec = setting "guardIntervalSec";
     };
+  levelsOk = c: c.earlyoomKillMiB <= c.earlyoomTriggerMiB && c.earlyoomTriggerMiB < c.memTotalMiB;
 in
 {
-  inherit compute;
+  inherit compute levelsOk;
 
   earlyoomIgnore = settings.earlyoomIgnore;
 
