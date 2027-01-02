@@ -2,6 +2,7 @@ import importlib.util
 import json
 import os
 import sys
+import threading
 import time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -263,6 +264,28 @@ def test_new_message_is_handed_to_the_agent_once_and_marked_seen(monkeypatch, ho
         ],
     ]
     assert fake.seen == [("7", "m2")]  # one receipt per thread, for the newest message
+
+
+def test_a_timer_poll_during_a_listener_poll_logs_each_message_once(monkeypatch, host):
+    reading, release = threading.Event(), threading.Event()
+
+    class Slow(Fake):
+        def direct_threads(self, amount):
+            reading.set()
+            release.wait(10)
+            return self.threads
+
+    inbox = [msg("m1", text="hi")]
+    listener = threading.Thread(target=ig.sync, args=(lambda: Slow(inbox),))
+    timer = threading.Thread(target=ig.sync, args=(lambda: Fake(inbox),))
+    listener.start()
+    assert reading.wait(10)
+    timer.start()
+    timer.join(0.5)
+    release.set()
+    listener.join(10)
+    timer.join(10)
+    assert logged(host) == ["m1"] and len(notified(host)) == 1
 
 
 def test_failed_hand_over_logs_nothing_and_is_retried(monkeypatch, host):

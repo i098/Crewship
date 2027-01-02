@@ -49,10 +49,11 @@
         system-manager-tmpfiles-links = import ./nix/tests/system-manager-tmpfiles-links.nix { inherit pkgs system-manager; };
         system-manager-tmpfiles-reload = import ./nix/tests/system-manager-tmpfiles-reload.nix { inherit pkgs system-manager; };
         blaze-prune-slow-disk = import ./nix/tests/blaze-prune-slow-disk.nix { inherit pkgs system-manager; };
-        # TLC on the pull model and Z3 on its idle guard (nix/tests/model).
+        # TLC on the pull and Instagram poll models and Z3 on the pull idle guard (nix/tests/model).
         pull-model = pkgs.runCommand "crewship-pull-model" { nativeBuildInputs = [ pkgs.tlaplus pkgs.z3 ]; } ''
           cp ${./nix/tests/model}/* .
           tlc -workers auto -config Pull.cfg Pull.tla
+          tlc -workers auto -config InstagramPoll.cfg InstagramPoll.tla
           [ "$(z3 guard.smt2 | tr '\n' ' ')" = "unsat unsat sat " ]
           touch $out
         '';

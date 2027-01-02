@@ -445,10 +445,10 @@ let
 
     [Timer]
     Unit=instagram-dm-poll.service
-    OnBootSec=1min
-    OnUnitActiveSec=${toString (igInterval - 60)}s
-    RandomizedDelaySec=120s
+    OnCalendar=*:0/${toString (lib.max 1 (lib.min 30 (igInterval / 60)))}
+    RandomizedDelaySec=60s
     AccuracySec=10s
+    Persistent=true
 
     [Install]
     WantedBy=timers.target
