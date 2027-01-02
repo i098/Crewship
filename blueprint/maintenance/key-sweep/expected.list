@@ -1,0 +1,4 @@
+^/etc/crew-recovery-[0-9]+/ssh_host_.*_key$	private-key	root	root	600
+^/etc/squid/[^/]+\.key$	private-key	root	proxy	640
+^/etc/ssl/private/.*\.key$	private-key	root	ssl-cert	640
+^/var/lib/fwupd/pki/secret\.key$	private-key	root	root	600

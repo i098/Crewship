@@ -1,1 +1,2 @@
-{{ range . }}{{ printf "%q\t%d\t%q\t%q\t%q\n" .File .StartLine .RuleID .Secret .Match }}{{ end }}
+{{ range . }}{{ list .SymlinkFile .StartLine .RuleID .Secret | toJson }}
+{{ end }}
