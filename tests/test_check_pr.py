@@ -446,6 +446,15 @@ def test_branch_workflow_fails_a_push_until_each_commit_answers(tmp_path):
     assert answered.returncode == 0, answered.stderr
 
 
+def test_branch_workflow_runs_the_batch_ratchet_check():
+    """A new suppression shows red on the branch, before it can hold a batch."""
+    gate = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())["jobs"]["quality-gate"]
+    batch = next(s for s in gate["steps"] if s.get("name") == "Ratchet check")["run"]
+    steps = _branch_workflow()["jobs"]["ratchet"]["steps"]
+    assert steps[0]["with"]["fetch-depth"] == 0
+    assert steps[-1]["run"] == batch.replace('"$BASE_REF"', "origin/main")
+
+
 @pytest.mark.parametrize(("path", "expected"), [
     ("scripts/ship.py", "true"),
     ("blueprint/config/default.yml", "true"),

@@ -180,7 +180,7 @@ When classification succeeds and identifies code changes, CI runs these checks:
 - A full worker image build and the behavior smoke in `tests/container-smoke.sh`.
 - The harbor checks in WebKit on iPhone and in desktop Chromium.
 
-Each push to an `inf/**` branch also runs `.github/workflows/branch.yml`, which checks the `pr.d/` answers of every commit and runs the container smoke for the paths in `CONTAINER_SMOKE_PATHS` of `scripts/check_pr.py` ([Branch checks on GitHub](../../CONTRIBUTING.md#branch-checks-on-github)).
+Each push to an `inf/**` branch also runs `.github/workflows/branch.yml`, which checks the `pr.d/` answers of every commit, runs the pinned `ratchet check` and runs the container smoke for the paths in `CONTAINER_SMOKE_PATHS` of `scripts/check_pr.py` ([Branch checks on GitHub](../../CONTRIBUTING.md#branch-checks-on-github)).
 
 The `changes` job compares the PR merge commit with its base and outputs `code=true` or `code=false`, and `scope=imessage` or `scope=all`.
 Documentation-only PRs change only root-level `README*` files, files under `docs/` or `changelog.d/`, or `*.md` files at any depth.

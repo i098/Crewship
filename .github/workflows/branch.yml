@@ -35,6 +35,32 @@ jobs:
           sys.exit("\n".join(errors) or None)
           PY
 
+  ratchet:
+    name: branch ratchet
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    env:
+      DO_NOT_TRACK: "1"
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Install the pinned ratchet
+        run: |
+          url=$(jq -er .tools.ratchet.url nix/pkgs/pins.json)
+          digest=$(jq -er .tools.ratchet.sha256 nix/pkgs/pins.json)
+          curl -fsSL --retry 3 "$url" -o "$RUNNER_TEMP/ratchet.tar.gz"
+          echo "$digest  $RUNNER_TEMP/ratchet.tar.gz" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/guards"
+          tar -xzf "$RUNNER_TEMP/ratchet.tar.gz" -C "$RUNNER_TEMP/guards" --strip-components=1 --wildcards 'ratchet-v*/ratchet'
+          echo "$RUNNER_TEMP/guards" >> "$GITHUB_PATH"
+
+      - name: Ratchet check
+        run: ratchet check --ci --base origin/main
+
   changes:
     name: classify branch changes
     runs-on: ubuntu-24.04

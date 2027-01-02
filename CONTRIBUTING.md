@@ -301,6 +301,8 @@ Each push to an `inf/**` branch runs `.github/workflows/branch.yml` with a read-
 
 - `branch answers files` fails when a commit in `origin/main..HEAD` adds no `pr.d/` answers file, or an answers file is incomplete.
   A branch pushed before its answers file is committed shows red.
+- `branch ratchet` runs `ratchet check --ci --base origin/main` with the ratchet that `nix/pkgs/pins.json` pins, as the batch's `quality gate` does.
+  It fails when the branch adds a suppression or a skipped test.
 - `branch image smoke` builds the worker image and runs `tests/container-smoke.sh` when the branch changes `scripts/`, `blueprint/`, `nix/pkgs/`, `Dockerfile`, `.dockerignore`, `.devcontainer/`, `compose.yml`, `ship.sh` or the smoke script.
   Otherwise it is skipped.
 
