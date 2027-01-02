@@ -7,8 +7,8 @@
     },
     {
       "path": "node_modules/axi-sdk-js",
-      "url": "https://registry.npmjs.org/axi-sdk-js/-/axi-sdk-js-0.1.14.tgz",
-      "hash": "sha512-m4zQbGj7+xwOeLDMPhFE/+DGAvtX6tATNcQiBOHXTEoZoolF0jZKpO2gkGdydQ3p8y2gytfr8X3aGvSY9u/flQ=="
+      "url": "https://registry.npmjs.org/axi-sdk-js/-/axi-sdk-js-0.1.15.tgz",
+      "hash": "sha512-Pit9KFlEq1YeKdzkN0+PMHyIarDVgkRLEVHqr/7A4YHbN5COHh7IbDLFfzsd9rfsUPcuBF0OHx1kIonq9PfLOw=="
     },
     {
       "path": "node_modules/proxy-from-env",
@@ -17,8 +17,8 @@
     },
     {
       "path": "node_modules/quota-axi",
-      "url": "https://registry.npmjs.org/quota-axi/-/quota-axi-0.1.76.tgz",
-      "hash": "sha512-nnF31ZtdUq5QbS8RfAixCWsHYFFs8gh3t1rQsDikxCAPDXrNo4zjmvIED6glISo6MM+MYtXh2P7FuUdhAIuX4A=="
+      "url": "https://registry.npmjs.org/quota-axi/-/quota-axi-0.1.77.tgz",
+      "hash": "sha512-BOhvwLC2N3Xk8GIUZilrKXeOX9YqReUsnDaqw8Ka3Tan2LpDt3ixKLwQvyOi2v5rNDJgEp8CHk3szqVs09HCXg=="
     },
     {
       "path": "node_modules/undici",

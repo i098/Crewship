@@ -7,13 +7,13 @@
     },
     {
       "path": "node_modules/axi-sdk-js",
-      "url": "https://registry.npmjs.org/axi-sdk-js/-/axi-sdk-js-0.1.14.tgz",
-      "hash": "sha512-m4zQbGj7+xwOeLDMPhFE/+DGAvtX6tATNcQiBOHXTEoZoolF0jZKpO2gkGdydQ3p8y2gytfr8X3aGvSY9u/flQ=="
+      "url": "https://registry.npmjs.org/axi-sdk-js/-/axi-sdk-js-0.1.15.tgz",
+      "hash": "sha512-Pit9KFlEq1YeKdzkN0+PMHyIarDVgkRLEVHqr/7A4YHbN5COHh7IbDLFfzsd9rfsUPcuBF0OHx1kIonq9PfLOw=="
     },
     {
       "path": "node_modules/gh-axi",
-      "url": "https://registry.npmjs.org/gh-axi/-/gh-axi-0.1.56.tgz",
-      "hash": "sha512-A+jNjDxjd3M9Tk3lKkC0hoEhsHeznzRDTu9v6ny3Dv7pqcvDWmwYur4JTkkX94PJqd8Omt8cOs90dgBAg+gpJg=="
+      "url": "https://registry.npmjs.org/gh-axi/-/gh-axi-0.1.58.tgz",
+      "hash": "sha512-jl2OKgf7BQXZ6Yq0RmYIFTPJIHjuEyyFjK3q4q0WEApzjNApx3ZEZ9wnagD6kea9nrqUex+kduq2hw3RHT3+pA=="
     }
   ],
   "bins": {

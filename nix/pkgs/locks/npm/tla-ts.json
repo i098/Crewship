@@ -1,19 +1,19 @@
 {
   "packages": [
     {
+      "path": "node_modules/@typescript/old",
+      "url": "https://registry.npmjs.org/typescript/-/typescript-6.0.3.tgz",
+      "hash": "sha512-y2TvuxSZPDyQakkFRPZHKFm+KKVqIisdg9/CZwm9ftvKXLP8NRWj38/ODjNbr43SsoXqNuAisEf1GdCxqWcdBw=="
+    },
+    {
       "path": "node_modules/@typescript/typescript6",
       "url": "https://registry.npmjs.org/@typescript/typescript6/-/typescript6-6.0.2.tgz",
       "hash": "sha512-mbCddXd+jm7hfx7w2YU64/Av4/NqqeG3GoRZgxPcgoTxYjhrcfJRw9ULch71SS4G+Q3bOXFhRvPqjguN0Hyp5w=="
     },
     {
-      "path": "node_modules/@typescript/typescript6/node_modules/@typescript/old",
-      "url": "https://registry.npmjs.org/typescript/-/typescript-6.0.3.tgz",
-      "hash": "sha512-y2TvuxSZPDyQakkFRPZHKFm+KKVqIisdg9/CZwm9ftvKXLP8NRWj38/ODjNbr43SsoXqNuAisEf1GdCxqWcdBw=="
-    },
-    {
       "path": "node_modules/tla-ts",
-      "url": "https://registry.npmjs.org/tla-ts/-/tla-ts-0.0.30.tgz",
-      "hash": "sha512-DRAyrE4Uj79apk+lq6QQpd3vK0N9wn+J0ey3Tw/ymlgKibfkxIN+R4LMbQEZ/V7gXH6Bm5pH/fQ8TZsr0UTAQg=="
+      "url": "https://registry.npmjs.org/tla-ts/-/tla-ts-0.0.36.tgz",
+      "hash": "sha512-DVFoAXHwPYGS4xMqweEuHw7ft/PLKFpsirUv8MV9DuoKhM8YYfqQe50kVIXWVhMIFIIu6A52JeP70+1wwKEBVA=="
     }
   ],
   "bins": {
