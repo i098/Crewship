@@ -14,7 +14,7 @@ const fs = require('node:fs'), vm = require('node:vm');
 const assert = require('node:assert/strict');
 const element = {
   hidden: false, classList: { add() {}, remove() {}, toggle() {} }, focus() {}, addEventListener() {}, replaceChildren() {},
-  firstElementChild: {}, clientWidth: 600, clientHeight: 400,
+  firstElementChild: {style: {}}, clientWidth: 600, clientHeight: 400,
   style: {setProperty() {}}, replaceChildren() {},
   getContext: () => ({setTransform() {}, fillRect() {}, measureText: () => ({width: 6})})
 };
@@ -28,7 +28,7 @@ const context = vm.createContext({
     fonts: { load: () => Promise.resolve(), ready: Promise.resolve() }},
   matchMedia: () => ({matches: false, addEventListener() {}}),
   getComputedStyle: () => ({getPropertyValue: () => 'monospace'}),
-  devicePixelRatio: 1, innerWidth: 600, performance: {now: () => 0},
+  devicePixelRatio: 1, innerWidth: 600, performance: {now: () => 0}, setTimeout: run => run(), clearTimeout() {},
   IntersectionObserver: class {observe() {}}, ResizeObserver: class {observe() {}},
   requestAnimationFrame() {}, console, window: {}, assert, addEventListener() {}, removeEventListener() {}
 });
@@ -61,6 +61,182 @@ assert.deepEqual([bob, rc, rs], motion, 'building routes must not change the vis
 const cached = approachGraph;
 approach([5, 19.6], [-5, 19.6]);
 assert.equal(approachGraph, cached, 'later walks must reuse the graph');
+"""
+    )
+
+
+_DEFERRED_ROUTES = r"""
+const queue = [];
+let clock = 0;
+setTimeout = run => queue.push(run);
+clearTimeout = id => { if (id) queue[id - 1] = () => {}; };
+performance.now = () => clock++;
+const drain = () => { let turns = 0; for (let i = 0; i < queue.length; i++, turns++) queue[i](); queue.length = 0; return turns; };
+const stand = () => Object.assign(me, {x: SX, z: 3.6, eye: floorAt(SX, 3.6) + 1.6});
+"""
+
+
+def test_first_map_walk_builds_its_links_in_slices_without_blocking_input():
+    """Issue 2019: the first map walk must not block input."""
+    _run_ship_scene(
+        _DEFERRED_ROUTES
+        + r"""
+stand();
+const goal = standFor(anchors.how);
+go('how');
+assert.equal(approachGraph, undefined, 'the key press must return before the links are built');
+assert.equal(walkPath.length, 0);
+const pending = window.harbor.player;
+assert.equal(pending.to, 'how', 'the walking bar must show while the links build');
+assert.deepEqual(pending.path.at(-1), goal, 'the pending walk must end at the stand');
+assert(drain() > 1, 'the link build must yield between slices');
+const sliced = {path: walkPath, edges: approachGraph.edges};
+assert(sliced.path.length, 'the walk must start once the links are ready');
+assert.deepEqual(sliced.edges, rebuildRoutes().edges, 'slicing must keep the graph and its edge order');
+assert.deepEqual(window.harbor.player.path, sliced.path.map(([x, z]) => [x, z]));
+stand();
+go('how');
+assert.deepEqual(walkPath, sliced.path, 'a cached graph must give the same path');
+"""
+    )
+
+
+def test_input_during_the_link_build_cancels_the_pending_walk():
+    """Issue 2019: superseded walks must be cancelled."""
+    _run_ship_scene(
+        _DEFERRED_ROUTES
+        + r"""
+for (const cancel of [
+  () => { pressKey('tl', 0); step(0.02); liftKey('tl', 20); },
+  () => releaseInput(),
+  () => stopWalk(),
+  () => window.harbor.stop(),
+  () => window.harbor.jump('how'),
+  () => { crossInto(CABIN, {x: 0, z: 0.8, yaw: 0}); crossInto(null, {x: SX, z: 3.6, yaw: 0}); },
+]) {
+  approachGraph = undefined;
+  stand();
+  go('how');
+  assert.equal(window.harbor.player.to, 'how', 'the walk is pending before it starts');
+  cancel();
+  assert.equal(window.harbor.player.to, null, 'a cancelled walk must leave no pending place');
+  drain();
+  assert.equal(walkPath.length, 0, 'a cancelled walk must not start later');
+}
+"""
+    )
+
+
+def test_the_route_builder_works_without_browser_timers():
+    """Issue 2019: the places test harness has no setTimeout or clearTimeout."""
+    _run_ship_scene(
+        r"""
+setTimeout = undefined;
+clearTimeout = undefined;
+Object.assign(me, {x: SX, z: 3.6, eye: floorAt(SX, 3.6) + 1.6});
+const goal = standFor(anchors.how);
+go('how');
+assert.equal(walkTo, 'how', 'the walk must be ready without timers');
+assert.deepEqual(walkPath.at(-1), goal, 'the walk must end at the stand');
+assert((approachGraph?.edges?.length ?? 0) > 0, 'the graph must be built');
+"""
+    )
+
+
+def test_arrow_taps_released_between_frames_still_move_once():
+    """Issue 2019: no short arrow tap may be lost when frames are slow."""
+    _run_ship_scene(
+        r"""
+const yaw = me.yaw;
+pressKey('tr', 1000);
+liftKey('tr', 1060);
+step(0.1);
+assert(Math.abs(me.yaw - yaw - 1.9 * 0.06) < 1e-9, 'a 60 ms tap must turn for 60 ms');
+step(0.1);
+assert(Math.abs(me.yaw - yaw - 1.9 * 0.06) < 1e-9, 'a tap must be consumed once');
+pressKey('tl', 2000);
+step(0.02);
+liftKey('tl', 2060);
+step(0.1);
+assert(Math.abs(me.yaw - yaw - 1.9 * 0.04) < 1e-9, 'a press a frame already saw must not be replayed');
+pressKey('tr', 3000);
+liftKey('tr', 3060);
+releaseInput();
+step(0.1);
+assert(Math.abs(me.yaw - yaw - 1.9 * 0.04) < 1e-9, 'a menu or blur must drop unconsumed taps');
+"""
+    )
+
+
+_SEEDED = r"""
+let seed = 568;
+const random = n => (seed = (seed * 48271) % 2147483647) % n;
+"""
+
+
+def test_every_tap_sequence_turns_once_for_the_time_the_key_was_down():
+    """Issue 2019: no short arrow tap may be lost, whatever the frame timing."""
+    _run_ship_scene(
+        _SEEDED
+        + r"""
+for (let run = 0; run < 2000; run++) {
+  releaseInput();
+  const held = new Map(), owed = {tl: 0, tr: 0};
+  let at = 1000, want = me.yaw;
+  const trace = [];
+  for (let op = 0; op < 30; op++) {
+    at += 1 + random(80);
+    const k = random(2) ? 'tr' : 'tl', kind = random(10);
+    trace.push(kind, k, at);
+    if (kind < 3) {
+      if (!held.has(k)) held.set(k, {at, seen: false});
+      pressKey(k, at);
+    } else if (kind < 6) {
+      const press = held.get(k);
+      if (press && !press.seen) owed[k] += at - press.at;
+      held.delete(k);
+      liftKey(k, at);
+    } else if (kind < 9) {
+      const dt = (1 + random(150)) / 1000;
+      const time = key => held.has(key) ? dt : Math.min(owed[key], 100) / 1000;
+      want += 1.9 * (time('tr') - time('tl'));
+      for (const press of held.values()) press.seen = true;
+      owed.tl = owed.tr = 0;
+      step(dt);
+    } else {
+      held.clear();
+      owed.tl = owed.tr = 0;
+      releaseInput();
+    }
+    assert(Math.abs(me.yaw - want) < 1e-9, `run ${run}: ${trace}`);
+  }
+}
+"""
+    )
+
+
+def test_cancelled_walks_never_start_however_the_link_build_is_sliced():
+    """Issue 2019: superseded walks must be cancelled and the graph kept the same."""
+    _run_ship_scene(
+        _DEFERRED_ROUTES
+        + _SEEDED
+        + r"""
+performance.now = () => clock += 1 + random(4);
+const runSlice = () => { const next = queue.shift(); if (next) next(); };
+let cancels = 0;
+while (!approachGraph) {
+  stand();
+  go(random(2) ? 'how' : 'spyglass');
+  for (let i = random(60); i && !approachGraph; i--) runSlice();
+  if (approachGraph) break;
+  stopWalk();
+  cancels++;
+  drain();
+  assert.equal(walkPath.length, 0, 'a cancelled walk must not start');
+}
+assert(cancels > 20, `only ${cancels} cancels reached the build`);
+const sliced = approachGraph.edges;
+assert.deepEqual(sliced, rebuildRoutes().edges, 'cancels and slice sizes must keep the graph');
 """
     )
 
