@@ -120,6 +120,7 @@ let
     "crew-key-sweep.timer"
   ];
   keySweepSkipPaths = lib.filter (s: s != "") (lib.splitString "\n" (builtins.readFile ../../blueprint/maintenance/key-sweep/skip.list));
+  keySweepDisks = lib.unique ([ "/" agentCfg.workDir ] ++ lib.optional (cs.doc.data_dir != "") cs.doc.data_dir);
 
   sentruxPluginsCfg = config.crewship.sentruxPlugins;
   sentruxPluginsStaged = sentruxPluginsCfg.enable && !cs.doc.start_services;
@@ -181,17 +182,15 @@ let
   keySweepLib = pkgs.runCommand "crew-key-sweep-lib" { } ''
     mkdir -p $out
     ln -s ${pkgs.gitleaks}/bin/gitleaks $out/gitleaks
-    install -m 755 ${../../blueprint/maintenance/key-sweep/crew-key-sweep.sh} $out/crew-key-sweep.sh
+    install -m 755 ${../../blueprint/maintenance/key-sweep/crew-key-sweep.py} $out/crew-key-sweep.py
     install -m 755 ${../../blueprint/maintenance/key-sweep/crew-key-sweep-excludes} $out/crew-key-sweep-excludes
     install -m 755 ${../../blueprint/maintenance/key-sweep/crew-key-sweep-start} $out/crew-key-sweep-start
     install -m 644 ${../../blueprint/maintenance/key-sweep/gitleaks.toml} $out/gitleaks.toml
     install -m 644 ${../../blueprint/maintenance/key-sweep/report.tmpl} $out/report.tmpl
     install -m 644 ${../../blueprint/maintenance/key-sweep/skip.list} $out/skip.list
     install -m 644 ${../../blueprint/maintenance/key-sweep/excludes.rules} $out/excludes.rules
-  '';
-  keySweepRun = pkgs.writeShellScript "crew-key-sweep-run" ''
-    export PATH=${lib.makeBinPath [ pkgs.coreutils pkgs.findutils pkgs.gnugrep pkgs.gnused pkgs.gawk pkgs.getent pkgs.bash ]}:$PATH
-    exec ${pkgs.bash}/bin/bash ${keySweepLib}/crew-key-sweep.sh run "$@"
+    cat ${../../blueprint/maintenance/key-sweep/expected.list} ${pkgs.writeText "crew-key-sweep-expected" (lib.concatMapStrings (row: "${row}\n") keySweepCfg.expected)} > $out/expected.list
+    ${pkgs.python3}/bin/python3 -I $out/crew-key-sweep.py check-lists $out
   '';
   keySweepStart = pkgs.writeShellScript "crew-key-sweep-start" ''
     export PATH=${lib.makeBinPath [ pkgs.coreutils pkgs.systemd pkgs.bash ]}:$PATH
@@ -724,7 +723,7 @@ in
         restartIfChanged = false;
         serviceConfig = {
           Type = "oneshot";
-          ExecStart = "${keySweepRun}";
+          ExecStart = "${pkgs.python3}/bin/python3 -I ${keySweepLib}/crew-key-sweep.py run";
           SyslogIdentifier = "crew-key-sweep";
           StateDirectory = "crew-key-sweep";
           StateDirectoryMode = "0700";
@@ -739,9 +738,14 @@ in
           ProtectKernelTunables = true;
           ProtectKernelModules = true;
           ProtectControlGroups = true;
+          LimitCORE = 0;
+          Environment = "GOMAXPROCS=4";
           Nice = 19;
-          IOSchedulingClass = "idle";
-          TimeoutStartSec = "6h";
+          IOSchedulingClass = "best-effort";
+          IOSchedulingPriority = 7;
+          IOReadBandwidthMax = map (disk: "${disk} 100M") keySweepDisks;
+          IOReadIOPSMax = map (disk: "${disk} 1000") keySweepDisks;
+          TimeoutStartSec = "20h";
           CPUQuota = "400%";
           CPUWeight = 50;
           InaccessiblePaths = map (p: "-${p}") keySweepSkipPaths;

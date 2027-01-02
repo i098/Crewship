@@ -1,15 +1,19 @@
 """Behavior tests for blueprint/maintenance/key-sweep.
 
-Intent source: CREW-342 and SCR-3657. Crewship installs the daily key sweep with
-the agents limits and generated build-cache exclusions, while the rules still
-scan home folders, configuration, logs and services and find a planted key.
+Intent source: CREW-342, SCR-3657 and SCR-4422. The daily sweep scans home
+folders, configuration, logs and services but not generated build caches or
+skipped folders, alerts once for each new likely key, names the place and never
+the key, and stays quiet for a listed key in its owner-only place.
 """
 
 from __future__ import annotations
 
+import grp
 import os
+import pwd
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -24,6 +28,7 @@ DECOYS = [
     "/opt/secrets",
 ]
 KEY = "ghp_" + "Rk7mQ2vX9pLc4TfW8nYb3HsJ6dGa1ZeU5oKi"
+OTHER_KEY = "ghp_" + "Wd2nHq8sLx5Pv3Kt7Jm1Bc9Fz4Gr6Ya0UeNo"
 
 
 def _gitleaks() -> str | None:
@@ -66,15 +71,35 @@ def _generate(tmp_path: Path, rules_text: str) -> tuple[list[str], subprocess.Co
     return paths, result
 
 
-def _install_lib(tmp_path: Path) -> Path:
+def _install_lib(tmp_path: Path, expected: str = "", skipped: tuple[Path, ...] = ()) -> Path:
     gitleaks = _gitleaks()
     assert gitleaks is not None
     lib = tmp_path / "lib"
     lib.mkdir()
-    for name in ("crew-key-sweep.sh", "gitleaks.toml", "report.tmpl", "skip.list"):
+    for name in ("crew-key-sweep.py", "gitleaks.toml", "report.tmpl", "skip.list"):
         shutil.copy(SWEEP_DIR / name, lib / name)
+    with (lib / "skip.list").open("a", encoding="utf-8") as skips:
+        skips.writelines(f"{path}\n" for path in skipped)
+    (lib / "expected.list").write_text(expected, encoding="utf-8")
     (lib / "gitleaks").symlink_to(gitleaks)
     return lib
+
+
+def _sweep(lib: Path, root: Path) -> tuple[subprocess.CompletedProcess[str], list[str]]:
+    state = lib.parent / "state"
+    state.mkdir(exist_ok=True)
+    result = subprocess.run(
+        [sys.executable, "-I", str(lib / "crew-key-sweep.py"), "run", str(root)],
+        env={"PATH": host_path(), "STATE_DIRECTORY": str(state)},
+        capture_output=True,
+        text=True,
+        timeout=120,
+        check=False,
+    )
+    output = result.stdout + result.stderr
+    kept = output + "".join(path.read_bytes().decode(errors="replace") for path in state.iterdir())
+    assert KEY not in kept and OTHER_KEY not in kept
+    return result, result.stdout.splitlines()
 
 
 def test_excludes_expand_rules_each_start_and_keep_home_config_logs_and_services(tmp_path: Path) -> None:
@@ -127,7 +152,7 @@ def test_excludes_expand_rules_each_start_and_keep_home_config_logs_and_services
 
 
 @needs_gitleaks
-def test_sweep_still_scans_home_config_logs_services_and_finds_planted_key(tmp_path: Path) -> None:
+def test_sweep_finds_planted_keys_and_alerts_once_for_each_new_value(tmp_path: Path) -> None:
     tree = tmp_path / "tree"
     targets = [
         tree / "home/crew/notes/token.txt",
@@ -135,63 +160,63 @@ def test_sweep_still_scans_home_config_logs_services_and_finds_planted_key(tmp_p
         tree / "var/log/app.log",
         tree / "etc/systemd/system/demo.service",
     ]
-    for target in targets:
+    excluded_cache = tree / "srv/crew-worktrees/worker-1/cache.txt"
+    skipped = tree / "opt/hidden"
+    for target in [*targets, excluded_cache, skipped / "secret.env"]:
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(f"GH_TOKEN={KEY}\n", encoding="utf-8")
-    excluded_cache = tree / "srv/crew-worktrees/worker-1/cache.txt"
-    excluded_cache.parent.mkdir(parents=True)
-    excluded_cache.write_text(f"GH_TOKEN={KEY}\n", encoding="utf-8")
-
     excluded_paths, _ = _generate(tmp_path, _prefixed_rules(tree))
-    visible = tmp_path / "visible"
-    shutil.copytree(tree, visible)
-    for path in excluded_paths:
-        candidate = Path(path)
-        if candidate == tree or candidate == visible:
-            continue
-        try:
-            relative = candidate.relative_to(tree)
-        except ValueError:
-            continue
-        drop = visible / relative
-        if drop.is_dir():
-            shutil.rmtree(drop)
-        elif drop.exists() or drop.is_symlink():
-            drop.unlink()
+    for path in map(Path, excluded_paths):
+        if path.is_relative_to(tree) and path.is_dir():
+            shutil.rmtree(path)
 
-    expected = [str(visible / target.relative_to(tree)) for target in targets]
-    lib = _install_lib(tmp_path)
-    state = tmp_path / "state"
-    state.mkdir()
-    result = subprocess.run(
-        ["bash", str(lib / "crew-key-sweep.sh"), "run", str(visible)],
-        env={"PATH": host_path(), "STATE_DIRECTORY": str(state)},
-        capture_output=True,
-        text=True,
-        timeout=120,
-        check=False,
-    )
-    assert result.returncode == 0, result.stderr
-    lines = result.stdout.splitlines()
-    found = lines[:]
-    reported = sorted(
-        line.split('plain-text key: "', 1)[1].split('" line ', 1)[0]
-        for line in found
-        if line.startswith("<4>plain-text key: ")
-    )
-    assert reported == []
-    assert "<1>plain-text keys found: 4" in lines
-    assert any(
-        line.startswith("<6>sweep end targets=") and line.endswith("errors=0")
-        for line in lines
-    )
-    assert not any(path in result.stdout for path in expected)
-    combined = result.stdout + result.stderr + "\n".join(
-        path.read_text(encoding="utf-8") for path in state.iterdir()
-    )
-    assert KEY not in combined
-    findings = (state / "check-findings.tsv").read_text(encoding="utf-8")
-    assert str(visible / excluded_cache.relative_to(tree)) not in findings
+    lib = _install_lib(tmp_path, skipped=(skipped,))
+    result, lines = _sweep(lib, tree)
+    assert result.returncode == 0, result.stdout + result.stderr
+    alerts = [line for line in lines if line.startswith("<1>")]
+    assert len(alerts) == 1
+    assert alerts[0] in {f'<1>new likely keys: 1; "{target}" line 1 rule github-pat' for target in targets}
+    listed = (lib.parent / "state" / "check-findings.tsv").read_text(encoding="utf-8").splitlines()
+    assert sorted(row.split("\t")[2] for row in listed) == sorted(f'"{target}"' for target in targets)
+
+    _, again = _sweep(lib, tree)
+    assert again == ["<6>sweep read 4 files and scanned the 0 with new content; 1 different likely keys in 4 findings"]
+
+    (tree / "home/crew/new.env").write_text(f"GH_TOKEN={OTHER_KEY}\n", encoding="utf-8")
+    _, later = _sweep(lib, tree)
+    assert [line for line in later if line.startswith("<1>")] == [
+        f'<1>new likely keys: 1; "{tree}/home/crew/new.env" line 1 rule github-pat'
+    ]
+
+
+@needs_gitleaks
+def test_listed_key_is_quiet_only_in_its_owner_only_place(tmp_path: Path) -> None:
+    tree = tmp_path / "tree"
+    home = tree / "home.json"
+    tree.mkdir()
+    home.write_text(f'{{"token":"{KEY}"}}\n', encoding="utf-8")
+    home.chmod(0o600)
+    owner = pwd.getpwuid(os.getuid()).pw_name
+    group = grp.getgrgid(os.getgid()).gr_name
+    lib = _install_lib(tmp_path, expected=f"^{tree}/home\\.json$\tgithub-pat\t{owner}\t{group}\t600\n")
+
+    _, lines = _sweep(lib, tree)
+    assert not [line for line in lines if line.startswith("<1>")]
+    home.chmod(0o644)
+    _, lines = _sweep(lib, tree)
+    assert [line for line in lines if line.startswith("<1>")] == [
+        f'<1>new likely keys: 1; "{home}" line 1 rule github-pat'
+    ]
+
+
+def test_sweep_does_not_run_without_all_three_skipped_folders(tmp_path: Path) -> None:
+    lib = tmp_path / "lib"
+    lib.mkdir()
+    shutil.copy(SWEEP_DIR / "crew-key-sweep.py", lib / "crew-key-sweep.py")
+    (lib / "skip.list").write_text("\n".join(DECOYS[:2]) + "\n", encoding="utf-8")
+    result, _ = _sweep(lib, tmp_path)
+    assert result.returncode == 1
+    assert result.stdout == "<3>sweep did not run: skip.list does not name all three decoys\n"
 
 
 def test_start_keeps_decoys_and_starts_service_when_an_excluded_path_is_missing(tmp_path: Path) -> None:

@@ -275,7 +275,10 @@ The list holds only keys, task ids and close times.
 Set `crewship.tmpInodeGuard.enable = false` and switch to disable and remove the Nix-managed guard.
 
 On the `agents` profile, `crewship.keySweep.enable` installs `crew-key-sweep.service`, `crew-key-sweep-start.service`, the daily `crew-key-sweep.timer`, `/usr/local/lib/crew-key-sweep`, and `/usr/local/share/crew-key-sweep/UNDO`.
-The sweep runs with `CPUQuota=400%`, `CPUWeight=50`, `TimeoutStartSec=6h`, `Nice=19`, and `IOSchedulingClass=idle`.
+The sweep scans home folders, `/etc`, `/srv` and `/var/log` with gitleaks, scans only new content, and alerts once for each new likely key. An alert names the place and never the key.
+It never opens the folders in `blueprint/maintenance/key-sweep/skip.list`.
+A known key in its owner-only place stays quiet: the shipped `expected.list` holds operating system places, and `crewship.keySweep.expected` adds the host's own rows (path regex, rule, owner, group and octal mode, separated by tabs).
+The sweep runs with `CPUQuota=400%`, `CPUWeight=50`, `TimeoutStartSec=20h`, `Nice=19`, `IOSchedulingClass=best-effort`, and at most 100 MB and 1,000 reads a second for each of `/`, the agent work folder and `data_dir`.
 Before each run, `crew-key-sweep-start.service` expands `blueprint/maintenance/key-sweep/excludes.rules` into `InaccessiblePaths` drop-ins for build caches, copied sources, and per-task folders, and missing paths do not stop the sweep.
 Set `crewship.keySweep.enable = false` and switch to disable and remove the Nix-managed sweep.
 
