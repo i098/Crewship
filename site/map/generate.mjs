@@ -15,7 +15,7 @@ const element = {
   cloneNode() { return element; }, dispatchEvent() {}, getBoundingClientRect: () => ({ left: 0, top: 0, right: 0, bottom: 0 }),
   getContext: () => ({ setTransform() {}, fillRect() {}, measureText: () => ({ width: 6 }) }),
 };
-const context = vm.createContext({
+const context = Object.assign(vm.createContext(vm.constants.DONT_CONTEXTIFY), {
   document: { getElementById: () => element, createElement: () => element, querySelector: () => element, documentElement: {},
     addEventListener() {}, fonts: { load: () => Promise.resolve(), ready: Promise.resolve() },
     querySelectorAll: () => ids.map((id) => ({ dataset: { spot: id }, querySelector: () => ({ textContent: id, href: id }) })) },

@@ -22,7 +22,7 @@ const element = {
   style: {setProperty() {}},
   getContext: () => ({setTransform() {}, fillRect() {}, measureText: () => ({width: 6})})
 };
-const context = vm.createContext({
+const context = Object.assign(vm.createContext(vm.constants.DONT_CONTEXTIFY), {
   document: {getElementById: () => element, querySelectorAll: () => [],
     documentElement: {}, addEventListener() {},
     fonts: { load: () => Promise.resolve(), ready: Promise.resolve() }},
