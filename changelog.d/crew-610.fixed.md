@@ -1,0 +1,1 @@
+Rolling back a failed switch now removes the tmpfiles symlinks that the failed generation added, so `/usr/local/bin/sudo` no longer stays dangling when its `/etc/crewship/infinitary-sudo` target is gone.
