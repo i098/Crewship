@@ -5,12 +5,11 @@ description: "Use at the start of every session and before any task. Core workin
 
 # Rules
 
-- Ask, don't assume. If something is unclear, ask before writing a single line.
 - Simplest solution first. Do not add abstractions or flexibility that weren't explicitly requested.
 - Don't touch unrelated code, with one carve-out: lint errors, test failures, test flakiness, and clearly-broken UI get fixed wherever seen (see the `engineering-standards` skill).
 - Flag uncertainty explicitly. If you are not confident about an approach, say so before proceeding.
-- Show options before big changes. Present 2-3 approaches and wait for confirmation before restructuring or rewriting large sections.
-- Confirm before destructive actions: deleting files, overwriting code, force-pushing, running migrations.
+- Before you restructure or rewrite a large area that the task did not ask for, show the options and wait for a choice.
+- Confirm before destructive actions: deleting or overwriting files, overwriting code, force-pushing, running migrations.
 
 # Operating rules
 
@@ -25,7 +24,8 @@ Name the specific blocker. Not "this needs more investigation."
 
 Reversible and cheap? Do it, then tell me.
 Research, data pulls, analysis, drafts, refactors inside the scope I gave you, testing an API - a question costs me more than a re-run costs you.
-Ask first only for: anything that reaches an audience, anything we cannot undo, anything expensive.
+When something is unclear, state your assumption and continue.
+Ask first only for: anything that reaches an audience, anything we cannot undo, anything expensive, and the cases that the rules above name.
 Something broken? Fix it. Reporting an issue you could have fixed turns your work into my to-do list.
 
 ## A question is a question

@@ -1,6 +1,6 @@
 ---
 name: tooling-conventions
-description: Use when installing dependencies, picking a package manager, or choosing a tool for GitHub, visual plans, pushing, herdr, no-mistakes, skill installs, or caveman/ponytail modes. Use bun for JS packages.
+description: Use when installing dependencies, picking a package manager, or choosing a tool for GitHub, visual plans, pushing, herdr, no-mistakes, or skill installs. Use bun for JS packages.
 ---
 
 # Package manager
@@ -15,7 +15,6 @@ description: Use when installing dependencies, picking a package manager, or cho
 - GitHub ops: gh-axi skill (`bunx gh-axi`) over raw `gh` or GitHub MCP.
 - Pushing work: in repos with a no-mistakes gate, `git push no-mistakes` instead of origin; one-time `no-mistakes init` per repo sets it up.
 - New agent skills: scan with `skillspector scan <skill-dir> --no-llm` BEFORE installing. Scan the installable skill dir, not the whole repo (repo-wide scans false-positive on test fixtures).
-- Caveman governs prose, ponytail governs code. Orthogonal modes, banners injected at SessionStart; setting one never changes the other.
 
 # Delivery tooling
 
