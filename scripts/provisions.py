@@ -250,7 +250,15 @@ def platform_key():
     return "linux-" + machine
 
 
-class RateLimited(ValueError):
+class SourceFetchError(ValueError):
+    def __init__(self, message, *, url="", status=None, attempts=1):
+        super().__init__(message)
+        self.url = url
+        self.status = status
+        self.attempts = attempts
+
+
+class RateLimited(SourceFetchError):
     """The GitHub API refused a lookup for the request budget (HTTP 403 or 429)."""
 
 
@@ -276,13 +284,21 @@ def fetch_page(url, what):
                 or attempt == DOWNLOAD_ATTEMPTS
             ):
                 if isinstance(error, urllib.error.HTTPError):
-                    failure = RateLimited if github and status in (403, 429) else ValueError
+                    failure = (
+                        RateLimited if github and status in (403, 429) else SourceFetchError
+                    )
                     raise failure(
                         f"cannot resolve the latest {what} from {url} after {attempt} attempt(s) "
-                        f"(HTTP {error.code}); if rate limited, set GITHUB_TOKEN and re-run"
+                        f"(HTTP {error.code}); if rate limited, set GITHUB_TOKEN and re-run",
+                        url=url,
+                        status=error.code,
+                        attempts=attempt,
                     ) from None
-                raise ValueError(
-                    f"cannot resolve the latest {what} from {url} after {attempt} attempt(s): {error}"
+                raise SourceFetchError(
+                    f"cannot resolve the latest {what} from {url} after {attempt} attempt(s): {error}",
+                    url=url,
+                    status=None,
+                    attempts=attempt,
                 ) from error
             time.sleep(attempt)
 
