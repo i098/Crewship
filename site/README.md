@@ -6,7 +6,9 @@ The home page keeps its product summary, About link, and Docs link in the HTML.
 The start menu also links to the documentation.
 The static [About page](public/about.html), served at `/about`, explains the product and links to setup and safety guides.
 The static What's new page, served at `/changelog`, is built by `build.py` from the `changelog.d/` fragments and the released versions in `CHANGELOG.md`.
+It opens the newest version and filters the changes by kind.
 The `/docs` index and guides are readable without JavaScript and are built from the repository's Markdown sources.
+`GUIDE_GROUPS` in `build.py` sorts the guides into six groups; a guide it does not name lands in the last one.
 
 The harbor is rendered natively: one plain JavaScript file, `public/harbor.js`, draws on a 2D canvas.
 There is no 3D engine, no WebGL and no model files.
@@ -164,7 +166,11 @@ The page uses plain HTML, CSS and JavaScript in `public/`, with no runtime depen
 Nothing here reaches a Crewship host or worker image: `.dockerignore` excludes `site/`, and the playbook never copies it.
 `tests/test_harbor_isolation.py` checks both.
 
-## The new look (switched off)
+## The new look
+
+About, Docs, What's new, How and the not-found page use the look now; the home page does not yet.
+They share [pages.css](public/pages.css) and one page bar, which `build.py` puts in place of the empty `<header class="bar">`.
+[pages.js](public/pages.js) runs the two filters; without scripts every guide and change shows.
 
 [look.css](public/look.css) holds the colors, letters, spacing steps and motion times of the nautical chart look.
 Put the `cs` class on the root of each new part.

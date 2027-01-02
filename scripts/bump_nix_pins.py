@@ -12,6 +12,7 @@ import argparse
 import base64
 import datetime as dt
 import hashlib
+import http.client
 import io
 import json
 import os
@@ -21,7 +22,9 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import time
 import tomllib
+import urllib.error
 import urllib.parse
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
@@ -40,6 +43,9 @@ FORGEJO_KEY_URL = f"https://keys.openpgp.org/vks/v1/by-fingerprint/{FORGEJO_KEY_
 TSLP_REPO = "xberg-io/tree-sitter-language-pack"
 DEFAULT_MIN_AGE_HOURS = 72.0
 DEFAULT_PLATFORM = "linux-x86_64"
+TRANSIENT_HTTP_STATUSES = frozenset({403, 408, 429, 500, 502, 503, 504})
+SITE_RETRY_ATTEMPTS = 3
+SITE_RETRY_BACKOFF_SECONDS = 2.0
 BLAZE_PINNED_TAG = "v0.20261105.4"
 BLAZE_OFFLINE_REPO = "indexable-inc/blaze"
 BLAZE_OFFLINE_ASSET = "blaze-v{v}-x86_64-unknown-linux-gnu.tar.gz"
@@ -646,10 +652,20 @@ def _resolve_forgejo(
 def _resolve_rustup_init(
     now: dt.datetime, platform_key: str, min_age_hours: float
 ) -> dict[str, Any] | None:
-    req = urllib.request.Request("https://static.rust-lang.org/rustup/release-stable.toml")
-    with urllib.request.urlopen(req, timeout=60) as resp:
-        last_mod = resp.headers.get("Last-Modified")
-        toml = resp.read().decode()
+    manifest_url = "https://static.rust-lang.org/rustup/release-stable.toml"
+    req = urllib.request.Request(manifest_url)
+    try:
+        with urllib.request.urlopen(req, timeout=60) as resp:
+            last_mod = resp.headers.get("Last-Modified")
+            toml = resp.read().decode()
+    except (OSError, http.client.IncompleteRead) as exc:
+        status = exc.code if isinstance(exc, urllib.error.HTTPError) else None
+        raise provisions.SourceFetchError(
+            f"cannot resolve the latest rustup-init metadata from {manifest_url}: {exc}",
+            url=manifest_url,
+            status=status,
+            attempts=1,
+        ) from exc
     if not last_mod:
         raise ValueError("rustup-init release-stable.toml response missing Last-Modified header")
     pub = dt.datetime.strptime(last_mod, "%a, %d %b %Y %H:%M:%S %Z").replace(tzinfo=dt.timezone.utc)
@@ -1203,19 +1219,75 @@ def format_bump_pr_body(changed: list[dict[str, str]], tracking_issue: int) -> s
     )
 
 
+def _is_site_unavailable(exc: BaseException) -> bool:
+    if isinstance(exc, provisions.SourceFetchError):
+        return exc.status is None or exc.status in TRANSIENT_HTTP_STATUSES
+    if isinstance(exc, urllib.error.HTTPError):
+        return exc.code in TRANSIENT_HTTP_STATUSES
+    return isinstance(
+        exc,
+        (urllib.error.URLError, TimeoutError, ConnectionError, http.client.IncompleteRead),
+    )
+
+
+def _resolve_one_with_retry(
+    tool: str,
+    now: dt.datetime,
+    platform_key: str,
+    min_age_hours: float,
+    existing: dict[str, Any] | None,
+    *,
+    verify_gpg: bool,
+    ignore_pin_lock: bool,
+    dry_run: bool = False,
+) -> dict[str, Any] | None:
+    for attempt in range(1, SITE_RETRY_ATTEMPTS + 1):
+        try:
+            return resolve_one(
+                tool,
+                now,
+                platform_key,
+                min_age_hours,
+                existing,
+                verify_gpg=verify_gpg,
+                ignore_pin_lock=ignore_pin_lock,
+                dry_run=dry_run,
+            )
+        except Exception as exc:
+            already_exhausted = (
+                isinstance(exc, provisions.SourceFetchError)
+                and exc.attempts >= SITE_RETRY_ATTEMPTS
+            )
+            if not _is_site_unavailable(exc) or attempt == SITE_RETRY_ATTEMPTS or already_exhausted:
+                raise
+            time.sleep(SITE_RETRY_BACKOFF_SECONDS * attempt)
+    raise AssertionError("unreachable")
+
+
 def _record_resolved(
-    results: list[tuple[str, dict[str, Any] | None, str | None]],
+    results: list[tuple[str, dict[str, Any] | None, Exception | str | None]],
     tools_map: dict[str, Any],
     min_age_hours: float,
 ) -> dict[str, list[Any]]:
-    """Sort resolver results into changed, unchanged, skipped and errors, updating tools_map."""
+    """Sort resolver results into changed, unchanged, skipped, warnings and errors, updating tools_map."""
     changed: list[dict[str, str]] = []
     unchanged: list[str] = []
     skipped: list[dict[str, str]] = []
+    warnings: list[dict[str, str]] = []
     errors: list[dict[str, str]] = []
     for name, resolved, err in results:
         if err is not None:
-            errors.append({"tool": name, "error": err})
+            if (
+                isinstance(err, BaseException)
+                and _is_site_unavailable(err)
+                and tools_map.get(name) is not None
+            ):
+                prev_ver = tools_map[name].get("version", "<unknown>")
+                msg = f"preserved prior pin {prev_ver}: {err}"
+                warnings.append({"tool": name, "warning": msg})
+                print(f"bump_nix_pins: WARNING {name}: {msg}", file=sys.stderr)
+                continue
+            errors.append({"tool": name, "error": str(err)})
             print(f"bump_nix_pins: ERROR {name}: {err}", file=sys.stderr)
             continue
         if resolved is None:
@@ -1249,7 +1321,13 @@ def _record_resolved(
                 }
             )
             tools_map[name] = resolved
-    return {"changed": changed, "unchanged": unchanged, "skipped": skipped, "errors": errors}
+    return {
+        "changed": changed,
+        "unchanged": unchanged,
+        "skipped": skipped,
+        "warnings": warnings,
+        "errors": errors,
+    }
 
 
 def _write_archive_cargo_lock(entry: dict[str, Any], dest: Path) -> None:
@@ -1318,9 +1396,9 @@ def bump_pins(
     tools_map: dict[str, Any] = dict(doc.get("tools") or {})
     targets = only if only else [n for n in all_tool_names() if n not in OWN_LANE]
 
-    def _worker(name: str) -> tuple[str, dict[str, Any] | None, str | None]:
+    def _worker(name: str) -> tuple[str, dict[str, Any] | None, Exception | None]:
         try:
-            res = resolve_one(
+            res = _resolve_one_with_retry(
                 name,
                 now,
                 platform_key,
@@ -1332,7 +1410,7 @@ def bump_pins(
             )
             return name, res, None
         except Exception as exc:  # noqa: BLE001
-            return name, None, str(exc)
+            return name, None, exc
 
     with ThreadPoolExecutor(max_workers=4) as pool:
         results = list(pool.map(_worker, targets))
@@ -1369,6 +1447,7 @@ def bump_pins(
         "refit": sorted(refit_files),
         "unchanged": sorted(report["unchanged"]),
         "skipped": report["skipped"],
+        "warnings": report["warnings"],
         "errors": report["errors"],
     }
 
@@ -1416,6 +1495,13 @@ def main(argv: list[str] | None = None) -> int:
         )
     print(json.dumps(report, indent=2))
 
+    if os.environ.get("GITHUB_ACTIONS") == "true":
+        for w in report["warnings"]:
+            print(
+                f"::warning title=Pin bump warning ({w['tool']})::{w['warning']}",
+                file=sys.stderr,
+            )
+
     summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
     if summary_path:
         lines = ["## Nix pin bump summary", ""]
@@ -1423,6 +1509,11 @@ def main(argv: list[str] | None = None) -> int:
             lines.append("### Updated")
             for c in report["changed"]:
                 lines.append(f"- `{c['tool']}`: `{c['from']}` -> `{c['to']}`")
+            lines.append("")
+        if report["warnings"]:
+            lines.append("### Warnings")
+            for w in report["warnings"]:
+                lines.append(f"- `{w['tool']}`: {w['warning']}")
             lines.append("")
         if report["errors"]:
             lines.append("### Errors")
