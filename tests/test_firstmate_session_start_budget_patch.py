@@ -1,12 +1,15 @@
-"""Patch 0022: session start holds the CONTEXT memory files to config/startup-memory-budget.
+"""Firstmate's startup memory budget and whole-digest limit after compaction.
 
 Source: Crewship issue 1627. `fm-session-start.sh --reemit` re-runs the whole digest, and
 its CONTEXT section printed captain.md, captain-shared.md and learnings.md whole, so the
 budget that `fm-startup-memory-budget.sh report` accounts never limited the startup prompt.
 """
 
+import io
+import json
 import os
 import re
+import runpy
 import shutil
 import subprocess
 from pathlib import Path
@@ -27,7 +30,7 @@ def git(repo, *args):
 
 @pytest.fixture
 def firstmate(tmp_path):
-    """Patch 0022 alone on a clone of the supplied upstream checkout; no other patch touches this script."""
+    """Apply the session-start patches to a fresh upstream checkout."""
     source = os.environ.get("FIRSTMATE_TEST_SOURCE")
     if not source:
         pytest.skip("Set FIRSTMATE_TEST_SOURCE to an upstream Firstmate source tree")
@@ -37,7 +40,8 @@ def firstmate(tmp_path):
     git(checkout, "checkout", "-q", "-B", "main", target)
     patches = tmp_path / "patches"
     patches.mkdir()
-    shutil.copy(next((ROOT / "blueprint/patches/firstmate").glob("0022-*.patch")), patches)
+    for patch in (ROOT / "blueprint/patches/firstmate").glob("*-session-start-*.patch"):
+        shutil.copy(patch, patches)
     subprocess.run(
         ["bash", str(SCRIPT), "apply", checkout, target, patches],
         check=True,
@@ -97,3 +101,80 @@ def test_printed_memory_never_exceeds_the_budget_for_any_size(firstmate, tmp_pat
         ).stdout
         body = "".join(line for line in out.splitlines(keepends=True) if not line.startswith("[TRUNCATED"))
         assert len(body.encode()) <= budget * 3, (budget, len(body))
+
+
+def test_compact_limits_recovery_and_queued_wakes(firstmate, tmp_path):
+    for name in ("config", "data", "state"):
+        (firstmate / name).mkdir(exist_ok=True)
+    budget = firstmate / "config/startup-memory-budget"
+    budget.write_text("30\n")
+    (firstmate / "bin/fm-startup-network.sh").write_text("#!/bin/sh\nexit 0\n")
+    (firstmate / "data/projects.md").write_text("project 漢字\n" * 40000 + "last project\n")
+    (firstmate / "data/captain.md").write_text("preference\n" * 20)
+    driver = tmp_path / "omp"
+    driver.write_text(r"""
+import {writeFileSync} from "node:fs";
+const {default: setup} = await import(process.cwd() + "/.omp/extensions/fm-primary-turnend-guard.ts");
+const events = new Map(), messages = [];
+setup({on: (name, fn) => events.set(name, fn), sendMessage: m => messages.push(m.content)});
+const ctx = {sessionManager: {getSessionId: () => "test"}};
+const compact = () => events.get("session_compact")({}, ctx);
+await compact();
+await compact();
+writeFileSync("state/.wake-queue", Array.from({length: 8}, (_, i) =>
+  `1700000000\t${i+1}\tsignal\twork-${i}\tdone: ${"a".repeat(29000)}\n`).join(""));
+await compact();
+await events.get("session_shutdown")({}, ctx);
+console.log(JSON.stringify(messages));
+""")
+    result = subprocess.run(
+        ["bun", driver],
+        cwd=firstmate,
+        capture_output=True,
+        check=True,
+        timeout=240,
+        env={k: v for k, v in os.environ.items() if not k.startswith("FM_")},
+    )
+    recovery, small, queue = json.loads(result.stdout)
+    for message in (recovery, small, queue):
+        assert len(message.encode()) <= 48 * 1024
+        assert message.startswith("\u2063FIRSTMATE_OP: v1 session-start: ")
+        assert "LOCK" in message and "\ufffd" not in message
+    assert "RE-EMIT CUE" in small and "NEXT STEP" in small and "Full digest:" not in small
+    assert "work-0" in queue and "WAKE_ACK_REQUIRED" not in queue
+    for message, expected in ((recovery, "last project"), (queue, "work-7")):
+        assert "TRUNCATED" in message and expected not in message
+        snapshot = Path(message.split("Full digest: ", 1)[1].splitlines()[0])
+        assert snapshot.parent == firstmate / "state"
+        assert snapshot.stat().st_mode & 0o777 == 0o600
+        full = snapshot.read_text()
+        assert expected in full and "NEXT STEP" in full
+        if message == recovery:
+            assert "TRUNCATED by config/startup-memory-budget" in full
+        else:
+            assert "WAKE_ACK_REQUIRED" in full and "--ack-through 8" in full
+    assert budget.read_text() == "30\n"
+
+
+def test_compact_keeps_whole_lines_and_recovers_every_byte(firstmate, tmp_path):
+    compact = runpy.run_path(firstmate / "bin/fm-compact-digest.py")["compact"]
+    limit = 48 * 1024 - 64
+    state = tmp_path / "state with spaces"
+    state.mkdir()
+    for size in range(limit - 4, limit + 5):
+        for unit in (b"x\n", "漢\n".encode(), "𐍈\n".encode()):
+            raw = (unit * (size // len(unit))).ljust(size, b"!")
+            output = compact(io.BytesIO(raw), state)
+            assert len(output) <= limit
+            if size <= limit:
+                assert output == raw
+                continue
+            marker, warning, path, preview = output.decode().split("\n", 3)
+            assert "TRUNCATED" in marker and "unread wakes" in warning
+            assert Path(path.removeprefix("Full digest: ")).read_bytes() == raw
+            assert preview.endswith("\n") and raw.startswith(preview.encode())
+    huge = b"LOCK\n" + b"x" * 1000000
+    assert compact(io.BytesIO(huge), state).endswith(b"\nLOCK\n")
+    stream = io.BytesIO(huge)
+    failure = compact(stream, state / "missing")
+    assert b"Stay read-only" in failure and b"Full digest:" not in failure and not stream.read()
