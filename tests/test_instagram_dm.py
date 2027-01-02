@@ -267,25 +267,52 @@ def test_new_message_is_handed_to_the_agent_once_and_marked_seen(monkeypatch, ho
 
 
 def test_a_timer_poll_during_a_listener_poll_logs_each_message_once(monkeypatch, host):
-    reading, release = threading.Event(), threading.Event()
+    handing_over, release = threading.Event(), threading.Event()
+    notify = ig.notify
 
-    class Slow(Fake):
-        def direct_threads(self, amount):
-            reading.set()
+    def slow_notify(rows):
+        if threading.current_thread() is listener:
+            handing_over.set()
             release.wait(10)
-            return self.threads
+        notify(rows)
 
+    monkeypatch.setattr(ig, "notify", slow_notify)
     inbox = [msg("m1", text="hi")]
-    listener = threading.Thread(target=ig.sync, args=(lambda: Slow(inbox),))
+    listener = threading.Thread(target=ig.sync, args=(lambda: Fake(inbox),))
     timer = threading.Thread(target=ig.sync, args=(lambda: Fake(inbox),))
     listener.start()
-    assert reading.wait(10)
+    assert handing_over.wait(10)
     timer.start()
     timer.join(0.5)
     release.set()
     listener.join(10)
     timer.join(10)
     assert logged(host) == ["m1"] and len(notified(host)) == 1
+
+
+def test_a_poll_stopped_before_it_saves_seen_hands_over_and_logs_that_message_once(monkeypatch, host):
+    class Stopped(BaseException):
+        pass
+
+    def stop_here(state):
+        raise Stopped
+
+    fake = Fake([msg("m1", text="hi")])
+    with monkeypatch.context() as stopped:
+        stopped.setattr(ig, "save_state", stop_here)
+        with pytest.raises(Stopped):
+            ig.sync(lambda: fake)
+    fake.threads[0].messages.append(msg("m2", text="more", at=2000))
+    assert ig.sync(lambda: fake) is None
+    assert logged(host) == ["m1", "m2"]
+    assert [n[1] for n in notified(host)] == ["ig-m1", "ig-m2"]
+    assert json.loads((host / "poll.json").read_text())["seen"] == ["m1", "m2"]
+
+
+def test_a_log_line_that_cannot_be_read_neither_stops_the_poll_nor_counts_as_logged(monkeypatch, host):
+    (host / "messages.jsonl").write_text('[]\n{}\n{"at": 1, "id": "m1\n')
+    assert ig.sync(lambda: Fake([msg("m1", text="hi")])) is None
+    assert json.loads((host / "messages.jsonl").read_text().splitlines()[-1])["id"] == "m1"
 
 
 def test_failed_hand_over_logs_nothing_and_is_retried(monkeypatch, host):
