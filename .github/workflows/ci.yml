@@ -447,8 +447,9 @@ jobs:
       - name: Clippy
         run: cargo clippy --locked --all-targets -- -D warnings
 
-  # site/ (crewship.si) as an iPhone in WebKit: site/webkit-check.mjs fails on a crash,
-  # an uncaught error, or text drawn in a way that grows iOS Safari until it kills the tab.
+  # site/ (crewship.si) as an iPhone in WebKit: site/webkit-check.mjs retries a viewport
+  # whose WebKit page closes, twice, then fails on a crash, an uncaught error, or text
+  # drawn in a way that grows iOS Safari until it kills the tab.
   # site/chromium-check.mjs loads it in desktop Chromium in a large DPR 2 window and fails on
   # the plain-page fallback, a black canvas after 3 s, or a console error.
   # Keep the Playwright package and official browser image on the same release.

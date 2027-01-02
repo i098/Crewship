@@ -5,9 +5,8 @@ import assert from "node:assert/strict";
 import { webkit, devices } from "playwright";
 
 const dist = new URL("dist/", import.meta.url);
-const browser = await webkit.launch();
-const errors = [];
-for (const [name, width, height, touch, scale = 1] of [
+let browser = await webkit.launch();
+const viewports = [
   ["desktop", 1440, 900, false],
   ["iphone15pro", 393, 852, true],
   ["portrait", 390, 844, true],
@@ -16,7 +15,23 @@ for (const [name, width, height, touch, scale = 1] of [
   ["narrow-landscape", 568, 320, true, 1.15 ** 6],
   ["short-landscape", 568, 256, true, 1.15 ** 6],
   ["shortest-landscape", 568, 192, true, 1.15 ** 6]
-]) {
+];
+function isCrash(error, errors = []) {
+  if (errors.some((line) => line.includes("the page crashed"))) return true;
+  const message = error?.message ?? "";
+  return message.includes("Target page, context or browser has been closed") ||
+    message.includes("Target closed") || message.includes("Browser has been closed");
+}
+async function restartBrowser() {
+  await browser.close().catch(() => {});
+  browser = await webkit.launch();
+}
+const failures = [];
+for (const [name, width, height, touch, scale = 1] of viewports) {
+let errors = [];
+for (let attempt = 0; attempt < 3; attempt++) {
+errors = [];
+try {
 const context = await browser.newContext({
   ...(touch ? devices["iPhone 15 Pro"] : {}),
   viewport: { width, height }
@@ -463,10 +478,30 @@ if (!page.isClosed()) {
 }
 }
 await context.close();
+} catch (error) {
+  if (isCrash(error, errors)) {
+    if (attempt < 2) {
+      console.error(`${name}: the page crashed; retrying`);
+      await restartBrowser();
+      continue;
+    }
+    errors.push(error.message);
+    break;
+  }
+  throw error;
+}
+if (errors.length && attempt < 2 && isCrash(null, errors)) {
+  console.error(`${name}: the page crashed; retrying`);
+  await restartBrowser();
+  continue;
+}
+break;
+}
+failures.push(...errors);
 }
 await browser.close();
-if (errors.length) {
-  console.error(errors.join("\n"));
+if (failures.length) {
+  console.error(failures.join("\n"));
   process.exit(1);
 }
 console.log("harbor: desktop and WebKit iPhone portrait/landscape checks passed");
