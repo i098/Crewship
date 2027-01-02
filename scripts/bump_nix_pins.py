@@ -1253,7 +1253,7 @@ def _resolve_one_with_retry(
                 ignore_pin_lock=ignore_pin_lock,
                 dry_run=dry_run,
             )
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             already_exhausted = (
                 isinstance(exc, provisions.SourceFetchError)
                 and exc.attempts >= SITE_RETRY_ATTEMPTS
