@@ -543,7 +543,7 @@ EOF
     inherit pkgs;
     modules = [
       ../home/crew.nix
-      (host { workspace = "/srv/work"; mac_ssh = { host = "100.64.0.2"; user = "op"; }; })
+      (host { workspace = "/srv/work"; mac_ssh = { host = "100.64.0.2"; user = "op"; dia_cookies = true; }; })
       { crewship.vars.crewship_instagram_dm_operator = "123456"; }
     ];
   };
@@ -724,6 +724,10 @@ EOF
 
     # 5. Legacy crewship_instagram_dm_operator var enables Instagram units, custom workspace, and sibling imports.
     test -f "${igHomeFiles}/.config/systemd/user/instagram-desk.service"
+    ! grep -q '^Persistent=' "${igHomeFiles}/.config/systemd/user/dia-cookies.timer" || exit 1
+    grep -q '^OnCalendar=\*:0/5$' "${igHomeFiles}/.config/systemd/user/instagram-dm-poll.timer"
+    ! grep -Eq '^On(Boot|UnitActive)Sec=' "${igHomeFiles}/.config/systemd/user/instagram-dm-poll.timer" || exit 1
+    [ "$(grep '^Environment=INSTAGRAM_DM_DIR=' "${igHomeFiles}/.config/systemd/user/instagram-dm-poll.service")" = "$(grep '^Environment=INSTAGRAM_DM_DIR=' "${igHomeFiles}/.config/systemd/user/instagram-dm-listen.service")" ]
     grep -q 'FM_HOME=/srv/work/firstmate' "${igHomeFiles}/.config/systemd/user/instagram-desk.service"
     test -f "${igHomeFiles}/.local/share/crewship/instagram-desk/desk-deadline.ts"
     "$bun_bin" build --target=bun --outdir="$TMPDIR/bun-ig" "$(readlink -f "${igHomeFiles}/.local/share/crewship/instagram-desk/instagram-desk.ts")" >/dev/null

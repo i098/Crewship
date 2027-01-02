@@ -347,6 +347,14 @@ def blocked(state, now):
     return None
 
 
+def logged_ids(log):
+    ids = set()
+    for line in log.read_bytes().splitlines() if log.is_file() else ():
+        with contextlib.suppress(ValueError, TypeError, KeyError):
+            ids.add(json.loads(line)["id"])
+    return ids
+
+
 def poll_once(cl, state):
     """Read the inbox and the requests, accept the operator's, hand over and log new messages, mark them seen."""
     log = Path(conf("INSTAGRAM_DM_LOG", str(state_dir() / "messages.jsonl")))
@@ -359,11 +367,13 @@ def poll_once(cl, state):
     )
     for thread_id in accept:
         cl.direct_pending_approve(thread_id)
-    notify(rows)
-    if rows:
+    already_logged = logged_ids(log)
+    unlogged = [r for r in rows if r["id"] not in already_logged]
+    notify(unlogged)
+    if unlogged:
         log.parent.mkdir(parents=True, exist_ok=True)
         with log.open("a") as f:
-            f.write("".join(json.dumps(r) + "\n" for r in rows))
+            f.write("".join(json.dumps(r) + "\n" for r in unlogged))
     state.update(seen=(state["seen"] + [r["id"] for r in rows])[-SEEN_KEEP:], fails=0, next=0)
     save_state(state)  # before the receipts: a failure there must not log the rows twice
     newest = {r["thread"]: r["id"] for r in rows}  # rows are oldest first
