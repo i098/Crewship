@@ -1755,3 +1755,280 @@ def test_npm_selection_allows_a_new_pin() -> None:
     assert bmp.select_eligible_npm_version(
         metadata, now, min_age_hours=72.0, current_version="bad"
     ) is None
+
+
+def test_transient_site_outage_retries_warns_and_preserves_prior_pin(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    import threading
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+
+    now = dt.datetime(2026, 12, 31, 12, 0, 0, tzinfo=UTC)
+    old_ts = (now - dt.timedelta(hours=100)).isoformat().replace("+00:00", "Z")
+    good_sha = "a" * 64
+    new_sha = "c" * 64
+
+    for status in (504, 403):
+        hits = {"codeberg": 0, "github": 0}
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_GET(self) -> None:
+                if "codeberg" in self.path:
+                    hits["codeberg"] += 1
+                    self.send_response(status)
+                    self.end_headers()
+                    self.wfile.write(b"unavailable")
+                    return
+                hits["github"] += 1
+                body = json.dumps(
+                    [
+                        {
+                            "tag_name": "v2.101.0",
+                            "draft": False,
+                            "prerelease": False,
+                            "published_at": old_ts,
+                            "assets": [
+                                {
+                                    "name": "gh_2.101.0_linux_amd64.tar.gz",
+                                    "browser_download_url": "https://github.com/cli/cli/releases/download/v2.101.0/gh_2.101.0_linux_amd64.tar.gz",
+                                    "digest": f"sha256:{new_sha}",
+                                    "updated_at": old_ts,
+                                }
+                            ],
+                        }
+                    ]
+                ).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *args: object) -> None:
+                pass
+
+        srv = HTTPServer(("127.0.0.1", 0), Handler)
+        port = srv.server_address[1]
+        thread = threading.Thread(target=srv.serve_forever, daemon=True)
+        thread.start()
+        try:
+            pins_file = tmp_path / f"pins-{status}.json"
+            pins_file.write_text(
+                json.dumps(
+                    {
+                        "schema_version": 1,
+                        "min_age_hours": 72,
+                        "platform": "linux-x86_64",
+                        "tools": {
+                            "forgejo": {
+                                "kind": "forgejo",
+                                "version": "17.0.5",
+                                "published_at": old_ts,
+                                "url": "https://codeberg.org/forgejo/forgejo/releases/download/v17.0.5/forgejo-17.0.5-linux-amd64",
+                                "sha256": good_sha,
+                                "asset": "forgejo-17.0.5-linux-amd64",
+                            },
+                            "gh": {
+                                "kind": "github",
+                                "repo": "cli/cli",
+                                "version": "2.100.0",
+                                "published_at": old_ts,
+                                "url": "https://github.com/cli/cli/releases/download/v2.100.0/gh_2.100.0_linux_amd64.tar.gz",
+                                "sha256": good_sha,
+                                "asset": "gh_2.100.0_linux_amd64.tar.gz",
+                                "binaries": {"gh": "gh_*/bin/gh"},
+                            },
+                        },
+                    }
+                ),
+                encoding="utf-8",
+            )
+            summary_file = tmp_path / f"summary-{status}.md"
+            monkeypatch.setenv("GITHUB_ACTIONS", "true")
+            monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary_file))
+            with (
+                mock.patch.object(
+                    provisions,
+                    "FORGEJO_RELEASES",
+                    f"http://127.0.0.1:{port}/codeberg/releases?draft=false",
+                ),
+                mock.patch.object(
+                    provisions, "GITHUB_API", f"http://127.0.0.1:{port}/github/{{}}"
+                ),
+                mock.patch.object(provisions.time, "sleep"),
+                mock.patch.object(bmp.time, "sleep"),
+            ):
+                rc = bmp.main(
+                    [
+                        "--pins",
+                        str(pins_file),
+                        "--only",
+                        "forgejo,gh",
+                        "--now",
+                        now.isoformat().replace("+00:00", "Z"),
+                    ]
+                )
+            captured = capsys.readouterr()
+            report = json.loads(captured.out)
+            assert rc == 0
+            assert hits["codeberg"] == bmp.SITE_RETRY_ATTEMPTS
+            assert hits["github"] == 1
+            assert report["errors"] == []
+            assert len(report["warnings"]) == 1
+            assert report["warnings"][0]["tool"] == "forgejo"
+            assert "::warning title=Pin bump warning (forgejo)::" in captured.err
+            assert "### Warnings" in summary_file.read_text(encoding="utf-8")
+            saved = json.loads(pins_file.read_text(encoding="utf-8"))
+            assert saved["tools"]["forgejo"]["version"] == "17.0.5"
+            assert saved["tools"]["forgejo"]["sha256"] == good_sha
+            assert saved["tools"]["gh"]["version"] == "2.101.0"
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
+
+def test_transient_403_recovers_within_retry_limit(tmp_path: Path) -> None:
+    now = dt.datetime(2026, 12, 31, 12, 0, 0, tzinfo=UTC)
+    old_ts = (now - dt.timedelta(hours=100)).isoformat().replace("+00:00", "Z")
+    good_sha = "a" * 64
+    new_sha = "d" * 64
+    pins_file = tmp_path / "pins.json"
+    pins_file.write_text(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "min_age_hours": 72,
+                "platform": "linux-x86_64",
+                "tools": {
+                    "gh": {
+                        "kind": "github",
+                        "repo": "cli/cli",
+                        "version": "2.100.0",
+                        "published_at": old_ts,
+                        "url": "https://github.com/cli/cli/releases/download/v2.100.0/gh_2.100.0_linux_amd64.tar.gz",
+                        "sha256": good_sha,
+                        "asset": "gh_2.100.0_linux_amd64.tar.gz",
+                        "binaries": {"gh": "gh_*/bin/gh"},
+                    }
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    attempts = 0
+
+    def fake_fetch(url: str, what: str) -> bytes:
+        nonlocal attempts
+        attempts += 1
+        if attempts < 2:
+            raise provisions.SourceFetchError("HTTP 403", url=url, status=403, attempts=1)
+        return json.dumps(
+            [
+                {
+                    "tag_name": "v2.101.0",
+                    "draft": False,
+                    "prerelease": False,
+                    "published_at": old_ts,
+                    "assets": [
+                        {
+                            "name": "gh_2.101.0_linux_amd64.tar.gz",
+                            "browser_download_url": "https://github.com/cli/cli/releases/download/v2.101.0/gh_2.101.0_linux_amd64.tar.gz",
+                            "digest": f"sha256:{new_sha}",
+                            "updated_at": old_ts,
+                        }
+                    ],
+                }
+            ]
+        ).encode()
+
+    with (
+        mock.patch.object(provisions, "fetch", side_effect=fake_fetch),
+        mock.patch.object(bmp.time, "sleep") as sleep_mock,
+    ):
+        report = bmp.bump_pins(pins_file, now=now, only=["gh"], min_age_hours=72.0)
+
+    assert attempts == 2
+    assert sleep_mock.call_count == 1
+    assert report["errors"] == []
+    assert report["warnings"] == []
+    assert report["changed"] == [{"tool": "gh", "from": "2.100.0", "to": "2.101.0"}]
+
+
+def test_blocking_failures_and_missing_prior_pin_stay_errors(tmp_path: Path) -> None:
+    now = dt.datetime(2026, 12, 31, 12, 0, 0, tzinfo=UTC)
+    old_ts = (now - dt.timedelta(hours=100)).isoformat().replace("+00:00", "Z")
+    good_sha = "a" * 64
+    pins_file = tmp_path / "pins.json"
+    pins_file.write_text(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "min_age_hours": 72,
+                "platform": "linux-x86_64",
+                "tools": {
+                    "forgejo": {
+                        "kind": "forgejo",
+                        "version": "17.0.5",
+                        "published_at": old_ts,
+                        "url": "https://codeberg.org/forgejo/forgejo/releases/download/v17.0.5/forgejo-17.0.5-linux-amd64",
+                        "sha256": good_sha,
+                        "asset": "forgejo-17.0.5-linux-amd64",
+                    },
+                    "gh": {
+                        "kind": "github",
+                        "repo": "cli/cli",
+                        "version": "2.100.0",
+                        "published_at": old_ts,
+                        "url": "https://github.com/cli/cli/releases/download/v2.100.0/gh_2.100.0_linux_amd64.tar.gz",
+                        "sha256": good_sha,
+                        "asset": "gh_2.100.0_linux_amd64.tar.gz",
+                        "binaries": {"gh": "gh_*/bin/gh"},
+                    },
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    def fake_fetch(url: str, what: str) -> bytes:
+        if "codeberg" in url:
+            raise provisions.SourceFetchError("HTTP 404", url=url, status=404, attempts=1)
+        if "cli/cli" in url:
+            raise ValueError("checksum mismatch for gh")
+        raise provisions.SourceFetchError("HTTP 504", url=url, status=504, attempts=3)
+
+    with (
+        mock.patch.object(provisions, "fetch", side_effect=fake_fetch),
+        mock.patch.object(bmp.time, "sleep"),
+    ):
+        rc = bmp.main(
+            [
+                "--pins",
+                str(pins_file),
+                "--only",
+                "forgejo,gh,rex",
+                "--now",
+                now.isoformat().replace("+00:00", "Z"),
+            ]
+        )
+
+    assert rc == 1
+
+
+def test_rustup_init_wraps_http_error_as_source_fetch_error() -> None:
+    import io
+    import urllib.error
+
+    now = dt.datetime(2026, 12, 31, 12, 0, 0, tzinfo=UTC)
+    http_err = urllib.error.HTTPError(
+        "https://static.rust-lang.org/rustup/release-stable.toml",
+        503,
+        "Service Unavailable",
+        {},
+        io.BytesIO(b""),
+    )
+    with mock.patch.object(urllib.request, "urlopen", side_effect=http_err):
+        with pytest.raises(provisions.SourceFetchError) as exc_info:
+            bmp._resolve_rustup_init(now, "linux-x86_64", 72.0)
+
+    assert exc_info.value.status == 503
