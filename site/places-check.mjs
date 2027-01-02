@@ -40,8 +40,12 @@ async function open({ text, ...options }, { on = true } = {}) {
   if (options.javaScriptEnabled === false) return { context, page, errors };
   if (text) await page.addStyleTag({ content: `html { font-size: ${text} }` });
   await page.waitForFunction(() => !document.getElementById("explore").disabled);
-  await page.evaluate(() => document.getElementById("explore").click());
-  if (on) await page.locator(".cs-hud .tools").waitFor();
+  if (on) await page.locator('.cs-menu [data-go="walk"]').click();
+  else await page.evaluate(() => document.getElementById("explore").click());
+  if (on) {
+    await page.locator(".cs-menu").waitFor({ state: "hidden" });
+    await page.locator(".cs-hud .tools").waitFor();
+  }
   await page.waitForFunction(() => !document.getElementById("stage").classList.contains("loading"));
   return { context, page, errors };
 }
