@@ -12,6 +12,9 @@ It patches the package derivation, not the flake source, so evaluating a host co
 - `reload-systemd-after-tmpfiles.patch`: after `tmp_files::activate` runs, the engine calls `daemon_reload` before `services::activate`.
   Before this, the only unconditional `daemon_reload` ran in `restart_sysinit_reactivation_target` before `tmp_files::activate`, so drop-in symlinks created or updated by `systemd-tmpfiles` stayed unloaded until a later reload or switch.
   `nix/tests/system-manager-tmpfiles-reload.nix` checks it in a VM.
+- `remove-stale-tmpfiles-links.patch`: when a switch, rollback or deactivate goes to a generation that no longer declares an `L+` tmpfiles symlink, the engine removes the old symlink.
+  Before this, the link stayed in `/usr/local/bin` or the agent and crew homes and pointed at a removed `/etc/crewship` file, so command lookup skipped it.
+  `nix/tests/system-manager-tmpfiles-links.nix` checks it in a VM.
 
 To add a patch, commit the fix on top of the pinned revision in a system-manager clone, run `git format-patch -1`, save the file here, and list it in `nix/system-manager.nix`.
 When a `flake.lock` bump brings a revision that has the fix, delete the patch file and its entry in the same pull request.

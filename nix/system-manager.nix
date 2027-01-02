@@ -11,6 +11,7 @@ let
   patches = [
     ../blueprint/patches/system-manager/restore-backed-up-etc-files.patch
     ../blueprint/patches/system-manager/reload-systemd-after-tmpfiles.patch
+    ../blueprint/patches/system-manager/remove-stale-tmpfiles-links.patch
   ];
   wrap = pkgs: unwrapped:
     pkgs.callPackage "${system-manager}/nix/packages/wrapper.nix" { system-manager-unwrapped = unwrapped; };
