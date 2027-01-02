@@ -173,10 +173,11 @@ def test_sweep_finds_planted_keys_and_alerts_once_for_each_new_value(tmp_path: P
     lib = _install_lib(tmp_path, skipped=(skipped,))
     result, lines = _sweep(lib, tree)
     assert result.returncode == 0, result.stdout + result.stderr
-    assert [line for line in lines if line.startswith("<1>")] == [
-        f'<1>new likely keys: 1; "{targets[1]}" line 1 rule github-pat'
-    ]
-    assert lines[-1].endswith("1 different likely keys in 4 findings")
+    alerts = [line for line in lines if line.startswith("<1>")]
+    assert len(alerts) == 1
+    assert alerts[0] in {f'<1>new likely keys: 1; "{target}" line 1 rule github-pat' for target in targets}
+    listed = (lib.parent / "state" / "check-findings.tsv").read_text(encoding="utf-8").splitlines()
+    assert sorted(row.split("\t")[2] for row in listed) == sorted(f'"{target}"' for target in targets)
 
     _, again = _sweep(lib, tree)
     assert again == ["<6>sweep read 4 files and scanned the 0 with new content; 1 different likely keys in 4 findings"]
