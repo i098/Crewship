@@ -1,4 +1,3 @@
-# Passed with --config so a .gitleaks.toml dropped into a scanned folder cannot replace the rules.
 [extend]
 useDefault = true
 
