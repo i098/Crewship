@@ -12,28 +12,43 @@
 <meta property="og:description" content="Crewship sets up a cloud server for parallel coding agents with Firstmate, omp, Rex, and optional tools. Read the requirements and setup guides.">
 <meta property="og:image" content="https://crewship.si/og.png">
 <meta name="twitter:card" content="summary_large_image">
-<meta name="theme-color" content="#0a0f1c">
+<meta name="theme-color" content="#eef4f2">
 <script type="application/ld+json">{"@context":"https://schema.org","@type":"FAQPage","mainEntity":[{"@type":"Question","name":"Where does it run?","acceptedAnswer":{"@type":"Answer","text":"On your server. You reach Firstmate from a phone or laptop through a terminal over SSH or optional iMessage."}},{"@type":"Question","name":"Which server systems are supported?","acceptedAnswer":{"@type":"Answer","text":"The README lists Ubuntu 24.04 and 26.04 with systemd."}},{"@type":"Question","name":"Do I need every optional tool?","acceptedAnswer":{"@type":"Answer","text":"No. The installer offers a feature checklist. The gateway, board, browser ladder, chat clients, and Mac control are optional."}},{"@type":"Question","name":"Do I need provider accounts?","acceptedAnswer":{"@type":"Answer","text":"The workers use model providers and GitHub. Follow the SETUP guide for the required sign-ins."}}]}</script>
 <link rel="icon" href="favicon.svg" type="image/svg+xml">
 <link rel="apple-touch-icon" href="apple-touch-icon.png">
-<link rel="stylesheet" href="harbor.css">
+<link rel="stylesheet" href="/look.css">
+<link rel="stylesheet" href="/pages.css">
 </head>
-<body class="how about">
-<header class="top">
-  <nav aria-label="Site links"><a href="/">Return to Harbor</a><a href="/about" aria-current="page">About</a><a href="/docs">Docs</a><a href="/changelog">What's new</a></nav>
-  <h1>About Crewship</h1>
-</header>
+<body class="cs">
+<header class="bar"></header>
 <main>
-<section class="post">
+<h1>About Crewship</h1>
+<p class="lead">A repeatable cloud-server setup for running coding agents in parallel.</p>
+<div class="cols">
+<nav class="side" aria-labelledby="on-this-page">
+  <h2 id="on-this-page">On this page</h2>
+  <ul>
+    <li><a href="#what-crewship-is">What Crewship is</a></li>
+    <li><a href="#who-it-serves">Who it serves</a></li>
+    <li><a href="#how-the-parts-work-together">How the parts work together</a></li>
+    <li><a href="#what-is-included">What is included</a></li>
+    <li><a href="#what-you-need">What you need</a></li>
+    <li><a href="#how-to-start">How to start</a></li>
+    <li><a href="#control-safety-and-limits">Control, safety, and limits</a></li>
+    <li><a href="#short-factual-answers">Short factual answers</a></li>
+  </ul>
+</nav>
+<div class="prose">
+<section id="what-crewship-is">
   <h2>What Crewship is</h2>
   <p>Crewship is a repeatable cloud-server setup for running coding agents in parallel.</p>
   <p>It brings Firstmate, omp, Rex, and a Nix host config together on your server.</p>
 </section>
-<section class="post">
+<section id="who-it-serves">
   <h2>Who it serves</h2>
   <p>Crewship serves developers who want many coding agents on their own server, with one supervisor and shared tools.</p>
 </section>
-<section class="post">
+<section id="how-the-parts-work-together">
   <h2>How the parts work together</h2>
   <ul>
     <li><b>Nix</b> builds and applies the host config.</li>
@@ -42,7 +57,7 @@
     <li><b>Rex</b> connects the laptop to the VPS over SSH and shows agent activity.</li>
   </ul>
 </section>
-<section class="post">
+<section id="what-is-included">
   <h2>What is included</h2>
   <p>Guided setup offers the Rex Mac app and installs the Rex server, omp and Firstmate on your VPS.</p>
   <ul>
@@ -57,7 +72,7 @@
   </ul>
   <p>See the <a href="/docs/features">feature index</a> for the linked guides and supporting tools.</p>
 </section>
-<section class="post">
+<section id="what-you-need">
   <h2>What you need</h2>
   <ul>
     <li>A fresh Ubuntu 24.04 or 26.04 server with systemd.</li>
@@ -66,19 +81,19 @@
     <li>Sign-ins for GitHub and the model providers you use.</li>
   </ul>
 </section>
-<section class="post">
+<section id="how-to-start">
   <h2>How to start</h2>
   <p>Follow the <a href="/docs/readme#quick-start">README quick start</a> for the current install command.</p>
   <p>Use the <a href="/docs/setup">SETUP guide</a> for the setup flow and manual sign-in steps.</p>
   <p>The setup command checks or resumes setup. To update, run the install command again.</p>
 </section>
-<section class="post">
+<section id="control-safety-and-limits">
   <h2>Control, safety, and limits</h2>
   <p>The agents run on your server and use model providers and GitHub. Web access, chat, and Mac control are optional.</p>
   <p>Review and check agent changes before use. Keep credentials private and enable only the remote access you need.</p>
   <p>Read the <a href="/docs/security">security guide</a> and <a href="/docs/architecture">architecture guide</a> before you configure access.</p>
 </section>
-<section class="post">
+<section id="short-factual-answers">
   <h2>Short factual answers</h2>
   <h3>Where does it run?</h3>
   <p>On your server. You reach Firstmate from a phone or laptop through a terminal over SSH or optional iMessage.</p>
@@ -89,7 +104,9 @@
   <h3>Do I need provider accounts?</h3>
   <p>The workers use model providers and GitHub. Follow the SETUP guide for the required sign-ins.</p>
 </section>
+</div>
+</div>
 </main>
-<footer class="foot"><p><a href="/">Return to Harbor</a> · <a href="/how">How the harbor is built</a> · <a href="https://github.com/i098/Crewship">Read the README</a></p></footer>
+<footer><p><a href="/">Return to Harbor</a> · <a href="/how">How the harbor is built</a> · <a href="https://github.com/i098/Crewship">Read the README</a></p></footer>
 </body>
 </html>
