@@ -18,7 +18,7 @@ const element = {
   style: {setProperty() {}}, replaceChildren() {},
   getContext: () => ({setTransform() {}, fillRect() {}, measureText: () => ({width: 6})})
 };
-const context = vm.createContext({
+const context = Object.assign(vm.createContext(vm.constants.DONT_CONTEXTIFY), {
   document: {getElementById: () => element,
     querySelectorAll: () => ['how', 'spyglass'].map(id => ({
       dataset: {spot: id},

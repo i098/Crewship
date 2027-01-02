@@ -2262,10 +2262,13 @@ EOF
       disabledUnits = disabledCfg.config.environment.etc."systemd/system".source;
       offlineCfg = mkSystem { start_services = false; } { };
       offlineStaged = offlineCfg.config.build.etc.staticEnv;
+      hostRowCfg = mkSystem { } { crewship.keySweep.expected = [ "^/etc/made-up\\.key$\tprivate-key\troot\troot\t600" ]; };
+      libPathOf = rules: lib.removePrefix "L+ /usr/local/lib/crew-key-sweep - root root - " (lib.findFirst (r: lib.hasPrefix "L+ /usr/local/lib/crew-key-sweep - root root - " r) "" rules);
+      hostRowLib = libPathOf hostRowCfg.config.systemd.tmpfiles.rules;
       assertKey = cond: msg: if cond then true else throw "key-sweep check failed: ${msg}";
       libRule = lib.findFirst (r: lib.hasPrefix "L+ /usr/local/lib/crew-key-sweep - root root - " r) "" agentRules;
       undoRule = lib.findFirst (r: lib.hasPrefix "L+ /usr/local/share/crew-key-sweep/UNDO - root root - " r) "" agentRules;
-      libPath = lib.removePrefix "L+ /usr/local/lib/crew-key-sweep - root root - " libRule;
+      libPath = libPathOf agentRules;
       undoPath = lib.removePrefix "L+ /usr/local/share/crew-key-sweep/UNDO - root root - " undoRule;
       evalOk =
         assertKey (systemConfigs.agent.config.crewship.keySweep.enable == true) "agents profile must enable key-sweep"
@@ -2293,9 +2296,16 @@ EOF
       grep -q '^Type=oneshot$' "$svc"
       grep -q '^CPUQuota=400%$' "$svc"
       grep -q '^CPUWeight=50$' "$svc"
-      grep -q '^TimeoutStartSec=6h$' "$svc"
+      grep -q '^TimeoutStartSec=20h$' "$svc"
       grep -q '^Nice=19$' "$svc"
-      grep -q '^IOSchedulingClass=idle$' "$svc"
+      grep -q '^IOSchedulingClass=best-effort$' "$svc"
+      grep -q '^IOSchedulingPriority=7$' "$svc"
+      for disk in / /srv/agent/work; do
+        grep -qx "IOReadBandwidthMax=$disk 100M" "$svc"
+        grep -qx "IOReadIOPSMax=$disk 1000" "$svc"
+      done
+      grep -q '^Environment="\?GOMAXPROCS=4"\?$' "$svc"
+      grep -q '^LimitCORE=0$' "$svc"
       grep -q '^PrivateNetwork=true$' "$svc"
       grep -q '^ProtectHome=read-only$' "$svc"
       grep -q '^ProtectSystem=strict$' "$svc"
@@ -2305,10 +2315,7 @@ EOF
       grep -q '^InaccessiblePaths=-/root/backups-archive$' "$svc"
       grep -q '^InaccessiblePaths=-/home/administrator/ops-secrets$' "$svc"
       grep -q '^InaccessiblePaths=-/opt/secrets$' "$svc"
-      grep -Eq '^ExecStart=/nix/store/[^ ]+-crew-key-sweep-run$' "$svc"
-      runStore=$(sed -n 's|^ExecStart=||p' "$svc")
-      test -x "$runStore"
-      grep -q '^export PATH=/nix/store/.*coreutils.*findutils.*gnugrep.*gnused.*gawk.*getent.*bash' "$runStore"
+      grep -Eq '^ExecStart=/nix/store/[^ ]+/bin/python3 -I /nix/store/[^ ]+-crew-key-sweep-lib/crew-key-sweep.py run$' "$svc"
       grep -Eq '^ExecStart=/nix/store/[^ ]+-crew-key-sweep-start$' "$start"
       startStore=$(sed -n 's|^ExecStart=||p' "$start")
       test -x "$startStore"
@@ -2320,15 +2327,17 @@ EOF
       grep -q '^Persistent=true$' "$timer"
       grep -q '^Unit=crew-key-sweep-start.service$' "$timer"
       test -L '${agentUnits}/system-manager.target.wants/crew-key-sweep.timer'
-      test -e '${libPath}/crew-key-sweep.sh'
+      test -x '${libPath}/crew-key-sweep.py'
       test -e '${libPath}/crew-key-sweep-excludes'
       test -e '${libPath}/crew-key-sweep-start'
       test -e '${libPath}/excludes.rules'
       test -e '${libPath}/gitleaks.toml'
       test -e '${libPath}/report.tmpl'
       test -e '${libPath}/skip.list'
+      grep -q 'ssl/private' '${libPath}/expected.list'
+      grep -q 'made-up' '${hostRowLib}/expected.list'
+      grep -q 'ssl/private' '${hostRowLib}/expected.list'
       test -L '${libPath}/gitleaks'
-      test -x '${libPath}/crew-key-sweep.sh'
       test -x '${libPath}/crew-key-sweep-excludes'
       test -x '${libPath}/crew-key-sweep-start'
       grep -q '^systemctl disable --now crew-key-sweep.timer$' '${undoPath}'

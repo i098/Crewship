@@ -27,7 +27,7 @@ const element = {
   getContext: () => ({setTransform() {}, fillRect() {}, measureText: () => ({width: 6})}),
 };
 const listed = ['how', 'spyglass'];
-const context = vm.createContext({
+const context = Object.assign(vm.createContext(vm.constants.DONT_CONTEXTIFY), {
   document: {getElementById: () => element, createElement: () => element, querySelector: () => element,
     querySelectorAll: () => listed.map(id => ({
       dataset: {spot: id},

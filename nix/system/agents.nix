@@ -81,6 +81,14 @@ in
         and `/usr/local/share/crew-key-sweep/UNDO`. Defaults to `profiles.agents`.
       '';
     };
+    expected = mkOption {
+      type = types.listOf types.str;
+      default = [ ];
+      description = ''
+        Known keys of this host in their owner-only places, added to the sweep's `expected.list`.
+        Each row is the path regex, rule, owner, group and octal mode, separated by tabs.
+      '';
+    };
   };
 
   options.crewship.sentruxPlugins = {

@@ -202,7 +202,7 @@ After you move or add anything in the scene, run these; `tests/test_harbor_place
 ```sh
 python3 site/build.py
 bun install --cwd site/map --frozen-lockfile
-bun run --cwd site/map generate   # several minutes
+bun run --cwd site/map generate
 ```
 
 A new place also needs its name, group and sentence in `TOUR` in `places.js`.
