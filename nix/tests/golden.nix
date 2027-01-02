@@ -2259,12 +2259,12 @@ EOF
       offlineCfg = mkSystem { start_services = false; } { };
       offlineStaged = offlineCfg.config.build.etc.staticEnv;
       hostRowCfg = mkSystem { } { crewship.keySweep.expected = [ "^/etc/made-up\\.key$\tprivate-key\troot\troot\t600" ]; };
-      hostRowRules = hostRowCfg.config.systemd.tmpfiles.rules;
-      hostRowLib = lib.removePrefix "L+ /usr/local/lib/crew-key-sweep - root root - " (lib.findFirst (r: lib.hasPrefix "L+ /usr/local/lib/crew-key-sweep - root root - " r) "" hostRowRules);
+      libPathOf = rules: lib.removePrefix "L+ /usr/local/lib/crew-key-sweep - root root - " (lib.findFirst (r: lib.hasPrefix "L+ /usr/local/lib/crew-key-sweep - root root - " r) "" rules);
+      hostRowLib = libPathOf hostRowCfg.config.systemd.tmpfiles.rules;
       assertKey = cond: msg: if cond then true else throw "key-sweep check failed: ${msg}";
       libRule = lib.findFirst (r: lib.hasPrefix "L+ /usr/local/lib/crew-key-sweep - root root - " r) "" agentRules;
       undoRule = lib.findFirst (r: lib.hasPrefix "L+ /usr/local/share/crew-key-sweep/UNDO - root root - " r) "" agentRules;
-      libPath = lib.removePrefix "L+ /usr/local/lib/crew-key-sweep - root root - " libRule;
+      libPath = libPathOf agentRules;
       undoPath = lib.removePrefix "L+ /usr/local/share/crew-key-sweep/UNDO - root root - " undoRule;
       evalOk =
         assertKey (systemConfigs.agent.config.crewship.keySweep.enable == true) "agents profile must enable key-sweep"

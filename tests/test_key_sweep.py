@@ -214,14 +214,7 @@ def test_sweep_does_not_run_without_all_three_skipped_folders(tmp_path: Path) ->
     lib.mkdir()
     shutil.copy(SWEEP_DIR / "crew-key-sweep.py", lib / "crew-key-sweep.py")
     (lib / "skip.list").write_text("\n".join(DECOYS[:2]) + "\n", encoding="utf-8")
-    result = subprocess.run(
-        [sys.executable, "-I", str(lib / "crew-key-sweep.py"), "run", str(tmp_path)],
-        env={"PATH": host_path(), "STATE_DIRECTORY": str(tmp_path)},
-        capture_output=True,
-        text=True,
-        timeout=30,
-        check=False,
-    )
+    result, _ = _sweep(lib, tmp_path)
     assert result.returncode == 1
     assert result.stdout == "<3>sweep did not run: skip.list does not name all three decoys\n"
 
