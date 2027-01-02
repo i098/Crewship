@@ -46,7 +46,7 @@ const element = {
 const manifest = JSON.parse(process.argv[3]).map(([id, title]) => ({
   dataset: {spot: id}, querySelector: tag => tag === 'a' ? {textContent: title, href: '#'} : {}
 }));
-const context = vm.createContext({
+const context = Object.assign(vm.createContext(vm.constants.DONT_CONTEXTIFY), {
   document: {getElementById: () => element, querySelectorAll: () => manifest,
     documentElement: {}, addEventListener() {},
     fonts: { load: () => Promise.resolve(), ready: Promise.resolve() }},
